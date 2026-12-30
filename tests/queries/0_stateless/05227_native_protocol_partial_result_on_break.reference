@@ -19,3 +19,6 @@ TIMEOUT_EXCEEDED
 -- break: blocks with aggregate function states or JSON still wait two at a time
 30
 30
+-- exception: the blocks that were produced before it are returned
+1
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO

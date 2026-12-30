@@ -79,7 +79,7 @@ bool LazyOutputFormat::ChunkQueue::push(Chunk chunk)
 {
     /// The row mask of a chunk read from a file is not a part of its columns, and can be larger than the rows that passed it.
     size_t chunk_bytes = 0;
-    if (max_chunks > min_chunks)
+    if (buffersSmallChunks())
     {
         chunk_bytes = chunk.allocatedBytes();
         if (const auto row_numbers = chunk.getChunkInfos().get<ChunkInfoRowNumbers>(); row_numbers && row_numbers->applied_filter)
@@ -132,7 +132,7 @@ bool LazyOutputFormat::ChunkQueue::pop(Chunk & chunk, std::optional<UInt64> time
     return true;
 }
 
-void LazyOutputFormat::ChunkQueue::finish()
+void LazyOutputFormat::ChunkQueue::finish() noexcept
 {
     {
         std::lock_guard lock(mutex);
@@ -159,6 +159,12 @@ bool LazyOutputFormat::ChunkQueue::isFinishedAndEmpty() const
 {
     std::lock_guard lock(mutex);
     return finished && chunks.empty();
+}
+
+bool LazyOutputFormat::ChunkQueue::empty() const
+{
+    std::lock_guard lock(mutex);
+    return chunks.empty();
 }
 
 }

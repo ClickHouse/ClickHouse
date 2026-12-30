@@ -29,6 +29,8 @@ public:
     Chunk getExtremes();
 
     bool isFinished() { return queue.isFinishedAndEmpty(); }
+    bool hasQueuedChunks() const { return !queue.empty(); }
+    bool buffersSmallChunks() const { return queue.buffersSmallChunks(); }
 
     ProfileInfo & getProfileInfo() { return info; }
 
@@ -39,16 +41,20 @@ public:
     /// success, and the chunks that have reached the format belong to that result: the consumer keeps pulling them
     /// until the format is finalized by the executor, so the queue stays open - a chunk that is waiting for a free
     /// slot is delivered as well. On any other cancellation nothing is pulled any more, so the queue is cleared
-    /// and closed, which also wakes up the pipeline if it is blocked on the full queue.
+    /// and closed, which also wakes up the pipeline if it is blocked on the full queue. Except for an exception in
+    /// the pipeline if many chunks can wait: the queue is only closed, so that the consumer gets them first.
     void cancel(CancelReason reason) noexcept override
     {
-        keep_queued_chunks_on_cancel = reason == CancelReason::CancelledByTimeout;
+        cancel_reason = reason;
         IOutputFormat::cancel(reason);
     }
 
     void onCancel() noexcept override
     {
-        if (!keep_queued_chunks_on_cancel)
+        const auto reason = cancel_reason.load();
+        if (reason == CancelReason::Exception && buffersSmallChunks())
+            queue.finish();
+        else if (reason != CancelReason::CancelledByTimeout)
             queue.clearAndFinish();
     }
 
@@ -90,9 +96,11 @@ private:
         bool push(Chunk chunk);
         /// Waits for a chunk, at most `timeout_milliseconds` if it is set. Returns false if there is none.
         bool pop(Chunk & chunk, std::optional<UInt64> timeout_milliseconds);
-        void finish();
+        void finish() noexcept;
         void clearAndFinish() noexcept;
         bool isFinishedAndEmpty() const;
+        bool empty() const;
+        bool buffersSmallChunks() const { return max_chunks > min_chunks; }
 
     private:
         static constexpr size_t min_chunks = 2;
@@ -108,7 +116,7 @@ private:
     };
 
     ChunkQueue queue;
-    std::atomic<bool> keep_queued_chunks_on_cancel{false};
+    std::atomic<CancelReason> cancel_reason{CancelReason::NotCancelled};
     Chunk totals;
     Chunk extremes;
 

@@ -51,10 +51,14 @@ count_rows_on_break small_blocks --max_block_size 100 --query "SELECT number FRO
 count_rows_on_break total_bytes --max_block_size 1 --query "SELECT repeat(toString(number % 10), 1000000) FROM numbers(100)" &
 count_rows_on_break total_blocks --max_block_size 1 --query "SELECT number FROM numbers(5000)" &
 count_rows_on_break row_mask --max_threads 1 --input_format_parquet_max_block_size 65409 --input_format_parquet_prefer_block_bytes 0 \
+    --optimize_move_to_prewhere 1 \
     --query "$MASK_QUERY $(printf "UNION ALL $MASK_QUERY %.0s" {2..20})" &
 count_rows_on_break large_blocks --max_block_size 10 --query "SELECT repeat(toString(number % 10), 1000000) FROM numbers(100)" &
 count_rows_on_break aggregate_states --max_block_size 10 --query "SELECT arrayReduce('uniqExactState', [number]) FROM numbers(100)" &
 count_rows_on_break json --max_block_size 10 --query "SELECT ('{\"a\" : ' || number || '}')::JSON FROM numbers(100)" &
+${CLICKHOUSE_CLIENT} --query_id "${QID_PREFIX}${CLICKHOUSE_TEST_UNIQUE_NAME}_exception" --max_block_size 1 \
+    --query "SELECT throwIf(number = 999) FROM numbers(1000)" 2>&1 \
+    | grep -o -E "^0$|FUNCTION_THROW_IF_VALUE_IS_NON_ZERO" | sort | uniq -c > "${OUT}_exception" &
 wait
 
 echo "-- break: all the small blocks that were already produced are returned"
@@ -64,11 +68,15 @@ echo "-- break: more than two blocks of 1 MB wait, but no more than 8 MiB togeth
 awk '{ print ($1 > 3 && $1 < 20) }' "${OUT}_total_bytes"
 echo "-- break: no more than 1024 blocks wait"
 awk '{ print ($1 > 3 && $1 < 1100) }' "${OUT}_total_blocks"
+# No lower limit: a slow machine may read nothing from the file before the time limit.
 echo "-- break: the row mask that a block carries for _row_number counts too"
-awk '{ print ($1 > 300 && $1 < 15000) }' "${OUT}_row_mask"
+awk '{ print ($1 < 9000) }' "${OUT}_row_mask"
 echo "-- break: blocks larger than 8 MiB still wait two at a time"
 cat "${OUT}_large_blocks"
 echo "-- break: blocks with aggregate function states or JSON still wait two at a time"
 cat "${OUT}_aggregate_states" "${OUT}_json"
+# The last block may not have reached the queue when the next one throws.
+echo "-- exception: the blocks that were produced before it are returned"
+awk '{ print ($2 == "0" ? $1 > 990 : $2) }' "${OUT}_exception"
 
 rm -f "${OUT}"_* "${USER_FILES_PATH:?}/$MASK_FILE"
