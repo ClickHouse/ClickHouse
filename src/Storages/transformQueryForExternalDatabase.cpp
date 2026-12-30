@@ -1149,6 +1149,9 @@ bool removeUnknownChildren(ASTs & children, const SourceColumnNames & known_name
 /// return `true` if we should leave node in tree
 RemoveUnknownSubexpressionsResult removeUnknownSubexpressions(ASTPtr & node, const SourceColumnNames & known_names)
 {
+    /// Walks the user's predicate, so its depth is unbounded.
+    checkStackSize();
+
     if (auto * ident = node->as<ASTIdentifier>())
     {
         auto it = known_names.find(ident->name());

@@ -2273,6 +2273,11 @@ def test_postgres_delete_in_partition_rejected(started_cluster):
         "DELETE FROM test.pg_delete_partition IN PARTITION 1 WHERE id = 1"
     )
     assert "IN PARTITION is not supported" in error
+    # The ALTER form is refused by the mutation validation, before mutate().
+    error = node1.query_and_get_error(
+        "ALTER TABLE test.pg_delete_partition DELETE IN PARTITION 1 WHERE id = 1"
+    )
+    assert "IN PARTITION is not supported" in error
     cursor.execute("SELECT count(*) FROM test_delete_partition")
     assert cursor.fetchall() == [(10,)]
 
@@ -2452,6 +2457,40 @@ def test_postgres_delete_constant_conditions(started_cluster):
 
     node1.query("DROP TABLE test.pg_delete_const")
     cursor.execute("DROP TABLE test_delete_const")
+
+
+def test_postgres_delete_in_set_with_null(started_cluster):
+    # ClickHouse leaves a NULL member out of an IN set, so a NULL row never
+    # matches and `b NOT IN (1, NULL)` deletes b = 2 only. The set must reach
+    # PostgreSQL without the NULL, where NOT IN (1, NULL) would match nothing.
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_delete_in_null")
+    cursor.execute("CREATE TABLE test_delete_in_null (id integer NOT NULL, b integer)")
+    node1.query(
+        f"CREATE TABLE test.pg_delete_in_null (id Int32, b Nullable(Int32)) "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_in_null', 'postgres', '{pg_pass}')"
+    )
+
+    syntaxes = (
+        "DELETE FROM test.pg_delete_in_null WHERE {}",
+        "ALTER TABLE test.pg_delete_in_null DELETE WHERE {}",
+    )
+    # (predicate, ids left of (1, b = 1), (2, b = 2), (3, b = NULL)).
+    cases = [
+        ("b NOT IN (1, NULL)", [1, 3]),
+        ("b IN (2, NULL)", [1, 3]),
+    ]
+    for predicate, expected in cases:
+        for template in syntaxes:
+            cursor.execute("TRUNCATE test_delete_in_null")
+            cursor.execute("INSERT INTO test_delete_in_null VALUES (1, 1), (2, 2), (3, NULL)")
+            query = template.format(predicate)
+            node1.query(query)
+            cursor.execute("SELECT id FROM test_delete_in_null ORDER BY id")
+            assert [row[0] for row in cursor.fetchall()] == expected, query
+
+    node1.query("DROP TABLE test.pg_delete_in_null")
+    cursor.execute("DROP TABLE test_delete_in_null")
 
 
 def test_postgres_delete_supported_type_predicates(started_cluster):
@@ -2771,7 +2810,17 @@ def test_postgres_delete_on_cluster_rejected(started_cluster):
         "CREATE TABLE test.pg_delete_cluster_alias2 "
         "ENGINE = Alias('test', 'pg_delete_cluster_alias')"
     )
-    for alias in ("pg_delete_cluster_alias", "pg_delete_cluster_alias2"):
+    # Alias of the table-function proxy: forwarded through StorageProxy.
+    node1.query(
+        "CREATE TABLE test.pg_delete_cluster_tf_alias "
+        "ENGINE = Alias('test', 'pg_delete_cluster_tf')"
+    )
+    aliases = (
+        "pg_delete_cluster_alias",
+        "pg_delete_cluster_alias2",
+        "pg_delete_cluster_tf_alias",
+    )
+    for alias in aliases:
         error_alias = node1.query_and_get_error(
             f"DELETE FROM test.{alias} ON CLUSTER test_shard_localhost WHERE id = 1"
         )
@@ -2779,6 +2828,7 @@ def test_postgres_delete_on_cluster_rejected(started_cluster):
     cursor.execute("SELECT count(*) FROM test_delete_cluster")
     assert cursor.fetchall() == [(5,)]
 
+    node1.query("DROP TABLE test.pg_delete_cluster_tf_alias")
     node1.query("DROP TABLE test.pg_delete_cluster_alias2")
     node1.query("DROP TABLE test.pg_delete_cluster_alias")
     node1.query("DROP TABLE test.pg_delete_cluster_tf")
