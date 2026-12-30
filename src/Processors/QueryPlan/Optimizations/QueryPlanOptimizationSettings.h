@@ -195,6 +195,9 @@ struct QueryPlanOptimizationSettings
     UInt64 read_in_order_through_join;
     bool optimize_aggregation_in_order_limit;
     bool correlated_subqueries_use_in_memory_buffer;
+    /// Whether a distributed plan can keep the result of a common subplan in temporary files, in place of the
+    /// in-memory buffer. It needs Cascades, and the storage for temporary files unless the plan is executed locally.
+    bool distributed_plan_can_share_subplan_results = false;
     bool push_limit_by_into_sort;
     bool push_down_limit_below_limit_by;
 
