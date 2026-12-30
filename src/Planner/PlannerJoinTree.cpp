@@ -2215,9 +2215,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         auto columns = table_expression_data.getColumns();
         table_expression = buildSubqueryToReadColumnsFromTableExpression(columns, table_expression, query_context);
 
-        /** Once wrapped, this table is read by the nested planner, so its `PREWHERE` goes with that read.
-          * Drop this table's initiator actions: otherwise `appendSetsFromActionsDAG` still treats the original
-          * `IN` sets as useful, and they stay not-ready after the nested planner built a separate copy.
+        /** Once wrapped, this table is read by the nested planner, so keep its `PREWHERE` with that read.
+          * Drop it from this table's initiator actions: otherwise
+          * `appendSetsFromActionsDAG` still treats the original `IN` sets as useful, and they
+          * stay not-ready after the nested planner built a separate copy.
           * The query keeps its `PREWHERE`: the caller may send it to a shard or plan it again.
           */
         if (query_prewhere && table_expression_data.getPrewhereFilterActions())
