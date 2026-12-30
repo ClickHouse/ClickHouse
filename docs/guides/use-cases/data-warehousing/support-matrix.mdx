@@ -54,7 +54,7 @@ ClickHouse integrates with four open table formats: [Apache Iceberg](/reference/
 | `INSERT` | ✅ Beta | ✅ Beta | Beta from 26.2. Requires `allow_insert_into_iceberg = 1`. See [Inserting data](/reference/functions/table-functions/iceberg#writes-inserts). |
 | `DELETE` | ✅ Beta | ✅ Beta | Requires `allow_insert_into_iceberg = 1`. Via `ALTER TABLE ... DELETE WHERE` or `DELETE FROM`, on v2 tables with Parquet data files. See [Deleting data](/reference/functions/table-functions/iceberg#iceberg-writes-delete). |
 | `ALTER TABLE` (schema changes) | ✅ Beta | ✅ Beta | Requires `allow_insert_into_iceberg = 1`. Add, drop, modify, rename columns. See [Schema evolution](/reference/functions/table-functions/iceberg#iceberg-writes-schema-evolution). |
-| Compaction | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. Requires `allow_experimental_iceberg_compaction = 1`. See [Compaction](/reference/functions/table-functions/iceberg#iceberg-writes-compaction). |
+| Compaction | <Tooltip tip="Contact Support for availability">⚠️</Tooltip> | ⚠️ | Experimental. Requires `allow_iceberg_compaction = 1` from v27.1. On earlier versions, use `allow_experimental_iceberg_compaction = 1`. See [Compaction](/reference/functions/table-functions/iceberg#iceberg-writes-compaction). |
 | `UPDATE` | ✅ Beta | ✅ Beta | Requires `allow_insert_into_iceberg = 1`. Via `ALTER TABLE ... UPDATE`, on v2 tables with Parquet data files. |
 | `MERGE` | ❌ | ❌ | Not supported |
 | Copy-on-write | ❌ | ❌ | ClickHouse writes in merge-on-read mode. Tables written in copy-on-write mode by other engines are read normally. |

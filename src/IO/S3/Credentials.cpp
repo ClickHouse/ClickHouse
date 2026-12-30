@@ -2080,13 +2080,13 @@ AWSAssumeRoleClient::AWSAssumeRoleClient(
     const AWS::CredentialsProviderPtr & credentials_provider,
     const DB::S3::PocoHTTPClientConfiguration & client_configuration,
     std::string_view sts_endpoint_override)
+    : endpoint(sts_endpoint_override)
 {
-    if (!sts_endpoint_override.empty())
-    {
-        /// An endpoint without a scheme, such as `host:port`, is an `http` one, as the AWS SDK took it.
-        endpoint = sts_endpoint_override.contains("://") ? String(sts_endpoint_override) : "http://" + String(sts_endpoint_override);
-    }
-    else
+    /// Only use the STS-specific variable because `AWS_ENDPOINT_URL` may point at an S3-compatible store.
+    if (endpoint.empty())
+        endpoint = AWS::getEnvironmentVariable("AWS_ENDPOINT_URL_STS");
+
+    if (endpoint.empty())
     {
         const std::string_view scheme = client_configuration.scheme == "http" ? "http" : "https";
 
@@ -2095,6 +2095,11 @@ AWSAssumeRoleClient::AWSAssumeRoleClient(
             endpoint = getSTSEndpointForRegion(client_configuration.region, scheme);
         else
             endpoint = fmt::format("{}://sts.amazonaws.com", scheme);
+    }
+    else if (!endpoint.contains("://"))
+    {
+        /// An endpoint without a scheme, such as `host:port`, is an `http` one, as the AWS SDK took it.
+        endpoint.insert(0, "http://");
     }
 
     /// The request is signed with its body, which has all of its parameters.
