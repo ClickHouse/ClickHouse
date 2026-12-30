@@ -22,7 +22,7 @@ DROP TABLE IF EXISTS udf_normalizer_04280_table;
 CREATE TABLE udf_normalizer_04280_table
 (
     a Int32,
-    b Int32 MATERIALIZED udf_normalizer_04280(a)
+    b Tuple(Int64, Int64) MATERIALIZED udf_normalizer_04280(a)
 ) ENGINE = MergeTree ORDER BY a;
 
 DROP TABLE udf_normalizer_04280_table;
