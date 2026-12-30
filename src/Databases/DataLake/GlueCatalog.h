@@ -52,13 +52,15 @@ public:
 
     /// Glue databases form a single flat level, but both database and table names may contain
     /// dots (e.g. Confluent Tableflow names a table after its Kafka topic, and topic names often
-    /// contain dots), so a composite name with more than one dot is resolved against the catalog;
-    /// a name matching several existing tables throws instead of silently targeting one of them.
+    /// contain dots), so the composite name follows the ClickHouse identifier grammar: the
+    /// unquoted dot separates the database from the table, and a component holding literal dots
+    /// is backquoted, e.g. `sales.eu`.orders or db.`a.b`. A name with several unquoted dots
+    /// throws instead of guessing.
     [[nodiscard]] std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const override;
 
     [[nodiscard]] Namespaces namespaceCandidatesForTableName(const std::string & name) const override;
 
-    [[nodiscard]] CatalogTables listTablesInNamespaceCandidate(const std::string & namespace_name) const override;
+    [[nodiscard]] Namespaces listedNamespacePrefixes(const std::string & namespace_name) const override;
 
     void getTableMetadata(
         const std::string & database_name,
@@ -119,20 +121,6 @@ public:
     static Poco::JSON::Object::Ptr getCurrentSchema(const Poco::JSON::Object::Ptr & metadata_object);
 
 private:
-    enum class ProbeResult
-    {
-        EXISTS,
-        NOT_FOUND,
-        /// The current role is not allowed to see the resource; AWS does not reveal whether it exists.
-        DENIED,
-    };
-
-    /// Light GetTable/GetDatabase calls that only classify the outcome; used to resolve ambiguous
-    /// composite names (see tryParseTableName) without requiring permissions on speculative
-    /// candidates.
-    [[nodiscard]] ProbeResult probeTable(const std::string & database_name, const std::string & table_name) const;
-    [[nodiscard]] ProbeResult probeDatabase(const std::string & database_name) const;
-
     /// Updates `metadata_location` and columns while preserving the rest of the Glue table `existing`.
     /// Columns are rebuilt from `new_schema` if given, otherwise from the current schema of `new_metadata`.
     static Aws::Glue::Model::TableInput buildUpdatedTableInput(
@@ -161,7 +149,7 @@ private:
     DB::LoadingStrictnessLevel table_definition_mode;
 
     [[nodiscard]] DataLake::ICatalog::Namespaces getDatabases(const std::string & prefix, size_t limit = 0) const;
-    [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0, bool tolerate_access_denied = false) const;
+    [[nodiscard]] CatalogTables getTablesForDatabase(const std::string & db_name, size_t limit = 0) const;
     [[nodiscard]] CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
     void setCredentials(TableMetadata & metadata) const;
 

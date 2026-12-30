@@ -12,7 +12,7 @@
 
 #include <algorithm>
 #include <iterator>
-#include <map>
+#include <set>
 #include <tuple>
 
 #include <Common/FailPoint.h>
@@ -474,30 +474,22 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
         case TableNameFilter::Kind::In:
         {
             /// `name IN ('ns.a', 'other.b')` -> list only the namespaces that can hold these
-            /// names; the outer filter keeps the exact rows. A name without a namespace tells us
-            /// nothing about which namespace to list, so fall back to the whole catalog.
-            /// The sole interpretation of a name is listed strictly, so its errors surface; a
-            /// namespace that is one of several speculative candidates is listed tolerantly
-            /// (see listTablesInNamespaceCandidate).
-            std::map<std::string, bool> namespaces;  /// namespace -> is the sole interpretation of some name
+            /// names; the outer filter keeps the exact rows. A name that gives away no namespace
+            /// tells us nothing about which namespace to list, so fall back to the whole catalog.
+            std::set<std::string> namespaces;
             for (const auto & value : filter.values)
             {
                 auto candidates = namespaceCandidatesForTableName(value);
                 if (candidates.empty())
                     return getTables();
-                const bool sole = candidates.size() == 1;
                 for (auto & candidate : candidates)
-                {
-                    auto [it, inserted] = namespaces.emplace(std::move(candidate), sole);
-                    if (!inserted)
-                        it->second = it->second || sole;
-                }
+                    namespaces.emplace(std::move(candidate));
             }
 
             CatalogTables result;
-            for (const auto & [namespace_name, sole] : namespaces)
+            for (const auto & namespace_name : namespaces)
             {
-                auto tables = sole ? listTablesInNamespaceDirect(namespace_name) : listTablesInNamespaceCandidate(namespace_name);
+                auto tables = listTablesInNamespaceDirect(namespace_name);
                 std::move(tables.begin(), tables.end(), std::back_inserter(result));
             }
             return result;
@@ -524,8 +516,16 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
             CatalogTables result;
             for (const auto & namespace_name : getNamespaces())
             {
-                const std::string namespace_prefix = namespace_name + ".";
-                if (!startsWith(namespace_prefix, fixed_prefix) && !startsWith(fixed_prefix, namespace_prefix))
+                bool may_match = false;
+                for (const auto & namespace_prefix : listedNamespacePrefixes(namespace_name))
+                {
+                    if (startsWith(namespace_prefix, fixed_prefix) || startsWith(fixed_prefix, namespace_prefix))
+                    {
+                        may_match = true;
+                        break;
+                    }
+                }
+                if (!may_match)
                     continue;
                 auto tables = listTablesInNamespaceDirect(namespace_name);
                 std::move(tables.begin(), tables.end(), std::back_inserter(result));
@@ -557,9 +557,9 @@ ICatalog::Namespaces ICatalog::namespaceCandidatesForTableName(const std::string
     return {parsed->first};
 }
 
-CatalogTables ICatalog::listTablesInNamespaceCandidate(const std::string & namespace_name) const
+ICatalog::Namespaces ICatalog::listedNamespacePrefixes(const std::string & namespace_name) const
 {
-    return listTablesInNamespaceDirect(namespace_name);
+    return {namespace_name + "."};
 }
 
 std::optional<std::string> ICatalog::getDefaultTableLocation(const std::string & /*namespace_name*/, const std::string & /*table_name*/) const

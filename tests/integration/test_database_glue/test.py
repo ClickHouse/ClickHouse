@@ -2960,13 +2960,19 @@ def test_geo_types_opt_in_per_query(started_cluster):
     assert "`geom` Geometry" in result, result
 
 
+def composite_name_identifier(name):
+    # The whole composite name as one ClickHouse identifier: inner backslashes and backticks escaped.
+    return "`" + name.replace("\\", "\\\\").replace("`", "\\`") + "`"
+
+
 def test_table_name_with_dots(started_cluster):
     node = started_cluster.instances["node1"]
-    test_ref = f"test_dotted_table_{uuid.uuid4()}"
+    test_ref = f"test_dotted_table_{uuid.uuid4().hex}"
     namespace = f"{test_ref}_namespace"
-    # Confluent Tableflow names a Glue table after its Kafka topic, and topic names often contain dots.
+    # Confluent Tableflow names a Glue table after its Kafka topic, and topic names often contain
+    # dots. A component holding literal dots is backquoted in the composite name.
     table_name = "a.b"
-    full_name = f"{namespace}.{table_name}"
+    full_name = f"{namespace}.`a.b`"
 
     catalog = load_catalog_impl(started_cluster)
     catalog.create_namespace(namespace)
@@ -2985,26 +2991,32 @@ def test_table_name_with_dots(started_cluster):
 
     create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
 
-    # The table is listed under its full dotted name,
+    # The table is listed under the backquoted composite name,
     assert (
         node.query(
-            f"SELECT name FROM system.tables WHERE database = '{CATALOG_NAME}' AND name = '{full_name}' SETTINGS show_data_lake_catalogs_in_system_tables = true"
+            f"SELECT name FROM system.tables WHERE database = '{CATALOG_NAME}' AND name = '{full_name}' "
+            f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
         ).strip()
         == full_name
     )
+    assert full_name in node.query(f"SHOW TABLES FROM {CATALOG_NAME}")
 
-    # and the dotted name resolves back to database `namespace`, table `a.b`.
-    expected = DEFAULT_CREATE_TABLE.format(CATALOG_NAME, namespace, table_name)
-    assert expected == node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{full_name}`")
+    # and that name resolves back to database `namespace`, table `a.b`.
+    table_identifier = f"{CATALOG_NAME}.{composite_name_identifier(full_name)}"
+    assert "1\n" == node.query(f"EXISTS TABLE {table_identifier}")
+    assert num_rows == int(node.query(f"SELECT count() FROM {table_identifier}"))
+    assert "`a.b`" in node.query(f"SHOW CREATE TABLE {table_identifier}")
 
-    assert num_rows == int(
-        node.query(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
+    # An unquoted dot is the separator, and only one is allowed.
+    error = node.query_and_get_error(
+        f"SELECT count() FROM {CATALOG_NAME}.`{namespace}.a.b`"
     )
+    assert "does not tell the database and the table apart" in error, error
 
 
 def test_database_name_with_dots(started_cluster):
     node = started_cluster.instances["node1"]
-    test_ref = f"test_dotted_db_{uuid.uuid4()}"
+    test_ref = f"test_dotted_db_{uuid.uuid4().hex}"
     outer_db = f"{test_ref}_ns"
     dotted_db = f"{outer_db}.inner"
 
@@ -3013,8 +3025,7 @@ def test_database_name_with_dots(started_cluster):
         "glue", region_name="us-east-1", endpoint_url=get_glue_local_url(started_cluster)
     )
 
-    # A Glue database name may contain a dot too. While the composite name has a single
-    # interpretation, it must keep resolving to the dotted database.
+    # A Glue database name may contain a dot too; it is backquoted in the composite name.
     glue_client.create_database(
         DatabaseInput={"Name": dotted_db, "LocationUri": f"s3://warehouse-glue/{test_ref}"}
     )
@@ -3028,18 +3039,30 @@ def test_database_name_with_dots(started_cluster):
     table.append(generate_arrow_data(10))
 
     create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
-    full_name = f"{dotted_db}.orders"
-    assert 10 == int(node.query(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`"))
-    assert DEFAULT_CREATE_TABLE.format(CATALOG_NAME, dotted_db, "orders") == node.query(
-        f"SHOW CREATE TABLE {CATALOG_NAME}.`{full_name}`"
+    full_name = f"`{dotted_db}`.orders"
+    table_identifier = f"{CATALOG_NAME}.{composite_name_identifier(full_name)}"
+    assert (
+        node.query(
+            f"SELECT name FROM system.tables WHERE database = '{CATALOG_NAME}' AND name = '{full_name}' "
+            f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
+        ).strip()
+        == full_name
     )
+    assert 10 == int(node.query(f"SELECT count() FROM {table_identifier}"))
 
-    # A new table created through ClickHouse registers in the existing dotted database — with an
-    # explicit location and with the default location of the database alike — and must not create
-    # a database named after the first name component.
-    create_clickhouse_glue_table(started_cluster, node, dotted_db, "fresh", "(x String)")
+    # A new table created through ClickHouse registers in the dotted database — with an explicit
+    # location and with the default location of the database alike — and must not create a
+    # database named after the first name component.
     node.query(
-        f"CREATE TABLE {CATALOG_NAME}.`{dotted_db}.fresh_default` (x String)",
+        f"CREATE TABLE {CATALOG_NAME}.{composite_name_identifier(f'`{dotted_db}`.fresh')} (x String) "
+        f"ENGINE = IcebergS3('http://minio1:9001/warehouse-glue/fresh/', '{minio_access_key}', '{minio_secret_key}')",
+        settings={
+            "allow_database_glue_catalog": 1,
+            "write_full_path_in_iceberg_metadata": 1,
+        },
+    )
+    node.query(
+        f"CREATE TABLE {CATALOG_NAME}.{composite_name_identifier(f'`{dotted_db}`.fresh_default')} (x String)",
         settings={
             "allow_experimental_database_glue_catalog": 1,
             "write_full_path_in_iceberg_metadata": 1,
@@ -3050,8 +3073,8 @@ def test_database_name_with_dots(started_cluster):
     with pytest.raises(Exception):
         glue_client.get_database(Name=outer_db)
 
-    # The same composite name can also mean table `inner.orders` in database `<outer_db>`.
-    # Once both tables exist, the name must not silently pick either one.
+    # The quoting keeps the same characters apart: `<outer_db>`.`inner.orders` is a different
+    # table, listed under a different composite name, and both stay reachable.
     catalog.create_namespace((outer_db,))
     other = catalog.create_table(
         identifier=(outer_db, "inner.orders"),
@@ -3062,10 +3085,15 @@ def test_database_name_with_dots(started_cluster):
     )
     other.append(generate_arrow_data(5))
 
-    error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{full_name}`")
-    assert "ambiguous" in error, error
+    other_name = f"{outer_db}.`inner.orders`"
+    assert 5 == int(
+        node.query(f"SELECT count() FROM {CATALOG_NAME}.{composite_name_identifier(other_name)}")
+    )
+    assert 10 == int(node.query(f"SELECT count() FROM {table_identifier}"))
 
-    # Creating a new table is just as ambiguous once both candidate databases exist.
+    # Without backquotes the name does not tell the database and the table apart.
+    error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{dotted_db}.orders`")
+    assert "does not tell the database and the table apart" in error, error
     error = node.query_and_get_error(
         f"CREATE TABLE {CATALOG_NAME}.`{dotted_db}.absent` (x String)",
         settings={
@@ -3073,14 +3101,14 @@ def test_database_name_with_dots(started_cluster):
             "write_full_path_in_iceberg_metadata": 1,
         },
     )
-    assert "ambiguous" in error, error
+    assert "does not tell the database and the table apart" in error, error
 
 
 def test_dotted_database_scoped_role(started_cluster):
-    # An IAM role may be scoped to individual Glue databases and tables, so resolving a composite
-    # name must not require permissions on its other dot-prefixes. The proxy denies every Glue
-    # call naming the dot-free prefix `scoped_*` (see `SCOPED_DENIED_PREFIX`), like a role scoped
-    # to the dotted database only.
+    # An IAM role may be scoped to individual Glue databases and tables, and resolving a composite
+    # name is pure parsing, so no Glue call may ever name another database. The proxy denies every
+    # Glue call naming the dot-free prefix `scoped_*` (see `SCOPED_DENIED_PREFIX`), like a role
+    # scoped to the dotted database only, and the test asserts that no such call happens.
     node = started_cluster.instances["node1"]
     proxy = started_cluster.get_container_id("sts.us-east-1.amazonaws.com")
     test_ref = f"scoped_{uuid.uuid4().hex}"
@@ -3100,9 +3128,10 @@ def test_dotted_database_scoped_role(started_cluster):
 
     create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
     try:
-        # Lookup and filtered listing work with access to the actual database only.
-        full_name = f"{dotted_db}.orders"
-        assert 10 == int(node.query(f"SELECT count() FROM {db_name}.`{full_name}`"))
+        full_name = f"`{dotted_db}`.orders"
+        assert 10 == int(
+            node.query(f"SELECT count() FROM {db_name}.{composite_name_identifier(full_name)}")
+        )
         assert (
             node.query(
                 f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{full_name}' "
@@ -3111,80 +3140,61 @@ def test_dotted_database_scoped_role(started_cluster):
             == full_name
         )
 
-        # The denied prefix was probed and tolerated, not bypassed.
+        # No call named the out-of-scope prefix.
         injected = int(
             started_cluster.exec_in_container(
                 proxy, ["curl", "--fail", "-s", f"http://localhost:8081/injected/{test_ref}"]
             )
         )
-        assert injected >= 1
+        assert injected == 0
 
-        # A name every existing interpretation of which is denied must not be reported as absent.
-        error = node.query_and_get_error(f"SELECT count() FROM {db_name}.`{test_ref}.foo.bar`")
-        assert "access denied" in error, error
+        # A name that does spell the denied database keeps surfacing the denial.
+        error = node.query_and_get_error(
+            f"SELECT count() FROM {db_name}.{composite_name_identifier(f'{test_ref}.`foo.bar`')}"
+        )
+        assert "denial" in error or "AccessDenied" in error, error
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
 
 def test_long_dotted_database_name(started_cluster):
-    # The composite name of a table in a long dotted database legitimately exceeds Glue's
-    # 255-character per-name limit, so a speculative split whose part is out of bounds must be
-    # excluded locally instead of being sent to Glue, whose validation error would mask the valid
-    # interpretation. The proxy enforces the real Glue name lengths, which moto does not check.
+    # The composite name of a table in a long or non-ASCII dotted database must round-trip
+    # through the backquoted form. The proxy enforces the real Glue name lengths (255 Unicode
+    # characters), which moto does not check.
     node = started_cluster.instances["node1"]
     test_ref = uuid.uuid4().hex
-    # A valid 252-character database name whose first-dot split leaves a 257-character table part.
-    dotted_db = f"a.{'b' * (250 - len(test_ref))}{test_ref}"
-    assert len(dotted_db) == 252
+    long_db = f"a.{'b' * (250 - len(test_ref))}{test_ref}"
+    assert len(long_db) == 252
+    # Within Glue's character limit, but beyond 255 UTF-8 bytes.
+    unicode_db = f"{test_ref}." + "é" * 128
+    assert len(unicode_db) == 161 and len(unicode_db.encode()) > 255
     db_name = f"glue_long_{test_ref}"
 
     catalog = load_catalog_impl(started_cluster)
-    catalog.create_namespace((dotted_db,))
-    table = catalog.create_table(
-        identifier=(dotted_db, "orders"),
-        schema=DEFAULT_SCHEMA,
-        location="s3://warehouse-glue/data",
-        partition_spec=DEFAULT_PARTITION_SPEC,
-        sort_order=DEFAULT_SORT_ORDER,
-    )
-    table.append(generate_arrow_data(10))
-
-    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
-    try:
-        full_name = f"{dotted_db}.orders"
-        assert 10 == int(node.query(f"SELECT count() FROM {db_name}.`{full_name}`"))
-        assert (
-            node.query(
-                f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{full_name}' "
-                f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
-            ).strip()
-            == full_name
-        )
-
-        # An empty speculative component (the leading dot) is excluded the same way.
-        assert "0\n" == node.query(f"EXISTS TABLE {db_name}.`.{test_ref}.absent`")
-
-        # Glue's limit is 255 Unicode characters, not bytes: a dotted database name within the
-        # character limit but beyond 255 UTF-8 bytes must keep resolving.
-        unicode_db = f"{test_ref}." + "é" * 128
-        assert len(unicode_db) == 161 and len(unicode_db.encode()) > 255
-        catalog.create_namespace((unicode_db,))
-        unicode_table = catalog.create_table(
-            identifier=(unicode_db, "orders"),
+    for dotted_db in [long_db, unicode_db]:
+        catalog.create_namespace((dotted_db,))
+        table = catalog.create_table(
+            identifier=(dotted_db, "orders"),
             schema=DEFAULT_SCHEMA,
             location="s3://warehouse-glue/data",
             partition_spec=DEFAULT_PARTITION_SPEC,
             sort_order=DEFAULT_SORT_ORDER,
         )
-        unicode_table.append(generate_arrow_data(10))
-        assert "1\n" == node.query(f"EXISTS TABLE {db_name}.`{unicode_db}.orders`")
-        assert 10 == int(node.query(f"SELECT count() FROM {db_name}.`{unicode_db}.orders`"))
-        assert (
-            node.query(
-                f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{unicode_db}.orders' "
-                f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
-            ).strip()
-            == f"{unicode_db}.orders"
-        )
+        table.append(generate_arrow_data(10))
+
+    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
+    try:
+        for dotted_db in [long_db, unicode_db]:
+            full_name = f"`{dotted_db}`.orders"
+            table_identifier = f"{db_name}.{composite_name_identifier(full_name)}"
+            assert "1\n" == node.query(f"EXISTS TABLE {table_identifier}")
+            assert 10 == int(node.query(f"SELECT count() FROM {table_identifier}"))
+            assert (
+                node.query(
+                    f"SELECT name FROM system.tables WHERE database = '{db_name}' AND name = '{full_name}' "
+                    f"SETTINGS show_data_lake_catalogs_in_system_tables = true"
+                ).strip()
+                == full_name
+            )
     finally:
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")

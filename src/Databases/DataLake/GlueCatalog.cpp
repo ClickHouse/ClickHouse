@@ -62,7 +62,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
-#include <Common/UTF8Helpers.h>
+#include <Common/quoteString.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 
 namespace DB::ErrorCodes
 {
@@ -99,14 +100,36 @@ namespace DB::ServerSetting
 namespace DataLake
 {
 
-/// Glue requires database and table names to have 1 to 255 Unicode characters (not bytes):
-/// https://docs.aws.amazon.com/glue/latest/webapi/API_GetTable.html
-static constexpr size_t MAX_GLUE_NAME_LENGTH = 255;
-
-static bool fitsGlueNameLength(std::string_view part)
+/// The composite name of a Glue table is `database.table`, and both Glue names may hold literal
+/// dots, so a composite name whose components hold dots (or backticks) spells them as backquoted
+/// ClickHouse identifiers, e.g. `sales.eu`.orders or db.`a.b`. Listing produces this form and
+/// resolution parses it back with the ClickHouse identifier grammar, so names round-trip without
+/// consulting the catalog. A composite of plain components keeps the unquoted form even for
+/// characters a ClickHouse identifier could not hold (e.g. `-`), so only names that cannot
+/// round-trip plainly pay the quoting.
+static bool glueNameNeedsQuoting(std::string_view part)
 {
-    return !part.empty()
-        && DB::UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(part.data()), part.size()) <= MAX_GLUE_NAME_LENGTH;
+    return part.find_first_of(".`") != std::string_view::npos;
+}
+
+static std::string composeListedName(std::string_view database_name, std::string_view table_name)
+{
+    if (!glueNameNeedsQuoting(database_name) && !glueNameNeedsQuoting(table_name))
+        return std::string(database_name) + "." + std::string(table_name);
+    /// backQuoteIfNeed quotes every component that is not a plain identifier, so the whole
+    /// composite parses as one ClickHouse compound identifier.
+    return DB::backQuoteIfNeed(database_name) + "." + DB::backQuoteIfNeed(table_name);
+}
+
+[[noreturn]] static void throwAmbiguousCompositeName(const std::string & name)
+{
+    throw DB::Exception(
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+        "Table name `{}` does not tell the database and the table apart: an unquoted dot separates them, "
+        "so exactly one is allowed. Backquote the component that holds literal dots: "
+        "`sales.eu`.orders names the table `orders` in the database `sales.eu`, "
+        "and sales.`eu.orders` names the table `eu.orders` in the database `sales`",
+        name);
 }
 
 namespace
@@ -277,7 +300,7 @@ DataLake::ICatalog::Namespaces GlueCatalog::getDatabases(const std::string & pre
     return result;
 }
 
-CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, size_t limit, bool tolerate_access_denied) const
+CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, size_t limit) const
 {
     LOG_TEST(log, "Getting tables for database '{}' with limit {}", db_name, limit);
     CatalogTables result;
@@ -312,7 +335,7 @@ CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, siz
                 if (limit != 0 && result.size() >= limit)
                     break;
                 result.push_back(CatalogTable{
-                    .name = fmt::format("{}.{}", db_name, table.GetName()),
+                    .name = composeListedName(db_name, table.GetName()),
                     .is_readable = isReadableGlueTable(table),
                 });
             }
@@ -323,11 +346,6 @@ CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, siz
             /// The database is absent from Glue, so it contributes no tables. The error names the database, so
             /// any pages already collected belong to a database that is gone and are dropped too.
             if (outcome.GetError().GetErrorType() == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
-                return {};
-
-            /// Only for a speculative candidate (see listTablesInNamespaceCandidate): a database the
-            /// current role is not allowed to see contributes no listable tables.
-            if (tolerate_access_denied && outcome.GetError().GetErrorType() == Aws::Glue::GlueErrors::ACCESS_DENIED)
                 return {};
 
             throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Exception calling GetTables {}", outcome.GetError().GetMessage());
@@ -376,13 +394,14 @@ CatalogTables GlueCatalog::listTablesInNamespaceDirect(const std::string & names
     return getTablesForDatabase(namespace_name);
 }
 
-CatalogTables GlueCatalog::listTablesInNamespaceCandidate(const std::string & namespace_name) const
+ICatalog::Namespaces GlueCatalog::listedNamespacePrefixes(const std::string & namespace_name) const
 {
-    /// The candidates of a composite name (see namespaceCandidatesForTableName) are a speculative
-    /// superset: the current role may be scoped to the one real database and not allowed to see
-    /// the other dot-prefixes, so a denied candidate contributes no rows instead of failing the
-    /// listing. A denial is treated as absence only here, never on a directly named database.
-    return getTablesForDatabase(namespace_name, /*limit*/ 0, /*tolerate_access_denied*/ true);
+    /// The listed name of a table quotes both components when either needs it (see
+    /// composeListedName), so the same namespace can appear plainly and backquoted.
+    Namespaces prefixes{namespace_name + "."};
+    if (auto quoted = DB::backQuoteIfNeed(namespace_name) + "."; quoted != prefixes.front())
+        prefixes.push_back(std::move(quoted));
+    return prefixes;
 }
 
 bool GlueCatalog::existsTable(const std::string & database_name, const std::string & table_name) const
@@ -391,194 +410,51 @@ bool GlueCatalog::existsTable(const std::string & database_name, const std::stri
     return tryGetTableMetadata(database_name, table_name, metadata);
 }
 
-GlueCatalog::ProbeResult GlueCatalog::probeTable(const std::string & database_name, const std::string & table_name) const
-{
-    Aws::Glue::Model::GetTableRequest request;
-    request.SetDatabaseName(database_name);
-    request.SetName(table_name);
-
-    auto outcome = glue_client->GetTable(request);
-    if (outcome.IsSuccess())
-        return ProbeResult::EXISTS;
-
-    const auto error_type = outcome.GetError().GetErrorType();
-    /// GetTable reports a missing database the same way as a missing table.
-    if (error_type == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
-        return ProbeResult::NOT_FOUND;
-    /// An IAM role may be scoped to individual databases and tables, and AWS denies a request
-    /// for a resource outside the scope without revealing whether the resource exists.
-    if (error_type == Aws::Glue::GlueErrors::ACCESS_DENIED)
-        return ProbeResult::DENIED;
-
-    throw DB::Exception(
-        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-        "Exception calling GetTable for table {}: {}",
-        database_name + "." + table_name, outcome.GetError().GetMessage());
-}
-
-GlueCatalog::ProbeResult GlueCatalog::probeDatabase(const std::string & database_name) const
-{
-    Aws::Glue::Model::GetDatabaseRequest request;
-    request.SetName(database_name);
-
-    auto outcome = glue_client->GetDatabase(request);
-    if (outcome.IsSuccess())
-        return ProbeResult::EXISTS;
-
-    const auto error_type = outcome.GetError().GetErrorType();
-    if (error_type == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND)
-        return ProbeResult::NOT_FOUND;
-    if (error_type == Aws::Glue::GlueErrors::ACCESS_DENIED)
-        return ProbeResult::DENIED;
-
-    throw DB::Exception(
-        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-        "Exception calling GetDatabase for namespace {}: {}",
-        database_name, outcome.GetError().GetMessage());
-}
-
 std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableName(const std::string & name) const
 {
     /// Glue databases form a single flat level, but both database and table names may contain
-    /// dots, so a composite name with more than one dot is ambiguous. Resolve it against the
-    /// catalog by probing every candidate split with GetTable. The current role may be scoped to
-    /// the one real database and table, so a denied candidate is skipped when an authorized
-    /// interpretation exists; resolution must not require permissions on the other prefixes.
-    /// Never silently pick between several existing tables, and never report a name every
-    /// interpretation of which is denied as absent: both throw instead.
-    std::vector<size_t> dots;
-    for (size_t pos = name.find('.'); pos != std::string::npos; pos = name.find('.', pos + 1))
-        dots.push_back(pos);
+    /// dots, so the composite name follows the ClickHouse identifier grammar: the unquoted dot
+    /// is the separator, and a component holding literal dots is backquoted (see
+    /// composeListedName). More than one unquoted dot does not tell the database and the table
+    /// apart, so it is an error rather than a guess.
+    if (name.find('`') != std::string::npos)
+    {
+        auto parts = DB::tryParseCompoundIdentifierParts(name);
+        if (!parts || parts->size() < 2)
+            return std::nullopt;
+        if (parts->size() > 2)
+            throwAmbiguousCompositeName(name);
+        if ((*parts)[0].empty() || (*parts)[1].empty())
+            return std::nullopt;
+        return std::make_pair(std::move((*parts)[0]), std::move((*parts)[1]));
+    }
 
-    if (dots.empty())
+    const auto first_dot = name.find('.');
+    if (first_dot == std::string::npos)
         return std::nullopt;
-
-    const auto split_at = [&](size_t pos) { return std::make_pair(name.substr(0, pos), name.substr(pos + 1)); };
-
-    if (dots.size() == 1)
-        return split_at(dots[0]);
-
-    /// A split whose database or table part cannot be a valid Glue name cannot name an existing
-    /// table, and probing it would make Glue reject the request, masking the valid
-    /// interpretations: the complete composite name can legitimately exceed the per-name limit.
-    const auto is_possible = [](const std::pair<std::string, std::string> & candidate)
-    {
-        return fitsGlueNameLength(candidate.first) && fitsGlueNameLength(candidate.second);
-    };
-
-    std::vector<std::pair<std::string, std::string>> possible;
-    for (const auto pos : dots)
-    {
-        auto candidate = split_at(pos);
-        if (is_possible(candidate))
-            possible.push_back(std::move(candidate));
-    }
-
-    if (possible.empty())
-        return split_at(dots[0]);
-
-    std::vector<std::pair<std::string, std::string>> existing;
-    std::vector<std::pair<std::string, std::string>> denied;
-    for (const auto & candidate : possible)
-    {
-        switch (probeTable(candidate.first, candidate.second))
-        {
-            case ProbeResult::EXISTS:
-                existing.push_back(candidate);
-                break;
-            case ProbeResult::DENIED:
-                denied.push_back(candidate);
-                break;
-            case ProbeResult::NOT_FOUND:
-                break;
-        }
-    }
-
-    const auto describe = [](const std::vector<std::pair<std::string, std::string>> & candidates)
-    {
-        std::string description;
-        for (const auto & [database_name, table_name] : candidates)
-        {
-            if (!description.empty())
-                description += ", ";
-            description += fmt::format("table `{}` in database `{}`", table_name, database_name);
-        }
-        return description;
-    };
-
-    if (existing.size() == 1)
-        return existing[0];
-
-    if (existing.size() > 1)
-        throw DB::Exception(
-            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-            "Table name `{}` is ambiguous in the Glue catalog, it can mean: {}",
-            name, describe(existing));
-
-    /// No interpretation is visible. A denial must not be reported as absence, so the name
-    /// resolves only when every candidate is known to not exist.
-    if (!denied.empty())
-        throw DB::Exception(
-            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-            "Cannot resolve table name `{}` in the Glue catalog: access denied for {}",
-            name, describe(denied));
-
-    /// Every candidate is known to not name an existing table, so the name belongs to a table
-    /// that is to be created or reported as missing, and the existing database decides where:
-    /// a new table in an existing dotted database must not land in another database. The earlier
-    /// GetTable probes cannot tell an absent database from an absent table, so the databases are
-    /// probed on their own.
-    std::vector<std::pair<std::string, std::string>> database_existing;
-    std::vector<std::pair<std::string, std::string>> database_denied;
-    for (const auto & candidate : possible)
-    {
-        switch (probeDatabase(candidate.first))
-        {
-            case ProbeResult::EXISTS:
-                database_existing.push_back(candidate);
-                break;
-            case ProbeResult::DENIED:
-                database_denied.push_back(candidate);
-                break;
-            case ProbeResult::NOT_FOUND:
-                break;
-        }
-    }
-
-    if (database_existing.size() == 1)
-        return database_existing[0];
-
-    if (database_existing.size() > 1)
-        throw DB::Exception(
-            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-            "Table name `{}` is ambiguous in the Glue catalog: no candidate table exists, and it can be created as: {}",
-            name, describe(database_existing));
-
-    if (!database_denied.empty())
-        throw DB::Exception(
-            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-            "Cannot resolve table name `{}` in the Glue catalog: access denied for {}",
-            name, describe(database_denied));
-
-    /// No candidate database exists either; split at the first possible dot (the convention of
-    /// dotted table names) and let the caller report or create that table.
-    return possible.front();
+    if (name.find('.', first_dot + 1) != std::string::npos)
+        throwAmbiguousCompositeName(name);
+    if (first_dot == 0 || first_dot + 1 == name.size())
+        return std::nullopt;
+    return std::make_pair(name.substr(0, first_dot), name.substr(first_dot + 1));
 }
 
 ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::string & name) const
 {
-    /// Every dot-separated prefix that can be a valid Glue database name can be the database of a
-    /// Glue composite name (see tryParseTableName); listing a nonexistent database yields no
-    /// tables, so the superset costs no extra catalog calls. An out-of-bounds prefix would make
-    /// Glue reject the listing instead.
-    Namespaces result;
-    for (size_t pos = name.find('.'); pos != std::string::npos; pos = name.find('.', pos + 1))
+    /// A name that does not parse into `database.table` cannot match any listed name, and the
+    /// listing filter must not throw, so the pruning yields the parsed database or nothing.
+    if (name.find('`') != std::string::npos)
     {
-        if (!fitsGlueNameLength(std::string_view(name).substr(0, pos)))
-            continue;
-        result.push_back(name.substr(0, pos));
+        const auto parts = DB::tryParseCompoundIdentifierParts(name);
+        if (!parts || parts->size() != 2 || (*parts)[0].empty())
+            return {};
+        return {(*parts)[0]};
     }
-    return result;
+
+    const auto first_dot = name.find('.');
+    if (first_dot == std::string::npos || first_dot == 0 || name.find('.', first_dot + 1) != std::string::npos)
+        return {};
+    return {name.substr(0, first_dot)};
 }
 
 bool GlueCatalog::tryGetTableMetadata(

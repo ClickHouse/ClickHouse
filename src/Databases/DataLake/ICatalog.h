@@ -253,29 +253,26 @@ public:
     /// Split a composite table name, as produced by listing (`namespace.table`), back into
     /// (namespace, table). The split convention is defined by the catalog: the default splits at
     /// the last dot, which suits catalogs with nested namespaces (e.g. Iceberg REST). Catalogs
-    /// whose table names may contain dots override it (e.g. Glue, where Confluent Tableflow
-    /// names tables after Kafka topics, so a table named `a.b` in database `db` is listed as
-    /// `db.a.b`) and may resolve an ambiguous name against the catalog, so the override may
-    /// throw on a name that matches several existing tables.
+    /// whose names may contain literal dots follow the ClickHouse identifier grammar instead,
+    /// quoting such components with backticks (e.g. Glue, where Confluent Tableflow names tables
+    /// after Kafka topics, so a table named `a.b` in database `db` is listed as db.`a.b`); their
+    /// override may throw on a name that does not tell the parts apart.
     /// Returns nothing if `name` has no namespace part.
     [[nodiscard]] virtual std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const;
 
     /// Same as tryParseTableName, but throws if `name` has no namespace part.
     [[nodiscard]] std::pair<std::string, std::string> parseTableName(const std::string & name) const;
 
-    /// Candidate namespaces that can hold a table listed under the composite `name`: a cheap,
-    /// network-free superset used to prune listing for a `name` equality/IN predicate, where an
-    /// ambiguous name must yield the rows of every interpretation rather than resolve to one.
-    /// The default is the namespace of the default split; catalogs with ambiguous composite
-    /// names return every candidate. Empty if `name` has no namespace part.
+    /// The namespaces that can hold a table listed under the composite `name`; used to prune
+    /// listing for a `name` equality/IN predicate, so unlike tryParseTableName it never throws:
+    /// a name that cannot match any listed name yields nothing, and the caller falls back to the
+    /// unpruned listing. The default is the namespace of the default split.
     [[nodiscard]] virtual Namespaces namespaceCandidatesForTableName(const std::string & name) const;
 
-    /// listTablesInNamespaceDirect for a namespace that is one of several candidates from
-    /// namespaceCandidatesForTableName. Such a candidate set is a speculative superset, so a
-    /// candidate the current role is not allowed to see contributes no rows instead of failing
-    /// the listing; the real namespace of the filtered name stays covered. The sole
-    /// interpretation of a name is never listed through this, so its errors surface.
-    [[nodiscard]] virtual CatalogTables listTablesInNamespaceCandidate(const std::string & namespace_name) const;
+    /// The prefixes that the listed composite names of the namespace's tables can start with;
+    /// used to prune namespaces for a `name LIKE` predicate. Several when the catalog lists some
+    /// of the namespace's tables in a quoted form (see the Glue override).
+    [[nodiscard]] virtual Namespaces listedNamespacePrefixes(const std::string & namespace_name) const;
 
     /// Check that a table exists in a given namespace.
     [[nodiscard]] virtual bool existsTable(
