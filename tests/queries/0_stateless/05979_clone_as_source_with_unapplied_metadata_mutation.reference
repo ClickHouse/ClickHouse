@@ -1,0 +1,3 @@
+src reads the renamed column	2	30
+tables after refused clone	0
+after OPTIMIZE FINAL the clone carries the renamed data	2	30
