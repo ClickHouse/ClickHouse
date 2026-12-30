@@ -35,14 +35,14 @@ INSERT INTO t_values_lambda VALUES (arrayMap(z -> c, arrayMap(x -> (arrayMap(x -
 SELECT a FROM t_values_lambda;
 DROP TABLE t_values_lambda;
 
--- The substituted aliases are counted against `max_expanded_ast_elements`.
+-- The substituted aliases are counted against `max_expanded_ast_elements`. The client parses the data of `VALUES`.
 DROP TABLE IF EXISTS t_values_expansion;
 CREATE TABLE t_values_expansion (a Array(UInt64)) ENGINE = Memory;
-INSERT INTO t_values_expansion SETTINGS input_format_values_interpret_expressions = 0, max_expanded_ast_elements = 1000 VALUES
+INSERT INTO t_values_expansion SETTINGS input_format_values_interpret_expressions = 0, max_expanded_ast_elements = 1000, async_insert = 0 VALUES
     (arrayMap(z -> c18, arrayMap(x ->
         (toUInt64(1) AS c0)
         + ((c0 + c0) AS c1) + ((c1 + c1) AS c2) + ((c2 + c2) AS c3) + ((c3 + c3) AS c4) + ((c4 + c4) AS c5)
         + ((c5 + c5) AS c6) + ((c6 + c6) AS c7) + ((c7 + c7) AS c8) + ((c8 + c8) AS c9) + ((c9 + c9) AS c10)
         + ((c10 + c10) AS c11) + ((c11 + c11) AS c12) + ((c12 + c12) AS c13) + ((c13 + c13) AS c14)
-        + ((c14 + c14) AS c15) + ((c15 + c15) AS c16) + ((c16 + c16) AS c17) + ((c17 + c17) AS c18), [1]))); -- { serverError TOO_BIG_AST }
+        + ((c14 + c14) AS c15) + ((c15 + c15) AS c16) + ((c16 + c16) AS c17) + ((c17 + c17) AS c18), [1]))); -- { clientError TOO_BIG_AST }
 DROP TABLE t_values_expansion;
