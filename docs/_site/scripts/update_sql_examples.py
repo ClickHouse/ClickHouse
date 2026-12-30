@@ -64,8 +64,24 @@ def query_box():
     js = adapt(js, 'return runInto(input.value, out, buttons);', 'return runExample(input, out, buttons, runInto, Play);')
     js = adapt(js, 'response.body.getReader()', 'previewReader(response)')
     js = adapt(js, 'if (!Play.formatIs(format, FORMAT))', 'if (plain || !Play.formatIs(format, FORMAT))')
+    # For `EXPLAIN`, paging and extremes would change the plan being explained.
     js = adapt(js, 'const own = await this.ownFormat();',
-               'const own = await this.ownFormat();\n    if (ctl.signal.aborted) return;')
+               'const own = await this.ownFormat();\n'
+               '    const shapeable = own === null && await Play.queryIsShapeable(this.sql);\n'
+               '    if (ctl.signal.aborted) return;')
+    js = adapt(js, 'if (!plain && !(this.cell.pagination.size', 'if (shapeable && !(this.cell.pagination.size')
+    js = adapt(js, 'url(plain, format)', 'url(plain, format, shapeable)')
+    js = adapt(js, 'this.url(plain, own)', 'this.url(plain, own, shapeable)')
+    js = adapt(js, "if (!plain) {\n      params.set('extremes', '1');",
+               "if (!plain) {\n      if (!shapeable) return CH + '/?' + params;\n      params.set('extremes', '1');")
+    # Play collects graph rows as DOT, leaving the table empty.
+    table = section(js, '      el.renderTotals();', '\n\n      this.progress.updateText')
+    js = adapt(js, table, '''      if (el.isExplainGraph) {
+        await renderExplainGraph(el, ctl.signal);
+        if (ctl.signal.aborted) return;
+      } else {
+''' + textwrap.indent(table, '  ') + '''
+      }''')
     js = adapt(js, "if (e.name === 'AbortError') return;", 'if (ctl.signal.aborted) return;')
     return textwrap.indent(js, '    ')
 

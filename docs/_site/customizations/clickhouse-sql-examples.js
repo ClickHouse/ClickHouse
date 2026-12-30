@@ -121,24 +121,44 @@
            settings.every(setting => available.settings.has(setting));
   }
 
+  function loadScript(src, integrity) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = src;
+      script.integrity = integrity;
+      script.crossOrigin = 'anonymous';
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('Failed to load ' + src));
+      document.head.appendChild(script);
+    });
+  }
+
   // Load the same version of Play as the query box, only on pages that use it.
   let ready;
   function loadPlay() {
-    if (!ready) ready = new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = PLAY_SRC;
-      script.integrity = INTEGRITY;
-      script.crossOrigin = 'anonymous';
-      script.onload = () => {
-        if (!window.Play) return reject();
-        syncTheme();
-        new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-        resolve(createQueryBox(window.Play));
-      };
-      script.onerror = reject;
-      document.head.appendChild(script);
+    return ready ??= loadScript(PLAY_SRC, INTEGRITY).then(() => {
+      if (!window.Play) throw new Error('Play components unavailable');
+      syncTheme();
+      new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      return createQueryBox(window.Play);
     });
-    return ready;
+  }
+
+  async function renderExplainGraph(el, signal) {
+    // Play loads Viz.js from `/js/` on the ClickHouse server. Supply the same
+    // bytes as `programs/server/js/viz-standalone.js` from the docs CDN.
+    // Play still handles lazy loading, caching and retrying a failed load.
+    el._loadJS = () => loadScript(
+      'https://cdn.jsdelivr.net/npm/@viz-js/viz@3.7.0/lib/viz-standalone.js',
+      'sha384-i+v7oCPJ8QTKrbo62sFd5ciuyBpET/wrNVPzWaU9OMVV1mjHocQfVvjbfPHJNOmT'
+    );
+    try {
+      await el.renderGraph(() => !signal.aborted);
+    } catch (error) {
+      // Keep the server's DOT output alongside the rendering error.
+      if (!signal.aborted) el.updateRaw(el.explainGraph);
+      throw error;
+    }
   }
 
   async function runExample(input, out, buttons, runInto, Play) {
@@ -989,7 +1009,7 @@ button:disabled { opacity: .5; cursor: default; }
         catch (e) { return ''; }
       }
 
-      url(plain, format) {
+      url(plain, format, shapeable) {
 
         const params = new URLSearchParams({
           ...AS_USER,
@@ -1006,6 +1026,7 @@ button:disabled { opacity: .5; cursor: default; }
           query_cache_nondeterministic_function_handling: 'save',
         });
         if (!plain) {
+          if (!shapeable) return CH + '/?' + params;
           params.set('extremes', '1');
           return CH + '/?' + params + Play.shapeUrlParams(this.cell);
         }
@@ -1088,6 +1109,7 @@ button:disabled { opacity: .5; cursor: default; }
         if (held > 0) out.style.minHeight = held + 'px';
 
         const own = await this.ownFormat();
+        const shapeable = own === null && await Play.queryIsShapeable(this.sql);
         if (ctl.signal.aborted) return;
         const plain = own !== null;
 
@@ -1095,7 +1117,7 @@ button:disabled { opacity: .5; cursor: default; }
 
         this.bindShape(this.sql);
 
-        if (!plain && !(this.cell.pagination.size >= 1)) {
+        if (shapeable && !(this.cell.pagination.size >= 1)) {
           this.cell.pagination.page = 1;
           this.cell.pagination.size = this.pageSize;
         }
@@ -1106,7 +1128,7 @@ button:disabled { opacity: .5; cursor: default; }
         this.progress.start();
 
         try {
-          const response = await fromServer(fetch(this.url(plain, own),
+          const response = await fromServer(fetch(this.url(plain, own, shapeable),
                                                   { method: 'POST', body: this.sql, signal: ctl.signal }));
 
           if (!response.ok) {
@@ -1211,11 +1233,16 @@ button:disabled { opacity: .5; cursor: default; }
             Play.resetPagination(this.cell.pagination);
           }
 
-          el.renderTotals();
-          el.applyColumnColors();
-          el.renderPagination();
-          el.transposeIfNeeded();
-          el.expandSingleValueIfNeeded();
+          if (el.isExplainGraph) {
+            await renderExplainGraph(el, ctl.signal);
+            if (ctl.signal.aborted) return;
+          } else {
+            el.renderTotals();
+            el.applyColumnColors();
+            el.renderPagination();
+            el.transposeIfNeeded();
+            el.expandSingleValueIfNeeded();
+          }
 
           this.progress.updateText(el.rowCount, el.elapsedNs, el.hasMoreRows);
           this.ended(true);

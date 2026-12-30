@@ -14,6 +14,9 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 SITE = Path(__file__).resolve().parents[1]
+GRAPH_SQL = 'EXPLAIN PIPELINE graph = 1 SELECT number FROM numbers(10);'
+GRAPH_LINES = ['digraph', '{', '  n1 [label="NumbersRange"];', '  n2 [label="ExpressionTransform"];',
+               '  n1 -> n2;', '}']
 
 
 def fence(sql, language='sql', title=''):
@@ -72,7 +75,11 @@ class SqlExamples(unittest.TestCase):
                 content_type='text/event-stream', body=f'event: data\ndata: {payload}\n\n',
             )
             return
-        body = [{'meta': [{'name': 'answer', 'type': 'UInt8'}]}, {'row': {'answer': '42'}}]
+        if sql == GRAPH_SQL:
+            body = [{'meta': [{'name': 'explain', 'type': 'String'}]}]
+            body.extend({'row': {'explain': line}} for line in GRAPH_LINES)
+        else:
+            body = [{'meta': [{'name': 'answer', 'type': 'UInt8'}]}, {'row': {'answer': '42'}}]
         route.fulfill(body=''.join(json.dumps(row) + '\n' for row in body))
 
     def test_eligibility(self):
@@ -119,6 +126,42 @@ class SqlExamples(unittest.TestCase):
         self.assertEqual(params['framing_output_format'], ['EventStream'])
         self.assertGreaterEqual(int(params['chart_image_width'][0]), 300)
         self.assertNotIn('limit', params)
+        self.assertEqual(self.errors, [])
+
+    def test_explain_graph(self):
+        self.render(fence('SELECT 42'))
+        editor = self.boxes.locator('textarea')
+        editor.fill(GRAPH_SQL)
+        editor.press('Control+Enter')
+        result = self.boxes.locator('query-result')
+        graph = result.locator('#graph svg')
+        expect(graph).to_be_visible(timeout=15000)
+        expect(graph.locator('.node text')).to_have_text(['NumbersRange', 'ExpressionTransform'])
+        expect(graph.locator('.edge')).to_have_count(1)
+        expect(result.locator('#data-table')).to_be_hidden()
+        _, params = self.requests[0]
+        for setting in ['limit', 'page', 'extremes']:
+            self.assertNotIn(setting, params)
+        editor.fill('SELECT 42')
+        editor.press('Control+Enter')
+        expect(result.locator('#data-table')).to_contain_text('42')
+        expect(graph).to_have_count(0)
+        self.assertEqual(self.requests[1][1]['limit'], ['25'])
+        self.assertEqual(self.errors, [])
+
+    def test_unavailable_graph_renderer(self):
+        self.page.route('**/viz-standalone.js', lambda route: route.abort(), times=1)
+        self.render(fence(GRAPH_SQL))
+        run = self.boxes.locator('.icons .run')
+        run.click()
+        result = self.boxes.locator('query-result')
+        expect(result.locator('#data-unparsed')).to_have_text('\n'.join(GRAPH_LINES))
+        expect(result.locator('#error')).to_be_visible()
+        expect(result.locator('#data-table')).to_be_hidden()
+        run.click()
+        expect(result.locator('#graph svg')).to_be_visible(timeout=15000)
+        expect(result.locator('#data-unparsed')).to_be_hidden()
+        expect(result.locator('#error')).to_be_hidden()
         self.assertEqual(self.errors, [])
 
     def test_unavailable_components(self):
