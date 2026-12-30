@@ -100,3 +100,8 @@ The default database of the definer does not exist
 x	UInt8					
 stale	[]
 plain	1
+The definer has the right, but the user of a Merge does not see the view
+column	x
+plain	1
+plain	1
+rows	1

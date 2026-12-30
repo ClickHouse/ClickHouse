@@ -160,6 +160,7 @@ extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
 extern const int TOO_DEEP_RECURSION;
+extern const int NO_REMOTE_SHARD_AVAILABLE;
 }
 
 namespace
@@ -418,14 +419,27 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
 template <typename F>
 StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 {
-    /// This walk has no user, so it does not report a missing database or a missing or hidden target of a view: the read does.
+    /// This walk has no user, so it does not report a missing database or a missing, hidden or unavailable target of a view:
+    /// the user may not see the view, and the read reports the target of a view that it reads.
     if (database_name_or_regexp.isDatabaseMissing())
         return {};
 
     return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
     {
         const auto * view = table->as<StorageMaterializedView>();
-        return (!view || view->tryGetVisibleTargetTable()) && predicate(table);
+        if (!view)
+            return predicate(table);
+
+        try
+        {
+            return view->tryGetVisibleTargetTable() && predicate(table);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::NO_REMOTE_SHARD_AVAILABLE)
+                throw;
+            return false;
+        }
     });
 }
 
@@ -544,7 +558,7 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 {
     bool supports_prewhere = true;
 
-    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto metadata_snapshot = IStorage::getInMemoryMetadataPtr(getContext(), false);
     const auto & columns = metadata_snapshot->getColumns();
 
     NameSet supported_columns;
@@ -1048,6 +1062,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// they are compared too; `Ephemeral` is not, since it is never read from a source table.
     const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
     const auto & declared_columns = storage_snapshot->metadata->getColumns();
+    const auto access = local_context->getAccess();
 
     for (const auto & iterator : database_table_iterators)
     {
@@ -1057,7 +1072,9 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
         {
             const auto & nested = iterator->table();
             auto table = nested.get() == this ? nested : tableForRead(database, iterator->name(), nested, local_context);
-            if (table && table.get() != this)
+            /// `ReadFromMerge::getSelectedTables` does not read a table that the user cannot see.
+            if (table && table.get() != this
+                && access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
             {
                 ++selected_table_size;
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
@@ -1120,25 +1137,26 @@ StorageMetadataHandle StorageMerge::getInMemoryMetadataPtr(ContextPtr query_cont
         return base_metadata;
 
     auto virtuals = createVirtuals();
-    if (database_name_or_regexp.isDatabaseHidden(query_context))
+    if (database_name_or_regexp.isDatabaseHidden(query_context) || database_name_or_regexp.isDatabaseMissing())
         return std::make_shared<StorageInMemoryMetadata>(base_metadata->withVirtuals(std::move(virtuals)));
 
     try
     {
         const auto & access = query_context->getAccess();
-        if (auto first_table = traverseTablesUntil([&access, &query_context](auto && table)
+        if (auto first_table = traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
         {
-            if (!table)
+            auto id = table->getStorageID();
+            if (!access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
                 return false;
 
             /// An `Alias` reports its target's virtual columns, so inheriting them needs the
             /// privilege on the target that reading the target's columns requires.
-            if (const auto * alias = table->template as<StorageAlias>();
+            if (const auto * alias = table->as<StorageAlias>();
                 alias && !alias->isTargetTableGranted(query_context, AccessType::SHOW_COLUMNS, {}))
                 return false;
 
-            auto id = table->getStorageID();
-            return access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name);
+            const auto * view = table->as<StorageMaterializedView>();
+            return !view || view->tryGetVisibleTargetTable(query_context);
         }))
         {
             const auto source_table_metadata = first_table->getInMemoryMetadataPtr(query_context, bypass_metadata_cache);

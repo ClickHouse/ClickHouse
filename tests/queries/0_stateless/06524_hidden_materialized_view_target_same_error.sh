@@ -123,6 +123,16 @@ function server_that_does_not_answer()
         CREATE USER without_database NOT IDENTIFIED DEFAULT DATABASE dropped;
         CREATE MATERIALIZED VIEW stale TO between.tree DEFINER = without_database SQL SECURITY DEFINER AS SELECT x FROM plain;
         DROP DATABASE dropped;
+        CREATE USER trusted, reader NOT IDENTIFIED;
+        CREATE MATERIALIZED VIEW a_view TO hidden.t DEFINER = trusted SQL SECURITY DEFINER AS SELECT x FROM plain;
+        CREATE MATERIALIZED VIEW a_view_over_view TO a_view DEFINER = trusted SQL SECURITY DEFINER AS SELECT x FROM plain;
+        CREATE TABLE both (x UInt8) ENGINE = Merge('default', '^(a_view|a_view_over_view|plain)\$');
+        CREATE VIEW as_reader_columns DEFINER = reader SQL SECURITY DEFINER AS SELECT name FROM system.columns WHERE database = 'default' AND table = 'both';
+        CREATE VIEW as_reader_select DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM both;
+        CREATE VIEW as_reader_prewhere DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM both PREWHERE x;
+        CREATE VIEW as_reader_count DEFINER = reader SQL SECURITY DEFINER AS SELECT count() AS c FROM both;
+        GRANT SELECT ON default.plain, SELECT ON default.a_view, SELECT ON hidden.t TO trusted;
+        GRANT SELECT ON default.plain, SELECT, SHOW COLUMNS ON default.both TO reader;
         GRANT SELECT ON default.source, SELECT ON default.source_of_nested TO definer;
         DROP DATABASE hidden;
         CREATE DATABASE hidden ENGINE = Remote('127.0.0.1:1', 'default', 'default', '');
@@ -156,6 +166,12 @@ function server_that_does_not_answer()
         DESCRIBE TABLE stale;
         SELECT name, data_paths FROM system.tables WHERE database = 'default' AND name = 'stale';
         SELECT 'plain', x FROM merge('default', '^(plain|stale)\$') WHERE _table = 'plain';
+
+        SELECT 'The definer has the right, but the user of a Merge does not see the view';
+        SELECT 'column', name FROM as_reader_columns;
+        SELECT 'plain', x FROM as_reader_select;
+        SELECT 'plain', x FROM as_reader_prewhere;
+        SELECT 'rows', c FROM as_reader_count;
     " 2>&1 | grep -v -E '^(Received exception|$)' | sed 's/^Code.*DB::Exception: //'
     rm -rf "$local_dir"
 }
