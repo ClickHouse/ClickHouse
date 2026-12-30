@@ -3232,6 +3232,8 @@ struct MutationContext
     NameSet materialized_projections;
     NameSet materialized_statistics;
     NameSet indices_to_drop_names;
+    /// Projections that are neither rebuilt nor carried over, see `MutationsInterpreter::grabDroppedProjections`.
+    NameSet projections_to_drop_names;
 
     IMergedBlockOutputStream::GatheredData all_gathered_data;
     MergeTreeData::MutableDataPartPtr new_data_part;
@@ -4163,7 +4165,7 @@ private:
         const auto & projections = ctx->metadata_snapshot->getProjections();
         for (const auto & projection : projections)
         {
-            if (removed_projections.contains(projection.name))
+            if (removed_projections.contains(projection.name) || ctx->projections_to_drop_names.contains(projection.name))
                 continue;
 
             bool need_recalculate =
@@ -5905,6 +5907,7 @@ bool MutateTask::prepare()
         ctx->indices_to_drop_names = ctx->interpreter->grabDroppedIndices();
         ctx->materialized_statistics = ctx->interpreter->grabMaterializedStatistics();
         ctx->materialized_projections = ctx->interpreter->grabMaterializedProjections();
+        ctx->projections_to_drop_names = ctx->interpreter->grabDroppedProjections();
 
         ctx->mutating_pipeline_builder = ctx->interpreter->execute();
         /// TTL inputs remain in the pipeline header, but none of them are written in recalc-only mode.
@@ -6085,7 +6088,12 @@ bool MutateTask::prepare()
             if (ctx->clears_block_columns)
                 std::erase_if(ctx->projections_to_recalc, [](const auto * projection) { return MutationHelpers::usesBlockColumns(*projection); });
 
+            std::erase_if(ctx->projections_to_recalc, [&](const auto * projection) { return ctx->projections_to_drop_names.contains(projection->name); });
+
             projections_to_skip.assign(ctx->projections_to_recalc.begin(), ctx->projections_to_recalc.end());
+            for (const auto & projection : ctx->metadata_snapshot->getProjections())
+                if (ctx->projections_to_drop_names.contains(projection.name))
+                    projections_to_skip.emplace_back(&projection);
         }
         else
         {

@@ -2369,6 +2369,20 @@ void MutationsInterpreter::prepare(bool dry_run)
             continue;
         }
 
+        /// A projection that is not rebuilt must not keep the old values of a column it stores, so it is left out of the part.
+        if (projections_kept_on_materialize.contains(projection.name))
+        {
+            const auto & projection_parts = source.getMergeTreeDataPart()->getProjectionParts();
+            auto projection_part = projection_parts.find(projection.name);
+            if (projection_part == projection_parts.end()
+                || std::ranges::any_of(projection_part->second->getColumns(), [&](const NameAndTypePair & column)
+                    { return materialize_column_names.contains(column.getNameInStorage()); }))
+            {
+                dropped_projections.insert(projection.name);
+                continue;
+            }
+        }
+
         /// A required column can be a subcolumn (`j.a`); updating/clearing its storage column (`j`) must
         /// rebuild the projection, so match on the column's name in storage as well as its exact name.
         const auto & projection_cols = projection.required_columns;

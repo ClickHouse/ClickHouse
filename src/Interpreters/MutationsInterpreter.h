@@ -191,6 +191,7 @@ public:
     NameSet grabMaterializedIndices() { return std::move(materialized_indices); }
 
     NameSet grabDroppedIndices() { return std::move(dropped_indices); }
+    NameSet grabDroppedProjections() { return std::move(dropped_projections); }
 
     NameSet grabMaterializedStatistics() { return std::move(materialized_statistics); }
 
@@ -420,6 +421,7 @@ private:
     NameSet materialized_projections;
     NameSet materialized_statistics;
     NameSet dropped_indices; /// Indices dropped by mutation due to alter_column_secondary_index_mode
+    NameSet dropped_projections; /// Projections left out of the new part, see `projections_kept_on_materialize`
 
     MutationKind mutation_kind; /// Do we meet any index or projection mutation.
 
