@@ -266,7 +266,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
 
     if (block.empty()) /// Empty block -- no more data, but we may still have some accumulated rows
     {
-        if (!aggregation_result.empty() || !deleted_row_of_run.empty()) /// Still have some aggregated data, let's update TTL
+        if (!aggregation_result->empty() || !deleted_row_of_run.empty()) /// Still have some aggregated data, let's update TTL
         {
             has_aggregated_rows = finalizeAggregates(result_columns);
             appendDeletedRowOfRun(result_columns);
@@ -348,7 +348,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
                 rows_with_current_key = 0;
             }
 
-            const bool run_is_open = rows_with_current_key || !aggregation_result.empty() || (!deleted_row_of_run.empty() && !deleted_row_is_held);
+            const bool run_is_open = rows_with_current_key || !aggregation_result->empty() || (!deleted_row_of_run.empty() && !deleted_row_is_held);
             if (deleted && (ttl_expired || run_is_open))
             {
                 /// Only one deleted row of a run is kept, a held one included, so that the mask still has a zero.
@@ -357,7 +357,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
                     deleted_row_of_run = header.cloneEmptyColumns();
                     for (const auto & [values_column, position] : columns_in_block_and_header)
                         deleted_row_of_run[position]->insertFrom(*values_column, i);
-                    deleted_row_precedes_aggregated_row = !rows_with_current_key && aggregation_result.empty();
+                    deleted_row_precedes_aggregated_row = !rows_with_current_key && aggregation_result->empty();
                 }
                 deleted_row_is_held = false;
             }
@@ -444,10 +444,10 @@ void TTLAggregationAlgorithm::appendDeletedRowOfRun(MutableColumns & result_colu
 
 bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns)
 {
-    const bool has_rows = !aggregation_result.empty();
+    const bool has_rows = !aggregation_result->empty();
     if (has_rows)
     {
-        auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
+        auto aggregated_res = aggregator->convertToChunks(*aggregation_result, true);
         auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
 
         for (auto & agg_chunk : aggregated_res)
@@ -512,7 +512,7 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
         deleted_row_is_held = true;
     }
 
-    aggregation_result.invalidate();
+    aggregation_result->invalidate();
     return has_rows;
 }
 

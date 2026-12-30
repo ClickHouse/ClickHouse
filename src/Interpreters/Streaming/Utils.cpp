@@ -19,6 +19,8 @@
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
 
+#include <DataTypes/DataTypeDateTime64.h>
+
 namespace DB
 {
 
@@ -27,10 +29,10 @@ bool isIdleExpired(
     const std::chrono::steady_clock::time_point & last_active,
     const TimeSettingsPtr & time_settings)
 {
-    if (time_settings->idle_timeout.count() <= 0)
+    if (!time_settings->idle_timeout)
         return false;
 
-    return now > last_active + time_settings->idle_timeout;
+    return now > last_active + *time_settings->idle_timeout;
 }
 
 ActionsDAG buildWatermarkActionsDAG(
@@ -72,7 +74,10 @@ Names collectWatermarkSourceColumns(
 
 DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot)
 {
-    if (stream_settings.time)
+    if (isProcessingTimeStream(stream_settings))
+        return make_intrusive<DataTypeDateTime64>(3);
+
+    if (isEventTimeStream(stream_settings))
         if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, stream_settings.time->event_time_column))
             return column->type;
 
