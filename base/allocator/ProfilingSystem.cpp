@@ -90,10 +90,21 @@ void profilingBacktrace(ThreadState & thread_state, ProfilingBacktrace * backtra
     postReentrancy(thread_state);
 }
 
+namespace
+{
+
+/// Leaves `*len` at 0. jemalloc: prof_backtrace_noop
+void profilingBacktraceNoop(void ** /*vector*/, unsigned * /*len*/, unsigned /*max_len*/)
+{
+}
+
+}
+
 /// jemalloc: prof_hooks_init
 void profilingHooksInit()
 {
-    profilingBacktraceHookSet(&profilingBacktraceImpl);
+    /// `prof_bt_max:0` leaves the stack collection to external tools.
+    profilingBacktraceHookSet(options.profiling_backtrace_max == 0 ? &profilingBacktraceNoop : &profilingBacktraceImpl);
     profilingDumpHookSet(nullptr);
     profilingSampleHookSet(nullptr);
     profilingSampleFreeHookSet(nullptr);

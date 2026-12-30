@@ -508,6 +508,9 @@ TEST(Configuration, Numbers)
     CHECK_EQ(options.max_background_threads, size_t(10));
     parseEnv("prof_bt_max:4294967296");
     CHECK_EQ(options.profiling_backtrace_max, UINT_MAX);
+    /// Zero is allowed: it leaves the stack collection to external tools.
+    parseEnv("prof_bt_max:0");
+    CHECK_EQ(options.profiling_backtrace_max, 0u);
     parseEnv("mutex_max_spin:9223372036854775808");
     CHECK_STREQ(messages, "<jemalloc>: Out-of-range conf value: mutex_max_spin:9223372036854775808\n");
     parseEnv("debug_double_free_max_scan:100");
