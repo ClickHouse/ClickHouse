@@ -19,6 +19,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
+#include <ranges>
+
 namespace DB
 {
 namespace ErrorCodes
@@ -435,9 +437,8 @@ void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggrega
     for (const auto & [expression, inputs, outputs] : argument_expressions)
     {
         Block arguments;
-        size_t input_number = 0;
-        for (const auto & input : expression->getRequiredColumnsWithTypes())
-            arguments.insert({aggregate_chunk[inputs[input_number++]], input.type, input.name});
+        for (const auto & [input, position] : std::views::zip(expression->getRequiredColumnsWithTypes(), inputs))
+            arguments.insert({aggregate_chunk[position], input.type, input.name});
         /// An argument may have no inputs, e.g. `sum(1)`, so the number of rows is passed explicitly.
         size_t num_rows = length;
         expression->execute(arguments, num_rows);
@@ -470,14 +471,14 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
 
         for (auto & agg_chunk : aggregated_res)
         {
-            Columns aggregated_columns = agg_chunk.chunk.detachColumns();
+            const Columns aggregated_columns = agg_chunk.chunk.detachColumns();
 
             /// The rows in the layout of `header`. The aggregator returns the keys first.
             Columns columns_of_rows(header.columns());
             for (size_t i = 0; i < group_by_columns.size(); ++i)
                 columns_of_rows[group_by_columns[i]] = aggregated_columns[i];
 
-            auto agg_block = res_header.cloneWithColumns(std::move(aggregated_columns));
+            auto agg_block = res_header.cloneWithColumns(aggregated_columns);
 
             for (size_t i = 0; i < set_columns.size(); ++i)
             {
