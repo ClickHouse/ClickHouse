@@ -6238,12 +6238,24 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
 
     VectorWithMemoryTracking<size_t> result;
     for (size_t i = 0; i < projection_nodes.size(); ++i)
-    {
-        if (!bare_column_names[i].empty() && sources[i] && is_own_first_part(projection_columns[i].name, sources[i])
-            && is_own_first_part(bare_column_names[i], sources[i]) && current_names.at(bare_column_names[i]) == projection_columns[i].name
-            && !has_taken_prefix(bare_column_names[i]))
+        if (!bare_column_names[i].empty())
             result.push_back(i);
-    }
+
+    /// A column that is dropped here keeps its name too, which can drop others.
+    auto drop_if_not_unique = [&](size_t i)
+    {
+        std::string_view name = projection_columns[i].name;
+        const auto & bare_name = bare_column_names[i];
+        if (sources[i] && is_own_first_part(name, sources[i]) && is_own_first_part(bare_name, sources[i])
+            && current_names.at(bare_name) == name && !has_taken_prefix(bare_name))
+            return false;
+
+        current_names[first_part(name)] = {};
+        return true;
+    };
+
+    while (std::erase_if(result, drop_if_not_unique))
+        ;
 
     return result;
 }

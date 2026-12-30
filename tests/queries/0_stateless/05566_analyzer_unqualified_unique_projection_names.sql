@@ -150,6 +150,12 @@ SELECT s.n.x.y FROM (SELECT b.`n.x.y`, nested(['x'], b.`n.x`) AS n FROM (SELECT 
 SELECT b.n, b.`n.x` AS `n.x` FROM (SELECT 0 AS n) AS a CROSS JOIN (SELECT 6 AS n, [5] AS `n.x`) AS b FORMAT TSVWithNames;
 SELECT s.n FROM (SELECT b.n, b.`n.x` AS `n.x` FROM (SELECT 0 AS n) AS a CROSS JOIN (SELECT 6 AS n, [5] AS `n.x`) AS b) AS s;
 SELECT s.n FROM (SELECT b.`n.x`, b.`n.y` FROM (SELECT [1] AS `n.x`) AS a CROSS JOIN (SELECT [7] AS `n.x`, [8] AS `n.y`) AS b) AS s;
+-- `n.x` keeps its name because of `0 AS x`, so `t_n3.n` keeps its name, so `n.t_n3` keeps its name.
+CREATE TABLE t_n3 (x Array(Int32), n Array(Int32), t_n3 Int32) ENGINE = Memory;
+INSERT INTO t_n3 VALUES ([5], [6], 7);
+SELECT n.t_n3, t_n3.n, n.x, 0 AS x FROM t_n3 AS n CROSS JOIN (SELECT [0] AS x, [0] AS n, 0 AS t_n3) AS a CROSS JOIN (SELECT 1 AS z) AS c FORMAT TSVWithNames;
+SELECT s.n FROM (SELECT n.t_n3, t_n3.n, n.x, 0 AS x FROM t_n3 AS n CROSS JOIN (SELECT [0] AS x, [0] AS n, 0 AS t_n3) AS a CROSS JOIN (SELECT 1 AS z) AS c) AS s;
+SELECT s.t_n3 FROM (SELECT n.t_n3, t_n3.n, n.x, 0 AS x FROM t_n3 AS n CROSS JOIN (SELECT [0] AS x, [0] AS n, 0 AS t_n3) AS a CROSS JOIN (SELECT 1 AS z) AS c) AS s;
 CREATE TABLE t_as_alias ENGINE = Memory AS SELECT a.id, a.id AS id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id;
 SELECT * FROM t_as_alias FORMAT TSVWithNames;
 CREATE TABLE t_as_using ENGINE = Memory AS SELECT a.id, id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b USING (id) JOIN values('id Int32', 1) c USING (id);
@@ -160,5 +166,6 @@ SELECT * FROM t_as_qualifiers FORMAT TSVWithNames;
 DROP TABLE t_as_qualifiers;
 DROP TABLE t_as_using;
 DROP TABLE t_as_alias;
+DROP TABLE t_n3;
 DROP TABLE rmv;
 DROP TABLE mv;
