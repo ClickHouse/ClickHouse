@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_AWS_S3 && USE_SILK && USE_SSL
+#if USE_AWS_S3 && USE_SILK
 
 #include <Common/RemoteHostFilter.h>
 #include <Common/Silk/FiberScheduler.h>
@@ -113,7 +113,6 @@ std::string makeServiceAccountKey(const std::string & token_uri)
 /// its I/O, the fibers waiting for that mutex would block every scheduler thread, and the rest would never start.
 TEST(GCPOAuthInFibers, ConcurrentFibersWaitForOneTokenRefresh)
 {
-    /// `Silk::FiberMutex` of the client is chosen when the client is constructed.
     initializeFiberSchedulerForTests();
 
     TokenEndpoint endpoint;

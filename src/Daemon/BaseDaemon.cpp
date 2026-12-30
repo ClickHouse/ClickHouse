@@ -508,11 +508,7 @@ void BaseDaemon::initializeImpl(Application & self)
     /// It decrypts the encrypted elements of the configuration, so that the values read from `config` below are
     /// plain. It also writes the preprocessed configuration into the `path` of the configuration file, which may be
     /// hidden by the isolation of the filesystem in `beforeStartingThreads`.
-    ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, ""
-#if USE_SSL
-    , true // skip loading encryption keys from ZK
-#endif
-    );
+    ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, "", /* skip_zk_encryption_keys = */ true);
 
     /// No thread but the background threads of jemalloc has been started up to this point, and `Jemalloc::setup`
     /// below configures them.
@@ -748,8 +744,10 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 #else
     /// We want to avoid SIGPIPE when working with sockets and pipes, and just handle return value/errno instead.
     blockSignals({SIGPIPE});
+#if defined(OS_LINUX)
     /// Inherited by every thread created from here on: only the signal listener unblocks them (see `SignalListener::run`).
     blockSignals(processDirectedHandledSignals());
+#endif
 
     /// Setup signal handlers.
     HandledSignals::instance().setupTerminateHandler();
@@ -787,7 +785,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 void BaseDaemon::startSignalListener()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// The signal listener thread drains the signal pipe; it unblocks the process-directed signals only while it waits.
+    /// The signal listener thread drains the signal pipe; on Linux it unblocks the process-directed signals only while it waits.
     /// Poco already blocks `SIGQUIT`, `SIGTERM` and `SIGPIPE` in every thread it starts, but not the rest
     /// of the asynchronously delivered handled signals. Block them here, so that the thread inherits the
     /// mask at creation (doing it inside `SignalListener::run` would leave a window right after the start),
