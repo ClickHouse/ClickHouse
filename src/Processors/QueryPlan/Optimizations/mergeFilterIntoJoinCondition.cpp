@@ -25,7 +25,6 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
 
 #include <Planner/Utils.h>
 
@@ -575,7 +574,7 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     const bool allow_dynamic_type_in_join_keys = join_step->getJoinSettings().allow_dynamic_type_in_join_keys;
     /// A merged range is a non-equi `ON` condition: require `hash`, which can execute it next to the keys.
     /// It also changes which row pairs the existing `JOIN` expression is evaluated on.
-    const bool allow_range_predicates = TableJoin::isEnabledAlgorithm(join_step->getJoinSettings().join_algorithms, JoinAlgorithm::HASH)
+    const bool allow_range_predicates = join_step->getJoinSettings().isAlgorithmEnabled(JoinAlgorithm::HASH)
         && !QueryPlanOptimizations::isSensitiveToEvaluationCount(*join_step->getExpressionActions().getActionsDAG());
 
     NameSet join_condition_names;
