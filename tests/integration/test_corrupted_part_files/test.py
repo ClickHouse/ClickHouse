@@ -725,6 +725,14 @@ def test_vector_similarity_index_damaged(started_cluster):
         upper = next(offset for offset in upper_lists if count(offset))
         low = levels.index(0)
 
+        def damaged_error(offset, field, *values):
+            damaged = bytearray(raw)
+            struct.pack_into(field, damaged, offset, *values)
+            write_index(damaged)
+            error = cold_query_error(node1, search, {})
+            assert "INCORRECT_DATA" in error
+            return error
+
         no_count = 2**64 - 1
         for offset, field, values, error in [
             (base + 4, "<I", [size], "neighbor slot exceeds node count"),
@@ -738,10 +746,12 @@ def test_vector_similarity_index_damaged(started_cluster):
             (head + 13, "<B", [0xEE], "unknown metric or scalar kind"),
             (graph + 8, "<2Q", [no_count, no_count], "connectivity exceeds the neighbors count range"),
         ]:
-            damaged = bytearray(raw)
-            struct.pack_into(field, damaged, offset, *values)
-            write_index(damaged)
-            assert f"Error: File is corrupted: {error}" in cold_query_error(node1, search, {})
+            assert f"Error: File is corrupted: {error}" in damaged_error(offset, field, *values)
+
+        # The key of a node is the number of its row.
+        nearest = int(expected.splitlines()[0])
+        node = next(node for node in nodes if struct.unpack_from("<Q", raw, node)[0] == nearest)
+        assert f"returned row {size}, but its granule has {rows} rows" in damaged_error(node, "<Q", size)
 
         # Restored: the search works again, so the failures came from the index file, not a broken table.
         bash(node1, f"cp {backup} {index}")
