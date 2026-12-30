@@ -2751,8 +2751,8 @@ void InterpreterSelectQuery::executeAggregation(
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         query_plan.getCurrentHeader(),
-        std::move(aggregator_params),
-        std::move(grouping_sets_params),
+        aggregator_params,
+        grouping_sets_params,
         final,
         settings[Setting::max_block_size],
         settings[Setting::aggregation_in_order_max_block_bytes],

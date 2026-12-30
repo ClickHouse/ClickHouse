@@ -616,10 +616,10 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     QueryPlan::Nodes & nodes)
 {
     const auto & merging_step = typeid_cast<const MergingAggregatedStep &>(*merging_node->step);
-    const auto & params = merging_step.getParams();
+    const auto & description = merging_step.getDescription();
     /// Under `max_rows_to_group_by` no replica would take the heap, and the sort would only cost.
-    if (!merging_step.isFinal() || merging_step.isGroupingSets() || params.overflow_row || settings.max_rows_to_group_by > 0
-        || params.keys.empty() || merging_node->children.size() != 1)
+    if (!merging_step.isFinal() || merging_step.isGroupingSets() || description.overflow_row || settings.max_rows_to_group_by > 0
+        || description.keys.empty() || merging_node->children.size() != 1)
         return;
 
     /// The merge streams in the order of the keys and lets `LIMIT` stop it early, and the replicas aggregate in order,
@@ -657,8 +657,8 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
         return;
 
     SortDescription sort_description;
-    sort_description.reserve(params.keys.size());
-    for (const auto & key : params.keys)
+    sort_description.reserve(description.keys.size());
+    for (const auto & key : description.getKeyNames())
         sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
     auto synthesized_sort = std::make_unique<SortingStep>(

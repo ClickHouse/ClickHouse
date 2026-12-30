@@ -90,8 +90,8 @@ std::unique_ptr<AggregatingStep> makeStep(
 
     return std::make_unique<AggregatingStep>(
         makeHeader(),
-        std::move(params),
-        std::move(grouping_sets_params),
+        params,
+        grouping_sets_params,
         /*final=*/false,
         /*max_block_size=*/65536,
         /*aggregation_in_order_max_block_bytes=*/0,

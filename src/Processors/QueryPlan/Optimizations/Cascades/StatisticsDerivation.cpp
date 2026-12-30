@@ -168,7 +168,7 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     else if (const auto * merging_step = typeid_cast<const MergingAggregatedStep *>(plan_step))
     {
         group->statistics = deriveAggregatingStatistics(
-            merging_step->getParams().keys, merging_step->getGroupingSetsParamsList(),
+            merging_step->getKeyNames(), merging_step->getGroupingSetsParamsList(),
             *merging_step->getOutputHeader(), input_statistics(0));
     }
     else if (const auto * sorting_step = typeid_cast<const SortingStep *>(plan_step))

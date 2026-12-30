@@ -95,8 +95,8 @@ makeAggregatingStep(const SharedHeader & header, Aggregator::Params params, Grou
 {
     return std::make_unique<AggregatingStep>(
         header,
-        std::move(params),
-        std::move(grouping_sets_params),
+        params,
+        grouping_sets_params,
         /*final_=*/true,
         /*max_block_size_=*/65536,
         /*aggregation_in_order_max_block_bytes_=*/0,
@@ -183,7 +183,7 @@ std::unique_ptr<MergingAggregatedStep> makeMergeOfPartialStates(const Aggregatin
     params.only_merge = true;
     return std::make_unique<MergingAggregatedStep>(
         aggregating_step.getOutputHeader(),
-        std::move(params),
+        params,
         aggregating_step.getGroupingSetsParamsList(),
         /*final_=*/true,
         /*memory_efficient_aggregation_=*/false,

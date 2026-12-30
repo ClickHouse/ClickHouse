@@ -1847,7 +1847,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 index_hints = ActionsDAG::PushDownIndexHints::None;
         }
 
-        const Names keys = aggregating ? aggregating->getKeyNames() : merging_aggregated->getParams().keys;
+        const Names keys = aggregating ? aggregating->getKeyNames() : merging_aggregated->getKeyNames();
         /** The filter is applied either to aggregation keys or aggregation result
           * (columns under aggregation is not available in outer scope, so we can't have a filter for them).
           * The filter for the aggregation result is not pushed down, so the only valid case is filtering aggregation keys.

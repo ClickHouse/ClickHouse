@@ -75,7 +75,7 @@ QueryPlanSerializationSettings aggregatingStepSettings(
 
     AggregatingStep step(
         std::make_shared<const Block>(header),
-        std::move(params),
+        params,
         GroupingSetsParamsList{},
         final,
         /*max_block_size=*/65536,

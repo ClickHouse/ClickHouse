@@ -694,7 +694,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
 {
     const Block * header = firstInputHeader(merging_aggregated);
-    hashAggregatorParams(merging_aggregated.getParams(), header, hash);
+    hashAggregatorParams(merging_aggregated.makeAggregatorParams(), header, hash);
     hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
 }
 

@@ -431,7 +431,7 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
     merge_params.only_merge = true;
     auto merge_step_ptr = std::make_unique<MergingAggregatedStep>(
         partial_step->getOutputHeader(),
-        std::move(merge_params),
+        merge_params,
         agg_step->getGroupingSetsParamsList(),
         agg_step->getFinal(),
         memory_efficient_merge,
@@ -494,15 +494,15 @@ private:
         if (!merge_step.isFinal() || merge_step.shouldProduceResultsInBucketOrder() || merge_step.memoryBoundMergingWillBeUsed())
             return false;
 
-        const auto & params = merge_step.getParams();
+        const auto & description = merge_step.getDescription();
 
         /// Without keys there is nothing to shuffle by. `GROUPING SETS` merge over subsets of the keys.
-        if (params.keys.empty() || merge_step.isGroupingSets())
+        if (description.keys.empty() || merge_step.isGroupingSets())
             return false;
 
         /// The overflow row and the `max_rows_to_group_by` limit are global: per bucket they would be
         /// made or checked once on every node.
-        return !params.overflow_row && params.max_rows_to_group_by == 0;
+        return !description.overflow_row && merge_step.getSettings().max_rows_to_group_by == 0;
     }
 };
 
@@ -538,7 +538,7 @@ GroupExpressions MergingAggregationImplementation::applyImpl(GroupExpressionPtr 
     {
         DistributionDescription by_keys;
         by_keys.node_count = candidate_node_count;
-        for (const auto & key : merge_step->getParams().keys)
+        for (const auto & key : merge_step->getKeyNames())
             by_keys.columns.push_back({key});
 
         auto shuffle = std::make_shared<GroupExpression>(*expression);

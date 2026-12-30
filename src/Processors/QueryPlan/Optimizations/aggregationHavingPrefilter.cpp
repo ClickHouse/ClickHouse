@@ -169,15 +169,16 @@ size_t tryPushHavingPrefilterIntoAggregation(
         if (!exactCountThreshold((*rhs->column)[0], threshold) || boundKeepsEverything(op, threshold))
             continue;
 
-        for (size_t i = 0; i < aggregation.aggregates.size(); ++i)
+        const AggregateDescriptions aggregates = aggregating->getAggregateDescriptions();
+        for (size_t i = 0; i < aggregates.size(); ++i)
         {
-            const auto & aggregate = aggregation.aggregates[i];
+            const auto & aggregate = aggregates[i];
             /// The filter's input header is the aggregation's output header, so this name match is exact.
             if (aggregate.column_name != lhs->result_name)
                 continue;
             /// Only a no-argument `count()` has the bare UInt64 state the conversion reads: `count(x)` can acquire
             /// a nullable adapter and a combinator changes the layout.
-            if (aggregate.function->getName() != "count" || !aggregate.arguments.empty()
+            if (aggregate.function->getName() != "count" || !aggregate.argument_names.empty()
                 || !aggregate.parameters.empty())
                 break;
 

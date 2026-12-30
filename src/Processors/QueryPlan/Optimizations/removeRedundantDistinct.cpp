@@ -223,7 +223,7 @@ namespace
                 if (merging_aggregated_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    merging_aggregated_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    merging_aggregated_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
         }
 

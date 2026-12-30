@@ -98,7 +98,7 @@ std::unique_ptr<AggregatingStep> makeAggregatingStepFromParams(Aggregator::Param
 {
     return std::make_unique<AggregatingStep>(
         header,
-        std::move(params),
+        params,
         GroupingSetsParamsList{},
         /*final=*/true,
         /*max_block_size=*/65536,
@@ -164,7 +164,7 @@ std::unique_ptr<AggregatingStep> makeAggregatingStepWithOverflowRow(bool overflo
 
     return std::make_unique<AggregatingStep>(
         makeHeader(),
-        std::move(params),
+        params,
         GroupingSetsParamsList{},
         /*final=*/true,
         /*max_block_size=*/65536,

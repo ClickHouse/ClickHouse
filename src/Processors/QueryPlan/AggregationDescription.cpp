@@ -129,11 +129,11 @@ void AggregationDescription::bind(const Names & key_names, const AggregateDescri
         new_aggregates.push_back({
             .function = aggregate.function,
             .parameters = aggregate.parameters,
-            .arguments = only_merge ? ColumnNumbers{} : bindColumnNames(aggregate.argument_names, *input_header),
+            .arguments = bindColumnNames(only_merge ? Names{aggregate.column_name} : aggregate.argument_names, *input_header),
             .argument_labels = only_merge ? aggregate.argument_names : Names{},
             .column_name = aggregate.column_name});
 
-    if (only_merge)
+    if (only_merge && grouping_sets.empty())
     {
         Names expected_names = key_names;
         for (const auto & aggregate : named_aggregates)
@@ -258,14 +258,13 @@ Block AggregationDescription::getAggregatedHeader() const
     for (const size_t key : keys)
         res.insert(input_header->getByPosition(key).cloneEmpty());
 
-    for (size_t i = 0; i < aggregates.size(); ++i)
+    for (const auto & aggregate : aggregates)
     {
-        const auto & aggregate = aggregates[i];
         DataTypePtr type;
         if (final)
             type = aggregate.function->getResultType();
         else if (only_merge)
-            type = input_header->getByPosition(keys.size() + i).type;
+            type = input_header->getByPosition(aggregate.arguments[0]).type;
         else
         {
             DataTypes argument_types;

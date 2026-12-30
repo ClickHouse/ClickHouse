@@ -56,8 +56,8 @@ public:
 
     AggregatingStep(
         const SharedHeader & input_header_,
-        Aggregator::Params params_,
-        GroupingSetsParamsList grouping_sets_params_,
+        const Aggregator::Params & params,
+        const GroupingSetsParamsList & grouping_sets_params,
         bool final_,
         size_t max_block_size_,
         size_t aggregation_in_order_max_block_bytes_,
@@ -304,11 +304,10 @@ class AggregatingProjectionStep : public IQueryPlanStep
 public:
     AggregatingProjectionStep(
         SharedHeaders input_headers_,
-        Aggregator::Params params_,
-        bool final_,
+        const Aggregator::Params & params,
+        bool final,
         size_t merge_threads_,
-        size_t temporary_data_merge_threads_
-    );
+        size_t temporary_data_merge_threads_);
 
     [[nodiscard]] String getName() const override { return "AggregatingProjection"; }
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings) override;
@@ -318,13 +317,17 @@ public:
 
     [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
 
-    [[nodiscard]] const Aggregator::Params & getParams() const { return params; }
+    [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
 
 private:
     void updateOutputHeader() override;
 
-    Aggregator::Params params;
-    bool final;
+    /// The aggregation of the first input, which has the rows of the parts without the projection.
+    AggregationDescription description;
+    /// The same aggregation over the second input, which has the states from the projection.
+    AggregationDescription projection_description;
+    AggregationSettings aggregation_settings;
+    AggregationHints hints;
     size_t merge_threads;
     size_t temporary_data_merge_threads;
 

@@ -308,7 +308,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
         auto aggregating_step = std::make_unique<AggregatingStep>(
             plan.getCurrentHeader(),
-            std::move(params),
+            params,
             /*grouping_sets_params_=*/GroupingSetsParamsList{},
             /*final_=*/true,
             /*max_block_size_=*/settings[Setting::max_block_size],

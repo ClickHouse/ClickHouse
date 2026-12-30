@@ -170,7 +170,7 @@ static std::unique_ptr<AggregatingStep> makeAggregation(
 
     return std::make_unique<AggregatingStep>(
         input_header,
-        std::move(params),
+        params,
         GroupingSetsParamsList{},
         /*final_=*/true,
         source_step.getMaxBlockSize(),

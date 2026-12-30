@@ -2,6 +2,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
@@ -14,6 +15,8 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Core/Settings.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -63,8 +66,8 @@ static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_
 
 MergingAggregatedStep::MergingAggregatedStep(
     const SharedHeader & input_header_,
-    Aggregator::Params params_,
-    GroupingSetsParamsList grouping_sets_params_,
+    const Aggregator::Params & params,
+    const GroupingSetsParamsList & grouping_sets_params,
     bool final_,
     bool memory_efficient_aggregation_,
     size_t memory_efficient_merge_threads_,
@@ -74,70 +77,78 @@ MergingAggregatedStep::MergingAggregatedStep(
     bool memory_bound_merging_of_aggregation_results_enabled_)
     : ITransformingStep(
           input_header_,
-          std::make_shared<const Block>(MergingAggregatedTransform::appendGroupingIfNeeded(*input_header_, params_.getHeader(*input_header_, final_))),
+          /*output_header=*/nullptr, /// Made from the description below.
           getTraits(should_produce_results_in_order_of_bucket_number_))
-    , params(std::move(params_))
-    , grouping_sets_params(std::move(grouping_sets_params_))
-    , final(final_)
+    , description(input_header_, params, grouping_sets_params, final_, /*group_by_use_nulls_=*/false)
+    , aggregation_settings(params)
+    , hints(params)
     , memory_efficient_aggregation(memory_efficient_aggregation_)
-    , max_threads(params.max_threads)
     , memory_efficient_merge_threads(memory_efficient_merge_threads_)
-    , max_block_size(max_block_size_)
     , memory_bound_merging_max_block_bytes(memory_bound_merging_max_block_bytes_)
     , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
     , memory_bound_merging_of_aggregation_results_enabled(memory_bound_merging_of_aggregation_results_enabled_)
 {
+    aggregation_settings.max_block_size = max_block_size_;
+
     /// The parallel-replicas and distributed rewrites build this step from the params of an
     /// `AggregatingStep`, which may carry the top-K threshold merge set by the first optimization
     /// pass. The merging transforms go through `Aggregator::mergeBlocks` and never reach
     /// `Aggregator::mergeAndConvertOneBucketToChunk`, so it would be a silent no-op here. Drop it,
     /// so that the plan does not claim an optimization the pipeline does not perform.
-    params.threshold_top_k.reset();
+    hints.threshold_top_k.reset();
 
     /// The bucket-local top-K selection runs in
     /// `Aggregator::convertOneBucketToChunk`, which the ordinary merging path reaches, but
     /// `MergingAggregatedMemoryEfficientTransform` converts through `Aggregator::mergeBlocks` and
     /// never selects the best groups. Drop it there for the same reason.
     if (memory_efficient_aggregation)
-        params.bucket_top_k = {};
+        hints.bucket_top_k = {};
 
     /// The ordinary merging path (`MergingAggregatedTransform` -> `Aggregator::convertToChunks`) does
     /// not count the merged groups of each bucket before pruning them, unlike
     /// `ConvertingAggregatedToChunksWithMergingSource`. With a `throw` group limit, pruning there could
     /// return rows instead of throwing on the true merged group count. Drop it in that case.
-    if (params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::THROW)
-        params.bucket_top_k = {};
+    if (aggregation_settings.max_rows_to_group_by != 0 && aggregation_settings.group_by_overflow_mode == OverflowMode::THROW)
+        hints.bucket_top_k = {};
+
+    output_header = makeOutputHeader();
 }
 
-void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
+void MergingAggregatedStep::applyOrder(const SortDescription & group_by_sort_description)
 {
-    /// Columns might be reordered during optimization, so we better to update sort description.
-    group_by_sort_description = std::move(input_sort_description);
+    key_order = description.bindKeyOrder(group_by_sort_description);
 
     /// The memory-bound merging path (`FinishAggregatingInOrderTransform`, `MergingAggregatedBucketTransform`)
     /// converts through `Aggregator::mergeBlocks` and never reaches `Aggregator::convertOneBucketToChunk`,
     /// so the bucket-local Top-K conversions would be a silent no-op there. Drop them, like the constructor does
     /// for the memory-efficient merging.
     if (memoryBoundMergingWillBeUsed())
-        params.bucket_top_k = {};
+        hints.bucket_top_k = {};
 }
 
 void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before MergingAggregatedStep");
+
+    /// The parameters of this execution: the values below are not a part of the plan.
+    Aggregator::Params params = makeAggregatorParams();
+    const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
+    const bool final = description.final;
+
     /// Update values from settings if plan was deserialized.
     /// An optimizer rewrite can build this step from the params of a deserialized `AggregatingStep`,
     /// which carries the "resolve locally later" sentinel 0 for both thread counts.
-    if (max_threads == 0)
-        max_threads = settings.max_threads;
     if (params.max_threads == 0)
         params.max_threads = settings.max_threads;
+    const size_t max_threads = params.max_threads;
 
     /// Read only under `memory_efficient_aggregation`, which `applyParallelReplicas` hardcodes off
     /// and `makeDistributed` forwards from the setting.
-    if (memory_efficient_merge_threads == 0)
-        memory_efficient_merge_threads = settings.aggregation_memory_efficient_merge_threads;
-    if (memory_efficient_merge_threads == 0)
-        memory_efficient_merge_threads = max_threads;
+    size_t num_merge_threads = memory_efficient_merge_threads;
+    if (num_merge_threads == 0)
+        num_merge_threads = settings.aggregation_memory_efficient_merge_threads;
+    if (num_merge_threads == 0)
+        num_merge_threads = max_threads;
 
     /// Forget about current totals and extremes. They will be calculated again after the merge if needed.
     pipeline.dropTotalsAndExtremes();
@@ -153,8 +164,8 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
             pipeline.getSharedHeader(),
             pipeline.getNumStreams(),
             transform_params,
-            bindSortDescription(group_by_sort_description, pipeline.getHeader()),
-            max_block_size,
+            key_order,
+            aggregation_settings.max_block_size,
             memory_bound_merging_max_block_bytes);
 
         pipeline.addTransform(std::move(transform));
@@ -163,7 +174,7 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         pipeline.resize(max_threads);
 
         const auto required_sort_description = should_produce_results_in_order_of_bucket_number
-            ? bindSortDescription(group_by_sort_description, transform_params->getHeader())
+            ? key_order
             : PositionalSortDescription{};
 
         pipeline.addSimpleTransform(
@@ -197,9 +208,6 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
         if (input_headers.front()->has("__grouping_set") || !grouping_sets_params.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                  "Memory efficient merging of aggregated results is not supported for grouping sets.");
-        auto num_merge_threads = memory_efficient_merge_threads
-                                 ? memory_efficient_merge_threads
-                                 : max_threads;
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(pipeline.getSharedHeader(), std::move(params), final);
         pipeline.addMergingAggregatedMemoryEfficientTransform(transform_params, num_merge_threads, should_produce_results_in_order_of_bucket_number);
@@ -210,85 +218,78 @@ void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
 void MergingAggregatedStep::describeActions(FormatSettings & settings) const
 {
-    params.explain(settings);
+    makeAggregatorParams().explain(settings);
 
     /// The memory-efficient mode merges bucket by bucket via `GroupingAggregatedTransform`
     /// instead of collecting everything into one hash table; make the planned mode visible.
     if (memory_efficient_aggregation)
         settings.out << settings.detail_prefix << "Mode: memory-efficient\n";
 
-    if (!group_by_sort_description.empty())
+    if (!key_order.empty())
     {
         const String & prefix = settings.detail_prefix;
         settings.out << prefix << "Order: ";
-        dumpSortDescription(group_by_sort_description, settings);
+        dumpSortDescription(getGroupBySortDescription(), settings);
         settings.out << '\n';
     }
 }
 
 void MergingAggregatedStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    params.explain(map);
+    makeAggregatorParams().explain(map);
     if (memory_efficient_aggregation)
         map.add("Mode", "memory-efficient");
-    if (!group_by_sort_description.empty())
-        map.add("Order", dumpSortDescription(group_by_sort_description));
+    if (!key_order.empty())
+        map.add("Order", dumpSortDescription(getGroupBySortDescription()));
 }
 
 void MergingAggregatedStep::updateOutputHeader()
 {
-    const auto & in_header = input_headers.front();
-    output_header = std::make_shared<const Block>(MergingAggregatedTransform::appendGroupingIfNeeded(*in_header, params.getHeader(*in_header, final)));
+    description.rebind(input_headers.front());
+    output_header = makeOutputHeader();
+}
+
+SharedHeader MergingAggregatedStep::makeOutputHeader() const
+{
+    /// As in the constructor of `MergingAggregatedTransform`.
+    const auto & in_header = *input_headers.front();
+    return std::make_shared<const Block>(MergingAggregatedTransform::appendGroupingIfNeeded(
+        in_header, makeAggregatorParams().getHeader(in_header, description.final)));
 }
 
 QueryPlanStepPtr MergingAggregatedStep::clone() const
 {
-    return cloneImpl(memory_efficient_aggregation);
+    return std::make_unique<MergingAggregatedStep>(*this);
 }
 
 QueryPlanStepPtr MergingAggregatedStep::cloneWithoutMemoryEfficientAggregation() const
 {
-    return cloneImpl(false);
-}
-
-std::unique_ptr<MergingAggregatedStep> MergingAggregatedStep::cloneImpl(bool memory_efficient_aggregation_) const
-{
-    auto cloned = std::make_unique<MergingAggregatedStep>(
-        input_headers.front(),
-        params,
-        grouping_sets_params,
-        final,
-        memory_efficient_aggregation_,
-        memory_efficient_merge_threads,
-        should_produce_results_in_order_of_bucket_number,
-        max_block_size,
-        memory_bound_merging_max_block_bytes,
-        memory_bound_merging_of_aggregation_results_enabled);
-    cloned->group_by_sort_description = group_by_sort_description;
-    return cloned;
+    auto step = std::make_unique<MergingAggregatedStep>(*this);
+    step->memory_efficient_aggregation = false;
+    return step;
 }
 
 bool MergingAggregatedStep::memoryBoundMergingWillBeUsed() const
 {
-    return memory_bound_merging_of_aggregation_results_enabled && !group_by_sort_description.empty();
+    return memory_bound_merging_of_aggregation_results_enabled && !key_order.empty();
 }
 
 SortDescription MergingAggregatedStep::getSortDescription() const
 {
     if (memoryBoundMergingWillBeUsed() && should_produce_results_in_order_of_bucket_number)
-        return group_by_sort_description;
+        return getGroupBySortDescription();
 
     return IQueryPlanStep::getSortDescription();
 }
 
 void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
+    settings[QueryPlanSerializationSetting::max_block_size] = aggregation_settings.max_block_size;
     settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes] = memory_bound_merging_max_block_bytes;
-    settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
-    settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation] = params.stats_collecting_params.isCollectionAndUseEnabled();
-    settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = params.stats_collecting_params.max_entries_for_hash_table_stats;
-    settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = params.stats_collecting_params.max_size_to_preallocate;
+    settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization;
+    settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation] = aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled();
+    settings[QueryPlanSerializationSetting::max_entries_for_hash_table_stats] = aggregation_settings.stats_collecting_params.max_entries_for_hash_table_stats;
+    settings[QueryPlanSerializationSetting::max_size_to_preallocate_for_aggregation] = aggregation_settings.stats_collecting_params.max_size_to_preallocate;
     settings[QueryPlanSerializationSetting::distributed_aggregation_memory_efficient] = memory_efficient_aggregation;
     /// From this version the step carries the hash version and the choice of the methods in its bytes (see
     /// `serializeAggregationMethods`), and the settings below are not needed.
@@ -299,13 +300,13 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
     settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
 
     /// Every supported peer knows the name, so it receives the value whenever the legacy method is requested.
-    if (!params.enable_packed_string_keys)
+    if (!description.methods.enable_packed_string_keys)
         settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = false;
 
     /// The same for `enable_fixed_and_packed_string_keys_in_aggregation`, whose plan default `false` is the
     /// method of a peer that predates it (see `AggregatingStep::serializeSettings`).
-    if (params.enable_fixed_and_packed_string_keys
-        && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
+    if (description.methods.enable_fixed_and_packed_string_keys
+        && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), getKeyNames(), getGroupingSetsParamsList()))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
 
     /// A peer below this version has `AggregationHashVersion::Initial`. The `Aggregating` steps of the same plan produce
@@ -316,13 +317,13 @@ void MergingAggregatedStep::serializeSettings(QueryPlanSerializationSettings & s
 void MergingAggregatedStep::serialize(Serialization & ctx) const
 {
     UInt8 flags = 0;
-    if (final)
+    if (description.final)
         flags |= 1;
-    if (params.overflow_row)
+    if (description.overflow_row)
         flags |= 2;
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
         flags |= 4;
-    if (params.stats_collecting_params.isCollectionAndUseEnabled())
+    if (aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled())
         flags |= 8;
     if (should_produce_results_in_order_of_bucket_number)
         flags |= 16;
@@ -331,12 +332,13 @@ void MergingAggregatedStep::serialize(Serialization & ctx) const
 
     writeIntBinary(flags, ctx.out);
 
-    writeVarUInt(params.keys.size(), ctx.out);
-    for (const auto & key : params.keys)
+    writeVarUInt(description.keys.size(), ctx.out);
+    for (const auto & key : getKeyNames())
         ctx.writeColumnName(key);
 
-    if (!grouping_sets_params.empty())
+    if (!description.grouping_sets.empty())
     {
+        const auto grouping_sets_params = getGroupingSetsParamsList();
         writeVarUInt(grouping_sets_params.size(), ctx.out);
         for (const auto & grouping_set : grouping_sets_params)
         {
@@ -347,15 +349,15 @@ void MergingAggregatedStep::serialize(Serialization & ctx) const
         }
     }
 
-    serializeAggregateDescriptions(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptions(getAggregateDescriptions(), ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 
-    serializeSortDescription(group_by_sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    serializeSortDescription(getGroupBySortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    if (params.stats_collecting_params.isCollectionAndUseEnabled())
-        writeIntBinary(params.stats_collecting_params.key, ctx.out);
+    if (aggregation_settings.stats_collecting_params.isCollectionAndUseEnabled())
+        writeIntBinary(aggregation_settings.stats_collecting_params.key, ctx.out);
 
     if (ctx.step_version >= 1)
-        serializeAggregationMethods(aggregationMethodsOf(params), ctx.out);
+        serializeAggregationMethods(description.methods, ctx.out);
 }
 
 /// With grouping sets, `MergingAggregatedTransform` removes `__grouping_set` from the input and, for every set,
@@ -463,6 +465,10 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }
+            for (const auto & used_key : grouping_set.used_keys)
+                if (!std::ranges::contains(keys, used_key))
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "Column {} of a grouping set in a serialized query plan is not a key of the aggregation", used_key);
             if (num_keys > num_used_keys)
                 grouping_set.missing_keys.reserve(num_keys - num_used_keys);
             for (const auto & key : keys)
@@ -477,6 +483,12 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 
     SortDescription group_by_sort_description;
     deserializeSortDescription(group_by_sort_description, ctx.in, ctx.max_type_complexity);
+
+    for (const auto & column : group_by_sort_description)
+        if (!std::ranges::contains(keys, column.column_name))
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The `GROUP BY` sort description of a deserialized `MergingAggregated` step refers to {}, which is not a key",
+                column.column_name);
 
     /// The memory-bound merge is used with a non-empty sort description, and it does not support grouping sets.
     if (memory_bound_merging_of_aggregation_results_enabled && !group_by_sort_description.empty() && !grouping_sets_params.empty())
@@ -533,8 +545,8 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 
     auto merging_aggregated_step = std::make_unique<MergingAggregatedStep>(
         ctx.input_headers.front(),
-        std::move(params),
-        std::move(grouping_sets_params),
+        params,
+        grouping_sets_params,
         final,
         memory_efficient_aggregation,
         settings[Setting::aggregation_memory_efficient_merge_threads],
@@ -543,7 +555,7 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes],
         memory_bound_merging_of_aggregation_results_enabled);
 
-    merging_aggregated_step->applyOrder(std::move(group_by_sort_description));
+    merging_aggregated_step->applyOrder(group_by_sort_description);
 
     return merging_aggregated_step;
 }

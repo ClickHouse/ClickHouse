@@ -248,8 +248,8 @@ Block AggregatingStep::appendGroupingColumn(const Block & block, const Names & k
 
 AggregatingStep::AggregatingStep(
     const SharedHeader & input_header_,
-    Aggregator::Params params_,
-    GroupingSetsParamsList grouping_sets_params_,
+    const Aggregator::Params & params,
+    const GroupingSetsParamsList & grouping_sets_params,
     bool final_,
     size_t max_block_size_,
     size_t aggregation_in_order_max_block_bytes_,
@@ -267,9 +267,9 @@ AggregatingStep::AggregatingStep(
         /*output_header=*/nullptr, /// Made from the description below.
         getTraits(should_produce_results_in_order_of_bucket_number_),
         false)
-    , description(input_header_, params_, grouping_sets_params_, final_, group_by_use_nulls_)
-    , aggregation_settings(params_)
-    , hints(params_)
+    , description(input_header_, params, grouping_sets_params, final_, group_by_use_nulls_)
+    , aggregation_settings(params)
+    , hints(params)
     , explicit_sorting_required_for_aggregation_in_order(explicit_sorting_required_for_aggregation_in_order_)
     , aggregation_in_order_max_block_bytes(aggregation_in_order_max_block_bytes_)
     , should_produce_results_in_order_of_bucket_number(should_produce_results_in_order_of_bucket_number_)
@@ -1368,15 +1368,18 @@ bool AggregatingStep::memoryBoundMergingWillBeUsed() const
 
 AggregatingProjectionStep::AggregatingProjectionStep(
     SharedHeaders input_headers_,
-    Aggregator::Params params_,
-    bool final_,
+    const Aggregator::Params & params,
+    bool final,
     size_t merge_threads_,
     size_t temporary_data_merge_threads_)
-    : params(std::move(params_))
-    , final(final_)
+    : description(input_headers_.at(0), params, {}, final, /*group_by_use_nulls_=*/false)
+    , projection_description(description)
+    , aggregation_settings(params)
+    , hints(params)
     , merge_threads(merge_threads_)
     , temporary_data_merge_threads(temporary_data_merge_threads_)
 {
+    projection_description.rebindToStates(input_headers_.at(1));
     updateInputHeaders(std::move(input_headers_));
 }
 
@@ -1413,10 +1416,11 @@ void AggregatingProjectionStep::updateOutputHeader()
             "AggregatingProjectionStep is expected to have two input streams, got {}",
             input_headers.size());
 
-    auto normal_parts_header = params.getHeader(*input_headers.front(), final);
-    params.only_merge = true;
-    auto projection_parts_header = params.getHeader(*input_headers.back(), final);
-    params.only_merge = false;
+    description.rebind(input_headers.front());
+    projection_description.rebind(input_headers.back());
+
+    auto normal_parts_header = description.getAggregatedHeader();
+    auto projection_parts_header = projection_description.getAggregatedHeader();
 
     assertBlocksHaveEqualStructure(normal_parts_header, projection_parts_header, "AggregatingProjectionStep");
     output_header = std::make_shared<const Block>(std::move(normal_parts_header));
@@ -1426,6 +1430,11 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     QueryPipelineBuilders pipelines,
     const BuildQueryPipelineSettings & settings)
 {
+    checkHeaderLayout(pipelines.front()->getHeader(), *input_headers.front(), "the first pipeline before AggregatingProjectionStep");
+    checkHeaderLayout(pipelines.back()->getHeader(), *input_headers.back(), "the second pipeline before AggregatingProjectionStep");
+
+    auto params = DB::makeAggregatorParams(description, aggregation_settings, hints);
+    const bool final = description.final;
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;
     updateThreadsValues(new_merge_threads, new_temporary_data_merge_threads, params, settings);
@@ -1900,8 +1909,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),
-        std::move(params),
-        std::move(grouping_sets_params),
+        params,
+        grouping_sets_params,
         final,
         ctx.settings[QueryPlanSerializationSetting::max_block_size],
         ctx.settings[QueryPlanSerializationSetting::aggregation_in_order_max_block_bytes],

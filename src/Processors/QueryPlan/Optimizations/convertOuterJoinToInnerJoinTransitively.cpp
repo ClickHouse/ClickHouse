@@ -576,7 +576,7 @@ bool visit(QueryPlan::Node & root)
         {
             stack.push_back(
                 {node.children.front(),
-                 groupingKeys(merging_aggregated->getParams().keys, merging_aggregated->getGroupingSetsParamsList()),
+                 groupingKeys(merging_aggregated->getKeyNames(), merging_aggregated->getGroupingSetsParamsList()),
                  std::move(representation_read_columns)});
             continue;
         }

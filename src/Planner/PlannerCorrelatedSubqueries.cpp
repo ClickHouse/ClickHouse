@@ -1377,7 +1377,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<AggregatingStep>(
             std::move(input_header),
-            std::move(new_aggregator_params),
+            new_aggregator_params,
             aggeregating_step->getGroupingSetsParamsList(),
             aggeregating_step->getFinal(),
             aggeregating_step->getMaxBlockSize(),

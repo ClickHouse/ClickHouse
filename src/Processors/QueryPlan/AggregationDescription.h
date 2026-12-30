@@ -37,10 +37,10 @@ struct PositionalAggregateDescription
 {
     AggregateFunctionPtr function;
     Array parameters;
+    /// When the input has the states (see `AggregationDescription::only_merge`), the only one is the column with the state.
     ColumnNumbers arguments;
-    /// The names of the arguments of the source aggregation when the input has the states (see
-    /// `AggregationDescription::only_merge`). There are no such columns in the input: the names are for `EXPLAIN` and for
-    /// the serialized plan. Otherwise empty.
+    /// The names of the arguments of the source aggregation when the input has the states. There are no such columns in
+    /// the input: the names are for `EXPLAIN` and for the serialized plan. Otherwise empty.
     Names argument_labels;
     String column_name;
 };
@@ -68,7 +68,8 @@ struct AggregationDescription
 
     bool final = false;
     /// The input has the states of the aggregates, not their arguments. Its first columns are the keys and then the
-    /// states, in the order of the description, because `Aggregator` reads such an input in this way.
+    /// states, in the order of the description, because `Aggregator` reads such an input in this way. With grouping sets
+    /// the order can be different: `MergingAggregatedTransform` reorders the columns for each set.
     bool only_merge = false;
     bool overflow_row = false;
     bool group_by_use_nulls = false;

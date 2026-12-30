@@ -635,7 +635,7 @@ std::unique_ptr<AggregatingStep> buildMergeStep(const AggregatingStep & agg_step
 
     auto merge_step = std::make_unique<AggregatingStep>(
         input_header,
-        std::move(merge_params),
+        merge_params,
         GroupingSetsParamsList{}, /// `checkPattern` bails on grouping sets
         /*final_=*/true,
         agg_step.getMaxBlockSize(),
