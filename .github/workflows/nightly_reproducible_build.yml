@@ -52,7 +52,7 @@ jobs:
   dockers_build_amd:
     runs-on: [self-hosted, amd-small-ci-service]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Dockers Build (amd)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
@@ -86,7 +86,7 @@ jobs:
   dockers_build_arm:
     runs-on: [self-hosted, arm-small-ci-service]
     needs:
-    - config_workflow
+      - config_workflow
     name: "Dockers Build (arm)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
@@ -120,9 +120,9 @@ jobs:
   reproducible_build_reference:
     runs-on: [self-hosted, arm-large]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     name: "Reproducible build (reference)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
@@ -156,9 +156,9 @@ jobs:
   reproducible_build_varied:
     runs-on: [self-hosted, arm-large]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     name: "Reproducible build (varied)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
@@ -192,11 +192,11 @@ jobs:
   compare_reproducible_builds:
     runs-on: [self-hosted, arm-small]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - reproducible_build_reference
-    - reproducible_build_varied
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - reproducible_build_reference
+      - reproducible_build_varied
     name: "Compare reproducible builds"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
@@ -230,12 +230,12 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - compare_reproducible_builds
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - reproducible_build_reference
-    - reproducible_build_varied
+      - compare_reproducible_builds
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - reproducible_build_reference
+      - reproducible_build_varied
     if: ${{ always() }}
     name: "Finish Workflow"
     outputs:

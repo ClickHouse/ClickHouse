@@ -1215,7 +1215,7 @@ private:
 
 }
 
-bool CPCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, [[maybe_unused]] Expected & expected) const
+bool CPCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQuery> & node, Expected & expected) const
 {
     String src_path;
     if (!parseKeeperPath(pos, expected, src_path))
