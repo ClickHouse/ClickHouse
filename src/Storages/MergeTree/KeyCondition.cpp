@@ -1675,6 +1675,24 @@ static const ActionsDAG::Node * tryRemoveRepeatedConjunct(const ActionsDAG::Node
     return &nested;
 }
 
+/// A function can throw for constants that the query never evaluates, e.g. `toUInt32('abc')` from
+/// `id < 100 OR toUInt32(materialize('abc')) = 1`. Its value is then unknown to index analysis,
+/// which finds an input by its name: no column has an empty name.
+static const ActionsDAG::Node & addFunctionOrUnknown(
+    ActionsDAG & dag, const auto & function, ActionsDAG::NodeRawConstPtrs children, const DataTypePtr & result_type)
+{
+    try
+    {
+        return dag.addFunction(function, std::move(children), "");
+    }
+    catch (const Exception & e)
+    {
+        if (isQueryOuterGuardError(e.code()))
+            throw;
+        return dag.addInput("", result_type);
+    }
+}
+
 static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
     const ActionsDAG::Node & node,
     ActionsDAG & inverted_dag,
@@ -1878,7 +1896,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 {
                     const auto & func_name = it->second;
                     auto function_builder = FunctionFactory::instance().get(func_name, context);
-                    res = &inverted_dag.addFunction(function_builder, children, "");
+                    res = &addFunctionOrUnknown(inverted_dag, function_builder, children, node.result_type);
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)
                         res = rewriteClonedCondition(res, func_name, inverted_dag, inputs_mapping, context);
@@ -1904,11 +1922,11 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     if (types_changed)
                     {
                         auto function_builder = FunctionFactory::instance().get(name, context);
-                        res = &inverted_dag.addFunction(function_builder, children, "");
+                        res = &addFunctionOrUnknown(inverted_dag, function_builder, children, node.result_type);
                     }
                     else
                     {
-                        res = &inverted_dag.addFunction(node.function_base, children, "");
+                        res = &addFunctionOrUnknown(inverted_dag, node.function_base, children, node.result_type);
                     }
 
                     if (!need_inversion && boolean_context)
