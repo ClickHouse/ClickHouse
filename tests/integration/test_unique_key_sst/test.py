@@ -11,6 +11,16 @@ logging.getLogger().setLevel(logging.INFO)
 logging.getLogger().addHandler(logging.StreamHandler())
 
 cluster = ClickHouseCluster(__file__)
+# Transactions refuse to start unless Keeper advertises these. The list is per cluster: the last
+# `add_instance` wins, so every instance passes the full list.
+KEEPER_FEATURE_FLAGS = [
+    "filtered_list",
+    "multi_read",
+    "list_with_stat_and_data",
+    "check_stat",
+    "create_if_not_exists",
+    "try_remove",
+]
 node = cluster.add_instance(
     "node",
     main_configs=["configs/config.d/storage_policy.xml"],
@@ -19,13 +29,7 @@ node = cluster.add_instance(
     # UNIQUE KEY reads and writes both open a transaction, and `TransactionLog` loads from
     # Keeper, so every query here needs one.
     with_zookeeper=True,
-    # Transactions refuse to start unless Keeper advertises these.
-    keeper_required_feature_flags=[
-        "filtered_list",
-        "multi_read",
-        "list_with_stat_and_data",
-        "check_stat",
-    ],
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
     # The tests operate on local part/metadata files directly; with the remote
     # database disk ("db disk" CI flavor) the table metadata .sql lives in S3
     # and the metadata edit below would have nothing to sed.
@@ -41,12 +45,7 @@ node_plain_rewritable_default = cluster.add_instance(
     ],
     with_minio=True,
     with_zookeeper=True,
-    keeper_required_feature_flags=[
-        "filtered_list",
-        "multi_read",
-        "list_with_stat_and_data",
-        "check_stat",
-    ],
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
 )
 
 # The default profile limits reads, and the dense-index rebuild must not inherit that.
@@ -54,12 +53,7 @@ node_read_limits = cluster.add_instance(
     "node_read_limits",
     user_configs=["configs/users.d/read_limits.xml"],
     with_zookeeper=True,
-    keeper_required_feature_flags=[
-        "filtered_list",
-        "multi_read",
-        "list_with_stat_and_data",
-        "check_stat",
-    ],
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
     with_remote_database_disk=False,
 )
 
@@ -282,7 +276,7 @@ def test_unique_key_sst_checksums(started_cluster):
     # `unique_key_index.sst` is recorded in `checksums.txt`:
     # 1. Normal round-trip: a valid SST survives DETACH + ATTACH.
     # 2. Size-preserving corruption: passes the load-time size check (hashes are not
-    #    verified at load), caught by the SST validation, rebuilt.
+    #    verified at load), caught when the SST is opened, rebuilt.
     # 3. Missing SST with a checksum entry: rejected by the size check, part
     #    detached as broken (fail closed; no rebuild - the entry makes it a plain
     #    consistency failure).
@@ -337,23 +331,26 @@ def test_unique_key_sst_checksums(started_cluster):
     assert node.query("SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_sst_checksums' AND active") == "1\n"
     assert node.query("SELECT count(), sum(id) FROM uk_sst_checksums") == "500\t124750\n"
 
-    # --- Size-preserving corruption: overwrite bytes in the middle without changing
-    # the length, so the load-time size check passes and the SST validation detects
-    # the damage and rebuilds the file.
+    # --- Size-preserving corruption: overwrite the end of the footer without changing
+    # the length. The load-time size check passes, so the open detects the
+    # damage and the load rebuilds the file.
     part_path = get_active_part_path(node, "uk_sst_checksums")
     full_size = file_size(node, part_path + "unique_key_index.sst")
     sst_path = shlex.quote(part_path + "unique_key_index.sst")
     node.query("DETACH TABLE uk_sst_checksums")
-    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={sst_path} bs=1 seek={full_size // 2} conv=notrunc status=none")
+    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={sst_path} bs=1 seek={full_size - 16} conv=notrunc status=none")
 
     # sst_size_unchanged_after_damage
     assert file_size(node, part_path + "unique_key_index.sst") == full_size
 
-    node.query("ATTACH TABLE uk_sst_checksums", settings={"send_logs_level": "error"})
+    node.query("ATTACH TABLE uk_sst_checksums", settings={"send_logs_level": "none"})
 
     # active_parts_after_corrupt_rebuild / rows_after_corrupt_rebuild
     assert node.query("SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_sst_checksums' AND active") == "1\n"
     assert node.query("SELECT count(), sum(id) FROM uk_sst_checksums") == "500\t124750\n"
+
+    # damaged_bytes_rewritten
+    assert "XXXXXXXXXXXXXXXX" not in bash(node, f"tail -c 16 {sst_path} | tr -cd 'X'")
 
     # --- Missing SST: the checksum entry turns it into a plain consistency failure.
     part_path = get_active_part_path(node, "uk_sst_checksums")
@@ -430,7 +427,7 @@ def test_unique_key_sst_checksums(started_cluster):
     ro_sst_keep = shlex.quote(ro_path + "unique_key_index.sst.keep")
     node.query("DETACH TABLE uk_sst_ro")
     bash(node, f"cp {ro_sst} {ro_sst_keep}")
-    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={ro_sst} bs=1 seek={ro_full_size // 2} conv=notrunc status=none")
+    bash(node, f"printf 'XXXXXXXXXXXXXXXX' | dd of={ro_sst} bs=1 seek={ro_full_size - 16} conv=notrunc status=none")
 
     # readonly_attach_with_corrupt_sst_fails
     assert "UNIQUE_KEY_DENSE_INDEX_UNREADABLE" in node.query_and_get_error("ATTACH TABLE uk_sst_ro")
@@ -696,8 +693,8 @@ def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
     )
     assert node.query("SELECT id, v FROM uk_encrypted ORDER BY id") == EXPECTED_ROWS
 
-    # DETACH + ATTACH: load-time validation opens and checksum-verifies the
-    # encrypted SST through positional reads.
+    # DETACH + ATTACH: load-time validation opens the encrypted SST
+    # through positional reads.
     node.query("DETACH TABLE uk_encrypted SYNC")
     node.query("ATTACH TABLE uk_encrypted", settings=UK_SETTINGS)
     assert (

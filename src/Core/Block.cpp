@@ -43,9 +43,9 @@ namespace ErrorCodes
 }
 
 template <typename ReturnType, typename... FmtArgs>
-static ReturnType onError(int code [[maybe_unused]],
-                          FormatStringHelper<FmtArgs...> fmt_string [[maybe_unused]],
-                          FmtArgs && ...fmt_args [[maybe_unused]])
+static ReturnType onError(int code,
+                          FormatStringHelper<FmtArgs...> fmt_string,
+                          FmtArgs && ...fmt_args)
 {
     if constexpr (std::is_same_v<ReturnType, void>)
         throw Exception(code, std::move(fmt_string), std::forward<FmtArgs>(fmt_args)...);
@@ -898,7 +898,10 @@ Block Block::sortColumns() const
     {
         size_t i = 0;
         for (auto it = index_by_name.begin(); it != index_by_name.end(); ++it)
-            sorted_index_by_name[i++] = it;
+        {
+            sorted_index_by_name[i] = it;
+            ++i;
+        }
     }
     ::sort(sorted_index_by_name.begin(), sorted_index_by_name.end(), [](const auto & lhs, const auto & rhs)
     {
@@ -1134,16 +1137,28 @@ void getBlocksDifference(const Block & lhs, const Block & rhs, std::string & out
             /// Therefore, the preference will be given to the field, which is in the left block (expected_block), therefore
             /// in `diff` the column from `actual_block` will get.
             if (lcs[l][r - 1] >= lcs[l - 1][r])
-                right_columns.push_back(rhs.safeGetByPosition(--r));
+            {
+                --r;
+                right_columns.push_back(rhs.safeGetByPosition(r));
+            }
             else
-                left_columns.push_back(lhs.safeGetByPosition(--l));
+            {
+                --l;
+                left_columns.push_back(lhs.safeGetByPosition(l));
+            }
         }
     }
 
     while (l > 0)
-        left_columns.push_back(lhs.safeGetByPosition(--l));
+    {
+        --l;
+        left_columns.push_back(lhs.safeGetByPosition(l));
+    }
     while (r > 0)
-        right_columns.push_back(rhs.safeGetByPosition(--r));
+    {
+        --r;
+        right_columns.push_back(rhs.safeGetByPosition(r));
+    }
 
     {
         WriteBufferFromString lhs_diff_writer(out_lhs_diff);

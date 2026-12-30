@@ -78,11 +78,11 @@ GTEST_TEST(DataTypesBinaryEncoding, EncodeAndDecode)
     check(make_intrusive<DataTypeFixedString>(10));
     check(DataTypeFactory::instance().get("Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = -128)"));
     check(DataTypeFactory::instance().get("Enum16('a' = 1, 'b' = 2, 'c' = 3, 'd' = -1000)"));
-    check(make_intrusive<DataTypeDecimal32>(3, 6));
-    check(make_intrusive<DataTypeDecimal64>(3, 6));
-    check(make_intrusive<DataTypeDecimal128>(3, 6));
-    check(make_intrusive<DataTypeDecimal256>(3, 6));
-    check(make_intrusive<DataTypeDecimal512>(3, 6));
+    check(make_intrusive<DataTypeDecimal32>(8, 6));
+    check(make_intrusive<DataTypeDecimal64>(16, 6));
+    check(make_intrusive<DataTypeDecimal128>(32, 6));
+    check(make_intrusive<DataTypeDecimal256>(64, 6));
+    check(make_intrusive<DataTypeDecimal512>(128, 6));
     check(make_intrusive<DataTypeUUID>());
     check(DataTypeFactory::instance().get("Array(UInt32)"));
     check(DataTypeFactory::instance().get("Array(Array(Array(UInt32)))"));
