@@ -66,3 +66,12 @@ WHERE (__table1.d != _CAST(1325239200, \'DateTime(\\\'Pacific/Apia\\\')\')) OR (
 2	2	2	2	2	2	2	2
 2
 2
+-- a Date32 bound of a DateTime in another time zone than the session one is compared in the session time zone
+0
+0
+0
+0
+-- a folded OR keeps the type of the IN argument above it on the shards
+0
+0
+0
