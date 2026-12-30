@@ -1373,8 +1373,8 @@ AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const AST
 /// Engines without a source, such as `Merge`, are not affected by source grants, so they keep their behavior.
 /// A function with a source but no engine, such as `filesystem`, needs unfiltered `READ` and `WRITE` on its source instead.
 std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition,
-    bool is_restore_with_known_structure, LoadingStrictnessLevel mode)
+    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, LoadingStrictnessLevel mode,
+    bool is_restore_with_known_structure)
 {
     /// The arguments are parsed, because `url` takes the engine of the scheme, e.g. `S3` for `url('s3://...')`. A copy is
     /// parsed, because parsing may change the arguments, e.g. `mysql` takes out its `SETTINGS`, which the structure
@@ -1591,8 +1591,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 create.as_table_function->ptr(),
                 getAttachContext(create, getContext()),
                 isReplayedTableDefinition(mode, create, getContext()),
-                isRestoreWithKnownStructure(create, is_restore_from_backup),
-                mode))
+                mode,
+                isRestoreWithKnownStructure(create, is_restore_from_backup)))
             getContext()->checkAccess(*access);
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
@@ -5459,8 +5459,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         const auto mode = getTableLoadingStrictnessLevel(create);
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(), getAttachContext(create, getContext()),
-                isReplayedTableDefinition(mode, create, getContext()),
-                isRestoreWithKnownStructure(create, is_restore_from_backup), mode))
+                isReplayedTableDefinition(mode, create, getContext()), mode,
+                isRestoreWithKnownStructure(create, is_restore_from_backup)))
             required_access.push_back(std::move(*access));
     }
 

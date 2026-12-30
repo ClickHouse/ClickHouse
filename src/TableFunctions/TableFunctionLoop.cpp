@@ -33,6 +33,19 @@ namespace DB
             static constexpr auto name = "loop";
             std::string getName() const override { return name; }
             bool canBeUsedToCreateTable() const override { return false; }
+
+            /// The database and the table of `loop(database, table)` are evaluated when it is parsed. In the target of a
+            /// table defined by `remote`, the access to the table they name is checked for the user who defines the table,
+            /// and the table is read later with other credentials, so the definition keeps their values: a computed name
+            /// could name another table then. A table function in `loop(f(...))` is evaluated by the caller.
+            void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override
+            {
+                if (!ast_function.arguments || ast_function.arguments->children.size() != 2)
+                    return;
+                auto & args = ast_function.arguments->children;
+                args[0] = evaluateConstantExpressionForDatabaseName(args[0], context);
+                args[1] = evaluateConstantExpressionOrIdentifierAsLiteral(args[1], context);
+            }
         private:
             StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
             const char * getStorageEngineName() const override { return "Loop"; }

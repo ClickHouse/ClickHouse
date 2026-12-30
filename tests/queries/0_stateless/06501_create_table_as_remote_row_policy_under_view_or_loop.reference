@@ -1,4 +1,5 @@
---- a table filtered by a row policy
+--- a user with a row policy, the target reads a table filtered by it
+visible
 ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
@@ -6,6 +7,20 @@ ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
 ACCESS_DENIED
---- a table without a row policy
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- nothing was created
+0
+--- a user with a row policy, a target that does not read a table filtered by it
+free
+hidden
+free
+free
+t
+2
+--- the definition keeps the arguments of loop and merge that were checked
+0
 free
 free

@@ -21,11 +21,15 @@
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/EnabledRowPolicies.h>
-#include <Common/quoteString.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
+#include <Storages/StorageMerge.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Common/typeid_cast.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
+#include <array>
 
 
 namespace DB
@@ -99,6 +103,15 @@ void forEachChild(const IAST & ast, Visit && visit)
         visit(child, /* is_table_function_position = */ table_expression && child.get() == table_expression->table_function.get());
 }
 
+/// The table functions that read the table named by their first arguments: `f(db.table, ...)`, `f(table)` or
+/// `f(db, table, ...)`. Other table functions take strings that are not names of tables, e.g. the data of `values`.
+bool readsTableNamedByArguments(const String & table_function_name)
+{
+    static constexpr std::array<std::string_view, 6> names{
+        "loop", "mergeTreeIndex", "mergeTreeProjection", "mergeTreeAnalyzeIndexes", "mergeTreeTextIndex", "mergeTreeCodecBlockCounts"};
+    return std::ranges::find(names, table_function_name) != names.end();
+}
+
 /// The name of a database or of a table that an argument of a table function may be: an identifier or a string literal.
 std::optional<String> tryGetNameArgument(const ASTPtr & argument)
 {
@@ -108,6 +121,25 @@ std::optional<String> tryGetNameArgument(const ASTPtr & argument)
         return literal->value.safeGet<String>();
     return {};
 }
+
+/// The table that `x IN t` reads: the right operand of an operator of the `IN` family that is an identifier.
+std::optional<StorageID> tryGetTableOfInOperator(const ASTFunction & function)
+{
+    static constexpr std::array<std::string_view, 8> names{
+        "in", "notIn", "globalIn", "globalNotIn", "nullIn", "notNullIn", "globalNullIn", "globalNotNullIn"};
+    if (std::ranges::find(names, function.name) == names.end() || !function.arguments || function.arguments->children.size() != 2)
+        return {};
+
+    const auto * identifier = function.arguments->children[1]->as<ASTIdentifier>();
+    if (!identifier)
+        return {};
+    if (identifier->name_parts.size() == 1)
+        return StorageID("", identifier->name_parts[0]);
+    if (identifier->name_parts.size() == 2)
+        return StorageID(identifier->name_parts[0], identifier->name_parts[1]);
+    return {};
+}
+
 
 }
 
@@ -268,20 +300,89 @@ void TableFunctionRemote::throwIfRowPolicyFiltersLocalTarget(const ContextPtr & 
     if (remote_table_function_ptr || !hasLocalShard())
         return;
 
-    throwIfRowPolicyFiltersTable(remote_table_id.database_name, remote_table_id.table_name, name, context);
+    NameSet visited;
+    throwIfRowPolicyFiltersTableOrItsSources(remote_table_id, name, context, visited);
 }
 
-void TableFunctionRemote::throwIfRowPolicyFiltersTable(
-    const String & database_name, const String & table_name, const String & function_name, const ContextPtr & context)
+void TableFunctionRemote::throwIfRowPolicyFiltersTableOrItsSources(
+    const StorageID & table, const String & function_name, const ContextPtr & context, NameSet & visited)
 {
-    const String & database = database_name.empty() ? context->getCurrentDatabase() : database_name;
-    auto row_policy_filter = context->getRowPolicyFilter(database, table_name, RowPolicyFilterType::SELECT_FILTER);
-    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+    const StorageID table_id(table.database_name.empty() ? context->getCurrentDatabase() : table.database_name, table.table_name);
+    if (!visited.emplace(table_id.getFullTableName()).second)
+        return;
+
+    const auto storage = DatabaseCatalog::instance().tryGetTable(table_id, context);
+    if (!storage)
+    {
+        /// The table may be absent here, e.g. with `ON CLUSTER`, or the name is not of a table (a `WITH` alias):
+        /// the policies of the name are checked.
+        auto row_policy_filter = context->getRowPolicyFilter(
+            table_id.database_name, table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throwRowPolicyFiltersTable(table_id, function_name);
+        return;
+    }
+
+    /// Also the policies of the tables that an `Alias` reads, see `IStorage::getUnderlyingStorages`.
+    if (getEffectiveRowPolicyFilter(*storage, table_id, context))
+        throwRowPolicyFiltersTable(table_id, function_name);
+
+    /// The tables that the table reads are read with the credentials of the function as well.
+    const String engine = storage->getName();
+    if (engine == "View")
+    {
+        /// A `DEFINER` view reads with the grants and the policies of its definer, whoever reads it. Another view reads
+        /// with those of whoever reads it, which are the credentials of the function.
+        const auto metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+        if (metadata->sql_security_type != SQLSecurityType::DEFINER)
+            if (const auto & view_query = metadata->getSelectQuery().inner_query)
+                throwIfRowPolicyFiltersLocalTablesOf(view_query, function_name, context, /* is_table_function_position = */ false, visited);
+    }
+    else if (const auto * merge = typeid_cast<const StorageMerge *>(storage.get()))
+    {
+        throwIfRowPolicyFiltersTablesOfMerge(*merge, function_name, context, visited);
+    }
+    else if (storage->isView() || engine == "Buffer" || engine == "Distributed")
+    {
+        /// Which tables these read is not followed here: a materialized view reads its target table, a `Buffer` table
+        /// its destination, a `Distributed` table its local shards.
+        throwIfRowPolicyRestrictsUser(function_name, context);
+    }
+}
+
+void TableFunctionRemote::throwIfRowPolicyFiltersTablesOfMerge(
+    const StorageMerge & merge, const String & function_name, const ContextPtr & context, NameSet & visited)
+{
+    for (const auto & iterator : merge.getDatabaseIterators(context))
+        for (; iterator->isValid(); iterator->next())
+            if (iterator->table())
+                throwIfRowPolicyFiltersTableOrItsSources(
+                    StorageID(iterator->databaseName(), iterator->name()), function_name, context, visited);
+}
+
+void TableFunctionRemote::throwRowPolicyFiltersTable(const StorageID & table_id, const String & function_name)
+{
+    throw Exception(
+        ErrorCodes::ACCESS_DENIED,
+        "Cannot create a table over {} with the table function `{}` because a row policy applies to it. "
+        "A query to the table can read with the credentials of the function the rows that the policy hides",
+        table_id.getNameForLogs(), function_name);
+}
+
+void TableFunctionRemote::throwIfRowPolicyRestrictsUser(const String & function_name, const ContextPtr & context)
+{
+    /// Which tables a materialized view, a `Buffer` or a `Distributed` table reads is not followed. If a row policy
+    /// restricts some rows of some table for the user, nobody can tell that the target does not read them, so the user
+    /// cannot store a target that is read with other credentials. The same is required of `ALTER TABLE ... ATTACH
+    /// PARTITION ... FROM` when the hosts do not check the user, see `InterpreterAlterQuery`.
+    if (context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
-            "Cannot create a table over {}.{} with the table function `{}` because a row policy applies to it. "
-            "A query to the table can read with the credentials of the function the rows that the policy hides",
-            backQuoteIfNeed(database), backQuoteIfNeed(table_name), function_name);
+            "Cannot create a table with the table function `{}` over a target on this server that reads a materialized view, "
+            "a `Buffer` or a `Distributed` table, because a row policy restricts the rows of some table for the user. A query "
+            "to the table can read with the credentials of the function the rows that the policy hides, and which tables "
+            "the target reads is not known in advance",
+            function_name);
 }
 
 bool TableFunctionRemote::hasLocalShard() const
@@ -319,15 +420,17 @@ void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_func
     /// to the table can come back to this server with the credentials of the function, which no row policy of the user
     /// filters, and execute the target unfiltered, e.g. `view(SELECT * FROM t)`, `loop(t)`, or a nested `remote` with a
     /// local shard. So such tables are checked as the direct target of the function is.
-    throwIfRowPolicyFiltersLocalTablesOf(target_function, "remote", context, /* is_table_function_position = */ true);
+    NameSet visited;
+    throwIfRowPolicyFiltersLocalTablesOf(target_function, "remote", context, /* is_table_function_position = */ true, visited);
 }
 
 void TableFunctionRemote::throwIfRowPolicyFiltersLocalTablesOf(
-    const ASTPtr & ast, const String & function_name, const ContextPtr & context, bool is_table_function_position)
+    const ASTPtr & ast, const String & function_name, const ContextPtr & context, bool is_table_function_position, NameSet & visited)
 {
-    /// The tables are found anywhere in the target: in a `FROM` clause of a subquery (`view`), as the target of another
-    /// `remote`, and as an argument of another table function (`loop`).
-    if (const auto * function = ast->as<ASTFunction>(); function && is_table_function_position)
+    /// The tables are found anywhere in the target: in a `FROM` clause of a subquery (`view`), on the right of `IN`, as the
+    /// target of another `remote`, and as an argument of another table function (`loop`), and in what these tables read.
+    const auto * function = ast->as<ASTFunction>();
+    if (function && is_table_function_position)
     {
         if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
         {
@@ -336,48 +439,59 @@ void TableFunctionRemote::throwIfRowPolicyFiltersLocalTablesOf(
                 /// What a nested `remote` reads is local only if it has a local shard.
                 auto parsed = TableFunctionFactory::instance().get(ast->clone(), context);
                 const auto & nested_remote = typeid_cast<const TableFunctionRemote &>(*parsed);
-                nested_remote.throwIfRowPolicyFiltersLocalTarget(context);
-                if (nested_remote.remote_table_function_ptr && nested_remote.hasLocalShard())
+                if (!nested_remote.hasLocalShard())
+                    return;
+                if (nested_remote.remote_table_function_ptr)
                     throwIfRowPolicyFiltersLocalTablesOf(
-                        nested_remote.remote_table_function_ptr, nested_remote.name, context, /* is_table_function_position = */ true);
+                        nested_remote.remote_table_function_ptr, nested_remote.name, context, /* is_table_function_position = */ true,
+                        visited);
+                else
+                    throwIfRowPolicyFiltersTableOrItsSources(nested_remote.remote_table_id, nested_remote.name, context, visited);
                 return;
             }
 
-            /// Another function may read a table that its arguments name, e.g. `loop(db.table)` or `loop(db, table)`. Each
-            /// argument that can be such a name is taken for one: a row policy on a table of this name is refused anyway.
-            std::optional<String> previous_name;
+            if (table_function->getName() == "merge")
+            {
+                /// The tables that match the arguments, which `evaluateArgumentsOfTableDefinition` keeps in the definition.
+                const auto merge_ast = ast->clone();
+                const auto storage = TableFunctionFactory::instance().get(merge_ast, context)->execute(merge_ast, context, "merge");
+                if (const auto * merge = typeid_cast<const StorageMerge *>(storage.get()))
+                    throwIfRowPolicyFiltersTablesOfMerge(*merge, function_name, context, visited);
+                return;
+            }
+
+            if (readsTableNamedByArguments(table_function->getName()) && function->arguments && !function->arguments->children.empty())
+            {
+                const auto & arguments = function->arguments->children;
+                const auto * identifier = arguments[0]->as<ASTIdentifier>();
+                if (identifier && identifier->name_parts.size() == 2)
+                    throwIfRowPolicyFiltersTableOrItsSources(
+                        StorageID(identifier->name_parts[0], identifier->name_parts[1]), function_name, context, visited);
+                else if (auto first = tryGetNameArgument(arguments[0]); first && arguments.size() == 1)
+                    throwIfRowPolicyFiltersTableOrItsSources(StorageID("", *first), function_name, context, visited);
+                else if (auto second = arguments.size() >= 2 ? tryGetNameArgument(arguments[1]) : std::nullopt; first && second)
+                    throwIfRowPolicyFiltersTableOrItsSources(StorageID(*first, *second), function_name, context, visited);
+            }
+
             forEachArgumentOfTableFunction(*function, [&](const ASTPtr & argument, bool is_position)
             {
-                if (!is_position)
-                    return;
-
-                if (const auto * identifier = argument->as<ASTIdentifier>(); identifier && identifier->name_parts.size() == 2)
-                    throwIfRowPolicyFiltersTable(identifier->name_parts[0], identifier->name_parts[1], function_name, context);
-
-                auto current_name = tryGetNameArgument(argument);
-                if (current_name)
-                {
-                    throwIfRowPolicyFiltersTable(/* database_name = */ "", *current_name, function_name, context);
-                    if (previous_name)
-                        throwIfRowPolicyFiltersTable(*previous_name, *current_name, function_name, context);
-                }
-                previous_name = std::move(current_name);
-
-                throwIfRowPolicyFiltersLocalTablesOf(argument, function_name, context, is_position);
+                throwIfRowPolicyFiltersLocalTablesOf(argument, function_name, context, is_position, visited);
             });
             return;
         }
     }
 
+    if (function)
+        if (auto table = tryGetTableOfInOperator(*function))
+            throwIfRowPolicyFiltersTableOrItsSources(*table, function_name, context, visited);
+
     if (const auto * table_expression = ast->as<ASTTableExpression>(); table_expression && table_expression->database_and_table_name)
-    {
-        auto table_id = table_expression->database_and_table_name->as<ASTTableIdentifier &>().getTableId();
-        throwIfRowPolicyFiltersTable(table_id.database_name, table_id.table_name, function_name, context);
-    }
+        throwIfRowPolicyFiltersTableOrItsSources(
+            table_expression->database_and_table_name->as<ASTTableIdentifier &>().getTableId(), function_name, context, visited);
 
     forEachChild(*ast, [&](const ASTPtr & child, bool is_position)
     {
-        throwIfRowPolicyFiltersLocalTablesOf(child, function_name, context, is_position);
+        throwIfRowPolicyFiltersLocalTablesOf(child, function_name, context, is_position, visited);
     });
 }
 
