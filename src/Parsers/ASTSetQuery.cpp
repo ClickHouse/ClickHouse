@@ -86,6 +86,14 @@ public:
 };
 
 
+NameToNameMap ASTSetQuery::getQueryParametersMap() const
+{
+    NameToNameMap result;
+    for (const auto & [name, value] : query_parameters)
+        result.insert_or_assign(name, value);
+    return result;
+}
+
 void ASTSetQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
     /// None of the members below is a child, so the default implementation does not see them.
@@ -168,7 +176,10 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             if (format.hidden_secrets && *masked == HIDDEN_SECRET_LITERAL)
                 format.hidden_secrets->add(change.value);
             else if (format.hidden_secrets)
+            {
                 format.hidden_secrets->add(applyVisitor(FieldVisitorToSetting(), change.value), *masked);
+                format.hidden_secrets->addParameters(change.value);
+            }
         }
         else
             ostr << " = " << applyVisitor(FieldVisitorToSetting(), change.value);
@@ -193,7 +204,18 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             first = false;
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
-        ostr << " = " << quoteString(value);
+        /// The binding of a placeholder that the query hides, which is formatted before its settings.
+        if (!format.show_secrets && format.hidden_secrets && format.hidden_secrets->hidesBinding(name, value))
+        {
+            ostr << " = " << HIDDEN_SECRET_LITERAL;
+            format.hidden_secrets->addText(value);
+        }
+        else
+        {
+            ostr << " = " << quoteString(value);
+            if (format.hidden_secrets)
+                format.hidden_secrets->addVisibleBinding();
+        }
     }
 }
 

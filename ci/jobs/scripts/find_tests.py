@@ -918,11 +918,16 @@ class Targeting:
         start time, resolved once by the config job. A rerun (including a rerun
         of failed jobs only) uses the start of its attempt, so it picks up the
         failures and coverage recorded since, and its jobs agree with each other.
+
+        The merge queue keeps the workflow start time on reruns too: its targeted
+        integration check splits the selection into batches, and a rerun of only the
+        failed batch must get the same partition, otherwise a failed module could move
+        to a batch that passed in the earlier attempt and is not run again.
         """
         if not hasattr(self, "_selection_cutoff"):
             if self.info.is_local_run:
                 start = datetime.now(timezone.utc)
-            elif self.info.run_attempt > 1:
+            elif self.info.run_attempt > 1 and not self.info.is_merge_queue_event:
                 start = self._run_attempt_start_time()
             else:
                 assert (
@@ -1276,7 +1281,8 @@ class Targeting:
 
     def get_change_diff(self):
         """The change diff that the Config Workflow stored for this run, see
-        `Info.get_change_diff`. In the merge queue it is the diff of the linked PR."""
+        `Info.get_change_diff`. In the merge queue it is the diff of the merge-group
+        commit against the queue base, so its line numbers are those of current `master`."""
         change_diff = self.info.get_change_diff()
         if change_diff is None:
             raise GitHubUnavailableError(
@@ -1374,6 +1380,22 @@ class Targeting:
         if include_changed_tests and self.job_type == self.STATELESS_JOB_TYPE:
             changed, result = self.get_changed_or_new_tests_with_info(strict=True)
             results.append(result)
+        durations = None
+        if self.job_type == self.INTEGRATION_JOB_TYPE:
+            from ci.jobs.scripts.integration_tests_configs import TEST_DURATIONS
+
+            durations = TEST_DURATIONS
+            # The modules `integration_test_job.py` runs whatever the selection, so
+            # that the time budget does not count them.
+            changed_files = self.info.get_changed_files() or []
+            changed = [
+                f.removeprefix("tests/integration/")
+                for f in changed_files
+                if self.is_integration_test_file(f)
+            ]
+            changed += [
+                m for m in self.owning_test_modules(changed_files) if m not in changed
+            ]
         failed = []
         # The merge queue reruns the selection against the merged state to catch
         # conflicts with `master` changes that landed after the PR's last CI run.
@@ -1401,6 +1423,7 @@ class Targeting:
             normalize,
             self.config,
             master_uncovered=master_uncovered,
+            durations=durations,
         )
         self.selection_diagnostics.update(
             {
@@ -1412,7 +1435,11 @@ class Targeting:
             }
         )
         ranked = [record["test"] for record in selection["selected"]]
-        details = f"Found {len(ranked)} relevant tests; {len(selection['rejected'])} excluded by temporary ceiling"
+        if self.config.coverage_time_budget_ms:
+            limit = f"the time budget of {self.config.coverage_time_budget_ms // 60000} min"
+        else:
+            limit = "temporary ceiling"
+        details = f"Found {len(ranked)} relevant tests; {len(selection['rejected'])} excluded by {limit}"
         if selection["mandatory_overflow"]:
             details += f"; mandatory tests exceed ceiling by {selection['mandatory_overflow']} (all retained)"
         print(details)

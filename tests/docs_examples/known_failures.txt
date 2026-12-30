@@ -128,6 +128,7 @@ Function/today#1                          unstable  # the output depends on the 
 Function/transactionID#0                  unstable  # the output is not the same on every run
 Function/transactionLatestSnapshot#0      unstable  # the snapshot counter grows with the number of transactions the server has run
 Function/transactionOldestSnapshot#0      unstable  # the snapshot counter grows with the number of transactions the server has run
+Function/transactionSnapshot#0            unstable  # the snapshot counter grows with the number of transactions the server has run
 Function/uptime#0                         output  # the response describes the server or the machine it runs on
 Function/version#0                        output  # the response describes the server or the machine it runs on
 Function/yesterday#0                      unstable  # the output depends on the current date

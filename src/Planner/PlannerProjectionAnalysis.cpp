@@ -107,6 +107,10 @@ ASTPtr makeStoredNameAST(const QueryTreeNodePtr & node, const ContextPtr & conte
         return makeASTFunction("lambda", makeASTFunction("tuple", std::move(arguments)), makeStoredNameAST(lambda_node->getExpression(), context));
     }
 
+    /// a table on the right of `IN`
+    if (const auto * table_node = node->as<TableNode>())
+        return table_node->toASTIdentifier();
+
     /// literals and subqueries are named as written
     if (node->hasOriginalAST())
         return node->getOriginalAST();
@@ -261,7 +265,9 @@ constexpr std::array server_settings{
     "enable_extended_results_for_datetime_functions", "array_count_legacy_uint32_result",
     "geo_distance_returns_float64_on_float64_arguments", "function_json_value_return_type_allow_nullable",
     "allow_lossy_numeric_supertype", "use_variant_as_common_type", "optimize_if_transform_const_strings_to_lowcardinality",
-    "optimize_if_transform_strings_to_enum", "enable_named_columns_in_function_tuple", "least_greatest_legacy_null_behavior"};
+    "optimize_if_transform_strings_to_enum", "enable_named_columns_in_function_tuple", "least_greatest_legacy_null_behavior",
+    /// the parts store the states of the type that the server settings give, as a table reload resolves it
+    "cast_keep_nullable"};
 
 /// session settings must not change what a projection means
 ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, const ContextPtr & context)

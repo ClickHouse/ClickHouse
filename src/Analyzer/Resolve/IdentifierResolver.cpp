@@ -187,12 +187,12 @@ static FunctionNodePtr wrapExpressionNodeInFunctionWithSecondConstantStringArgum
 
 static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
-    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "getSubcolumn", subcolumn_name, context);
+    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "getSubcolumn", std::move(subcolumn_name), context);
 }
 
 static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
-    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
+    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", std::move(subcolumn_name), context);
 }
 
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
@@ -440,8 +440,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         if (database)
             storage = database->tryGetTable(storage_id.table_name, context);
         /// Adopt the replacement's identity so TableNode stays resolvable by UUID.
+        /// Copy only uuid since table_name might be meanwhile replaced in very rare scenario by renameInMemory
         if (storage)
-            storage_id = storage->getStorageID();
+            storage_id.uuid = storage->getStorageID().uuid;
     }
     if (!storage)
         return {};
@@ -646,7 +647,7 @@ std::pair<String, String> IdentifierResolver::tryGetTableNameHint(const Identifi
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(const Identifier & expression_identifier,
     size_t identifier_bind_size,
     const QueryTreeNodePtr & compound_expression,
-    String compound_expression_source,
+    const String & compound_expression_source,
     IdentifierResolveScope & scope,
     bool can_be_not_found)
 {
@@ -802,7 +803,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromTableColumns(const 
         return wrapExpressionNodeInSubcolumn(subcolumn_info->column_node, String(subcolumn_info->subcolumn_name), scope.context);
     }
 
-    return {};
+    return tryResolveIdentifierAsNestedPrefix(identifier, *scope.table_expression_data_for_alias_resolution, scope.context);
 }
 
 namespace
@@ -2944,6 +2945,34 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoinTree(con
     /// Try to resolve identifier from table columns
     if (auto resolved_identifier = tryResolveIdentifierFromTableColumns(identifier_lookup, scope))
         return { .resolved_identifier = resolved_identifier, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
+
+    /// A stored `ALIAS` expression can name its own table (`t.x`, `db.t.x`, `t.*`), but not by the alias that the reading query gives it.
+    if (const auto * table_data = scope.table_expression_data_for_alias_resolution)
+    {
+        const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
+        for (size_t database_parts = 0; database_parts < 2; ++database_parts)
+        {
+            if (database_parts && (table_data->database_name.empty() || identifier_lookup.identifier.front() != table_data->database_name))
+                continue;
+
+            const size_t table_parts
+                = numberOfPartsMatchingTableName(identifier_lookup.identifier, database_parts, table_data->table_name, allow_table_paths);
+            if (!table_parts)
+                continue;
+
+            auto lookup_in_table = identifier_lookup;
+            lookup_in_table.identifier.popFirst(database_parts + table_parts);
+
+            QueryTreeNodePtr resolved_node;
+            if (!lookup_in_table.identifier.empty())
+                resolved_node = tryResolveIdentifierFromTableColumns(lookup_in_table, scope);
+            else if (identifier_lookup.isTableExpressionLookup())
+                resolved_node = scope.scope_node->as<ColumnNode &>().getColumnSource();
+
+            if (resolved_node)
+                return { .resolved_identifier = resolved_node, .resolve_place = IdentifierResolvePlace::JOIN_TREE };
+        }
+    }
 
     if (scope.expression_join_tree_node)
         return tryResolveIdentifierFromJoinTreeNode(identifier_lookup, scope.expression_join_tree_node, scope);

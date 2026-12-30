@@ -264,25 +264,20 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
-    /// a pass over the whole plan, so the local optimizations run again after it
-    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    /// Pruning columns first lets `ARRAY JOIN` request just `size0` for unused arrays.
+    const bool remove_unused_columns = optimization_settings.remove_unused_columns;
+    if (remove_unused_columns && !limit_reached() && removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
     {
         ++total_applied_optimizations;
-        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/true))
             return;
     }
 
-    if (!optimization_settings.remove_unused_columns)
-        return;
-
-    /// Removing unused columns looks at the whole plan at once, so it runs after the local optimizations. Fewer columns
-    /// can let more of them apply, so they run again, and the local mode of removing unused columns with them: a change
-    /// of a step can leave columns below it unread. It counts as one optimization, under the same limit.
-    if (limit_reached() || !removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
-        return;
-
-    ++total_applied_optimizations;
-    apply_local_optimizations(/*remove_unused_columns_locally=*/true);
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        apply_local_optimizations(remove_unused_columns);
+    }
 }
 
 void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
@@ -402,7 +397,10 @@ void optimizeTreeSecondPass(
         stack.pop_back();
     }
 
-    if (!optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    /// Each common subplan is evaluated once and its result is shared, or each reference gets a copy of the subplan.
+    const bool share_common_subplan_results = optimization_settings.correlated_subqueries_use_in_memory_buffer
+        && (!optimization_settings.make_distributed_plan || optimization_settings.distributed_plan_can_share_subplan_results);
+    if (!share_common_subplan_results)
     {
         /// Sets taken out of the referenced subplans before they are cloned; re-attached below.
         PreparedSets::Subqueries materialized_sets;
@@ -451,7 +449,6 @@ void optimizeTreeSecondPass(
         [&](auto & frame_node)
         {
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
-            optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
             markJoinInputsSortedByKey(frame_node);
         },
@@ -466,7 +463,7 @@ void optimizeTreeSecondPass(
 
     /// Only a reference turns a `CommonSubplanStep` into a step that can be executed, so one whose references
     /// were all removed by an optimization, such as an unused join with a decorrelated subquery, is still here.
-    if (optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    if (share_common_subplan_results)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUnusedCommonSubplans(frame_node); });
 
     /// `JoinStepLogical::preCalculateKeys` computes an expression key below the join, after which the join no longer
@@ -595,13 +592,10 @@ void optimizeTreeSecondPass(
         {
             auto & frame = stack.back();
 
+            /// the walk goes on below a rewritten node: a plain limit there bounds rows of its own
             if (frame.next_child == 0
                 && optimizeLazyMaterialization3(*frame.node, query_plan, nodes, optimization_settings))
-            {
                 lazy_materialization_applied = true;
-                stack.pop_back();
-                continue;
-            }
 
             if (frame.next_child < frame.node->children.size())
             {
@@ -762,6 +756,12 @@ void optimizeTreeSecondPass(
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
+            /// The steps below are visited after it, and the optimizations of the steps above do not look through `Window`.
+            /// The expressions are computed above the window sorting, which `optimizeReadInOrder` and
+            /// `optimizeWindowPerPartition` start from, so the shape of the plan they see stays the same.
+            if (optimization_settings.push_down_expressions_below_window && !make_distributed_plan)
+                tryPushDownExpressionsBelowWindow(frame_node, nodes, extra_settings);
+
             /// After the normal projections are chosen, except for parallel replicas (see `optimizeAggregationInOrder`).
             if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
                 optimizeAggregationInOrder(frame_node, nodes, optimization_settings, /*before_projections=*/false);
@@ -1011,7 +1011,7 @@ void optimizeTreeSecondPass(
             if (frame.next_child == 0 && optimization_settings.optimize_lazy_materialization)
             {
                 if (optimizeLazyMaterialization2(
-                        *frame.node, query_plan, nodes, optimization_settings, optimization_settings.max_limit_for_lazy_materialization))
+                        *frame.node, query_plan, nodes, optimization_settings, extra_settings, optimization_settings.max_limit_for_lazy_materialization))
                 {
                     lazy_materialization_applied = true;
 
@@ -1027,7 +1027,7 @@ void optimizeTreeSecondPass(
                         [&](QueryPlan::Node &)
                         {
                             if (optimization_settings.optimize_lazy_final)
-                                optimizeLazyFinal(sub_stack, query_plan, nodes, optimization_settings);
+                                optimizeLazyFinal(sub_stack, query_plan, optimization_settings);
                         });
 
                     stack.pop_back();
@@ -1045,7 +1045,7 @@ void optimizeTreeSecondPass(
             }
 
             if (optimization_settings.optimize_lazy_final)
-                optimizeLazyFinal(stack, query_plan, nodes, optimization_settings);
+                optimizeLazyFinal(stack, query_plan, optimization_settings);
 
             stack.pop_back();
         }
@@ -1065,6 +1065,10 @@ void optimizeTreeSecondPass(
                     while (tryMergeExpressions(&frame_node, nodes, extra_settings))
                     {
                     }
+
+                /// A merge in this pass can put nested calls into one expression, after the first pass looked for them.
+                if (optimization_settings.simplify_nested_functions)
+                    trySimplifyNestedFunctions(&frame_node, nodes, extra_settings);
             });
     }
 
