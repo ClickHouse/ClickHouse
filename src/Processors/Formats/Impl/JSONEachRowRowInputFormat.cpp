@@ -701,6 +701,7 @@ void registerFileSegmentationEngineJSONEachRow(FormatFactory & factory)
             return JSONUtils::fileSegmentationEngineJSONEachRow(in, memory, min_bytes, max_rows, max_row_size);
         };
     };
+    factory.registerFileSegmentationEngineCreator("JSON", creator);
     factory.registerFileSegmentationEngineCreator("JSONEachRow", creator);
     factory.registerFileSegmentationEngineCreator("JSONStringsEachRow", creator);
     factory.registerFileSegmentationEngineCreator("JSONLines", creator);

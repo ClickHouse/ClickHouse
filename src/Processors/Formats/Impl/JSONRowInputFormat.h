@@ -35,7 +35,8 @@ private:
     void readSuffix() override;
 
     const bool validate_types_from_metadata;
-    bool parse_as_json_each_row = false;
+    /// Only the first segment calls `readPrefix`. Later segments contain ordinary rows.
+    bool parse_as_json_each_row = true;
     std::unique_ptr<PeekableReadBuffer> peekable_buf;
     std::exception_ptr reading_metadata_exception;
 };

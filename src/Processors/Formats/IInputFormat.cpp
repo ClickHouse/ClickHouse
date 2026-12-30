@@ -26,11 +26,6 @@ IInputFormat::IInputFormat(SharedHeader header, ReadBuffer * in_) : ISource(std:
     column_mapping = std::make_shared<ColumnMapping>();
 }
 
-IInputFormat::~IInputFormat()
-{
-    resetOwnedBuffers();
-}
-
 Chunk IInputFormat::generate()
 {
     try
@@ -72,8 +67,6 @@ Chunk IInputFormat::getChunkForCount(size_t rows)
 
 void IInputFormat::resetOwnedBuffers()
 {
-    for (auto & buffer : owned_buffers)
-        buffer.reset();
     owned_buffers.clear();
 }
 

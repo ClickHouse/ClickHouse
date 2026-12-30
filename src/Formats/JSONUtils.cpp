@@ -34,9 +34,8 @@ namespace ErrorCodes
 namespace JSONUtils
 {
     template <const char opening_bracket, const char closing_bracket>
-    static std::optional<std::pair<bool, size_t>> fileSegmentationEngineJSONEachRowImpl(
-        ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size,
-        bool allow_fallback = false)
+    static std::pair<bool, size_t>
+    fileSegmentationEngineJSONEachRowImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size)
     {
         skipWhitespaceIfAny(in);
 
@@ -60,16 +59,10 @@ namespace JSONUtils
             {
                 const auto current_object_size = memory.size() + static_cast<size_t>(pos - in.position()) - object_start_bytes;
                 if (current_object_size > max_row_size)
-                {
-                    /// Only previous buffers were copied. The current buffer is still available from `in.position()`.
-                    if (allow_fallback)
-                        return std::nullopt;
-
                     throw Exception(ErrorCodes::INCORRECT_DATA,
                         "Size of JSON object at position {} is extremely large. Expected not greater than {} bytes, but current is {} bytes per object. "
                         "Increase the value of setting 'input_format_json_max_object_size' or check your data manually, "
                         "most likely JSON is malformed", in.count(), max_row_size, current_object_size);
-                }
             }
 
             if (quotes)
@@ -130,31 +123,23 @@ namespace JSONUtils
         }
 
         saveUpToPosition(in, memory, pos);
-        return std::pair{loadAtPosition(in, memory, pos), number_of_rows};
-    }
-
-    std::optional<std::pair<bool, size_t>> trySegmentJSONEachRow(
-        ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size)
-    {
-        /// A single row larger than the target segment cannot be split between workers.
-        const size_t budget = max_row_size ? std::min(min_bytes, max_row_size) : min_bytes;
-        return fileSegmentationEngineJSONEachRowImpl<'{', '}'>(in, memory, min_bytes, 1, max_rows, budget, true);
+        return {loadAtPosition(in, memory, pos), number_of_rows};
     }
 
     std::pair<bool, size_t> fileSegmentationEngineJSONEachRow(
         ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows, size_t max_row_size)
     {
-        return fileSegmentationEngineJSONEachRowImpl<'{', '}'>(in, memory, min_bytes, 1, max_rows, max_row_size).value();
+        return fileSegmentationEngineJSONEachRowImpl<'{', '}'>(in, memory, min_bytes, 1, max_rows, max_row_size);
     }
 
     std::pair<bool, size_t> fileSegmentationEngineJSONCompactEachRow(
         ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, size_t max_row_size)
     {
-        return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size).value();
+        return fileSegmentationEngineJSONEachRowImpl<'[', ']'>(in, memory, min_bytes, min_rows, max_rows, max_row_size);
     }
 
     template <const char opening_bracket, const char closing_bracket>
-    void skipRowForJSONEachRowImpl(ReadBuffer & in)
+    bool trySkipRowForJSONEachRowImpl(ReadBuffer & in)
     {
         /// Signed: a stray closing bracket in malformed input takes the depth below zero, and the
         /// `balance == 0` test below then behaves as it did when this wrapped.
@@ -217,22 +202,28 @@ namespace JSONUtils
                 }
 
                 if (balance == 0)
-                    return;
+                    return true;
             }
         }
 
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof");
+        return false;
+    }
 
+    bool trySkipRowForJSONEachRow(ReadBuffer & in)
+    {
+        return trySkipRowForJSONEachRowImpl<'{', '}'>(in);
     }
 
     void skipRowForJSONEachRow(ReadBuffer & in)
     {
-        skipRowForJSONEachRowImpl<'{', '}'>(in);
+        if (!trySkipRowForJSONEachRow(in))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof");
     }
 
     void skipRowForJSONCompactEachRow(ReadBuffer & in)
     {
-        skipRowForJSONEachRowImpl<'[', ']'>(in);
+        if (!trySkipRowForJSONEachRowImpl<'[', ']'>(in))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof");
     }
 
     NamesAndTypesList readRowAndGetNamesAndDataTypesForJSONEachRow(

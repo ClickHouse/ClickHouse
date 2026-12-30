@@ -2,6 +2,7 @@
 #include <Formats/JSONUtils.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <IO/LimitReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadHelpers.h>
 
@@ -29,9 +30,26 @@ static bool tryReadWrappedJSONPrefix(ReadBuffer & in, NamesAndTypesList & metada
 
 static bool canParallelParseJSON(PeekableReadBuffer & buf, const FormatSettings & settings, size_t min_chunk_bytes)
 {
+    /// A single large object cannot be split. Look for a complete first row and more input
+    /// within one chunk, respecting a smaller `input_format_json_max_object_size` as well.
+    const size_t max_object_size = settings.json.max_row_size_for_json_each_row;
+    const size_t limit = max_object_size ? std::min(min_chunk_bytes, max_object_size) : min_chunk_bytes;
+    {
+        LimitReadBuffer prefix(buf, {.read_no_more = limit});
+        skipBOMIfExists(prefix);
+        skipWhitespaceIfAny(prefix);
+        if (prefix.eof() || *prefix.position() != '{' || !JSONUtils::trySkipRowForJSONEachRow(prefix))
+            return false;
+
+        skipWhitespaceIfAny(prefix);
+        if (prefix.eof())
+            return false;
+    }
+
+    buf.rollbackToCheckpoint();
     skipBOMIfExists(buf);
     NamesAndTypesList metadata;
-    return JSONUtils::canParallelParseJSONEachRow(buf, settings, min_chunk_bytes) && !tryReadWrappedJSONPrefix(buf, metadata, settings.json);
+    return !tryReadWrappedJSONPrefix(buf, metadata, settings.json);
 }
 
 void JSONRowInputFormat::readPrefix()
