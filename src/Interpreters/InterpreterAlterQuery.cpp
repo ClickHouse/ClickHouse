@@ -1420,6 +1420,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
     if (alter.cluster.empty())
         metadata = storage ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
                            : (stand_in_metadata ? *stand_in_metadata : StorageMetadataHandle{});
+    /// The stand-in of a lazily loaded table is not a `MergeTree` itself, but it knows the engine of the table.
+    const bool is_merge_tree = storage ? storage->isMergeTree() : (stand_in_metadata && stand_in_engine.ends_with("MergeTree"));
     NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
@@ -1461,7 +1463,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
         /// With `n.x` in the table, `n` and `n.y` may read the existing `Nested`. The name of a virtual column reads that one after
         /// `DROP COLUMN`. A `RENAME COLUMN` to an added name is not covered.
         /// Only a `MergeTree` table is known to have no data beyond its columns: a shard of a `Distributed` table may have the column.
-        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && storage && metadata && storage->isMergeTree())
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl && metadata && is_merge_tree)
         {
             const String & name = command.col_decl->as<const ASTColumnDeclaration &>().name;
             const String first_part = name.substr(0, name.find('.'));
