@@ -1,43 +1,71 @@
 ---
 title: 'Designing a schema for observability'
-description: 'Designing a schema design for observability'
-keywords: ['observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'Grafana', 'OTel']
+description: 'Designing a schema for observability with ClickHouse, starting from the ClickStack default schema'
+keywords: ['observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'ClickStack', 'OTel', 'schema']
 show_related_blogs: true
 doc_type: 'guide'
 ---
 
-We recommend users always create their own schema for logs and traces for the following reasons:
+import OtelLogsSchema from '/snippets/clickstack/_schema_otel_logs.mdx';
+import OtelTracesSchema from '/snippets/clickstack/_schema_otel_traces.mdx';
 
-- **Choosing a primary key** - The default schemas use an `ORDER BY` which is optimized for specific access patterns. It is unlikely your access patterns will align with this.
+We recommend starting with the [ClickStack default schema](#clickstack-default-schema) for logs, traces, and metrics, and customizing it only when your workload requires it. The ClickStack collector creates this schema automatically, and the ClickStack UI uses its materialized columns and indexes without further configuration.
+
+## ClickStack default schema {#clickstack-default-schema}
+
+**ClickStack provides out-of-the-box schemas for logs, traces, and metrics** that incorporate the latest ClickHouse features and have been benchmarked to deliver strong out-of-the-box performance for logging and trace workloads. The schema for logs is shown below:
+
+<OtelLogsSchema />
+
+Key features of this schema include:
+
+- **An ordering key for common access patterns** - logs are ordered by `(toStartOfFiveMinutes(Timestamp), ServiceName, Timestamp)` and traces by `(ServiceName, SpanName, toDateTime(Timestamp))`. See [Choosing a primary (ordering) key](#choosing-a-primary-ordering-key).
+- **Materialized columns** - columns prefixed with `__hdx_materialized_` extract commonly queried attributes at insert time, such as Kubernetes metadata and `deployment.environment.name` from `ResourceAttributes`, and `session.id` from `LogAttributes`. ClickStack detects materialized columns extracted from maps and uses them automatically, even when you query the original attribute path, such as `ResourceAttributes['k8s.pod.name']`. See [Materialized columns](#materialized-columns).
+- **`ALIAS` columns for attribute filtering** - `ResourceAttributeItems`, `ScopeAttributeItems`, and `LogAttributeItems` expose each map as an array of `key=value` strings. They aren't stored, but are indexed, and ClickStack rewrites attribute filters to use them. See [Using aliases](#using-aliases).
+- **Text indexes** - on `TraceId`, the session ID, the map keys, the `*AttributeItems` arrays, and `lower(Body)`, for fast trace lookups, attribute filters, and full-text search. See [Secondary/data skipping indices](#secondarydata-skipping-indices).
+- **Codecs and settings** - `ZSTD(3)` compression with `Delta` encoding on `Timestamp`, `ttl_only_drop_parts` for efficient expiry, and block number and offset columns for fast row lookups.
+
+The ClickStack search page below shows the materialized Kubernetes columns as a filter group (`__hdx_materialized_k8s`), alongside a full-text search on the log body:
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![ClickStack search page showing a full-text search on logs, with the materialized Kubernetes columns listed as a filter group](/images/clickstack/observability-search.png)
+
+</Frame>
+
+</div>
+
+For the traces, metrics, and sessions schemas, see [Tables and schemas used by ClickStack](/clickstack/ingesting-data/schemas). For notes on each part of the logs and traces schemas, see [Out of the box schema](/guides/use-cases/observability/build-your-own/integrating-opentelemetry#out-of-the-box-schema). For recipes to optimize the schema further, see [ClickStack performance tuning](/clickstack/managing/performance-tuning). Many of the recommendations on that page (materialized columns, skip indexes, primary key choice, projections, materialized views) also apply if you build your own stack.
+
+## When to customize the schema {#when-to-customize-the-schema}
+
+The ClickStack UI is schema agnostic. It detects the ClickStack default schema and the schema created by the [contrib ClickHouse exporter](/guides/use-cases/observability/build-your-own/integrating-opentelemetry#out-of-the-box-schema-contrib-exporter), and it works with custom schemas once you set their column mappings in the [source settings](/clickstack/managing/config#datasource-settings). You may want to customize the default schema, or create your own, for the following reasons:
+
+- **Choosing a primary key** - The default schemas use an `ORDER BY` which is optimized for the most common observability access patterns. If your dominant access patterns differ substantially, a different ordering key may perform better. See ["Choosing a primary (ordering) key"](#choosing-a-primary-ordering-key).
 - **Extracting structure** - You may wish to extract new columns from the existing columns e.g. the `Body` column. This can be done using materialized columns (and materialized views in more complex cases). This requires schema changes.
-- **Optimizing Maps** - The default schemas use the Map type for the storage of attributes. These columns allow the storage of arbitrary metadata. While an essential capability, as metadata from events is often not defined up front and therefore can't otherwise be stored in a strongly typed database like ClickHouse, access to the map keys and their values isn't as efficient as access to a normal column. We address this by modifying the schema and ensuring the most commonly accessed map keys are top-level columns - see ["Extracting structure with SQL"](#extracting-structure-with-sql). This requires a schema change.
+- **Optimizing Maps** - The default schemas use the Map type for the storage of attributes. These columns allow the storage of arbitrary metadata. While an essential capability, as metadata from events is often not defined up front and therefore can't otherwise be stored in a strongly typed database like ClickHouse, access to the map keys and their values isn't as efficient as access to a normal column. The ClickStack schema already materializes common Kubernetes and session attributes. You can address this for your own attributes by modifying the schema and ensuring the most commonly accessed map keys are top-level columns - see ["Extracting structure with SQL"](#extracting-structure-with-sql). This requires a schema change.
 - **Simplify map key access** - Accessing keys in maps requires a more verbose syntax. You can mitigate this with aliases. See ["Using Aliases"](#using-aliases) to simplify queries.
-- **Secondary indices** - The default schema uses secondary indices for speeding up access to Maps and accelerating text queries. These are typically not required and incur additional disk space. They can be used but should be tested to ensure they're required. See ["Secondary / Data Skipping indices"](#secondarydata-skipping-indices).
-- **Using Codecs** - You may wish to customize codecs for columns if they understand the anticipated data and have evidence this improves compression.
+- **Secondary indices** - The ClickStack schema uses text indexes to speed up access to Maps, trace ID lookups, and text queries. You can add indexes for your own access patterns, but they incur additional disk space and should be tested to ensure they're required. See ["Secondary / Data Skipping indices"](#secondarydata-skipping-indices).
+- **Using Codecs** - You may wish to customize codecs for columns if you understand the anticipated data and have evidence this improves compression.
 
 _We describe each of the above use cases in detail below._
 
-**Important:** While users are encouraged to extend and modify their schema to achieve optimal compression and query performance, they should adhere to the OTel schema naming for core columns where possible. The ClickHouse Grafana plugin assumes the existence of some basic OTel columns to assist with query building e.g. Timestamp and SeverityText. The required columns for logs and traces are documented here [[1]](https://grafana.com/developers/plugin-tools/tutorials/build-a-logs-data-source-plugin#logs-data-frame-format)[[2]](https://grafana.com/docs/grafana/latest/explore/logs-integration/) and [here](https://grafana.com/docs/grafana/latest/explore/trace-integration/#data-frame-structure), respectively. You can choose to change these column names, overriding the defaults in the plugin configuration.
+The `CREATE TABLE` examples in the rest of this page are customizations of the ClickStack default schema, or custom schemas for the example dataset. They illustrate a single technique each, so they omit parts of the default schema and aren't kept in sync with it. For the current default schema, see [ClickStack default schema](#clickstack-default-schema).
 
-<Tip>
-**ClickStack ships an optimized default schema**
-
-**ClickStack provides out-of-the-box schemas for logs, traces, and metrics** that incorporate the latest ClickHouse features (text indexes for full-text and map-key search, materialized columns and ALIAS arrays for direct-read filtering, block-number row lookups) and have been benchmarked to deliver strong out-of-the-box performance for logging and trace workloads. Use them as a reference point for your own design.
-
-- Canonical DDL: [Tables and schemas used by ClickStack](/clickstack/ingesting-data/schemas).
-- Optimization recipes: [ClickStack performance tuning](/clickstack/managing/performance-tuning). Many of the recommendations on that page (materialized columns, skip indexes, primary key choice, projections, materialized views) apply directly to a build-your-own setup.
-</Tip>
+**Important:** While you're encouraged to extend and modify the schema to achieve optimal compression and query performance, you should adhere to the OTel schema naming for core columns where possible. For sources that use the ClickStack default schema or the contrib exporter schema, the ClickStack UI infers column mappings, such as the timestamp, severity, body, and trace ID columns. If you rename these columns, set the mappings in the [source settings](/clickstack/managing/config#datasource-settings). The ClickHouse Grafana plugin similarly assumes the existence of some basic OTel columns for [logs](/integrations/connectors/data-visualization/grafana/config#logs) and [traces](/integrations/connectors/data-visualization/grafana/config#traces), and allows the defaults to be overridden in the plugin configuration.
 
 ## Extracting structure with SQL {#extracting-structure-with-sql}
 
 Whether ingesting structured or unstructured logs, users often need the ability to:
 
 - **Extract columns from string blobs**. Querying these will be faster than using string operations at query time.
-- **Extract keys from maps**. The default schema places arbitrary attributes into columns of the Map type. This type provides a schema-less capability that has the advantage of users not needing to pre-define the columns for attributes when defining logs and traces - often, this is impossible when collecting logs from Kubernetes and wanting to ensure pod labels are retained for later search. Accessing map keys and their values is slower than querying on normal ClickHouse columns. Extracting keys from maps to root table columns is, therefore, often desirable.
+- **Extract keys from maps**. The default schema places arbitrary attributes into columns of the Map type. This type provides a schema-less capability that has the advantage of users not needing to pre-define the columns for attributes when defining logs and traces - often, this is impossible when collecting logs from Kubernetes and wanting to ensure pod labels are retained for later search. Accessing map keys and their values is slower than querying on normal ClickHouse columns. Extracting keys from maps to root table columns is, therefore, often desirable. The ClickStack schema does this for common Kubernetes and session attributes.
 
 Consider the following queries:
 
-Suppose we wish to count which URL paths receive the most POST requests using the structured logs. The JSON blob is stored within the `Body` column as a String. Additionally, it may also be stored in the `LogAttributes` column as a `Map(String, String)` if the user has enabled the json_parser in the collector.
+Suppose we wish to count which URL paths receive the most POST requests using the structured logs. The JSON blob is stored within the `Body` column as a String. Additionally, it may also be stored in the `LogAttributes` column as a `Map(LowCardinality(String), String)` if JSON parsing is enabled in the collector, for example with the `json_parser` operator. The ClickStack collector parses JSON log bodies into `LogAttributes` by default.
 
 ```sql
 SELECT LogAttributes
@@ -182,38 +210,43 @@ Materialized columns incur additional storage overhead as the values are extract
 
 Materialized columns support any ClickHouse expression and can exploit any of the analytical functions for [processing strings](/reference/functions/regular-functions/string-functions) (including [regex and searching](/reference/functions/regular-functions/string-search-functions)) and [urls](/reference/functions/regular-functions/url-functions), performing [type conversions](/reference/functions/regular-functions/type-conversion-functions), [extracting values from JSON](/reference/functions/regular-functions/json-functions) or [mathematical operations](/reference/functions/regular-functions/math-functions).
 
-We recommend materialized columns for basic processing. They're especially useful for extracting values from maps, promoting them to root columns, and performing type conversions. They're often most useful when used in very basic schemas or in conjunction with materialized views. Consider the following schema for logs from which the JSON has been extracted to the `LogAttributes` column by the collector:
+We recommend materialized columns for basic processing. They're especially useful for extracting values from maps, promoting them to root columns, and performing type conversions. They're often most useful when used in very basic schemas or in conjunction with materialized views. The ClickStack default schema uses them to extract common Kubernetes and session attributes - see [ClickStack default schema](#clickstack-default-schema).
+
+Consider the following schema for logs from which the JSON has been extracted to the `LogAttributes` column by the collector. It's a customization of the ClickStack logs schema that adds three materialized columns. The ClickStack materialized columns, `ALIAS` columns, indexes, and TTL are omitted for brevity:
 
 ```sql
 CREATE TABLE otel_logs
 (
-        `Timestamp` DateTime64(9) CODEC(Delta, Default),
-        `TraceId` String,
-        `SpanId` String,
-        `TraceFlags` UInt32,
-        `SeverityText` LowCardinality(String),
-        `SeverityNumber` Int32,
-        `ServiceName` LowCardinality(String),
-        `Body` String,
-        `ResourceSchemaUrl` String,
-        `ResourceAttributes` Map(LowCardinality(String), String),
-        `ScopeSchemaUrl` String,
-        `ScopeName` String,
-        `ScopeVersion` String,
-        `ScopeAttributes` Map(LowCardinality(String), String),
-        `LogAttributes` Map(LowCardinality(String), String),
+        `Timestamp` DateTime64(9) CODEC(Delta, ZSTD(3)),
+        `TraceId` String CODEC(ZSTD(3)),
+        `SpanId` String CODEC(ZSTD(3)),
+        `TraceFlags` UInt8,
+        `SeverityText` LowCardinality(String) CODEC(ZSTD(3)),
+        `SeverityNumber` UInt8,
+        `ServiceName` LowCardinality(String) CODEC(ZSTD(3)),
+        `Body` String CODEC(ZSTD(3)),
+        `ResourceSchemaUrl` LowCardinality(String) CODEC(ZSTD(3)),
+        `ResourceAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(3)),
+        `ScopeSchemaUrl` LowCardinality(String) CODEC(ZSTD(3)),
+        `ScopeName` String CODEC(ZSTD(3)),
+        `ScopeVersion` LowCardinality(String) CODEC(ZSTD(3)),
+        `ScopeAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(3)),
+        `LogAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(3)),
+        `EventName` String CODEC(ZSTD(3)),
         `RequestPage` String MATERIALIZED path(LogAttributes['request_path']),
         `RequestType` LowCardinality(String) MATERIALIZED LogAttributes['request_type'],
         `RefererDomain` String MATERIALIZED domain(LogAttributes['referer'])
 )
 ENGINE = MergeTree
 PARTITION BY toDate(Timestamp)
-ORDER BY (ServiceName, SeverityText, toUnixTimestamp(Timestamp), TraceId)
+ORDER BY (toStartOfFiveMinutes(Timestamp), ServiceName, Timestamp)
 ```
 
 The equivalent schema for extracting using JSON functions from a String `Body` can be found [here](https://pastila.nl/?005cbb97/513b174a7d6114bf17ecc657428cf829#gqoOOiomEjIiG6zlWhE+Sg==).
 
-Our three materialized columns extract the request page, request type, and referrer's domain. These access the map keys and apply functions to their values. Our subsequent query is significantly faster:
+Our three materialized columns extract the request page, request type, and referrer's domain. These access the map keys and apply functions to their values. If you use the ClickStack schema, you can add these columns to the existing `otel_logs` table with `ALTER TABLE otel_logs ADD COLUMN`. The columns are populated for newly inserted data, and existing data can be backfilled with `MATERIALIZE COLUMN` - see [Materializing historical data](/clickstack/managing/performance-tuning#materializing-historical-data).
+
+Our subsequent query is significantly faster:
 
 ```sql
 SELECT RequestPage AS path, count() AS c
@@ -237,8 +270,14 @@ LIMIT 5
 Peak memory usage: 3.16 MiB.
 ```
 
+<Tip>
+**ClickStack uses materialized columns automatically**
+
+ClickStack detects materialized columns extracted from maps, such as `RequestType` above, and uses them automatically, even when users continue to query the original attribute path, e.g. `LogAttributes['request_type']`. Dashboards, alerts, and saved searches benefit without changes. See [Materialize frequently queried attributes](/clickstack/managing/performance-tuning#materialize-frequently-queried-attributes).
+</Tip>
+
 <Note>
-Materialized columns will, by default, not be returned in a `SELECT *`.  This is to preserve the invariant that the result of a `SELECT *` can always be inserted back into the table using INSERT. This behavior can be disabled by setting `asterisk_include_materialized_columns=1` and can be enabled in Grafana (see `Additional Settings -> Custom Settings` in data source configuration).
+Materialized columns will, by default, not be returned in a `SELECT *`. This is to preserve the invariant that the result of a `SELECT *` can always be inserted back into the table using INSERT. This behavior can be disabled by setting `asterisk_include_materialized_columns=1`.
 </Note>
 
 ## Materialized views {#materialized-views}
@@ -267,26 +306,27 @@ The query associated with the materialized view can theoretically be any query, 
 
 You should remember the query is just a trigger executing over the rows being inserted into a table (the source table), with the results sent to a new table (the target table).
 
-In order to ensure we don't persist the data twice (in the source and target tables) we can change the table of the source table to be a [Null table engine](/reference/engines/table-engines/special/null), preserving the original schema. Our OTel collectors will continue to send data to this table. For example, for logs, the `otel_logs` table becomes:
+In order to ensure we don't persist the data twice (in the source and target tables) we can change the table of the source table to be a [Null table engine](/reference/engines/table-engines/special/null), preserving the original schema. Our OTel collectors will continue to send data to this table. For example, for logs, the `otel_logs` table becomes the following customization of the default schema. It keeps the OTel columns but uses the `Null` engine, and omits the ClickStack materialized columns, `ALIAS` columns, indexes, and TTL:
 
 ```sql
 CREATE TABLE otel_logs
 (
-        `Timestamp` DateTime64(9) CODEC(Delta, Default),
+        `Timestamp` DateTime64(9),
         `TraceId` String,
         `SpanId` String,
-        `TraceFlags` UInt32,
+        `TraceFlags` UInt8,
         `SeverityText` LowCardinality(String),
-        `SeverityNumber` Int32,
+        `SeverityNumber` UInt8,
         `ServiceName` LowCardinality(String),
         `Body` String,
-        `ResourceSchemaUrl` String,
+        `ResourceSchemaUrl` LowCardinality(String),
         `ResourceAttributes` Map(LowCardinality(String), String),
-        `ScopeSchemaUrl` String,
+        `ScopeSchemaUrl` LowCardinality(String),
         `ScopeName` String,
-        `ScopeVersion` String,
+        `ScopeVersion` LowCardinality(String),
         `ScopeAttributes` Map(LowCardinality(String), String),
-        `LogAttributes` Map(LowCardinality(String), String)
+        `LogAttributes` Map(LowCardinality(String), String),
+        `EventName` String
 ) ENGINE = Null
 ```
 
@@ -350,7 +390,7 @@ We also extract the `Body` column above - in case additional attributes are adde
 Note the use of [conditionals](/reference/functions/regular-functions/conditional-functions) above for extracting the `SeverityText` and `SeverityNumber`. These are extremely useful for formulating complex conditions and checking if values are set in maps - we naively assume all keys exist in `LogAttributes`. We recommend users become familiar with them - they're your friend in log parsing in addition to functions for handling [null values](/reference/functions/regular-functions/functions-for-nulls)!
 </Info>
 
-We require a table to receive these results. The below target table matches the above query:
+We require a table to receive these results. The below target table, a custom schema for the structured logs dataset, matches the above query:
 
 ```sql
 CREATE TABLE otel_logs_v2
@@ -380,7 +420,7 @@ ORDER BY (ServiceName, Timestamp)
 The types selected here are based on optimizations discussed in ["Optimizing types"](#optimizing-types).
 
 <Note>
-Notice how we have dramatically changed our schema. In reality you will likely also have Trace columns they will want to preserve as well as the column `ResourceAttributes` (this usually contains Kubernetes metadata). Grafana can exploit trace columns to provide linking functionality between logs and traces - see ["Using Grafana"](/guides/use-cases/observability/build-your-own/grafana).
+Notice how we have dramatically changed our schema. In reality you will likely also have Trace columns you will want to preserve as well as the column `ResourceAttributes` (this usually contains Kubernetes metadata). The ClickStack UI uses trace columns to correlate logs with traces - see [Correlated sources](/clickstack/managing/config#correlated-sources). Grafana offers similar linking - see ["Using Grafana"](/guides/use-cases/observability/build-your-own/grafana).
 </Note>
 
 Below, we create a materialized view `otel_logs_mv`, which executes the above select for the `otel_logs` table and sends the results to `otel_logs_v2`.
@@ -481,7 +521,7 @@ FROM otel_logs
 
 The above materialized views rely on implicit casting - especially in the case of using the `LogAttributes` map. ClickHouse will often transparently cast the extracted value to the target table type, reducing the syntax required. However, we recommend users always test their views by using the views `SELECT` statement with an [`INSERT INTO`](/reference/statements/insert-into) statement with a target table using the same schema. This should confirm that types are correctly handled. Special attention should be given to the following cases:
 
-- If a key doesn't exist in a map, an empty string will be returned. In the case of numerics, you will need to map these to an appropriate value. This can be achieved with [conditionals](/reference/functions/regular-functions/conditional-functions) e.g. `if(LogAttributes['status'] = ", 200, LogAttributes['status'])` or [cast functions](/reference/functions/regular-functions/type-conversion-functions) if default values are acceptable e.g. `toUInt8OrDefault(LogAttributes['status'] )`
+- If a key doesn't exist in a map, an empty string will be returned. In the case of numerics, you will need to map these to an appropriate value. This can be achieved with [conditionals](/reference/functions/regular-functions/conditional-functions) e.g. `if(LogAttributes['status'] = '', '200', LogAttributes['status'])` or [cast functions](/reference/functions/regular-functions/type-conversion-functions) if default values are acceptable e.g. `toUInt8OrDefault(LogAttributes['status'] )`
 - Some types won't always be cast e.g. string representations of numerics won't be cast to enum values.
 - JSON extract functions return default values for their type if a value isn't found. Ensure these values make sense!
 
@@ -493,7 +533,14 @@ Avoid using [Nullable](/reference/data-types/nullable) in ClickHouse for Observa
 
 ## Choosing a primary (ordering) key {#choosing-a-primary-ordering-key}
 
-Once you have extracted your desired columns, you can begin optimizing your ordering/primary key.
+The ClickStack default ordering keys are already optimized for the most common observability access patterns and for strong compression:
+
+- Logs (`otel_logs`) - `(toStartOfFiveMinutes(Timestamp), ServiceName, Timestamp)`. Leading with a five-minute time bucket means time-range filters use the primary index first, before narrowing by service name within each bucket.
+- Traces (`otel_traces`) - `(ServiceName, SpanName, toDateTime(Timestamp))`, optimized for filtering by service name and span name, followed by time.
+
+The default keys are sufficient in most cases. Change them only when your dominant access patterns differ substantially, for example if you most commonly filter logs by Kubernetes node before service name, and test the change, as it can degrade performance for other workflows. For guidance specific to ClickStack tables, see [Modifying the primary key](/clickstack/managing/performance-tuning#modifying-the-primary-key), [Choosing a primary key](/clickstack/managing/performance-tuning#choosing-a-primary-key), and [Changing the primary key](/clickstack/managing/performance-tuning#changing-the-primary-key).
+
+If you do design your own ordering key, do so once you have extracted your desired columns.
 
 Some simple rules can be applied to help choose an ordering key. The following can sometimes be in conflict, so consider these in order. You can identify a number of keys from this process, with 4-5 typically sufficient:
 
@@ -514,7 +561,7 @@ We recommend deciding on your ordering keys once you have structured your logs. 
 
 ## Using maps {#using-maps}
 
-Earlier examples show the use of map syntax `map['key']` to access values in the `Map(String, String)` columns. As well as using map notation to access the nested keys, specialized ClickHouse [map functions](/reference/functions/regular-functions/tuple-map-functions#mapKeys) are available for filtering or selecting these columns.
+Earlier examples show the use of map syntax `map['key']` to access values in the `Map(LowCardinality(String), String)` columns. As well as using map notation to access the nested keys, specialized ClickHouse [map functions](/reference/functions/regular-functions/tuple-map-functions#mapKeys) are available for filtering or selecting these columns.
 
 For example, the following query identifies all of the unique keys available in the `LogAttributes` column using the [`mapKeys` function](/reference/functions/regular-functions/tuple-map-functions#mapKeys) followed by the [`groupArrayDistinctArray` function](/reference/functions/aggregate-functions/combinators) (a combinator).
 
@@ -543,26 +590,27 @@ We don't recommend using dots in Map column names and may deprecate its use. Use
 
 Querying map types is slower than querying normal columns - see ["Accelerating queries"](#accelerating-queries). In addition, it's more syntactically complicated and can be cumbersome for you to write. To address this latter issue we recommend using Alias columns.
 
-ALIAS columns are calculated at query time and aren't stored in the table. Therefore, it is impossible to INSERT a value into a column of this type. Using aliases we can reference map keys and simplify syntax, transparently expose map entries as a normal column. Consider the following example:
+ALIAS columns are calculated at query time and aren't stored in the table. Therefore, it is impossible to INSERT a value into a column of this type. Using aliases we can reference map keys and simplify syntax, transparently expose map entries as a normal column. Consider the following example, a customization of the ClickStack logs schema that adds materialized columns and an `ALIAS` column. The ClickStack materialized columns, `ALIAS` columns, indexes, and TTL are omitted for brevity:
 
 ```sql
 CREATE TABLE otel_logs
 (
-        `Timestamp` DateTime64(9) CODEC(Delta, Default),
-        `TraceId` String,
-        `SpanId` String,
-        `TraceFlags` UInt32,
-        `SeverityText` LowCardinality(String),
-        `SeverityNumber` Int32,
-        `ServiceName` LowCardinality(String),
-        `Body` String,
-        `ResourceSchemaUrl` String,
-        `ResourceAttributes` Map(LowCardinality(String), String),
-        `ScopeSchemaUrl` String,
-        `ScopeName` String,
-        `ScopeVersion` String,
-        `ScopeAttributes` Map(LowCardinality(String), String),
-        `LogAttributes` Map(LowCardinality(String), String),
+        `Timestamp` DateTime64(9) CODEC(Delta, ZSTD(3)),
+        `TraceId` String CODEC(ZSTD(3)),
+        `SpanId` String CODEC(ZSTD(3)),
+        `TraceFlags` UInt8,
+        `SeverityText` LowCardinality(String) CODEC(ZSTD(3)),
+        `SeverityNumber` UInt8,
+        `ServiceName` LowCardinality(String) CODEC(ZSTD(3)),
+        `Body` String CODEC(ZSTD(3)),
+        `ResourceSchemaUrl` LowCardinality(String) CODEC(ZSTD(3)),
+        `ResourceAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(3)),
+        `ScopeSchemaUrl` LowCardinality(String) CODEC(ZSTD(3)),
+        `ScopeName` String CODEC(ZSTD(3)),
+        `ScopeVersion` LowCardinality(String) CODEC(ZSTD(3)),
+        `ScopeAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(3)),
+        `LogAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(3)),
+        `EventName` String CODEC(ZSTD(3)),
         `RequestPath` String MATERIALIZED path(LogAttributes['request_path']),
         `RequestType` LowCardinality(String) MATERIALIZED LogAttributes['request_type'],
         `RefererDomain` String MATERIALIZED domain(LogAttributes['referer']),
@@ -570,7 +618,7 @@ CREATE TABLE otel_logs
 )
 ENGINE = MergeTree
 PARTITION BY toDate(Timestamp)
-ORDER BY (ServiceName, Timestamp)
+ORDER BY (toStartOfFiveMinutes(Timestamp), ServiceName, Timestamp)
 ```
 
 We have several materialized columns and an `ALIAS` column, `RemoteAddr`, that accesses the map `LogAttributes`. We can now query the `LogAttributes['remote_addr']` values via this column, thus simplifying our query, i.e.
@@ -597,11 +645,11 @@ Furthermore, adding `ALIAS` is trivial via the `ALTER TABLE` command. These colu
 
 ```sql
 ALTER TABLE default.otel_logs
-        (ADD COLUMN `Size` String ALIAS LogAttributes['size'])
+        (ADD COLUMN `Size` String ALIAS LogAttributes['size']);
 
 SELECT Size
-FROM default.otel_logs_v3
-LIMIT 5
+FROM default.otel_logs
+LIMIT 5;
 ```
 
 ```response
@@ -622,6 +670,14 @@ LIMIT 5
 By default, `SELECT *` excludes ALIAS columns. This behavior can be disabled by setting `asterisk_include_alias_columns=1`.
 </Info>
 
+The ClickStack schema also uses `ALIAS` columns. `ResourceAttributeItems`, `ScopeAttributeItems`, and `LogAttributeItems` expose each map as an array of `key=value` strings, for example:
+
+```sql
+`LogAttributeItems` Array(String) ALIAS arrayMap((arr) -> concat(arr.1, '=', arr.2), LogAttributes::Array(Tuple(String, String)))
+```
+
+These columns aren't stored, but each has a text index. ClickStack automatically rewrites filters such as `LogAttributes['k8s.pod.name'] = 'checkout'` to `has(LogAttributeItems, concat('k8s.pod.name', '=', 'checkout'))`, which the index can answer without reading the `LogAttributes` map. See [Map direct read](/clickstack/managing/performance-tuning#map-direct-read-optimization).
+
 ## Optimizing types {#optimizing-types}
 
 The [general ClickHouse best practices](/guides/clickhouse/data-modelling/schema-design#optimizing-types) for optimizing types apply to the ClickHouse use case.
@@ -630,9 +686,9 @@ The [general ClickHouse best practices](/guides/clickhouse/data-modelling/schema
 
 In addition to type optimizations, you can follow the [general best practices for codecs](/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec) when attempting to optimize compression for ClickHouse Observability schemas.
 
-In general, you will find the `ZSTD` codec highly applicable to logging and trace datasets. Increasing the compression value from its default value of 1 may improve compression. This should, however, be tested, as higher values incur a greater CPU overhead at insert time. Typically, we see little gain from increasing this value.
+In general, you will find the `ZSTD` codec highly applicable to logging and trace datasets. The ClickStack default schema applies `ZSTD(3)` to most columns, in place of the default level of 1. Increasing the level further may improve compression, but should be tested, as higher values incur a greater CPU overhead at insert time.
 
-Furthermore, timestamps, while benefiting from delta encoding with respect to compression, have been shown to cause slow query performance if this column is used in the primary/ordering key. We recommend users assess the respective compression vs. query performance tradeoffs.
+Furthermore, timestamps benefit from delta encoding with respect to compression, and the ClickStack schema applies `Delta` to the `Timestamp` column. If you change the codecs of columns in the primary/ordering key, we recommend users assess the respective compression vs. query performance tradeoffs.
 
 ## Using dictionaries {#using-dictionaries}
 
@@ -680,7 +736,7 @@ From [the readme](https://github.com/sapics/ip-location-db#csv-format), we can s
 | ip_range_start | ip_range_end | country_code | state1 | state2 | city | postcode | latitude | longitude | timezone |
 ```
 
-Given this structure, let's start by taking a peek at the data using the [url()](/reference/functions/table-functions/url) table function:
+Given this structure, let's start by taking a peek at the data using the [`url`](/reference/functions/table-functions/url) table function:
 
 ```sql
 SELECT *
@@ -704,7 +760,7 @@ longitude:      153.017
 timezone:       ᴺᵁᴸᴸ
 ```
 
-To make our lives easier, let's use the [`URL()`](/reference/engines/table-engines/special/url) table engine to create a ClickHouse table object with our field names and confirm the total number of rows:
+To make our lives easier, let's use the [`URL`](/reference/engines/table-engines/special/url) table engine to create a ClickHouse table object with our field names and confirm the total number of rows:
 
 ```sql
 CREATE TABLE geoip_url(
@@ -827,7 +883,7 @@ SELECT * FROM ip_trie LIMIT 3
 Dictionaries in ClickHouse are periodically refreshed based on the underlying table data and the lifetime clause used above. To update our Geo IP dictionary to reflect the latest changes in the DB-IP dataset, we'll just need to reinsert data from the geoip_url remote table to our `geoip` table with transformations applied.
 </Info>
 
-Now that we have Geo IP data loaded into our `ip_trie` dictionary (conveniently also named `ip_trie`), we can use it for IP geo location. This can be accomplished using the [`dictGet()` function](/reference/functions/regular-functions/ext-dict-functions) as follows:
+Now that we have Geo IP data loaded into our `ip_trie` dictionary (conveniently also named `ip_trie`), we can use it for IP geo location. This can be accomplished using the [`dictGet` function](/reference/functions/regular-functions/ext-dict-functions) as follows:
 
 ```sql
 SELECT dictGet('ip_trie', ('country_code', 'latitude', 'longitude'), CAST('85.242.48.167', 'IPv4')) AS ip_details
@@ -904,7 +960,7 @@ ORDER BY (ServiceName, Timestamp)
 Users are likely to want the ip enrichment dictionary to be periodically updated based on new data. This can be achieved using the `LIFETIME` clause of the dictionary which will cause the dictionary to be periodically reloaded from the underlying table. To update the underlying table, see ["Refreshable Materialized views"](/concepts/features/materialized-views/refreshable-materialized-view).
 </Info>
 
-The above countries and coordinates offer visualization capabilities beyond grouping and filtering by country. For inspiration see ["Visualizing geo data"](/guides/use-cases/observability/build-your-own/grafana#visualizing-geo-data).
+The above countries and coordinates offer visualization capabilities beyond grouping and filtering by country. For an example of plotting them on a map with Grafana, see ["Visualizing geo data"](/guides/use-cases/observability/build-your-own/grafana#visualizing-geo-data).
 
 ### Using regex dictionaries (user agent parsing) {#using-regex-dictionaries-user-agent-parsing}
 
@@ -1146,11 +1202,17 @@ LIMIT 5
 Peak memory usage: 1.40 MiB.
 ```
 
-We can imagine this might be a common line chart users plot with Grafana. This query is admittedly very fast - the dataset is only 10m rows, and ClickHouse is fast! However, if we scale this to billions and trillions of rows, we would ideally like to sustain this query performance.
+We can imagine this might be a common line chart users plot in the ClickStack UI. This query is admittedly very fast - the dataset is only 10m rows, and ClickHouse is fast! However, if we scale this to billions and trillions of rows, we would ideally like to sustain this query performance.
 
 <Note>
 This query would be 10x faster if we used the `otel_logs_v2` table, which results from our earlier materialized view, which extracts the size key from the `LogAttributes` map. We use the raw data here for illustrative purposes only and would recommend using the earlier view if this is a common query.
 </Note>
+
+<Tip>
+**Materialized views in ClickStack**
+
+ClickStack can use incremental materialized views to accelerate aggregation-heavy charts and alerts. Once a view is registered against a source, ClickStack uses it automatically when a query can be answered from it. This feature is in beta. See [ClickStack materialized views](/clickstack/managing/materialized-views).
+</Tip>
 
 We need a table to receive the results if we want to compute this at insert time using a Materialized view. This table should only keep 1 row per hour. If an update is received for an existing hour, the other columns should be merged into the existing hour's row. For this merge of incremental states to happen, partial states must be stored for the other columns.
 
@@ -1340,48 +1402,15 @@ Note we use a `GROUP BY` here instead of using `FINAL`.
 
 ### Using Materialized views (incremental)  for fast lookups {#using-materialized-views-incremental--for-fast-lookups}
 
-You should consider their access patterns when choosing the ClickHouse ordering key with the columns that are frequently used in filter and aggregation clauses. This can be restrictive in Observability use cases, where users have more diverse access patterns that can't be encapsulated in a single set of columns. This is best illustrated in an example built into the default OTel schemas. Consider the default schema for the traces:
+You should consider your access patterns when choosing the ClickHouse ordering key with the columns that are frequently used in filter and aggregation clauses. This can be restrictive in Observability use cases, where users have more diverse access patterns that can't be encapsulated in a single set of columns. This is best illustrated with trace lookups. Consider the ClickStack default schema for traces:
 
-```sql
-CREATE TABLE otel_traces
-(
-        `Timestamp` DateTime64(9) CODEC(Delta(8), ZSTD(1)),
-        `TraceId` String CODEC(ZSTD(1)),
-        `SpanId` String CODEC(ZSTD(1)),
-        `ParentSpanId` String CODEC(ZSTD(1)),
-        `TraceState` String CODEC(ZSTD(1)),
-        `SpanName` LowCardinality(String) CODEC(ZSTD(1)),
-        `SpanKind` LowCardinality(String) CODEC(ZSTD(1)),
-        `ServiceName` LowCardinality(String) CODEC(ZSTD(1)),
-        `ResourceAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
-        `ScopeName` String CODEC(ZSTD(1)),
-        `ScopeVersion` String CODEC(ZSTD(1)),
-        `SpanAttributes` Map(LowCardinality(String), String) CODEC(ZSTD(1)),
-        `Duration` Int64 CODEC(ZSTD(1)),
-        `StatusCode` LowCardinality(String) CODEC(ZSTD(1)),
-        `StatusMessage` String CODEC(ZSTD(1)),
-        `Events.Timestamp` Array(DateTime64(9)) CODEC(ZSTD(1)),
-        `Events.Name` Array(LowCardinality(String)) CODEC(ZSTD(1)),
-        `Events.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)),
-        `Links.TraceId` Array(String) CODEC(ZSTD(1)),
-        `Links.SpanId` Array(String) CODEC(ZSTD(1)),
-        `Links.TraceState` Array(String) CODEC(ZSTD(1)),
-        `Links.Attributes` Array(Map(LowCardinality(String), String)) CODEC(ZSTD(1)),
-        INDEX idx_trace_id TraceId TYPE bloom_filter(0.001) GRANULARITY 1,
-        INDEX idx_res_attr_key mapKeys(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
-        INDEX idx_res_attr_value mapValues(ResourceAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
-        INDEX idx_span_attr_key mapKeys(SpanAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
-        INDEX idx_span_attr_value mapValues(SpanAttributes) TYPE bloom_filter(0.01) GRANULARITY 1,
-        INDEX idx_duration Duration TYPE minmax GRANULARITY 1
-)
-ENGINE = MergeTree
-PARTITION BY toDate(Timestamp)
-ORDER BY (ServiceName, SpanName, toUnixTimestamp(Timestamp), TraceId)
-```
+<OtelTracesSchema />
 
-This schema is optimized for filtering by `ServiceName`, `SpanName`, and `Timestamp`. In tracing, users also need the ability to perform lookups by a specific `TraceId` and retrieving the associated trace's spans. While this is present in the ordering key, its position at the end means [filtering won't be as efficient](/guides/clickhouse/data-modelling/sparse-primary-indexes#ordering-key-columns-efficiently) and likely means significant amounts of data will need to be scanned when retrieving a single trace.
+This schema is optimized for filtering by `ServiceName`, `SpanName`, and `Timestamp`. In tracing, users also need the ability to perform lookups by a specific `TraceId` and retrieving the associated trace's spans. `TraceId` isn't part of the ordering key, so without further help, retrieving a single trace could mean scanning significant amounts of data.
 
-The OTel collector also installs a materialized view and associated table to address this challenge. The table and view are shown below:
+The ClickStack schema addresses this with a text index on `TraceId` (`idx_trace_id`), which accelerates these lookups without changing the ordering key. For workloads dominated by trace lookups, a projection ordered by `TraceId` can also be added - see [Example projections](/clickstack/managing/performance-tuning#example-projections).
+
+Materialized views offer another approach. The ClickHouse exporter in the OpenTelemetry Collector Contrib distribution creates a lookup table and materialized view for this purpose when `create_schema` is enabled. The ClickStack collector doesn't create them by default, but you can create them yourself if your workload needs them. The table and view are shown below:
 
 ```sql
 CREATE TABLE otel_traces_trace_id_ts
@@ -1409,7 +1438,7 @@ WHERE TraceId != ''
 GROUP BY TraceId
 ```
 
-The view effectively ensures the table `otel_traces_trace_id_ts` has the minimum and maximum timestamp for the trace. This table, ordered by `TraceId`, allows these timestamps to be retrieved efficiently. These timestamp ranges can, in turn, be used when querying the main `otel_traces` table. More specifically, when retrieving a trace by its id, Grafana uses the following query:
+The view effectively ensures the table `otel_traces_trace_id_ts` has the minimum and maximum timestamp for the trace. This table, ordered by `TraceId`, allows these timestamps to be retrieved efficiently. These timestamp ranges can, in turn, be used when querying the main `otel_traces` table. For example, the following query retrieves a trace by its ID:
 
 ```sql
 WITH 'ae9226c78d1d360601e6383928e4d22d' AS trace_id,
@@ -1450,7 +1479,7 @@ In previous sections, we explore how materialized views can be used in ClickHous
 
 We provided an example where the materialized view sends rows to a target table with a different ordering key than the original table receiving inserts in order to optimize for lookups by trace id.
 
-Projections can be used to address the same problem, allowing the user to optimize for queries on a column that aren't part of the primary key.
+Projections can be used to address the same problem, allowing the user to optimize for queries on a column that aren't part of the primary key. For projections on the ClickStack schema, including one ordered by `TraceId` for trace lookups, see [Exploiting projections](/clickstack/managing/performance-tuning#exploting-projections).
 
 In theory, this capability can be used to provide multiple ordering keys for a table, with one distinct disadvantage: data duplication. Specifically, data will need to be written in the order of the main primary key in addition to the order specified for each projection. This will slow inserts and consume more disk space.
 
@@ -1573,7 +1602,7 @@ In the above example, we specify the columns used in the earlier query in the pr
 
 No matter how well the primary key is tuned in ClickHouse, some queries will inevitably require full table scans. While this can be mitigated using Materialized views (and projections for some queries), these require additional maintenance and users to be aware of their availability in order to ensure they're exploited.  While traditional relational databases solve this with secondary indexes, these are ineffective in column-oriented databases like ClickHouse. Instead, ClickHouse uses "Skip" indexes, which can significantly improve query performance by allowing the database to skip over large data chunks with no matching values.
 
-The default OTel schemas use secondary indices in an attempt to accelerate access to map access. While we find these to be generally ineffective and don't recommend copying them into your custom schema, skipping indices can still be useful.
+Earlier versions of the OTel exporter schema use Bloom filter indexes on map keys and values in an attempt to accelerate map access. We find these to be generally ineffective and don't recommend copying them into your custom schema. The ClickStack default schema instead uses [text indexes](#text-index-for-full-text-search) on `TraceId`, the session ID, map keys, the `*AttributeItems` arrays, and `lower(Body)`. ClickStack uses these indexes automatically for trace lookups, attribute filters, and full-text search. Skipping indices can still be useful for your own access patterns - see [Adding skip indexes](/clickstack/managing/performance-tuning#adding-skip-indexes).
 
 You should read and understand the [guide to secondary indices](/concepts/features/performance/skip-indexes/skipping-indexes) before attempting to apply them.
 
@@ -1584,7 +1613,7 @@ You should read and understand the [guide to secondary indices](/concepts/featur
 ClickHouse provides a specialized [text index](/reference/engines/table-engines/mergetree-family/textindexes) for full-text search.
 This index builds an inverted index over tokenized text data, enabling fast token-based search queries.
 
-Text indexes are available starting from ClickHouse version 26.2.
+Text indexes are generally available from ClickHouse version 26.2.
 
 They can be defined on the following column types in MergeTree tables: [String](/reference/data-types/string), [FixedString](/reference/data-types/fixedstring), [Array(String)](/reference/data-types/array), [Array(FixedString)](/reference/data-types/array), and [Map](/reference/data-types/map) (via [mapKeys](/reference/functions/regular-functions/tuple-map-functions#mapKeys) and [mapValues](/reference/functions/regular-functions/tuple-map-functions#mapValues) map functions) columns in MergeTree tables.
 
@@ -1594,7 +1623,15 @@ The recommended functions to search in the index are: `hasAnyTokens` and `hasAll
 Some traditional string search functions are also automatically optimized when a text index is present.
 See the documentation for details and supported functions [here](/reference/engines/table-engines/mergetree-family/textindexes#using-a-text-index) and [here](/reference/engines/table-engines/mergetree-family/textindexes#functions-example-hasanytokens-hasalltokens).
 
-In the examples below, we use a structured logs dataset.
+The ClickStack default logs schema includes a text index on `lower(Body)`:
+
+```sql
+INDEX idx_lower_body lower(Body) TYPE text(tokenizer = 'splitByNonAlpha')
+```
+
+When ClickStack detects this index, it rewrites full-text Lucene searches, such as `error` or `"connection refused"`, to `hasAllTokens(lower(Body), ...)` so that they use the index. See [Text indexes](/clickstack/managing/performance-tuning#text-indexes).
+
+In the examples below, we use a structured logs dataset with a custom schema, rather than the ClickStack default schema.
 
 ```sql
 CREATE TABLE otel_logs
@@ -1622,7 +1659,7 @@ ORDER BY Timestamp
 SETTINGS index_granularity = 8192
 ```
 
-We can use `hasAnyTokens` also without text index but the query will perform a slow full scan of the Body column:
+We can use `hasAllTokens` also without a text index but the query will perform a slow full scan of the Body column:
 
 ```sql
 SELECT count()
@@ -1758,7 +1795,7 @@ Query id: 730e4b77-e697-40b3-a24d-67219ec42075
    └─────────────────────────────────────────┴─────────────────┴───────────────────┘
 ```
 
-**Other indexes for text search
+**Other indexes for text search**
 
 Further details on secondary skip indices can be found [here](/concepts/features/performance/skip-indexes/skipping-indexes#skip-index-functions).
 
@@ -1973,7 +2010,7 @@ Bloom filters can require significant tuning. We recommend following the notes [
 
 The Map type is prevalent in the OTel schemas. This type requires the values and keys to have the same type - sufficient for metadata such as Kubernetes labels. Be aware that when querying a subkey of a Map type, the entire parent column is loaded. If the map has many keys, this can incur a significant query penalty as more data needs to be read from disk than if the key existed as a column.
 
-If you frequently query a specific key, consider moving it into its own dedicated column at the root. This is typically a task that happens in response to common access patterns and after deployment and may be difficult to predict before production. See ["Managing schema changes"](/guides/use-cases/observability/build-your-own/managing-data#managing-schema-changes) for how to modify your schema post-deployment.
+If you frequently query a specific key, consider moving it into its own dedicated column at the root. The ClickStack schema already does this for common Kubernetes and session attributes, and uses the `*AttributeItems` `ALIAS` columns and their text indexes to filter on other keys without reading the map. Promoting further keys is typically a task that happens in response to common access patterns and after deployment and may be difficult to predict before production. See ["Managing schema changes"](/guides/use-cases/observability/build-your-own/managing-data#managing-schema-changes) for how to modify your schema post-deployment, and [Materialize frequently queried attributes](/clickstack/managing/performance-tuning#materialize-frequently-queried-attributes) for how ClickStack uses these columns.
 
 ## Measuring table size & compression {#measuring-table-size--compression}
 

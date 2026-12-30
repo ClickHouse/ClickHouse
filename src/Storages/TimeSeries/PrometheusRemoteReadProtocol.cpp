@@ -89,12 +89,12 @@ namespace
     /// The function builds a SELECT query for reading time series:
     /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
     /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ...,
-    ///                         return_columns = 'samples', store_tags_in_context = true)
+    ///                         return_columns = 'id_samples', store_tags_in_context = true)
     /// GROUP BY timeSeriesIdToGroup(id) AS group
     /// The table function returns the columns `timestamp` and `value` instead of `samples` for a table storing one sample per row
     /// (see `TimeSeriesSettings::hasBucketedSamples`), then the samples are merged with timeSeriesGroupArray(timestamp, value).
     /// For a table storing histogram samples (`table_has_histograms`, see `TimeSeriesSettings::hasHistogramsInSamples`) the table
-    /// function is called with 'samples_and_histograms' and returns the column `histograms` too, merged with
+    /// function is called with 'id_samples_histograms' and returns the column `histograms` too, merged with
     /// timeSeriesGroupArray(histograms).
     ASTPtr buildSelectQueryForReadingTimeSeries(
         const StorageID & time_series_storage_id,
@@ -151,7 +151,7 @@ namespace
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{min_time_ms, 3})),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), make_intrusive<ASTLiteral>(DecimalField<Decimal64>{max_time_ms, 3})),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_histograms
-                    ? "samples_and_histograms" : (table_has_bucketed_samples ? "samples" : "timestamp_and_value")})),
+                    ? "id_samples_histograms" : (table_has_bucketed_samples ? "id_samples" : "id_timestamp_value")})),
                 makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
             table_exp->children.emplace_back(table_exp->table_function);

@@ -1,7 +1,8 @@
 #pragma once
 
-#include <Common/CurrentThread.h>
 #include <Common/RWLock.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block_fwd.h>
 #include <Core/QualifiedTableName.h>
 #include <Storages/StorageSet.h>
 #include <Storages/TableLockHolder.h>
@@ -13,7 +14,8 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
+using JoinParametersPtr = std::shared_ptr<const JoinParameters>;
 class HashJoin;
 using HashJoinPtr = std::shared_ptr<HashJoin>;
 
@@ -52,8 +54,11 @@ public:
 
     /// Return instance of HashJoin holding lock that protects from insertions to StorageJoin.
     /// HashJoin relies on structure of hash table that's why we need to return it with locked mutex.
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const;
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const;
+    /// `query_parameters` describe the join of the query, with the columns of this table in `right_storage_columns`.
+    HashJoinPtr getJoinLocked(
+        const JoinParameters & query_parameters,
+        const String & query_id,
+        std::chrono::milliseconds acquire_timeout) const;
 
     /// Get result type for function "joinGet(OrNull)"
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const;
@@ -91,30 +96,22 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
 
-    Block getRightSampleBlock() const
-    {
-        auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-        Block block = metadata_snapshot->getSampleBlock();
-        convertRightBlock(block);
-        return block;
-    }
+    bool useNulls() const;
 
-    bool useNulls() const { return use_nulls; }
+    /// The columns of the table with the types that a join with the table returns.
+    const Block & getStorageHeader() const;
 
-    const Names & getKeyNames() const { return key_names; }
+    Names getKeyNames() const;
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
 private:
-    Block sample_block;
-    const Names key_names;
-    bool use_nulls;
-    SizeLimits limits;
-    JoinKind kind;                    /// LEFT | INNER ...
-    JoinStrictness strictness;        /// ANY | ALL
-    bool overwrite;
+    /// The build of the hash table. The right header has the columns of the table, with the types that the hash table
+    /// stores. The only clause has the keys of the engine in their order. The left header has one column for each
+    /// distinct key, in the order of their first use: these are the arguments of `joinGet`. The join returns nothing.
+    const JoinParametersPtr build_parameters;
+    const bool overwrite;
 
-    std::shared_ptr<TableJoin> table_join;
     HashJoinPtr join;
 
     /// Protect state for concurrent use in insertFromBlock and joinBlock.
@@ -133,6 +130,9 @@ private:
     RWLockImpl::LockHolder tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const;
     /// Same as tryLockTimedWithContext, but returns `nullptr` if lock is already acquired by current query.
     static RWLockImpl::LockHolder tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context);
+
+    /// An empty hash join that accepts the blocks of the table.
+    HashJoinPtr createEmptyJoin() const;
 
     void convertRightBlock(Block & block) const;
 

@@ -1,0 +1,23 @@
+<test>
+    <!-- An `INSERT` of 10M rows into a `Join` table builds its hash table. Each run empties the table first, so that every
+         run builds the same table. -->
+    <create_query>CREATE TABLE join_any_unique (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k)</create_query>
+    <create_query>CREATE TABLE join_all_repeated (k UInt64, v UInt64) ENGINE = Join(ALL, INNER, k)</create_query>
+    <create_query>CREATE TABLE join_any_string (k String, v UInt64) ENGINE = Join(ANY, LEFT, k)</create_query>
+
+    <query type="shell"><![CDATA[
+        $CLICKHOUSE_CLIENT --query "TRUNCATE TABLE join_any_unique; INSERT INTO join_any_unique SELECT number, number FROM numbers_mt(10000000)"
+    ]]></query>
+    <!-- 1M keys of 10 rows each. -->
+    <query type="shell"><![CDATA[
+        $CLICKHOUSE_CLIENT --query "TRUNCATE TABLE join_all_repeated; INSERT INTO join_all_repeated SELECT number % 1000000, number FROM numbers_mt(10000000)"
+    ]]></query>
+    <!-- 1000 keys of 10000 rows each: after the first blocks, the rows bring no new keys. -->
+    <query type="shell"><![CDATA[
+        $CLICKHOUSE_CLIENT --query "TRUNCATE TABLE join_any_string; INSERT INTO join_any_string SELECT toString(number % 1000), number FROM numbers_mt(10000000)"
+    ]]></query>
+
+    <drop_query>DROP TABLE IF EXISTS join_any_unique</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_all_repeated</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_any_string</drop_query>
+</test>
