@@ -1672,8 +1672,12 @@ namespace
 {
 
 /// The `Dynamic` column of a subcolumn `d.T`, whose statistics have those of the values of `T`.
+/// A physical column literally named `d.T` wins.
 std::optional<String> tryGetDynamicColumnOfSubcolumn(const String & column_name, const ColumnsDescription & columns)
 {
+    if (columns.tryGet(column_name))
+        return std::nullopt;
+
     for (auto dot = column_name.find('.'); dot != std::string::npos; dot = column_name.find('.', dot + 1))
     {
         if (const auto * column = columns.tryGet(column_name.substr(0, dot)))
