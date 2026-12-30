@@ -145,12 +145,14 @@ PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_
 SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
 CI_TESTS_SLICE_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py"
 
-BINARY_DOCKER_COMMAND = (
-    f"clickhouse/binary-builder{HOST_NETWORK}"
+BINARY_DOCKER_OPTIONS = (
+    f"{HOST_NETWORK}"
     f"+--memory={BINARY_DOCKER_MEM * 95 // 100}"
     f"+--memory-reservation={BINARY_DOCKER_MEM * 9 // 10}"
     f"+--volume=.:/ClickHouse"
 )
+BINARY_DOCKER_COMMAND = f"clickhouse/binary-builder{BINARY_DOCKER_OPTIONS}"
+CLANG_TIDY_DOCKER_COMMAND = f"clickhouse/clang-tidy-builder{BINARY_DOCKER_OPTIONS}"
 
 if Utils.is_arm():
     docker_sock_mount = "--volume=/var/run:/run/host:ro"
@@ -609,7 +611,7 @@ class JobConfigs:
         name=JobNames.AST_OWNERSHIP_CHANGED_LINES,
         runs_on=RunnerLabels.ARM_LARGE,
         command=f'python3 ./ci/jobs/build_clickhouse.py --build-type "{BuildTypes.ARM_TIDY_AST_OWNERSHIP}"',
-        run_in_docker=BINARY_DOCKER_COMMAND,
+        run_in_docker=CLANG_TIDY_DOCKER_COMMAND,
         timeout=3600 * 2,
         needs_submodules=True,
     )

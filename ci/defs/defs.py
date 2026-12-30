@@ -169,6 +169,12 @@ DOCKERS = [
         depends_on=["clickhouse/fasttest", "clickhouse/cctools"],
     ),
     Docker.Config(
+        name="clickhouse/clang-tidy-builder",
+        path="./ci/docker/clang-tidy-builder",
+        platforms=[Docker.Platforms.ARM],
+        depends_on=["clickhouse/binary-builder"],
+    ),
+    Docker.Config(
         name="clickhouse/wasm-builder",
         path="./ci/docker/wasm-builder",
         platforms=Docker.Platforms.arm_amd,
