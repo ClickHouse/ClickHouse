@@ -35,6 +35,16 @@ public:
     /// Fetches after `setNeedRefresh`. If the source has no new credentials, the current ones stay. Exceptions of the source propagate.
     Credentials get();
 
+    /// The current credentials, without a fetch. `std::nullopt` from `setNeedRefresh` until a fetch ends:
+    /// the credentials were rejected, and the getter does not wait for the fetch.
+    std::optional<Credentials> getCached() const
+    {
+        if (need_refresh)
+            return std::nullopt;
+        std::lock_guard lock(mutex);
+        return credentials;
+    }
+
     /// The credentials that are being fetched now are not marked: a request could not have used them yet.
     void setNeedRefresh() { need_refresh = true; }
 
@@ -43,7 +53,7 @@ private:
     std::atomic<bool> need_refresh = false;
 
     /// Held across a fetch, so concurrent requests wait for it.
-    std::mutex mutex;
+    mutable std::mutex mutex;
     Credentials credentials TSA_GUARDED_BY(mutex);
 };
 
@@ -78,6 +88,9 @@ public:
     void SetNeedRefresh() override { token.setNeedRefresh(); }
 
     SecretString getToken();
+
+    /// The current token for the identity of the cache keys, see `RefreshableCredentials::getCached`.
+    std::optional<SecretString> getCachedToken() const { return token.getCached(); }
 
 private:
     RefreshableCredentials<SecretString> token;

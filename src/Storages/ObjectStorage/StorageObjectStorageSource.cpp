@@ -81,6 +81,7 @@
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #if USE_AWS_S3
 #include <IO/S3/Client.h>
+#include <IO/S3/RefreshableCredentialsProvider.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #endif
 #if USE_HDFS
@@ -321,55 +322,6 @@ namespace
         return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
     }
 
-    /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
-    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
-    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
-    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
-    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
-    {
-        switch (object_storage.getType())
-        {
-            case ObjectStorageType::Local:
-                /// Read with the permissions of the server.
-                return String{};
-            case ObjectStorageType::S3:
-            {
-#if USE_AWS_S3
-                auto client = object_storage.tryGetS3StorageClient();
-                if (!client)
-                    return std::nullopt;
-                const auto & client_configuration = client->getClientConfiguration();
-                /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
-                /// (with a bearer token), so the identity is not known.
-                if (!client_configuration.http_client.empty())
-                    return std::nullopt;
-                /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
-                /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
-                const auto credentials = client->getCredentials();
-                SipHash hash;
-                hash.update(credentials.GetAWSAccessKeyId());
-                hash.update('\0');
-                hash.update(credentials.GetAWSSecretKey());
-                hash.update('\0');
-                hash.update(credentials.GetSessionToken());
-                hash.update('\0');
-                for (const auto & header : client_configuration.extra_headers)
-                {
-                    hash.update(header.name);
-                    hash.update('\0');
-                    hash.update(header.value);
-                    hash.update('\0');
-                }
-                return toString(hash.get128());
-#else
-                return std::nullopt;
-#endif
-            }
-            default:
-                return std::nullopt;
-        }
-    }
-
     /// Whether `object_storage` reads a version of an object other than the current one (`?versionId=` of `S3`,
     /// the `version_id` argument of `azureBlobStorage`). The caches are keyed on the path and the ETag, and the
     /// metadata from a listing is of the current version, so such a read must not use them.
@@ -524,6 +476,68 @@ FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage,
     hash.update(path);
     hash.update(content_token);
     return FileCacheKey::fromKey(hash.get128());
+}
+
+/// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
+/// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+/// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+/// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
+{
+    switch (object_storage.getType())
+    {
+        case ObjectStorageType::Local:
+            /// Read with the permissions of the server.
+            return String{};
+        case ObjectStorageType::S3:
+        {
+#if USE_AWS_S3
+            auto client = object_storage.tryGetS3StorageClient();
+            if (!client)
+                return std::nullopt;
+            const auto & client_configuration = client->getClientConfiguration();
+            /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
+            /// (with a bearer token), so the identity is not known.
+            if (!client_configuration.http_client.empty())
+                return std::nullopt;
+            /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
+            /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
+            const auto credentials = client->getCredentials();
+            SipHash hash;
+            hash.update(credentials.GetAWSAccessKeyId());
+            hash.update('\0');
+            hash.update(credentials.GetAWSSecretKey());
+            hash.update('\0');
+            hash.update(credentials.GetSessionToken());
+            hash.update('\0');
+            for (const auto & header : client_configuration.extra_headers)
+            {
+                hash.update(header.name);
+                hash.update('\0');
+                hash.update(header.value);
+                hash.update('\0');
+            }
+            /// A catalog-vended GCS token is sent as an `Authorization` header too, but it is not in `extra_headers`.
+            if (client_configuration.gcs_token_provider)
+            {
+                /// A rejected token that is not refreshed yet, or an empty one, gives no known identity.
+                auto token = client_configuration.gcs_token_provider->getCachedToken();
+                if (!token || token->empty())
+                    return std::nullopt;
+                hash.update("Authorization");
+                hash.update('\0');
+                hash.update("Bearer ");
+                hash.update(*token);
+                hash.update('\0');
+            }
+            return toString(hash.get128());
+#else
+            return std::nullopt;
+#endif
+        }
+        default:
+            return std::nullopt;
+    }
 }
 
 namespace Setting
