@@ -25,10 +25,12 @@ CREATE TABLE ds AS t ENGINE = Distributed(test_cluster_interserver_secret, curre
 CREATE TABLE r (k UInt64, hidden UInt8) ENGINE = Remote('127.0.0.2', currentDatabase(), t, 'default', '');
 CREATE TABLE xr AS remote('127.0.0.2', currentDatabase(), t);
 CREATE DATABASE $REMOTE_DB ENGINE = Remote('127.0.0.2', '$DB', 'default', '');
+CREATE TABLE a ENGINE = Alias(d);
 
 CREATE USER $u IDENTIFIED WITH no_password;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.d TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.d2 TO $u;
+GRANT SELECT(k), SHOW COLUMNS ON $DB.a TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.ds TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.r TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.xr TO $u;
@@ -105,6 +107,16 @@ for t in d r; do
     run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM $t AS l CROSS JOIN (SELECT k FROM $t) AS r SETTINGS $PINS, additional_table_filters = {'$DB.$t': 'k = 2'}"
 done
 run default "SELECT arraySort(groupArray((l.k, r.k))) FROM d AS l CROSS JOIN d AS r SETTINGS prefer_localhost_replica = 1, additional_table_filters = {'$DB.d': 'k = 2'}"
+echo "-- 20 a self-join keeps the filter keyed on the short name in the current database (not the one of the shards)"
+for t in d r; do
+    run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM $t AS l CROSS JOIN $t AS r SETTINGS $PINS, additional_table_filters = {'$t': 'k = 2'}"
+done
+echo "-- 21 a self-join of an Alias over a distributed table keeps the filter keyed on the Alias"
+run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM a AS l CROSS JOIN a AS r SETTINGS $PINS, additional_table_filters = {'$DB.a': 'k = 2'}"
+run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM a AS l CROSS JOIN a AS r SETTINGS $PINS, additional_table_filters = {'a': 'k = 2'}"
+echo "-- 22 only the selected (checked) entry reaches the shards, not a shadowed one over a denied column"
+run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM d AS l CROSS JOIN d AS r SETTINGS $PINS, additional_table_filters = {'d': 'k = 2', '$DB.d': 'hidden = 0'}"
+run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM d AS l CROSS JOIN d AS r SETTINGS $PINS, additional_table_filters = {'l': 'k = 2', '$DB.d': 'hidden = 0'}"
 
 $CLICKHOUSE_CLIENT -n -q "
 DROP DATABASE IF EXISTS $REMOTE_DB;

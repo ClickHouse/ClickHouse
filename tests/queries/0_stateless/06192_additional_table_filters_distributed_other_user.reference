@@ -43,3 +43,12 @@ ACCESS_DENIED
 [(2,2)]
 [(2,2)]
 [(2,2)]
+-- 20 a self-join keeps the filter keyed on the short name in the current database (not the one of the shards)
+[(2,2)]
+[(2,2)]
+-- 21 a self-join of an Alias over a distributed table keeps the filter keyed on the Alias
+[(2,2)]
+[(2,2)]
+-- 22 only the selected (checked) entry reaches the shards, not a shadowed one over a denied column
+[(2,2)]
+[(2,1),(2,2),(2,3)]

@@ -26,6 +26,7 @@
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/getStructureOfRemoteTable.h>
@@ -1343,29 +1344,52 @@ void StorageDistributed::read(
     auto shard_filter_generator = ClusterProxy::getShardFilterGeneratorForCustomKey(
         *modified_query_info.getCluster(), local_context, metadata_snapshot->columns);
 
-    /// Without the interserver secret the shards run the query as another user, so they get only the filters
-    /// keyed on this table, which are checked here, unless the read is a `remote` / `cluster` table function.
-    /// The filters keyed on this table are kept as they are, because the query sent to the shards can read this table
-    /// again, e.g. on the other side of a self-join; the filter of the current read is added for the underlying table
-    /// by `ClusterProxy::executeQuery`.
+    /// Without the interserver secret the shards run the query as another user, so they get only the filter
+    /// that the initiator selected and checked for this read, unless the read is a `remote` / `cluster` table function.
+    /// The query sent to the shards can read this table again, e.g. on the other side of a self-join, so that filter
+    /// is forwarded keyed on the fully qualified name of the table in the query (which is an `Alias` when it is read
+    /// through one): the current database of the shards can differ, and a short name could select another entry there.
+    /// The other entries that match this table are not forwarded: they were not selected, so they were not checked.
+    /// The filter of the current read is also added for the underlying table by `ClusterProxy::executeQuery`.
     const auto * table_function_node = query_info.table_expression ? query_info.table_expression->as<TableFunctionNode>() : nullptr;
     const bool reads_table_function_of_query = table_function_node && table_function_node->getStorage().get() == this;
     ContextPtr context_for_shards = local_context;
     const auto & additional_table_filters = local_context->getSettingsRef()[Setting::additional_table_filters].value;
     if (!reads_table_function_of_query && modified_query_info.getCluster()->getSecret().empty() && !additional_table_filters.empty())
     {
-        const auto storage_id = getStorageID();
-        const bool is_in_current_database = local_context->getCurrentDatabase() == storage_id.getDatabaseName();
-        Map filters_of_this_table;
+        StorageID table_in_query = getStorageID();
+        String table_expression_alias;
+        if (query_info.table_expression)
+        {
+            table_expression_alias = query_info.table_expression->getOriginalAlias();
+            if (const auto * table_node = query_info.table_expression->as<TableNode>())
+            {
+                const auto & storage_in_query = table_node->getStorage();
+                if (storage_in_query && (storage_in_query.get() == this || storage_in_query->as<StorageAlias>()))
+                    table_in_query = table_node->getStorageID();
+            }
+        }
+
+        /// The same matching as in `parseAdditionalFilterAstIfNeeded`: the first matching entry is selected.
+        const bool is_in_current_database = local_context->getCurrentDatabase() == table_in_query.getDatabaseName();
+        Map filters_for_shards;
         for (const auto & additional_filter : additional_table_filters)
         {
-            const auto & table = additional_filter.safeGet<Tuple>().at(0).safeGet<String>();
-            if (table == storage_id.getFullNameNotQuoted() || (is_in_current_database && table == storage_id.getTableName()))
-                filters_of_this_table.push_back(additional_filter);
+            const auto & tuple = additional_filter.safeGet<Tuple>();
+            const auto & table = tuple.at(0).safeGet<String>();
+            const bool matches_table_name = table == table_in_query.getFullNameNotQuoted()
+                || (is_in_current_database && table == table_in_query.getTableName());
+            if (!matches_table_name && table != table_expression_alias)
+                continue;
+
+            /// A filter selected by the alias of the table expression applies only to this occurrence.
+            if (matches_table_name)
+                filters_for_shards.push_back(Tuple{Field(table_in_query.getFullNameNotQuoted()), tuple.at(1)});
+            break;
         }
 
         auto context_copy = Context::createCopy(local_context);
-        context_copy->setSetting("additional_table_filters", Field(std::move(filters_of_this_table)));
+        context_copy->setSetting("additional_table_filters", Field(std::move(filters_for_shards)));
         context_for_shards = std::move(context_copy);
     }
 
