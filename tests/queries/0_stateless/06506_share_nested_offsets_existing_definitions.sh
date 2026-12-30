@@ -33,6 +33,10 @@ run_shared data "
     CREATE TABLE d (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n), m String MATERIALIZED toString(n))
         ENGINE = MergeTree ORDER BY k;
     CREATE TABLE proj (k UInt64, n Nested(a UInt64, b String), PROJECTION p (SELECT k, n ORDER BY k)) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE alias_shared (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
+        ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 1;
+    CREATE TABLE alias_unset (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n)) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE alias_merge (k UInt64, x String) ENGINE = Merge(currentDatabase(), '^alias_(shared|unset)\$');
 "
 run_shared key "CREATE TABLE key (k UInt64, n Nested(a UInt64, b String)) ENGINE = MergeTree ORDER BY (k, n)"
 run_shared idx "CREATE TABLE idx (k UInt64, n Nested(a UInt64, b String), INDEX i length(n) TYPE minmax) ENGINE = MergeTree ORDER BY k"
@@ -58,6 +62,9 @@ run_independent data "
     INSERT INTO proj VALUES (1, [3], ['x', 'y']);
     SELECT * FROM proj;
 "
+
+echo "Merge resolves such an ALIAS with the setting of each table, not of the first one"
+fails_with_unknown_identifier data "SELECT k, x FROM alias_merge"
 
 echo "A table with such a key or skip index does not load"
 fails_with_unknown_identifier key "SELECT count() FROM key"

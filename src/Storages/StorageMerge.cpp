@@ -1795,14 +1795,16 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             ///    path, corrupting the cache).
             /// The cache key includes the database name because getModifiedQueryInfo injects
             /// a _database constant into the query tree (analyzer path), so tables in
-            /// different databases must not share cached entries.
+            /// different databases must not share cached entries. It includes `sharesNestedOffsets`
+            /// because the ALIAS columns of a child table are resolved with it.
             bool can_cache = query_info.table_expression
                 && !row_policy_data_opt
                 && common_processed_stage == QueryProcessingStage::FetchColumns
                 && !storage->readRequiresAnalyzedQuery()
                 && !storage->isView();
             auto structure_key = can_cache
-                ? (std::get<0>(table) + "\n" + storage_metadata_snapshot->getColumns().toString(false))
+                ? (std::get<0>(table) + "\n" + (nested_storage_snapshot->storage.sharesNestedOffsets() ? "1" : "0") + "\n"
+                   + storage_metadata_snapshot->getColumns().toString(false))
                 : String{};
             auto cache_it = can_cache ? query_info_cache.find(structure_key) : query_info_cache.end();
 
