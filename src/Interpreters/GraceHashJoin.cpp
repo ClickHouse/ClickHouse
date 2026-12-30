@@ -399,15 +399,6 @@ GraceHashJoin::GraceHashJoin(
         left_key_positions.push_back(key.left);
         right_key_positions.push_back(hash_join->getSavedPosition(key.right));
     }
-    if (clause.right_condition)
-        right_condition_position = hash_join->getSavedPosition(*clause.right_condition);
-
-    /// A right row goes to the hash table unless a key part is NULL or the `ON` filter of the right side rejects it.
-    all_right_rows_have_keys = !clause.right_condition
-        && std::ranges::none_of(clause.keys, [&](const auto & key)
-        {
-            return isNullableOrLowCardinalityNullable(right_sample_block->getByPosition(key.right).type);
-        });
 
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
     if (external_join_threshold == 0 && !parameters->settings.legacy_join_size_limits_trigger_spilling)
@@ -501,8 +492,8 @@ bool GraceHashJoin::checkSizeLimits() const
 
 bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) const
 {
-    /// One row can't be split, avoid loop
-    if (total_rows < 2)
+    /// A split that moves no row would repeat on every block.
+    if (!bucketCanSplit())
         return false;
     /// Only the threshold decides when to spill, the size limits are caps checked in `addChunk`.
     /// Half of it, because the hash table doubles in power-of-two steps and briefly holds 3x while resizing.
@@ -1013,7 +1004,7 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
             && parameters->settings.hash_join_layout == HashJoinLayout::PARALLEL
             && parameters->canUseParallelLayout();
         hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel ? load_streams : 0);
-        hash_join_has_rows_without_keys = false;
+        bucket_destination.store(no_destination, std::memory_order_relaxed);
         /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
         if (parallel && external_join_threshold > 0 && hash_join->getTotalByteCount() * 4 > external_join_threshold)
         {
@@ -1106,45 +1097,24 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
     return join;
 }
 
-bool GraceHashJoin::hasRightRowsWithoutKeys(const Chunk & chunk) const
+void GraceHashJoin::noteBucketChunk(const Chunk & chunk)
 {
-    if (all_right_rows_have_keys || !chunk.hasRows())
-        return false;
-
-    for (size_t key_position : right_key_positions)
+    UInt64 state = bucket_destination.load(std::memory_order_relaxed);
+    if (!chunk.hasRows() || state == mixed_destinations)
+        return;
+    const UInt64 chunk_state = JoinCommon::singleScatterBucket(right_key_positions, chunk, max_num_buckets).value_or(mixed_destinations);
+    while (state != chunk_state && state != mixed_destinations
+           && !bucket_destination.compare_exchange_weak(
+               state, state == no_destination ? chunk_state : mixed_destinations, std::memory_order_relaxed))
     {
-        const ColumnPtr column = chunk.getColumns()[key_position]->convertToFullColumnIfConst();
-        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
-        {
-            /// A column without a null map has no NULLs.
-            auto null_map = nullable->tryGetNullMapData();
-            if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
-                return true;
-        }
-        else if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(column.get()))
-        {
-            if (low_cardinality->containsNull())
-                return true;
-        }
     }
-
-    if (!right_condition_position)
-        return false;
-
-    const JoinCommon::JoinMask mask = JoinCommon::getColumnAsMask(chunk.getColumns()[*right_condition_position]);
-    if (mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
-        return false;
-    for (size_t row = 0, rows = chunk.getNumRows(); row < rows; ++row)
-        if (mask.isRowFiltered(row))
-            return true;
-    return false;
 }
 
 bool GraceHashJoin::canForceRepartition() const
 {
     /// A forced split must not fail the query, so skip it once the bucket count is at the limit. Nor
     /// after `join_overflow_mode = 'break'` latched: the halves it would flush are about to be dropped.
-    return hash_join && !stop_after_current_bucket && hash_join->getTotalRowCount() > 1
+    return hash_join && !stop_after_current_bucket && bucketCanSplit()
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
@@ -1183,8 +1153,8 @@ void GraceHashJoin::repartitionCurrentBucket(size_t prev_keys_num, Chunk leftove
         leftover = concatenateChunks(std::move(leftovers));
     }
 
-    /// The rows without a key may have moved to the other half.
-    hash_join_has_rows_without_keys = hasRightRowsWithoutKeys(leftover);
+    bucket_destination.store(no_destination, std::memory_order_relaxed);
+    noteBucketChunk(leftover);
 
     /// `rehashBuckets` doubles the bucket count from N to 2N. Of the `prev_keys_num` rows that
     /// were in this bucket, about half map to bucket `i` and half to bucket `i + N` under the
@@ -1251,10 +1221,7 @@ void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool par
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets()
             && !(external_join_threshold > 0 && hash_join->getTotalByteCount() * 2 >= external_join_threshold))
         {
-            /// Record the rows without a key that are added here as well: a later block that takes the path below
-            /// must not mistake a bucket that holds such rows for a bucket of one key.
-            if (!hash_join_has_rows_without_keys && hasRightRowsWithoutKeys(current_chunk))
-                hash_join_has_rows_without_keys = true;
+            noteBucketChunk(current_chunk);
             hash_join->addSavedChunk(current_chunk.clone(), context.callerChecksLimits());
             if (!hasMemoryOverflow(hash_join->getTotalRowCount(), hash_join->getTotalByteCount()))
                 return;
@@ -1271,7 +1238,7 @@ void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool par
         if (!hash_join)
         {
             hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index));
-            hash_join_has_rows_without_keys = false;
+            bucket_destination.store(no_destination, std::memory_order_relaxed);
         }
 
         // buckets size has been changed in other threads. Need to scatter current_chunk again.
@@ -1304,17 +1271,11 @@ void GraceHashJoin::addChunkImpl(Chunk chunk, JoinBuildContext context, bool par
         /// so a tiny block could leave a near-full bucket bypassing the pre-check and OOM
         /// during the resize. Mirrors `SpillingHashJoin::addChunk`.
         ///
-        /// Skip it for a bucket of one key, as `hasMemoryOverflow` does: one key can't be split, every split would move
-        /// the whole bucket and double the bucket count again. Only when every right row the bucket keeps is in the hash
-        /// table, though: rows with a NULL key part or rejected by the `ON` filter are kept too (by `ALL` joins and outer
-        /// joins) without a key of their own, and they can still be split. This looks at the rows the bucket actually
-        /// holds, not at the key types: a `Nullable` key whose values in this bucket are not NULL can't be split either.
-        /// The block joins the bucket either way: it is added below, or carried over by `repartitionCurrentBucket`.
-        if (!hash_join_has_rows_without_keys)
-            hash_join_has_rows_without_keys = hasRightRowsWithoutKeys(current_chunk);
-        const bool one_key_bucket = prev_keys_num == 1 && !hash_join_has_rows_without_keys;
+        /// Skip it for a bucket that no split can separate, as `hasMemoryOverflow` does: every split would move the whole
+        /// bucket and double the bucket count again.
+        noteBucketChunk(current_chunk);
         const bool pre_threshold_overflow
-            = !one_key_bucket && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
+            = bucketCanSplit() && external_join_threshold > 0 && pre_total_bytes * 2 >= external_join_threshold;
 
         if (!block_added && !pre_threshold_overflow)
         {

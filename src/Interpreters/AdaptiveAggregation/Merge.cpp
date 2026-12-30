@@ -140,30 +140,40 @@ namespace
         [[nodiscard]] bool ALWAYS_INLINE takes(UInt64 hash) const { return alive_bins[DB::bucketCountBin(hash)]; }
     };
 
-    /// The filter of the best groups of a count-first unit: their hashes, sorted, and a bitset on 12 bits of them. A
-    /// walk tests every record, so the bitset answers for nearly all of them with one predictable branch, before the
-    /// search that would mispredict on random hashes. A group that shares the hash of a best one passes as well, and the
-    /// conversion ranks it by its count with the others.
+    /// A count-first pass tests each record against a bitmap of the qualifying hashes. For a small
+    /// list, a binary search checks each hit. With many ties, a larger bitmap alone avoids sorting
+    /// and searching the list. Collisions only add groups that the conversion ranks by their counts.
     class BestHashFilter
     {
     public:
-        /// Sorts `hashes_`, which must outlive the filter.
-        explicit BestHashFilter(DB::PaddedPODArray<UInt64> & hashes_)
-            : hashes(hashes_)
+        /// The caller keeps both buffers alive. The exact check sorts `keys` in place.
+        BestHashFilter(PaddedPODArray<UInt64> & keys, PaddedPODArray<UInt64> & bitmap, bool allow_false_positives)
         {
-            std::sort(hashes_.begin(), hashes_.end());
-            for (const UInt64 hash : hashes)
-                bits[(hash >> 6) & 63] |= UInt64{1} << (hash & 63);
+            /// A word per hash keeps the small bitmap sparse. The larger one fits in the L1 cache.
+            constexpr size_t small_words = 64;
+            constexpr size_t large_words = 1024;
+            const bool bitmap_only = allow_false_positives && keys.size() > small_words;
+            bitmap.clear();
+            bitmap.resize_fill(bitmap_only ? large_words : small_words);
+            for (const UInt64 hash : keys)
+                bitmap[(hash >> 6) & (bitmap.size() - 1)] |= UInt64{1} << (hash & 63);
+            bits = bitmap;
+            if (!bitmap_only)
+            {
+                std::sort(keys.begin(), keys.end());
+                hashes = keys;
+            }
         }
 
         [[nodiscard]] bool ALWAYS_INLINE takes(UInt64 hash) const
         {
-            return ((bits[(hash >> 6) & 63] >> (hash & 63)) & 1) && std::binary_search(hashes.begin(), hashes.end(), hash);
+            return ((bits[(hash >> 6) & (bits.size() - 1)] >> (hash & 63)) & 1)
+                && (hashes.empty() || std::binary_search(hashes.begin(), hashes.end(), hash));
         }
 
     private:
-        const DB::PaddedPODArray<UInt64> & hashes;
-        std::array<UInt64, 64> bits{};
+        std::span<const UInt64> bits;
+        std::span<const UInt64> hashes;
     };
 
     /// How many records a walk took and how many it skipped.
@@ -550,10 +560,12 @@ public:
         {
             if (count_first)
             {
-                const auto [filter, result] = selectBestGroups(selection, *count_first, arena);
-                mergeSelected(table, arena, filter, result.keeps_null_key, parallel_merge);
-                ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCountFirstUnits);
-                return result;
+                if (auto best = selectBestGroups(selection, *count_first, arena))
+                {
+                    mergeSelected(table, arena, best->filter, best->result.keeps_null_key, parallel_merge);
+                    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationCountFirstUnits);
+                    return best->result;
+                }
             }
         }
 
@@ -736,7 +748,8 @@ private:
 
     /// The NULL group competes with the counted groups using the exact count reported by the
     /// producers, including their spilled tables. The counting table is empty on return.
-    CountFirstSelection selectBestGroups(const Selection & selection, CountFirst & counts, Arena * arena) const;
+    /// If too many groups tie, the unit merges the original selection without a hash filter.
+    std::optional<CountFirstSelection> selectBestGroups(const Selection & selection, CountFirst & counts, Arena * arena) const;
 
     /// Merges selected groups into the bucket table and returns the number of skipped records.
     /// A count-first unit already accounted for skipped records in its first pass.
@@ -1130,7 +1143,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
 
 template <typename Method>
 auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
-    const Selection & selection, CountFirst & counts, Arena * arena) const -> CountFirstSelection
+    const Selection & selection, CountFirst & counts, Arena * arena) const -> std::optional<CountFirstSelection>
 {
     const size_t pruned_records = selection.withFilter([&](const auto & filter)
     {
@@ -1138,25 +1151,77 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
     });
     auto & [counting_table, top_k] = counts;
     const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound(BucketTopK::Bound::Count)} : std::nullopt;
-    const size_t limit = aggregator.params.bucket_top_k.getLimit();
-    const auto & threshold = *session.top_k_threshold;
-    bool keeps_null_key = false;
+    const auto & order = aggregator.params.bucket_top_k;
+    const size_t limit = order.getLimit();
+    const UInt64 threshold = session.top_k_threshold->current();
+    const size_t group_count = counting_table.size() + null_key_count.has_value();
 
-    /// The counts are exact because the unit holds every contribution to its groups.
+    const auto by_count = [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; };
+    auto & best = task.best_counts_and_hashes;
+    if (!top_k)
+    {
+        /// A pass over the final counts keeps the smallest ones in a heap with the largest kept count
+        /// at the front. Only cells that enter the heap need hashing. A count above the current
+        /// threshold cannot reach the top.
+        best.clear();
+        forEachMappedCellWithHashOnDemand(
+            counting_table,
+            [&](AggregateDataPtr & mapped, const auto & hash_of)
+            {
+                const UInt64 count = getInlineCountState(mapped);
+                if (count > threshold)
+                    return;
+                if (best.size() < limit)
+                {
+                    best.emplace_back(count, hash_of());
+                    std::push_heap(best.begin(), best.end(), by_count);
+                }
+                else if (count < best.front().first)
+                {
+                    std::pop_heap(best.begin(), best.end(), by_count);
+                    best.back() = {count, hash_of()};
+                    std::push_heap(best.begin(), best.end(), by_count);
+                }
+            });
+    }
+
+    bool keeps_null_key = false;
     auto & best_hashes = task.best_hashes;
     best_hashes.clear();
-    if (top_k)
+    if (order.keepsTies())
     {
-        /// A count below the current threshold cannot reach the top.
-        const UInt64 min_count = threshold.current();
+        /// Each heap gives the cutoff, but it can omit groups tied at that count. Scan the final
+        /// counts before clearing the table. The separate NULL key can only tighten this cutoff.
+        const UInt64 cutoff = top_k ? std::max(threshold, top_k->minCount())
+                                   : best.size() == limit ? best.front().first : threshold;
+        const auto qualifies = [&](UInt64 count) { return top_k ? count >= cutoff : count <= cutoff; };
+        keeps_null_key = null_key_count && qualifies(*null_key_count);
+        const size_t max_hashes = order.candidateLimit(group_count);
+        forEachMappedCellWithHashOnDemand(
+            counting_table,
+            [&](AggregateDataPtr & mapped, const auto & hash_of)
+            {
+                const UInt64 word = getInlineCountState(mapped);
+                if (best_hashes.size() <= max_hashes && qualifies(top_k ? TopK::countOf(word) : word))
+                    best_hashes.push_back(hash_of());
+            });
+        if (best_hashes.size() > max_hashes)
+        {
+            counting_table.clear();
+            aggregator.recordDenseTopKTies(group_count);
+            return std::nullopt;
+        }
+    }
+    else if (top_k)
+    {
         const auto & groups = top_k->getGroups();
         for (const auto & group : groups)
-            if (group.count >= min_count)
+            if (group.count >= threshold)
                 best_hashes.push_back(group.hash);
 
         /// The NULL key, which the counting table does not hold, joins the best groups by its count. A full
         /// top gives up its group of the smallest count when the NULL key's count beats it.
-        if (null_key_count && *null_key_count >= min_count)
+        if (null_key_count && *null_key_count >= threshold)
         {
             if (best_hashes.size() < limit)
             {
@@ -1175,35 +1240,8 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
     }
     else
     {
-        /// A pass over the final counts keeps the smallest ones in a heap with the largest kept count
-        /// at the front. Only cells that enter the heap need hashing. A count above the current
-        /// threshold cannot reach the top.
-        const UInt64 max_count = threshold.current();
-        auto & best = task.best_counts_and_hashes;
-        best.clear();
-        const auto by_count = [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; };
-        forEachMappedCellWithHashOnDemand(
-            counting_table,
-            [&](AggregateDataPtr & mapped, const auto & hash_of)
-            {
-                const UInt64 count = getInlineCountState(mapped);
-                if (count > max_count)
-                    return;
-                if (best.size() < limit)
-                {
-                    best.emplace_back(count, hash_of());
-                    std::push_heap(best.begin(), best.end(), by_count);
-                }
-                else if (count < best.front().first)
-                {
-                    std::pop_heap(best.begin(), best.end(), by_count);
-                    best.back() = {count, hash_of()};
-                    std::push_heap(best.begin(), best.end(), by_count);
-                }
-            });
-
         /// The NULL key joins the smallest counts as a group would.
-        if (null_key_count && *null_key_count <= max_count)
+        if (null_key_count && *null_key_count <= threshold)
         {
             if (best.size() < limit)
             {
@@ -1219,9 +1257,14 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
         for (const auto & [count, hash] : best)
             best_hashes.push_back(hash);
     }
-    const size_t groups = counting_table.size() + null_key_count.has_value();
+
     counting_table.clear();
-    return {BestHashFilter(best_hashes), {groups, pruned_records, keeps_null_key}};
+
+    /// A bitmap collision must not bring back a record from a bin the first pass skipped.
+    /// Such a record already counts as pruned and its group is absent from `group_count`.
+    const bool allow_false_positives = order.keepsTies() && !selection.alive_bins;
+    return CountFirstSelection{
+        BestHashFilter(best_hashes, task.best_hash_bits, allow_false_positives), {group_count, pruned_records, keeps_null_key}};
 }
 
 template <typename Record>
@@ -1665,7 +1708,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
     /// Each group belongs to one unit, so its rank is exact. A kept NULL group comes first
     /// (see `convertOneBucketToChunkTopKImpl`). Replace any rank offered for it before the merge
     /// so that the threshold counts the group only once.
-    if (threshold)
+    if (threshold && !dense_top_k_ties.load(std::memory_order_relaxed))
     {
         const auto & chunk = chunks.front().chunk;
         PaddedPODArray<UInt64> rank_keys;
@@ -1673,7 +1716,10 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
         if (may_output_null_key && !ranks.empty() && chunk.getColumns()[0]->isNullAt(0)
             && session.top_k_null_key.replaceOffer(*threshold, ranks.front()))
             ranks = ranks.subspan(1);
-        threshold->offer(ranks);
+
+        /// Offering a subset only makes the threshold looser. Bound the work under its lock when
+        /// many groups tie, including when a small unit left all of them to the final sort.
+        threshold->offer(ranks.first(std::min(ranks.size(), params.bucket_top_k.getLimit())));
     }
 
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationMergeUnits);
@@ -1732,7 +1778,8 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     /// A top-K by `count` among other aggregates needs the other states only for the best groups.
     /// A merge collecting statistics needs every group.
     std::optional<typename Unit::CountFirst> count_first;
-    if (MapAggregationMethod<Method> && final && ranks_by_count_state && !updater)
+    if (MapAggregationMethod<Method> && final && ranks_by_count_state && !updater
+        && !dense_top_k_ties.load(std::memory_order_relaxed))
     {
         /// The counting table takes the retained buffer because it holds all groups. Integer counts
         /// stay outside `AggregatedDataVariants`, whose destructor treats mapped values as state pointers.

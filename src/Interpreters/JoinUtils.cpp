@@ -31,6 +31,7 @@
 
 #include <base/FnTraits.h>
 #include <algorithm>
+#include <bit>
 #include <ranges>
 #include <unordered_map>
 
@@ -716,21 +717,36 @@ void splitAdditionalColumns(
             others_positions.push_back(position);
 }
 
-template <Fn<size_t(size_t)> Sharder>
-static Chunks scatterChunkByHashImpl(
-    const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards, Sharder sharder)
+static PaddedPODArray<UInt32> hashKeysForScatter(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk)
 {
     const size_t num_rows = chunk.getNumRows();
-    const auto & columns = chunk.getColumns();
-
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
     for (size_t key_position : key_positions)
     {
         /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(columns[key_position]));
+        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(chunk.getColumns()[key_position]));
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
-    const auto selector = hashToSelector(hash, sharder);
+    return hash;
+}
+
+std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t max_buckets)
+{
+    chassert(chunk.hasRows());
+    const auto hash = hashKeysForScatter(key_positions, chunk);
+    const auto bucket_of = [mask = std::bit_floor(max_buckets) - 1](UInt32 value) { return intHashCRC32(value) & mask; };
+    const size_t bucket = bucket_of(hash[0]);
+    if (std::ranges::all_of(hash, [&](UInt32 value) { return bucket_of(value) == bucket; }))
+        return bucket;
+    return {};
+}
+
+template <Fn<size_t(size_t)> Sharder>
+static Chunks scatterChunkByHashImpl(
+    const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards, Sharder sharder)
+{
+    const auto & columns = chunk.getColumns();
+    const auto selector = hashToSelector(hashKeysForScatter(key_positions, chunk), sharder);
 
     Chunks result;
     result.reserve(num_shards);
