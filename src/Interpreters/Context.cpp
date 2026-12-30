@@ -470,6 +470,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int DATABASE_ACCESS_DENIED;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_ALREADY_EXISTS;
@@ -1441,6 +1442,7 @@ ContextData::ContextData(const ContextData &o) :
     is_analyzing_background_expressions(o.is_analyzing_background_expressions),
     is_view_inner_query(o.is_view_inner_query),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
+    is_explain(o.is_explain),
     positional_arguments_already_resolved(o.positional_arguments_already_resolved),
     join_analyze_mode(o.join_analyze_mode),
     allow_expressions_in_input_data(o.allow_expressions_in_input_data),
@@ -3826,6 +3828,12 @@ void Context::setCurrentDatabaseWithLock(const String & name, const std::lock_gu
     if (name.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
+    /// The database of temporary tables holds the temporary tables of all sessions, and nothing is resolved inside it
+    /// by a name (see `resolveStorageIDImpl`). With it as the current database, an unqualified name would be
+    /// resolved inside it, so it is never the current database: neither by `USE`, nor by the `database` setting,
+    /// nor by the default database of a user.
+    DatabaseCatalog::assertNotTemporaryDatabase(name);
+
     current_database = name;
     mirrorCurrentDatabaseIntoSetting(name);
     need_recalculate_access = true;
@@ -3833,6 +3841,7 @@ void Context::setCurrentDatabaseWithLock(const String & name, const std::lock_gu
 
 void Context::setCurrentDatabase(const String & name)
 {
+    DatabaseCatalog::assertNotTemporaryDatabase(name);
     DatabaseCatalog::instance().assertDatabaseExists(name);
 
     std::lock_guard lock(mutex);
@@ -8375,6 +8384,18 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
 
     if (!storage_id.database_name.empty())
     {
+        /// A temporary table is resolved below, by its name alone, to the table of this session, and it gets its UUID there.
+        /// So this is a name as it was written in a query, and the database of temporary tables holds the tables
+        /// of all sessions: nothing is resolved inside it. `DatabaseCatalog::getTableImpl` refuses such a name as well,
+        /// but not every caller goes there (some ask the database object directly).
+        if (storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        {
+            if (exception)
+                exception->emplace(Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
+                    "Direct access to `{}` database is not allowed", DatabaseCatalog::TEMPORARY_DATABASE));
+            return StorageID::createEmpty();
+        }
+
         if (in_specified_database)
             return storage_id;     /// NOTE There is no guarantees that table actually exists in database.
         if (exception)
