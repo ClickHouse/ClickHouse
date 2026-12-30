@@ -4692,7 +4692,10 @@ PartitionIdsHint StorageReplicatedMergeTree::pickMergeSelectingPartitionsBatch(s
     const size_t remaining = merge_selecting_partitions_ring.size() - merge_selecting_partitions_pos;
     const size_t count = std::min<size_t>(batch_size, remaining);
     for (size_t i = 0; i < count; ++i)
-        batch.insert(merge_selecting_partitions_ring[merge_selecting_partitions_pos++]);
+    {
+        batch.insert(merge_selecting_partitions_ring[merge_selecting_partitions_pos]);
+        ++merge_selecting_partitions_pos;
+    }
 
     return batch;
 }
@@ -4908,6 +4911,12 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 (*storage_settings_ptr)[MergeTreeSetting::max_replicated_mutations_in_queue].value,
                 max_source_part_bytes_for_mutation_log_comment);
             queue.addPartsPostponeReasons(PostponeReasons::ALL_PARTS_KEY, PostponeReasons::NO_FREE_THREADS);
+
+            /// This limit only prevents assigning mutations, while merges in the remaining
+            /// partitions of the round-robin pass may still be possible: examine the next batch right away.
+            if (partitions_pass_incomplete)
+                return AttemptStatus::ContinuePartitionsPass;
+
             return AttemptStatus::Limited;
         }
 
