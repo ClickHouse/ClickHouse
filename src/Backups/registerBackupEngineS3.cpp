@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <Backups/BackupFactory.h>
+#include <Core/Settings.h>
 #include <Common/Exception.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 
@@ -8,7 +9,6 @@
 #include <Backups/BackupIO_S3.h>
 #include <Backups/BackupImpl.h>
 #include <Backups/BackupInfo.h>
-#include <Backups/BackupLocatorArchive.h>
 #include <Backups/BackupSourceAccess.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <IO/Archives/ArchiveUtils.h>
@@ -50,14 +50,35 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
+namespace Setting
+{
+extern const SettingsUInt64 archive_adaptive_buffer_max_size_bytes;
+}
+
 #if USE_AWS_S3
 namespace
 {
     struct ResolvedS3BackupLocation
     {
         String uri;
+        String archive_name;
         NamedCollectionPtr collection;
+        /// `uri` before a trailing archive filename is stripped off it, which is the form the `s3`
+        /// table function authorizes.
+        String uri_with_archive;
     };
+
+    String removeFileNameFromURL(String & url)
+    {
+        Poco::URI url2{url};
+        String path = url2.getPath();
+        size_t slash_pos = path.find_last_of('/');
+        String file_name = path.substr(slash_pos + 1);
+        path.resize(slash_pos + 1);
+        url2.setPath(path);
+        url = url2.toString();
+        return file_name;
+    }
 
     String stripTrailingSlashes(String str)
     {
@@ -110,15 +131,10 @@ namespace
         }
 
         location.uri = removeURLUserInfo(location.uri);
+        location.uri_with_archive = location.uri;
+        if (hasRegisteredArchiveFileExtension(location.uri))
+            location.archive_name = removeFileNameFromURL(location.uri);
         return location;
-    }
-
-    String extractArchiveName(String & uri)
-    {
-        /// A query string that `S3::URI` does not recognize is a part of the key.
-        if (!hasRegisteredArchiveFileExtension(S3::URI(uri).key))
-            return {};
-        return removeFileNameFromURL(uri);
     }
 
     void validateS3CredentialsForIdentity(const BackupInfo & backup_info, const ResolvedS3BackupLocation & location, ContextPtr context)
@@ -162,8 +178,7 @@ namespace
             return target;
         }
 
-        /// The URL with the archive file name is the form the `s3` table function authorizes.
-        target.uri = resolveS3BackupLocation(backup_info, context).uri;
+        target.uri = resolveS3BackupLocation(backup_info, context).uri_with_archive;
         return target;
     }
 
@@ -173,14 +188,13 @@ namespace
         validateS3CredentialsForIdentity(backup_info, location, context);
         try
         {
-            const String archive_name = extractArchiveName(location.uri);
             S3::URI uri(location.uri);
             return {
                 "endpoint=" + uri.endpoint,
                 "bucket=" + uri.bucket,
                 "key=" + stripTrailingSlashes(uri.key),
                 "version_id=" + uri.version_id,
-                "archive=" + archive_name,
+                "archive=" + location.archive_name,
             };
         }
         catch (const Poco::Exception &)
@@ -196,7 +210,7 @@ void registerBackupEngineS3(BackupFactory &);
 
 void registerBackupEngineS3(BackupFactory & factory)
 {
-    auto creator_fn = [](const BackupFactory::CreateParams & params) -> std::unique_ptr<IBackup>
+    auto creator_fn = []([[maybe_unused]] const BackupFactory::CreateParams & params) -> std::unique_ptr<IBackup>
     {
 #if USE_AWS_S3
         const auto & args = params.backup_info.args;
@@ -314,46 +328,44 @@ void registerBackupEngineS3(BackupFactory & factory)
             }
         }
 
-        const String archive_name = extractArchiveName(s3_uri);
-        if (hasSupportedZipExtension(archive_name))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Zip archive format is not supported for S3 backups because zip requires seeking which S3 does not support efficiently. "
-                "Use tar.gz or other tar-based formats instead");
-
-        auto archive_params = makeBackupArchiveParams(params, archive_name);
-
-        /// Everything is captured by value: `snapshot_reader_creator` takes this lambda into `BackupImpl`, which keeps it
-        /// after this function returns.
-        auto make_reader = [access_key_id,
-                            secret_access_key,
-                            role_arn,
-                            role_session_name,
-                            external_id,
-                            named_collection_auth,
-                            allow_s3_native_copy = params.allow_s3_native_copy,
-                            read_settings = params.read_settings,
-                            write_settings = params.write_settings,
-                            context = params.context,
-                            is_internal_backup = params.is_internal_backup](const S3::URI & uri)
+        BackupImpl::ArchiveParams archive_params;
+        if (!location.archive_name.empty())
         {
-            return std::make_shared<BackupReaderS3>(
-                uri,
+            if (hasSupportedZipExtension(location.archive_name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Zip archive format is not supported for S3 backups because zip requires seeking which S3 does not support efficiently. "
+                    "Use tar.gz or other tar-based formats instead");
+
+            if (params.is_internal_backup)
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Using archives with backups on clusters is disabled");
+
+            archive_params.archive_name = location.archive_name;
+            archive_params.compression_method = params.compression_method;
+            archive_params.compression_level = params.compression_level;
+            archive_params.password = params.password;
+            archive_params.adaptive_buffer_max_size = params.context->getSettingsRef()[Setting::archive_adaptive_buffer_max_size_bytes];
+        }
+        else
+        {
+            if (!params.password.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Password is not applicable, backup cannot be encrypted");
+        }
+
+        if (params.open_mode == IBackup::OpenMode::UNLOCK)
+        {
+            auto reader = std::make_shared<BackupReaderS3>(
+                S3::URI{s3_uri},
                 access_key_id,
                 secret_access_key,
                 role_arn,
                 role_session_name,
                 external_id,
                 named_collection_auth,
-                allow_s3_native_copy,
-                read_settings,
-                write_settings,
-                context,
-                is_internal_backup);
-        };
-
-        if (params.open_mode == IBackup::OpenMode::UNLOCK)
-        {
-            auto reader = make_reader(S3::URI{s3_uri});
+                params.allow_s3_native_copy,
+                params.read_settings,
+                params.write_settings,
+                params.context,
+                params.is_internal_backup);
 
             return std::make_unique<BackupImpl>(
                 params.backup_info,
@@ -362,12 +374,25 @@ void registerBackupEngineS3(BackupFactory & factory)
         }
         else if (params.open_mode == IBackup::OpenMode::READ)
         {
-            auto reader = make_reader(S3::URI{s3_uri});
+            auto reader = std::make_shared<BackupReaderS3>(
+                S3::URI{s3_uri},
+                access_key_id,
+                secret_access_key,
+                role_arn,
+                role_session_name,
+                external_id,
+                named_collection_auth,
+                params.allow_s3_native_copy,
+                params.read_settings,
+                params.write_settings,
+                params.context,
+                params.is_internal_backup);
 
-            auto snapshot_reader_creator = [make = std::move(make_reader),
-                                            collection = location.collection,
-                                            context = params.context](
-                                               const String & s3_uri_, const String & s3_bucket_)
+
+            /// `collection` and `context` are captured by value: `BackupImpl` keeps this lambda after this
+            /// function returns, and the authorization below must not read them through a dangling reference.
+            auto snapshot_reader_creator
+                = [&, collection = location.collection, context = params.context](const String & s3_uri_, const String & s3_bucket_)
             {
                 BackupFactory::checkSourceAccessForMetadataLocation(
                     context, AccessTypeObjects::Source::S3, collection, {"url"}, s3BackupSecretArguments());
@@ -375,22 +400,27 @@ void registerBackupEngineS3(BackupFactory & factory)
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.
                 uri_for_lightweight.key = "";
-                return make(uri_for_lightweight);
+                return std::make_shared<BackupReaderS3>(
+                    uri_for_lightweight,
+                    access_key_id,
+                    secret_access_key,
+                    role_arn,
+                    role_session_name,
+                    external_id,
+                    named_collection_auth,
+                    params.allow_s3_native_copy,
+                    params.read_settings,
+                    params.write_settings,
+                    params.context,
+                    params.is_internal_backup);
             };
 
-            return std::make_unique<BackupImpl>(params, archive_params, reader, std::move(snapshot_reader_creator));
+            return std::make_unique<BackupImpl>(params, archive_params, reader, snapshot_reader_creator);
         }
         else
         {
-            S3::URI uri{s3_uri};
-            /// The lock file has its own version, so the backup could neither check nor remove it through this URL.
-            if (!archive_name.empty() && !uri.version_id.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot write a backup to a version of an archive in S3: a version can only be read. "
-                    "Remove `versionId` from the URL");
-
             auto writer = std::make_shared<BackupWriterS3>(
-                uri,
+                S3::URI{s3_uri},
                 access_key_id,
                 secret_access_key,
                 std::move(role_arn),
@@ -407,29 +437,26 @@ void registerBackupEngineS3(BackupFactory & factory)
             return std::make_unique<BackupImpl>(params, archive_params, writer);
         }
 #else
-        UNUSED(params);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    auto destination_identity_fn = [](const BackupInfo & backup_info, ContextPtr context) -> Strings
+    auto destination_identity_fn = []([[maybe_unused]] const BackupInfo & backup_info, [[maybe_unused]] ContextPtr context) -> Strings
     {
 #if USE_AWS_S3
         return getS3DestinationIdentity(backup_info, context);
 #else
-        UNUSED(backup_info, context);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };
 
-    auto source_access_fn = [](const BackupInfo & backup_info,
-                               ContextPtr context,
-                               IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
+    auto source_access_fn = []([[maybe_unused]] const BackupInfo & backup_info,
+                               [[maybe_unused]] ContextPtr context,
+                               [[maybe_unused]] IBackup::OpenMode open_mode) -> std::optional<BackupFactory::SourceAccessTarget>
     {
 #if USE_AWS_S3
         return getS3SourceAccess(backup_info, context, open_mode);
 #else
-        UNUSED(backup_info, context, open_mode);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "S3 support is disabled");
 #endif
     };

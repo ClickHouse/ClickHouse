@@ -63,6 +63,14 @@ void MaterializingCTEStep::transformPipeline(QueryPipelineBuilder & pipeline, co
     pipeline.addMaterializingCTETransform(getOutputHeader(), std::move(cte));
 }
 
+void MaterializingCTEStep::describeActions([[maybe_unused]] JSONBuilder::JSONMap & map) const
+{
+}
+
+void MaterializingCTEStep::describeActions([[maybe_unused]] FormatSettings & settings) const
+{
+}
+
 MaterializingCTEsStep::MaterializingCTEsStep(SharedHeaders input_headers_, VectorWithMemoryTracking<MaterializedCTEPtr> ctes_)
     : ctes(std::move(ctes_))
 {
@@ -101,11 +109,9 @@ QueryPipelineBuilderPtr MaterializingCTEsStep::updatePipeline(QueryPipelineBuild
 
 DelayedMaterializingCTEsStep::DelayedMaterializingCTEsStep(
     SharedHeader input_header,
-    VectorWithMemoryTracking<MaterializedCTEPtr> ctes_,
-    bool is_safety_net_
+    VectorWithMemoryTracking<MaterializedCTEPtr> ctes_
 )
     : ctes(std::move(ctes_))
-    , is_safety_net(is_safety_net_)
 {
     input_headers = {input_header};
     output_header = std::move(input_header);
@@ -189,7 +195,7 @@ VectorWithMemoryTracking<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMateri
 /// pre-built IN-subquery plan for *runtime* set construction. The strip is
 /// what guarantees the outer query plan's `resolveMaterializingCTEs` wins
 /// `is_materialization_planned.exchange(true)` for every referenced CTE — if
-/// any step for a CTE an enclosing plan materializes survives in the sub-plan tree, the
+/// any `DelayedMaterializingCTEsStep` survives in the sub-plan tree, the
 /// sub-plan's recursive `plan->optimize` will claim the CTE first, attach the
 /// writer somewhere inside the sub-plan tree (in the worst case inside a
 /// single `UnionStep` branch), and leave the outer-plan step degenerate. That
@@ -270,9 +276,9 @@ static void removeDelayedMaterializingCTEsStepIf(
     }
 }
 
-void removeSafetyNetDelayedMaterializingCTEsSteps(QueryPlan & plan)
+void removeAllDelayedMaterializingCTEsStep(QueryPlan & plan)
 {
-    removeDelayedMaterializingCTEsStepIf(plan, [](DelayedMaterializingCTEsStep & step) { return step.isSafetyNet(); });
+    removeDelayedMaterializingCTEsStepIf(plan, [](DelayedMaterializingCTEsStep &) { return true; });
 }
 
 void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedCTESet & ctes_to_remove)

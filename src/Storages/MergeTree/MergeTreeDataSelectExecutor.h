@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/SelectQueryInfo.h>
@@ -23,7 +22,6 @@ namespace DB
 {
 
 class KeyCondition;
-class QueryStatus;
 class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
@@ -83,10 +81,7 @@ public:
         PartitionIdToMaxBlockPtr max_block_numbers_to_read = nullptr,
         ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr = nullptr,
         bool enable_parallel_reading = false,
-        std::shared_ptr<ParallelReadingExtension> extension_ = nullptr,
-        /// A deserialized bucketed read must get a step even when this replica's local snapshot is
-        /// empty; initializePipeline checks it against the coordinator's buckets.
-        bool build_empty_step_for_distributed_read = false) const;
+        std::shared_ptr<ParallelReadingExtension> extension_ = nullptr) const;
 
     /// Get an estimation for the number of marks we are going to read.
     /// Reads nothing. Secondary indexes are not used.
@@ -130,8 +125,7 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        bool stop_at_first_match = false);
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -151,8 +145,7 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        bool stop_at_first_match = false);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -164,13 +157,11 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        bool stop_at_first_match = false);
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
         MergeTreeIndexConditionPtr condition,
-        const IndexReadTask * index_read_task,
         const KeyCondition * key_condition_rpn_template,
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const MarkRanges & ranges,
@@ -224,8 +215,7 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         const KeyCondition & key_condition,
         const Settings & settings,
-        LoggerPtr log,
-        QueryStatus * query_status);
+        LoggerPtr log);
 
     struct PartFilterCounters
     {
@@ -279,15 +269,12 @@ public:
     /// If possible, filter using expression on virtual columns.
     /// Example: SELECT count() FROM table WHERE _part = 'part_name'
     /// If expression found, return a set with allowed part names (std::nullopt otherwise).
-    /// `keep_set_elements_within_limits`: a set from a subquery in the predicate keeps its elements, see
-    /// `VirtualColumnUtils::buildSetsForDAG`.
     static std::optional<std::unordered_set<String>> filterPartsByVirtualColumns(
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeData & data,
         const RangesInDataParts & parts,
         const ActionsDAG::Node * predicate,
-        ContextPtr context,
-        const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
+        ContextPtr context);
 
     /// Loading statistics costs a few reads per data part, so they pay off only for a read of at least
     /// `min_marks_per_part` marks for each part whose statistics are not in memory yet.
@@ -297,15 +284,13 @@ public:
     /// Whether fewer than `limit` marks of the parts are left to read after the primary key analysis.
     /// Stops the analysis as soon as `limit` marks are found, and bounds the analysis of each part,
     /// so the answer is false when it cannot be established cheaply. Always false if `limit` is zero.
-    /// If `probe_cache` is not nullptr, a part probed with the same key condition and ranges is not probed again.
     static bool hasFewerMarksToReadThan(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
         const ConditionTemplate<KeyCondition>::Ptr & key_condition,
         size_t limit,
         const Settings & settings,
-        LoggerPtr log,
-        PrimaryKeyProbeCache * probe_cache = nullptr);
+        LoggerPtr log);
 
     /// Apply snapshot, virtual-column, min-max and partition filters before range analysis.
     static RangesInDataParts filterParts(
@@ -350,18 +335,15 @@ public:
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
         RangesInDataParts * deferred_parts = nullptr,
-        NameSet * deferred_statistics_columns = nullptr,
-        PrimaryKeyProbeCache * probe_cache = nullptr);
+        NameSet * deferred_statistics_columns = nullptr);
 
     struct IndexAnalysisContext
     {
-        const MergeTreeData & data;
         StorageMetadataPtr metadata_snapshot;
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
         const SelectQueryInfo & query_info;
         const ContextPtr & context;
         const ReadFromMergeTree::Indexes & indexes;
-        const IndexReadTasks & index_read_tasks;
         const std::optional<TopKFilterInfo> & top_k_filter_info;
         const MergeTreeReaderSettings & reader_settings;
         LoggerPtr log;
@@ -401,7 +383,6 @@ public:
         std::atomic<size_t> marks_after_primary_key = 0;
         std::atomic<size_t> parts_after_primary_key = 0;
         std::atomic<size_t> marks_after_disjunctions = 0;
-        std::atomic<size_t> parts_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
     };
@@ -429,8 +410,6 @@ public:
         bool stop_at_first_match = false;
 
         const UsefulSkipIndexes & skip_indexes;
-        /// The read tasks of the indexes whose virtual columns the query reads, by index name.
-        const IndexReadTasks & index_read_tasks;
         const ConditionTemplate<KeyCondition> * key_condition_rpn_template = nullptr;
         /// The result of `useSkipIndexesForDisjunctions`.
         bool use_skip_indexes_for_disjunctions = false;
@@ -472,7 +451,7 @@ public:
     static RangesInDataParts filterPartsByPrimaryKeyAndSkipIndexes(IndexAnalysisContext & filter_context, RangesInDataParts parts_with_ranges, ReadFromMergeTree::IndexStats & index_stats);
 
     /// Throws if an index in `force_data_skipping_indices` is not among the useful ones.
-    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context);
+    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings);
 
     /// Filter parts using query condition cache.
     static void filterPartsByQueryConditionCache(
@@ -505,6 +484,7 @@ public:
     /// Also, update key condition with selected sampling range.
     static MergeTreeDataSelectSamplingData getSampling(
         const SelectQueryInfo & select_query_info,
+        NamesAndTypesList available_real_columns,
         const RangesInDataParts & parts,
         ConditionTemplate<KeyCondition>::Ptr & key_condition,
         const MergeTreeData & data,
@@ -527,7 +507,7 @@ public:
         const MarkRanges & ranges,
         const KeyCondition & rpn_template_for_eval_result,
         const PartialDisjunctionResult & partial_eval_results,
-        const MergeTreeReaderSettings & reader_settings,
+        MergeTreeReaderSettings reader_settings,
         LoggerPtr log);
 
     /// Orders the useful indices for one part: vector similarity first, then minmax, then coarser granularity, then smaller index files.

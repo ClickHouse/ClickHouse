@@ -1,7 +1,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
-#include <ranges>
+#include <boost/range/adaptor/reversed.hpp>
 
 #include <fmt/ranges.h>
 
@@ -425,8 +425,7 @@ size_t TablesDependencyGraph::removeTablesIf(const std::function<bool(const Stor
     auto it = nodes.begin();
     while (it != nodes.end())
     {
-        auto * current = (it)->get();
-        ++it;
+        auto * current = (it++)->get();
         if (function(current->storage_id))
         {
             StorageID storage_id = current->storage_id;
@@ -448,8 +447,7 @@ size_t TablesDependencyGraph::removeIsolatedTables()
     auto it = nodes.begin();
     while (it != nodes.end())
     {
-        auto * current = (it)->get();
-        ++it;
+        auto * current = (it++)->get();
         if (current->dependencies.empty() && current->dependents.empty())
         {
             removeNode(current);
@@ -477,11 +475,7 @@ std::vector<StorageID> TablesDependencyGraph::getTables() const
 void TablesDependencyGraph::mergeWith(const TablesDependencyGraph & other)
 {
     for (const auto & other_node : other.nodes)
-    {
-        if (other_node->dependencies.empty() && findNode(other_node->storage_id))
-            continue;
         addDependencies(other_node->storage_id, TablesDependencyGraph::getDependencies(*other_node));
-    }
 }
 
 
@@ -588,7 +582,7 @@ bool TablesDependencyGraph::hasCyclicDependencies() const
 std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() const
 {
     std::vector<StorageID> res;
-    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
+    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
     {
         if (node->level != CYCLIC_LEVEL)
             break;
@@ -601,7 +595,7 @@ std::vector<StorageID> TablesDependencyGraph::getTablesWithCyclicDependencies() 
 String TablesDependencyGraph::describeCyclicDependencies() const
 {
     String res;
-    for (const auto * node : getNodesSortedByLevel() | std::views::reverse)
+    for (const auto * node : getNodesSortedByLevel() | boost::adaptors::reversed)
     {
         if (node->level != CYCLIC_LEVEL)
             break;
@@ -681,8 +675,7 @@ void TablesDependencyGraph::calculateLevels() const
                                     "{}: Trying to decrement 0 dependencies counter for {}. It's a bug",
                                     name_for_logging, dependent_node->storage_id);
 
-                --dependent_node->num_dependencies_to_count;
-                if (!dependent_node->num_dependencies_to_count)
+                if (!--dependent_node->num_dependencies_to_count)
                 {
                     dependent_node->level = current_level;
                     nodes_sorted_by_level_lazy.emplace_back(dependent_node);

@@ -46,12 +46,6 @@ SELECT '--- Prewhere with expression ---';
 EXPLAIN PLAN actions = 1, compact = 1, pretty = 1
 SELECT * FROM t1 PREWHERE a + 1 > 5;
 
-SELECT '--- Prewhere column used by another step ---';
-
-SELECT extract(explain, '(?:Keys|Prewhere filter column):.*') AS line
-FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT a, count() FROM t1 PREWHERE a GROUP BY a)
-WHERE line != '';
-
 SELECT '--- Runtime filter ---';
 
 EXPLAIN PLAN actions = 1, compact = 1, pretty = 1

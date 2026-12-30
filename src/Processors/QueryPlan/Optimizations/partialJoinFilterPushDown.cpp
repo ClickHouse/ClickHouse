@@ -139,7 +139,7 @@ bool isUsefulToPreFilterWith(const ActionsDAG::Node & node, bool depends_on_some
 /// Extract all conditions from the filter that use only columns from the list.
 /// The resulting condition is broader then the full filter but can be used to early pre-filtering of the data
 ConditionList extractPartialPredicate(
-    const ActionsDAG::Node & node, const NameSet & available_columns, bool only_conditions_safe_on_more_rows, SubgraphPropertiesMap & properties)
+    const ActionsDAG::Node & node, const NameSet & available_columns, SubgraphPropertiesMap & properties)
 {
     const bool is_conjunction = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "and";
     const bool is_disjunction = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "or";
@@ -149,7 +149,7 @@ ConditionList extractPartialPredicate(
         conjuction_template.condition_type = ConditionList::And;
         for (const auto * child : node.children)
         {
-            auto child_condition_template = extractPartialPredicate(*child, available_columns, only_conditions_safe_on_more_rows, properties);
+            auto child_condition_template = extractPartialPredicate(*child, available_columns, properties);
             if (!child_condition_template.assumedTrue())
                 conjuction_template.subconditions.emplace_back(std::move(child_condition_template));
         }
@@ -161,7 +161,7 @@ ConditionList extractPartialPredicate(
         disjuction_template.condition_type = ConditionList::Or;
         for (const auto * child : node.children)
         {
-            auto child_condition_template = extractPartialPredicate(*child, available_columns, only_conditions_safe_on_more_rows, properties);
+            auto child_condition_template = extractPartialPredicate(*child, available_columns, properties);
             if (child_condition_template.assumedTrue())
                 return ConditionList{}; /// The whole disjunction can be assumed True, so it in not included into partial predicate
 
@@ -171,17 +171,13 @@ ConditionList extractPartialPredicate(
     }
     else if (node.type == ActionsDAG::ActionType::ALIAS)
     {
-        return extractPartialPredicate(*node.children.front(), available_columns, only_conditions_safe_on_more_rows, properties);
+        return extractPartialPredicate(*node.children.front(), available_columns, properties);
     }
     else
     {
         const auto node_properties = getSubgraphProperties(node, available_columns, properties);
         if (!node_properties.only_depends_on_available_columns)
             return ConditionList{}; /// If the subtree depends on other columns then we cannot include it into partial predicate, so assume it's True
-
-        /// the partial predicate also gets the rows that the conditions it leaves out reject
-        if (only_conditions_safe_on_more_rows && !canBeMovedToTheFrontOfAndChain(&node))
-            return ConditionList{};
 
         if (!isUsefulToPreFilterWith(node, node_properties.depends_on_some_column))
             return ConditionList{}; /// Nothing to pre-filter with, so assume it's True
@@ -235,13 +231,11 @@ const ActionsDAG::Node * buildPredicateFromTemplate(ActionsDAG & full_dag, const
 std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG & original_dag,
     const std::string & filter_name,
-    const Names & available_columns,
-    bool only_conditions_safe_on_more_rows = false);
+    const Names & available_columns);
 std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG & original_dag,
     const std::string & filter_name,
-    const Names & available_columns,
-    bool only_conditions_safe_on_more_rows)
+    const Names & available_columns)
 {
     if (!original_dag.tryFindInOutputs(filter_name))
         return {};
@@ -251,8 +245,7 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const ActionsDAG::Node & predicate = full_dag.findInOutputs(filter_name);
 
     SubgraphPropertiesMap properties;
-    auto predicate_template = extractPartialPredicate(
-        predicate, NameSet(available_columns.begin(), available_columns.end()), only_conditions_safe_on_more_rows, properties);
+    auto predicate_template = extractPartialPredicate(predicate, NameSet(available_columns.begin(), available_columns.end()), properties);
 
     if (predicate_template.assumedTrue())
         return {};

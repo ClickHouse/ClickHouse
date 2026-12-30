@@ -3,7 +3,6 @@
 #include <Parsers/Access/ASTCreateTokenQuery.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
 #include <Parsers/CommonParsers.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -43,9 +42,9 @@ bool ParserCreateTokenQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserCreateTokenQuery::getDocumentation() const
+std::map<String, Documentation> ParserCreateTokenQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["CREATE TOKEN"] =
     {

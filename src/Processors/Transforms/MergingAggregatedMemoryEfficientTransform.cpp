@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 #include <set>
-#include <tuple>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/ISimpleTransform.h>
@@ -70,22 +69,6 @@ void GroupingAggregatedTransform::pushData(Chunks chunks, Int32 bucket, bool is_
     output.push(std::move(chunk));
 }
 
-Chunks GroupingAggregatedTransform::takeInInputOrder(InputChunks & chunks)
-{
-    std::sort(chunks.begin(), chunks.end(), [](const InputChunk & lhs, const InputChunk & rhs)
-    {
-        return std::tie(lhs.input, lhs.arrival) < std::tie(rhs.input, rhs.arrival);
-    });
-
-    Chunks result;
-    result.reserve(chunks.size());
-    for (auto & input_chunk : chunks)
-        result.emplace_back(std::move(input_chunk.chunk));
-
-    chunks.clear();
-    return result;
-}
-
 /// An input which has finished cannot send anything else, so it does not hold a bucket back. An input
 /// port reports itself finished only when it has no data left on it, so nothing of the bucket is lost.
 bool GroupingAggregatedTransform::everyLiveInputIsPastBucket(Int32 bucket)
@@ -104,14 +87,14 @@ bool GroupingAggregatedTransform::tryPushTwoLevelData()
         if (batch_it == chunks_map.end())
             return false;
 
-        InputChunks & cur_chunks = batch_it->second;
+        Chunks & cur_chunks = batch_it->second;
         if (cur_chunks.empty())
         {
             chunks_map.erase(batch_it);
             return false;
         }
 
-        pushData(takeInInputOrder(cur_chunks), batch_it->first, false);
+        pushData(std::move(cur_chunks), batch_it->first, false);
         chunks_map.erase(batch_it);
         return true;
     };
@@ -166,7 +149,7 @@ bool GroupingAggregatedTransform::tryPushSingleLevelData()
     if (single_level_chunks.empty())
         return false;
 
-    pushData(takeInInputOrder(single_level_chunks), -1, false);
+    pushData(std::move(single_level_chunks), -1, false);
     return true;
 }
 
@@ -175,7 +158,7 @@ bool GroupingAggregatedTransform::tryPushOverflowData()
     if (overflow_chunks.empty())
         return false;
 
-    pushData(takeInInputOrder(overflow_chunks), -1, true);
+    pushData(std::move(overflow_chunks), -1, true);
     return true;
 }
 
@@ -358,21 +341,18 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     if (chunk.getChunkInfos().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk info was not set for chunk in GroupingAggregatedTransform.");
 
-    const size_t arrival = next_arrival;
-    ++next_arrival;
-
     if (auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {
         Int32 bucket = agg_info->bucket_num;
         bool is_overflows = agg_info->is_overflows;
 
         if (is_overflows)
-            overflow_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
+            overflow_chunks.emplace_back(std::move(chunk));
         else if (bucket < 0)
-            single_level_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
+            single_level_chunks.emplace_back(std::move(chunk));
         else
         {
-            chunks_map[bucket].emplace_back(InputChunk{input, arrival, std::move(chunk)});
+            chunks_map[bucket].emplace_back(std::move(chunk));
             has_two_level = true;
             last_bucket_number[input] = bucket;
             forgetOutOfOrderBucketsOfInput(input);
@@ -383,7 +363,7 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     }
     else if (chunk.getChunkInfos().get<ChunkInfoWithAllocatedBytes>())
     {
-        single_level_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
+        single_level_chunks.emplace_back(std::move(chunk));
     }
     else
     {
@@ -397,11 +377,9 @@ void GroupingAggregatedTransform::work()
     /// Convert single level data to two level.
     if (!single_level_chunks.empty())
     {
-        auto & src = single_level_chunks.back();
-        const size_t input = src.input;
-        const size_t arrival = src.arrival;
-        auto rows = src.chunk.getNumRows();
-        auto columns = src.chunk.detachColumns();
+        auto & src_chunk = single_level_chunks.back();
+        auto rows = src_chunk.getNumRows();
+        auto columns = src_chunk.detachColumns();
         single_level_chunks.pop_back();
         auto split_chunks = params->aggregator.convertBlockToTwoLevel(columns, rows);
 
@@ -416,7 +394,7 @@ void GroupingAggregatedTransform::work()
 
             agg_chunk.chunk.getChunkInfos().add(std::move(chunk_info));
 
-            chunks_map[bucket].emplace_back(InputChunk{input, arrival, std::move(agg_chunk.chunk)});
+            chunks_map[bucket].emplace_back(std::move(agg_chunk.chunk));
         }
     }
 }
@@ -424,12 +402,10 @@ void GroupingAggregatedTransform::work()
 
 MergingAggregatedBucketTransform::MergingAggregatedBucketTransform(
     AggregatingTransformParamsPtr params_,
-    bool output_is_sorted_by_bucket,
-    const PositionalSortDescription & required_sort_description_,
+    const SortDescription & required_sort_description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_)
     : ISimpleTransform({}, params_->getHeader(), false)
     , params(std::move(params_))
-    , set_aggregated_chunk_info(output_is_sorted_by_bucket || params->resultNeedsAggregatedChunkInfo())
     , required_sort_description(required_sort_description_)
     , dataflow_cache_updater(std::move(dataflow_cache_updater_))
 {
@@ -468,15 +444,12 @@ void MergingAggregatedBucketTransform::transform(Chunk & chunk)
         }
     }
 
-    if (set_aggregated_chunk_info)
-    {
-        auto res_info = std::make_shared<AggregatedChunkInfo>();
-        res_info->is_overflows = chunks_to_merge->is_overflows;
-        res_info->bucket_num = chunks_to_merge->bucket_num;
-        res_info->chunk_num = chunks_to_merge->chunk_num;
-        res_info->out_of_order_buckets = chunks_to_merge->out_of_order_buckets;
-        chunk.getChunkInfos().add(std::move(res_info));
-    }
+    auto res_info = std::make_shared<AggregatedChunkInfo>();
+    res_info->is_overflows = chunks_to_merge->is_overflows;
+    res_info->bucket_num = chunks_to_merge->bucket_num;
+    res_info->chunk_num = chunks_to_merge->chunk_num;
+    res_info->out_of_order_buckets = chunks_to_merge->out_of_order_buckets;
+    chunk.getChunkInfos().add(std::move(res_info));
 
     auto agg_chunk = params->aggregator.mergeBlocks(chunks_list, params->final, is_cancelled, dataflow_cache_updater);
 
@@ -675,7 +648,7 @@ void addMergingAggregatedMemoryEfficientTransform(
     if (num_merging_processors <= 1)
     {
         /// --> GroupingAggregated --> MergingAggregatedBucket -->
-        pipe.addTransform(std::make_shared<MergingAggregatedBucketTransform>(params, /*output_is_sorted_by_bucket=*/ false));
+        pipe.addTransform(std::make_shared<MergingAggregatedBucketTransform>(params));
         return;
     }
 
@@ -685,9 +658,9 @@ void addMergingAggregatedMemoryEfficientTransform(
 
     pipe.resize(num_merging_processors);
 
-    pipe.addSimpleTransform([&](const SharedHeader &)
+    pipe.addSimpleTransform([params](const SharedHeader &)
     {
-        return std::make_shared<MergingAggregatedBucketTransform>(params, should_produce_results_in_order_of_bucket_number);
+        return std::make_shared<MergingAggregatedBucketTransform>(params);
     });
 
     if (should_produce_results_in_order_of_bucket_number)

@@ -9,7 +9,7 @@ SET enable_join_runtime_filters = 0;
 SET param__internal_cascades_cluster_node_count = 8;
 -- The tables are small, so remove the fixed exchange cost: it would decide the plan instead
 -- of the read and transfer volumes the test is about.
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead":1,"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"task_start_overhead":0}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead":1}';
 -- The decision needs the statistics-based filter estimate; pin everything it depends on.
 SET allow_statistic_optimize = 1;
 SET use_statistics = 1;

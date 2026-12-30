@@ -1,4 +1,0 @@
-mpls_multicast.pcap	1	84	ETHERNET_II	['ETHERNET_II','MPLS','MPLS','IP','TCP','RAW']	MPLS	\N	4	64	TCP	::ffff:192.0.2.1	::ffff:192.0.2.2	12345	80
-mpls_multicast.pcap	2	54	ETHERNET_II	['ETHERNET_II','DOT1Q','MPLS','MPLS','IP','UDP']	MPLS	7	4	64	UDP	::ffff:192.0.2.1	::ffff:192.0.2.2	68	67
-mpls_multicast.pcap	3	38	ETHERNET_II	['ETHERNET_II','MPLS','MPLS','RAW']	MPLS	\N	4	64	TCP	::ffff:192.0.2.1	\N	\N	\N
-sll_mpls_multicast.pcap	1	52	SLL	['SLL','MPLS','MPLS','IP','UDP']		\N	4	64	UDP	::ffff:192.0.2.1	::ffff:192.0.2.2	68	67

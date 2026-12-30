@@ -4,7 +4,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
-#include <Interpreters/FunctionParameterValuesVisitor.h>
+#include <Parsers/FunctionParameterValuesVisitor.h>
 #include <Columns/IColumn.h>
 #include <Common/typeid_cast.h>
 #include <Analyzer/Utils.h>
@@ -65,7 +65,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
 
     ColumnWithTypeAndName col;
     col.name = "name";
-    col.type = make_intrusive<DataTypeString>();
+    col.type = std::make_shared<DataTypeString>();
     col.column = col.type->createColumn();
     block.insert(col);
 
@@ -93,7 +93,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
     if (include_subcolumns)
     {
         col.name = "is_subcolumn";
-        col.type = make_intrusive<DataTypeUInt8>();
+        col.type = std::make_shared<DataTypeUInt8>();
         col.column = col.type->createColumn();
         block.insert(col);
     }
@@ -101,7 +101,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
     if (include_virtuals)
     {
         col.name = "is_virtual";
-        col.type = make_intrusive<DataTypeUInt8>();
+        col.type = std::make_shared<DataTypeUInt8>();
         col.column = col.type->createColumn();
         block.insert(col);
     }
@@ -177,8 +177,7 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
     /// still produce the `UNKNOWN_FUNCTION` error (with hints) below, not a table-resolution or
     /// access-check exception.
     {
-        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
-            table_function_name, table_expression.table_function->as<ASTFunction>()->isCompoundName(), current_context);
+        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, current_context);
         StoragePtr table;
         if (!table_name.empty())
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
@@ -199,8 +198,6 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             /// `SHOW COLUMNS` on the view but without direct grants on the inner tables can still describe
             /// a `SQL SECURITY DEFINER` view.
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
-            /// The view body is stored SQL: read table names in it as written.
-            view_context->setAllowCompoundTableIdentifierQualification(false);
             if (current_context->hasQueryContext())
                 current_context->getQueryContext()->addSQLSecurityOverriddenBody(storage_view->getStorageID(), view_context, query);
             fillColumnsFromSubqueryImpl(query, view_context);
@@ -286,74 +283,44 @@ void InterpreterDescribeQuery::fillColumnsFromTable(const ASTTableExpression & t
 void InterpreterDescribeQuery::addColumn(const ColumnDescription & column, bool is_virtual, MutableColumns & res_columns)
 {
     size_t i = 0;
-    res_columns[i]->insert(column.name);
-    ++i;
+    res_columns[i++]->insert(column.name);
 
     if (settings[Setting::print_pretty_type_names])
-    {
-        res_columns[i]->insert(column.type->getPrettyName());
-        ++i;
-    }
+        res_columns[i++]->insert(column.type->getPrettyName());
     else
-    {
-        res_columns[i]->insert(column.type->getName());
-        ++i;
-    }
+        res_columns[i++]->insert(column.type->getName());
 
     if (!settings[Setting::describe_compact_output])
     {
         if (column.default_desc.expression)
         {
-            res_columns[i]->insert(toString(column.default_desc.kind));
-            ++i;
-            res_columns[i]->insert(column.default_desc.expression->formatForLogging());
-            ++i;
+            res_columns[i++]->insert(toString(column.default_desc.kind));
+            res_columns[i++]->insert(column.default_desc.expression->formatForLogging());
         }
         else
         {
-            res_columns[i]->insertDefault();
-            ++i;
-            res_columns[i]->insertDefault();
-            ++i;
+            res_columns[i++]->insertDefault();
+            res_columns[i++]->insertDefault();
         }
 
-        res_columns[i]->insert(column.comment);
-        ++i;
+        res_columns[i++]->insert(column.comment);
 
         if (column.codec)
-        {
-            res_columns[i]->insert(column.codec->as<ASTFunction>()->arguments->formatForLogging());
-            ++i;
-        }
+            res_columns[i++]->insert(column.codec->as<ASTFunction>()->arguments->formatForLogging());
         else
-        {
-            res_columns[i]->insertDefault();
-            ++i;
-        }
+            res_columns[i++]->insertDefault();
 
         if (column.ttl)
-        {
-            res_columns[i]->insert(column.ttl->formatForLogging());
-            ++i;
-        }
+            res_columns[i++]->insert(column.ttl->formatForLogging());
         else
-        {
-            res_columns[i]->insertDefault();
-            ++i;
-        }
+            res_columns[i++]->insertDefault();
     }
 
     if (settings[Setting::describe_include_subcolumns])
-    {
-        res_columns[i]->insertDefault();
-        ++i;
-    }
+        res_columns[i++]->insertDefault();
 
     if (settings[Setting::describe_include_virtual_columns])
-    {
-        res_columns[i]->insert(is_virtual);
-        ++i;
-    }
+        res_columns[i++]->insert(is_virtual);
 }
 
 void InterpreterDescribeQuery::addSubcolumns(const ColumnDescription & column, bool is_virtual, MutableColumns & res_columns)
@@ -361,64 +328,38 @@ void InterpreterDescribeQuery::addSubcolumns(const ColumnDescription & column, b
     IDataType::forEachSubcolumn([&](const auto & path, const auto & name, const auto & data)
     {
         size_t i = 0;
-        res_columns[i]->insert(Nested::concatenateName(column.name, name));
-        ++i;
+        res_columns[i++]->insert(Nested::concatenateName(column.name, name));
 
         if (settings[Setting::print_pretty_type_names])
-        {
-            res_columns[i]->insert(data.type->getPrettyName());
-            ++i;
-        }
+            res_columns[i++]->insert(data.type->getPrettyName());
         else
-        {
-            res_columns[i]->insert(data.type->getName());
-            ++i;
-        }
+            res_columns[i++]->insert(data.type->getName());
 
         if (!settings[Setting::describe_compact_output])
         {
             /// It's not trivial to calculate default expression for subcolumn.
             /// So, leave it empty.
-            res_columns[i]->insertDefault();
-            ++i;
-            res_columns[i]->insertDefault();
-            ++i;
-            res_columns[i]->insert(column.comment);
-            ++i;
+            res_columns[i++]->insertDefault();
+            res_columns[i++]->insertDefault();
+            res_columns[i++]->insert(column.comment);
 
             ASTPtr codec = ISerialization::isSpecialCompressionAllowed(path)
                 ? getSubstreamCodecDescription(path, column) : nullptr;
             if (codec)
-            {
-                res_columns[i]->insert(codec->as<ASTFunction>()->arguments->formatForLogging());
-                ++i;
-            }
+                res_columns[i++]->insert(codec->as<ASTFunction>()->arguments->formatForLogging());
             else
-            {
-                res_columns[i]->insertDefault();
-                ++i;
-            }
+                res_columns[i++]->insertDefault();
 
             if (column.ttl)
-            {
-                res_columns[i]->insert(column.ttl->formatForLogging());
-                ++i;
-            }
+                res_columns[i++]->insert(column.ttl->formatForLogging());
             else
-            {
-                res_columns[i]->insertDefault();
-                ++i;
-            }
+                res_columns[i++]->insertDefault();
         }
 
-        res_columns[i]->insert(1U);
-        ++i;
+        res_columns[i++]->insert(1U);
 
         if (settings[Setting::describe_include_virtual_columns])
-        {
-            res_columns[i]->insert(is_virtual);
-            ++i;
-        }
+            res_columns[i++]->insert(is_virtual);
 
     }, ISerialization::SubstreamData(column.type->getDefaultSerialization()).withType(column.type));
 }

@@ -1,7 +1,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/ZooKeeper/KeeperException.h>
-#include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -15,12 +14,9 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 #include <base/StringViewHash.h>
-#include <base/arithmeticOverflow.h>
 
 #include <filesystem>
-#include <limits>
 
 
 namespace DB
@@ -29,7 +25,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_DATA;
     extern const int LIMIT_EXCEEDED;
 }
 
@@ -96,7 +91,7 @@ public:
         if (series_name.size() > 100) /// Arbitrary safety threshold
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Series name '{}' is too long", series_name);
 
-        String serial_path = zkutil::joinZooKeeperPath(keeper_path, series_name);
+        String serial_path = std::filesystem::path(keeper_path) / series_name;
 
         if (current_series < max_series)
         {
@@ -115,50 +110,13 @@ public:
                     name, max_series);
         }
 
-        /// Keeper increments the counter itself if it can: it is one request, and there is nothing to repeat
-        /// when other queries generate the values of the series at the same time.
-        ///
-        /// The `Increment` request has the range of `Int64`, and the counter has the range of `UInt64`. If the counter or its new value
-        /// is outside of `Int64`, the request is refused with `ZBADARGUMENTS` and changes nothing. It is not a failure:
-        /// the counter is in the other half of its range, where it is updated as it is without the request, see below.
-        const bool has_increment_request = keeper->isFeatureEnabled(KeeperFeatureFlag::INCREMENT);
-
-        /// No values are generated for an empty block, so there is nothing to ask.
-        if (has_increment_request && increment == 0)
-            return 0;
-
-        if (has_increment_request && increment <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-        {
-            const auto delta = static_cast<Int64>(increment);
-            Int64 new_counter = 0;
-            const auto code = keeper->tryIncrement(serial_path, delta, new_counter);
-
-            if (code == Coordination::Error::ZOK)
-            {
-                /// The counter is written only by this function, as a number that is not negative.
-                if (new_counter < delta)
-                    throw Exception(ErrorCodes::INCORRECT_DATA,
-                        "The counter of the series '{}' in Keeper was negative: {}", series_name, new_counter - delta);
-
-                return static_cast<UInt64>(new_counter - delta);
-            }
-
-            if (code != Coordination::Error::ZBADARGUMENTS)
-                throw zkutil::KeeperException::fromPath(code, serial_path);
-        }
-
         UInt64 counter = 0;
         Coordination::Stat stat;
         while (true)
         {
             String old_value = keeper->get(serial_path, &stat);
             counter = parse<UInt64>(old_value);
-            UInt64 new_counter = 0;
-            if (common::addOverflow(counter, increment, new_counter))
-                throw Exception(ErrorCodes::LIMIT_EXCEEDED,
-                    "Cannot generate {} values for the series '{}': its counter {} would exceed the maximum value of UInt64",
-                    increment, series_name, counter);
-            String new_value = toString(new_counter);
+            String new_value = toString(counter + increment);
             auto code = keeper->trySet(serial_path, new_value, stat.version);
 
             if (code == Coordination::Error::ZOK)
@@ -183,8 +141,7 @@ public:
         UInt64 start_value = 0;
         const auto has_start_value = arguments.size() >= 2;
         if (has_start_value)
-            /// `getUInt` of a `UInt128` or `UInt256` column keeps the low 64 bits, so a larger start value would be stored wrapped.
-            start_value = castColumnAccurate(arguments[1], make_intrusive<DataTypeUInt64>())->getUInt(0);
+            start_value = arguments[1].column->getUInt(0);
 
         zkutil::ZooKeeperPtr keeper = context->getZooKeeper();
 
@@ -231,11 +188,7 @@ public:
 
             /// Populate the result:
             for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                auto & old_value = series[arguments[0].column->getDataAt(i)].old_value;
-                vec_to[i] = old_value;
-                ++old_value;
-            }
+                vec_to[i] = ++series[arguments[0].column->getDataAt(i)].old_value;
         }
 
         return col_res;

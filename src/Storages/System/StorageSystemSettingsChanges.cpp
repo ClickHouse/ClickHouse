@@ -16,7 +16,7 @@ namespace
 {
 DataTypePtr getSettingsTypeEnum()
 {
-    return make_intrusive<DataTypeEnum8>(
+    return std::make_shared<DataTypeEnum8>(
     DataTypeEnum8::Values
         {
             {"Session", 0},
@@ -32,15 +32,15 @@ ColumnsDescription StorageSystemSettingsChanges::getColumnsDescription()
     return ColumnsDescription
     {
         {"type", getSettingsTypeEnum(), "The group of settings (Session, MergeTree...)"},
-        {"version", make_intrusive<DataTypeString>(), "The ClickHouse server version."},
+        {"version", std::make_shared<DataTypeString>(), "The ClickHouse server version."},
         {"changes",
-         make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+         std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
              DataTypes{
-                 make_intrusive<DataTypeString>(),
-                 make_intrusive<DataTypeString>(),
-                 make_intrusive<DataTypeString>(),
-                 make_intrusive<DataTypeString>(),
-                 make_intrusive<DataTypeString>()},
+                 std::make_shared<DataTypeString>(),
+                 std::make_shared<DataTypeString>(),
+                 std::make_shared<DataTypeString>(),
+                 std::make_shared<DataTypeString>(),
+                 std::make_shared<DataTypeString>()},
              Names{"name", "previous_value", "new_value", "reason", "compatibility_mode"})), "Setting changes. `compatibility_mode`: `Apply` permits rollback to `previous_value`; `Ignore` blocks rollback of this and earlier changes to the same setting."},
     };
 }

@@ -10,29 +10,14 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PositionDeleteObject.h>
 
 #include <Core/Field.h>
-#include <Core/Names.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <base/types.h>
-
-#include <functional>
 
 
 namespace DB::Iceberg
 {
 
 String computePartitionId(const Row & partition_key_value);
-
-
-/// An identity-partition value from a manifest, with the reader header columns it may be injected into.
-struct IdentityPartitionColumn
-{
-    /// Dot-joined full name of the Iceberg field.
-    String name;
-    /// Header column name plus the tuple element path inside it; an empty path means the whole column.
-    /// A name the schema does not uniquely identify is not listed.
-    std::vector<std::pair<String, Names>> injection_sites;
-    Field value;
-};
 
 
 struct IcebergObjectSerializableInfo
@@ -51,7 +36,7 @@ struct IcebergObjectSerializableInfo
     std::optional<Int64> record_count;
     std::optional<Int64> file_size_in_bytes;
     std::optional<UInt64> first_row_id;
-    std::vector<IdentityPartitionColumn> identity_partition_columns;
+    std::vector<std::pair<String, Field>> identity_partition_columns;
 
     [[nodiscard]] bool hasPositionDeletes() const { return deletion_vector.has_value() || !position_deletes_objects.empty(); }
 
@@ -89,14 +74,13 @@ struct IcebergDataObjectInfo : public ObjectInfo, std::enable_shared_from_this<I
         Iceberg::ProcessedManifestFileEntryPtr data_manifest_file_entry_,
         const String & resolved_storage_path_,
         Int32 schema_id_relevant_to_iterator_,
-        std::vector<Iceberg::IdentityPartitionColumn> identity_partition_columns_);
+        std::vector<std::pair<String, Field>> identity_partition_columns_);
 
     explicit IcebergDataObjectInfo(const RelativePathWithMetadata & path_);
     explicit IcebergDataObjectInfo(const RelativePathWithMetadata & path_, const Iceberg::IcebergObjectSerializableInfo & info_);
 
     std::shared_ptr<ISimpleTransform> getPositionDeleteTransformer(
         ObjectStoragePtr object_storage,
-        const Iceberg::IcebergPathResolver & path_resolver,
         const SharedHeader & header,
         const std::optional<FormatSettings> & format_settings,
         FormatParserSharedResourcesPtr parser_shared_resources,
@@ -126,19 +110,14 @@ struct IcebergDataObjectInfo : public ObjectInfo, std::enable_shared_from_this<I
         return std::nullopt;
     }
 
-    /// Attach a V2 position delete file (Parquet). `this_file_only`: see `PositionDeleteScope::ThisFile`.
-    void addPositionDeleteFile(
-        const Iceberg::ProcessedManifestFileEntryPtr & position_delete_file, const String & resolved_storage_path, bool this_file_only);
+    /// Attach a V2 position delete file (Parquet).
+    void addPositionDeleteFile(const Iceberg::ProcessedManifestFileEntryPtr & position_delete_file, const String & resolved_storage_path);
 
     /// Attach a V3 deletion vector (a blob inside a Puffin file).
     void addDeletionVector(const Iceberg::ProcessedManifestFileEntryPtr & deletion_vector, const String & resolved_storage_path);
 
     void addEqualityDeleteObject(const Iceberg::ProcessedManifestFileEntryPtr & equality_delete_object, const String & resolved_storage_path);
     Iceberg::IcebergObjectSerializableInfo info;
-    /// Makes the object metadata of a position delete file of this data file from the table records. Returns nothing
-    /// unless the source reads the data file itself without an object metadata request.
-    std::function<std::optional<ObjectMetadata>(const Iceberg::PositionDeleteObject &)> position_delete_metadata_from_table
-        = [](const Iceberg::PositionDeleteObject &) { return std::optional<ObjectMetadata>(); };
 
     VectorWithMemoryTracking<UInt64> split_offsets;
 };

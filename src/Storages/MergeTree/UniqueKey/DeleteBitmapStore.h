@@ -8,7 +8,7 @@
 #include <Common/Logger.h>
 #include <Common/TransactionID.h>
 
-#include <Common/AbslFlatHashSet.h>
+#include <absl/container/flat_hash_set.h>
 
 #include <memory>
 #include <mutex>
@@ -29,6 +29,7 @@ inline bool isSettledCSN(CSN csn)
     return Tx::isCommittedCSN(csn) || csn == Tx::NonTransactionalCSN;
 }
 
+class IDataPartStorage;
 class IMergeTreeDataPart;
 class DataPartsAnyLock;
 class MergeTreeData;
@@ -50,16 +51,16 @@ public:
     /// The newest committed bitmap
     ConstDeleteBitmapPtr readLatestBitmap(const MergeTreePartInfo & part) const;
 
-    /// The bitmaps in `part`'s own pack, sorted by version. `system.parts` introspection, NOT a resolution
+    /// The files in `part`'s own directory, sorted by version. `system.parts` introspection, NOT a resolution
     std::vector<DeleteBitmapFileOps::BitmapFile> listBitmaps(const MergeTreePartInfo & part) const;
 
-    /// Index the bitmaps `part`'s pack holds. Announcing the same part twice adds nothing the
+    /// Index the bitmap files `part` holds. Announcing the same directory twice adds nothing the
     /// second time.
-    void loadPart(const IMergeTreeDataPart & part);
+    void loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage);
 
-    /// Forget the index entries and the cached bitmaps of parts that are no longer in
+    /// Forget the index entry and the cached bitmaps of a part that is no longer in
     /// {Active, Outdated}.
-    void dropParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & parts_lock);
+    void dropPart(const IMergeTreeDataPart & part);
 
     /// Record that `holder` holds a staged bitmap for each of `targets`, so reads of those find it
     void registerStagedBitmaps(const MergeTreePartInfo & holder, const std::vector<MergeTreePartInfo> & targets);
@@ -74,8 +75,7 @@ public:
     ///
     /// `csn == 0` means the holder wrote it, so the version is the holder's own `creation_csn` --
     /// unknown until the commit point, which is why the file name leaves it out. Non-zero means a
-    /// merge carried it in, and the name records the newest version in it: the file has every version
-    /// of the target that the merge's sources held.
+    /// merge carried it in, and the name records the version it arrived with.
     struct BitmapLink
     {
         MergeTreePartInfo target;
@@ -84,38 +84,24 @@ public:
         bool operator==(const BitmapLink & other) const = default;
     };
 
-    /// One file a merge writes into its result: the link it will hold afterwards, and the source files it is the
-    /// union of. Each `File::held_in` is a live handle on a source part, so the directory it reads cannot be
-    /// reclaimed while this is in hand.
+    /// One file a merge has to copy into its result: the link it will hold afterwards, and
+    /// where the bytes are until then. `held_in` is a live handle on the source part, so the
+    /// directory the copy reads from cannot be reclaimed while this is in hand.
     struct CarriedBitmap
     {
-        struct File
-        {
-            DataPartPtr held_in;
-            DeleteBitmapFileOps::BitmapFile file;
-        };
-
         BitmapLink link;
-        /// The versions of `link.target` to union; `link.csn` is the newest
-        std::vector<File> files;
-
-        /// Adds version `csn` of `target`, held in `held_in`; `link.csn` stays the newest
-        void addFile(const MergeTreePartInfo & target, CSN csn, DataPartPtr held_in, DeleteBitmapFileOps::BitmapFile file);
-
-        /// The union of `files`. Throws if a source's directory lacks its file.
-        [[nodiscard]] DeleteBitmap readUnion() const;
+        std::shared_ptr<const IMergeTreeDataPart> held_in;
+        DeleteBitmapFileOps::BitmapFile file;
     };
 
-    /// Whether removing `part` would take the only copy of some other part's kills with it,
-    /// while a reader can still see that part.
+    /// Whether removing `part` would take the only copy of some other part's kills with it.
     /// Answering resolves parts, and `grabOldParts` asks while holding the parts lock, so the
     /// caller passes the lock it has rather than letting this take a second one.
     bool isPinned(const IMergeTreeDataPart & part, const DataPartsAnyLock & lock) const;
 
-    /// The bitmaps a merge has to write into its result, one per target: everything its retiring `sources` hold
+    /// The bitmaps a merge has to copy into its result: everything its retiring `sources` hold
     /// for a target that is NOT itself being merged. Throws if a source cannot be resolved -- it
     /// may hold kills, and a merge that silently skips them resurrects rows.
-    /// A target no reader can see any more is skipped.
     std::vector<CarriedBitmap> selectCarriedBitmaps(const std::vector<MergeTreePartInfo> & sources) const;
 
     /// Record that `holder` now holds each of `links`, at the version each already had. Both
@@ -123,16 +109,16 @@ public:
     void registerLinks(const MergeTreePartInfo & holder, const std::vector<BitmapLink> & links);
 
 private:
-    /// A bitmap sits in the pack of the part that WROTE it, for good -- nothing moves it afterwards -- so
+    /// A bitmap file sits in the part that WROTE it, for good -- nothing moves it afterwards -- so
     /// the index links the two ends and a read follows the link to the bytes.
     ///
-    ///     entries               PartEntry of all_1_1_0 (the target)     the bitmaps those rows name
+    ///     entries               PartEntry of all_1_1_0 (the target)     the files those rows name
     ///     +-----------+         +-----------------------------+
     ///     | all_1_1_0 |-------->| mutex   this part's lock    |
     ///     +-----------+         | outward  = []               |
     ///     | all_5_5_0 |         | inward   = [all_9_9_0]      |--+
     ///     +-----------+         +-----------------------------+  |      all_9_9_0/
-    ///     | all_9_9_0 |--+                                       +->      delete_bitmaps.packed: 0_all_1_1_0
+    ///     | all_9_9_0 |--+                                       +->      delete_bitmap_for_all_1_1_0.rbm
     ///     +-----------+  |      PartEntry of all_9_9_0 (the holder) |
     ///                    |      +-----------------------------+     |
     ///                    +----->| outward  = [all_1_1_0]      |-----+
@@ -159,7 +145,7 @@ private:
             return intHashCRC32(link.csn, std::hash<MergeTreePartInfo>{}(link.target));
         }
     };
-    using OutwardLinks = AbslFlatHashSet<BitmapLink, HashBitmapLink>;
+    using OutwardLinks = absl::flat_hash_set<BitmapLink, HashBitmapLink>;
 
     struct ByCsn
     {
@@ -197,16 +183,12 @@ private:
     PartEntryPtr getOrCreateEntry(const MergeTreePartInfo & part) const;
     PartEntryPtr findEntry(const MergeTreePartInfo & part) const;
 
-    /// Throws ABORTED if `entry` is no longer the one indexed for `part`. The removals a reader can overtake (a drop,
-    /// a force-detach) erase it under the exclusive parts lock that takes the part out of the set.
-    void throwIfRemovedDuringRead(const MergeTreePartInfo & part, const PartEntry & entry) const;
-
     /// The part in {Active, Outdated}, or null. The returned pointer IS the pin on its directory.
     DataPartPtr findPart(const MergeTreePartInfo & info) const;
 
     /// Give each link with no csn yet the one its holder committed at, and move it into place.
     /// Runs before every ordered search: a link left at the top is one a reader above its
-    /// version misses. Skips a holder that is not Active or Outdated.
+    /// version misses. Throws if a holder has left the part set: the index is corrupt.
     void resolveUnknownVersions(PartEntry & entry) const;
 
     static void addInwardLink(PartEntry & entry, const HeldBy & link);
@@ -216,20 +198,17 @@ private:
 
     std::vector<BitmapLink> getOutwardLinks(const MergeTreePartInfo & holder) const;
 
-    static bool isHeldByContainingPart(const HeldBy & link, const MergeTreePartInfo & holder);
-
-    void dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock);
-
-    /// Whether a committed part other than `holder` already carries version `csn` of `target`, which is what lets
-    /// `holder` go without losing the kill. A newer csn's union counts too once no snapshot can see `holder`.
+    /// Whether a committed part other than `holder` already carries version `csn` of `target`,
+    /// which is what lets `holder` go without losing the kill.
     bool hasPublishedInwardLink(
         const MergeTreePartInfo & target,
-        const IMergeTreeDataPart & holder,
+        const MergeTreePartInfo & holder,
         CSN csn,
         const DataPartsAnyLock & lock) const;
 
     /// One version of one part, and a live handle on the part holding the bytes. The handle is
-    /// the point: `grabOldParts` takes only parts nobody holds, so the holder stays readable.
+    /// the point: `removePartsFinally` takes a part out of the set BEFORE `dropUniqueKeyBitmaps`
+    /// drops its links, so a winner chosen without one can be retired before it is read.
     struct Version
     {
         CSN csn = Tx::UnknownCSN;
@@ -248,16 +227,12 @@ private:
     /// not yet a committed one.
     static std::optional<Version> resolveOwnVersion(const DataPartPtr & holder);
 
-    /// The csn of every version <= `snapshot_csn`, oldest first. A version is a delta, so the read
-    /// owes the union of all of them and not just the newest.
-    /// The flag says whether the list is complete: no version can land at or below its newest csn later.
-    std::pair<std::vector<CSN>, bool> versionsUpTo(PartEntry & entry, CSN snapshot_csn) const;
-
-    /// Grab the parts holding the versions at or below `newest`.
-    std::vector<Version> pinVersions(PartEntry & entry, CSN newest) const;
+    /// Every version <= `snapshot_csn`, oldest first. A version is a delta, so the read owes the
+    /// union of all of them and not just the newest.
+    std::vector<Version> versionsUpTo(const MergeTreePartInfo & part, CSN snapshot_csn) const;
 
     /// Read one version's bytes, from whichever of the two names its writer filed it under.
-    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const;
+    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const Version & version) const;
 
     LoggerPtr log;
     /// Co-owned with `Context`, so it cannot dangle; null when bitmap caching is off.

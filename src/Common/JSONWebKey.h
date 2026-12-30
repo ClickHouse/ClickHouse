@@ -1,6 +1,9 @@
 #pragma once
 
+#include "config.h"
 #include <string>
+
+#if USE_SSL
 
 namespace DB
 {
@@ -23,3 +26,4 @@ struct JSONWebKey
 };
 
 }
+#endif

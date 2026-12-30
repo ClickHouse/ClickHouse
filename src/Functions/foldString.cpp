@@ -105,10 +105,7 @@ struct RemoveDiacriticsImpl
                     if (u_charType(code_point) != U_NON_SPACING_MARK)
                     {
                         for (int32_t i = prev; i < read_pos; ++i)
-                        {
-                            buf_in.data()[write_pos] = buf_in.data()[i];
-                            ++write_pos;
-                        }
+                            buf_in.data()[write_pos++] = buf_in.data()[i];
                     }
                 }
                 len = write_pos;
@@ -131,8 +128,8 @@ template <typename Impl>
 struct FoldUTF8Impl
 {
     static void vector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -200,7 +197,7 @@ struct FoldUTF8Impl
         res_data.resize(current_to_offset);
     }
 
-    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot apply function {} to fixed string.", Impl::name);
     }

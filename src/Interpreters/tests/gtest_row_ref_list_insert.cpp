@@ -252,19 +252,3 @@ TEST(RowRefListDeathTest, RangeLeavingItsBlockIsRejected)
 }
 
 #endif
-
-TEST(RowRefList, PackedBatchPointerHighBits)
-{
-    /// Exercise both accessors without dereferencing the synthetic pointer.
-    constexpr UInt64 low = 0x0000fc7fffdff4a8ULL;
-#if defined(OS_SUNOS) && defined(__x86_64__)
-    constexpr UInt64 expected = 0xfffffc7fffdff4a8ULL;
-#else
-    constexpr UInt64 expected = low;
-#endif
-    auto list = RowRefList::fromWord(low | (UInt64{3} << RowRefList::COUNT_SHIFT));
-    EXPECT_EQ(list.rows(), 3u);
-    EXPECT_EQ(reinterpret_cast<UInt64>(list.asBatch()), expected);
-    const auto & const_list = list;
-    EXPECT_EQ(reinterpret_cast<UInt64>(const_list.asBatch()), expected);
-}

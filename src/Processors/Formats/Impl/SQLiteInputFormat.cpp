@@ -103,19 +103,6 @@ public:
         return chunk;
     }
 
-    void resetParser() override
-    {
-        IInputFormat::resetParser();
-        /// The statement must be finalized before its database is closed, and the database closed before the copy of
-        /// the input that it reads from is freed.
-        statement.reset();
-        sqlite_db.db.reset();
-        sqlite_db = {};
-        statement_reader = SQLiteStatementReader(*header, settings, SQLiteStatementReader::ValueReadMode::Text);
-        initialized = false;
-        sqlite_finished = false;
-    }
-
 private:
     void initialize()
     {
@@ -226,7 +213,7 @@ When ClickHouse writes data in the `SQLite` format, it creates a SQLite table wi
 
 | ClickHouse data type | SQLite declared type |
 |----------------------|----------------------|
-| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, `UInt512` | `TEXT` |
+| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256` | `TEXT` |
 | `Bool`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32` | `INTEGER` |
 | Floating-point types | `REAL` |
 | Other types | `TEXT` |

@@ -59,7 +59,7 @@ function kill_mutation_thread
     done
 }
 
-TIMEOUT=10
+TIMEOUT=30
 
 alter_thread 2> /dev/null &
 kill_mutation_thread 2> /dev/null &

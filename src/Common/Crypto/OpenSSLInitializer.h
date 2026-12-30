@@ -1,9 +1,13 @@
 #pragma once
 
+#include "config.h"
+
 #include <boost/noncopyable.hpp>
 #include <atomic>
 
-#include <openssl/provider.h>
+#if USE_SSL
+#    include <openssl/provider.h>
+#endif
 
 namespace DB
 {
@@ -28,11 +32,13 @@ private:
     OpenSSLInitializer();
     ~OpenSSLInitializer();
 
+#if USE_SSL
     static std::atomic<bool> initialize_done;
     static std::atomic<bool> cleanup_done;
 
     static OSSL_PROVIDER * legacy_provider;
     static OSSL_PROVIDER * default_provider;
+#endif
 };
 
 }

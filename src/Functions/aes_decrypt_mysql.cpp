@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_SSL
+
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
 
@@ -73,3 +77,5 @@ SELECT aes_decrypt_mysql('aes-256-ofb', unhex('24E9E4966469'), '1234567891012131
 }
 
 }
+
+#endif

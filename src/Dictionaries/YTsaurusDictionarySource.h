@@ -1,5 +1,8 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_YTSAURUS
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Storages/YTsaurus/StorageYTsaurus.h>
@@ -15,25 +18,25 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
-class YTsaurusDictionarySource final : public IDictionarySource
+class YTsarususDictionarySource final : public IDictionarySource
 {
 public:
-    YTsaurusDictionarySource(
+    YTsarususDictionarySource(
         ContextPtr context_,
         const DictionaryStructure & dict_struct_,
         std::shared_ptr<YTsaurusStorageConfiguration> configuration_,
         const Block & sample_block_,
         const String & name);
 
-    YTsaurusDictionarySource(const YTsaurusDictionarySource & other);
+    YTsarususDictionarySource(const YTsarususDictionarySource & other);
 
-    ~YTsaurusDictionarySource() override;
+    ~YTsarususDictionarySource() override;
 
     BlockIO loadAll() override;
 
     BlockIO loadUpdatedAll() override
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method loadUpdatedAll is unsupported for YTsaurusDictionarySource");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method loadUpdatedAll is unsupported for YTsarususDictionarySource");
     }
 
     [[nodiscard]] bool supportsSelectiveLoad() const override;
@@ -47,7 +50,7 @@ public:
     /// Not yet supported
     [[nodiscard]] bool hasUpdateField() const override { return false; }
 
-    [[nodiscard]] DictionarySourcePtr clone() const override { return std::make_shared<YTsaurusDictionarySource>(*this); }
+    [[nodiscard]] DictionarySourcePtr clone() const override { return std::make_shared<YTsarususDictionarySource>(*this); }
 
     [[nodiscard]] std::string toString() const override;
 
@@ -62,3 +65,4 @@ private:
 };
 
 }
+#endif

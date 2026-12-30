@@ -1,5 +1,7 @@
 #include <Server/CertificateReloader.h>
 
+#if USE_SSL
+
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
@@ -507,7 +509,7 @@ std::optional<Poco::Net::Context::CAPaths> CertificateReloader::getCAPaths(const
 }
 
 
-CertificateReloader::Data::Data(const std::string & cert_path, const std::string & key_path, const std::string & pass_phrase)
+CertificateReloader::Data::Data(std::string cert_path, std::string key_path, std::string pass_phrase)
     : certs_chain(X509Certificate::fromFile(cert_path)), key(KeyPair::fromFile(key_path, pass_phrase))
 {
     checkKeyMatchesCertificate(certs_chain, key, cert_path, key_path);
@@ -568,3 +570,5 @@ bool CertificateReloader::File::changeIfModified(std::string new_path, LoggerPtr
 }
 
 }
+
+#endif

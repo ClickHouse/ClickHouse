@@ -88,10 +88,10 @@ void StatisticsCountMinSketch::merge(const StatisticsPtr & other_stats)
     sketch.merge(other->sketch);
 }
 
-void StatisticsCountMinSketch::serialize(WriteBuffer & buf, StatisticsFileVersion /*version*/)
+void StatisticsCountMinSketch::serialize(WriteBuffer & buf)
 {
     const size_t sketch_size = sketch.get_serialized_size_bytes();
-    writeBinaryLittleEndian(static_cast<UInt64>(sketch_size), buf);
+    writeIntBinary(static_cast<UInt64>(sketch_size), buf);
 
     /// Stream the sketch directly into the destination buffer, avoiding an intermediate copy.
     const size_t written = sketch.serialize_to(
@@ -104,7 +104,7 @@ void StatisticsCountMinSketch::serialize(WriteBuffer & buf, StatisticsFileVersio
             written, sketch_size);
 }
 
-std::optional<UInt64> StatisticsCountMinSketch::getSerializedSize(StatisticsFileVersion /*version*/) const
+std::optional<UInt64> StatisticsCountMinSketch::getSerializedSize() const
 {
     return sizeof(UInt64) + sketch.get_serialized_size_bytes();
 }
@@ -112,7 +112,7 @@ std::optional<UInt64> StatisticsCountMinSketch::getSerializedSize(StatisticsFile
 void StatisticsCountMinSketch::deserialize(ReadBuffer & buf, StatisticsFileVersion /*version*/)
 {
     UInt64 size = 0;
-    readBinaryLittleEndian(size, buf);
+    readIntBinary(size, buf);
 
     /// Check the size before allocating: a garbage size made `resize` throw `std::length_error` (#91206).
     /// `datasketches` also does not fully check the size of the buffer, so a truncated sketch could be read out of bounds.

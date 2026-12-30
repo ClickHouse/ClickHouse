@@ -1,14 +1,17 @@
 #include <Common/Crypto/OpenSSLInitializer.h>
-#include <base/clickhouseGetEnv.h>
+
+#include "config.h"
 
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
 
-#include <openssl/crypto.h>
-#include <openssl/err.h>
-#include <openssl/evp.h>
-#include <openssl/provider.h>
-#include <openssl/ssl.h>
+#if USE_SSL
+#    include <openssl/crypto.h>
+#    include <openssl/err.h>
+#    include <openssl/evp.h>
+#    include <openssl/provider.h>
+#    include <openssl/ssl.h>
+#endif
 
 
 namespace DB
@@ -20,10 +23,12 @@ OpenSSLInitializer & OpenSSLInitializer::instance()
     return instance;
 }
 
+#if USE_SSL
 std::atomic<bool> DB::OpenSSLInitializer::initialize_done{false};
 std::atomic<bool> DB::OpenSSLInitializer::cleanup_done{false};
 OSSL_PROVIDER * DB::OpenSSLInitializer::default_provider = nullptr;
 OSSL_PROVIDER * DB::OpenSSLInitializer::legacy_provider = nullptr;
+#endif
 
 OpenSSLInitializer::OpenSSLInitializer()
 {
@@ -32,6 +37,8 @@ OpenSSLInitializer::OpenSSLInitializer()
 
 void OpenSSLInitializer::initialize()
 {
+#if USE_SSL
+
 #ifndef NDEBUG
     chassert(!initialize_done);
     chassert(!cleanup_done);
@@ -49,7 +56,7 @@ void OpenSSLInitializer::initialize()
         ///
         /// 'legacy' provider may be disabled in system config,
         /// but we're compiling it statically in the binary, so it must be loadable in any case.
-        const char * env_openssl_conf = clickhouseGetEnv("OPENSSL_CONF");
+        const char * env_openssl_conf = getenv("OPENSSL_CONF"); // NOLINT(concurrency-mt-unsafe)
         if (env_openssl_conf)
         {
             openssl_flags |= OPENSSL_INIT_LOAD_CONFIG;
@@ -70,10 +77,13 @@ void OpenSSLInitializer::initialize()
         if (!legacy_provider)
             throw std::runtime_error(fmt::format("Failed to load OpenSSL 'legacy' provider. {}", getOpenSSLErrors()));
     }
+#endif
 }
 
 void OpenSSLInitializer::cleanup()
 {
+#if USE_SSL
+
 #ifndef NDEBUG
     chassert(initialize_done);
     chassert(!cleanup_done);
@@ -99,6 +109,7 @@ void OpenSSLInitializer::cleanup()
 
         OPENSSL_cleanup();
     }
+#endif
 }
 
 OpenSSLInitializer::~OpenSSLInitializer()
@@ -108,11 +119,16 @@ OpenSSLInitializer::~OpenSSLInitializer()
 
 bool OpenSSLInitializer::isFIPSEnabled() const
 {
+#if USE_SSL
     return EVP_default_properties_is_fips_enabled(nullptr);
+#else
+    return false;
+#endif
 }
 
 bool OpenSSLInitializer::isMD5Available() const
 {
+#if USE_SSL
     static const bool available = []
     {
         EVP_MD * md5 = EVP_MD_fetch(nullptr, "MD5", nullptr);
@@ -125,6 +141,9 @@ bool OpenSSLInitializer::isMD5Available() const
         return true;
     }();
     return available;
+#else
+    return false;
+#endif
 }
 
 }

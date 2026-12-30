@@ -34,10 +34,6 @@ public:
     /// Previously requested increase is approved. It is called from the scheduler thread.
     virtual void increaseApproved(const IncreaseRequest & increase) = 0;
 
-    /// A limit refused the previously requested non-evicting increase, see `IncreaseRequest::non_evicting`. It is called from the
-    /// scheduler thread, and only for an allocation that asks for such increases.
-    virtual void increaseRefused() {}
-
     /// Previously requested decrease is approved. It is called from the scheduler thread.
     virtual void decreaseApproved(const DecreaseRequest & decrease) = 0;
 
@@ -69,7 +65,6 @@ private:
     ResourceCost reclaiming = 0; /// Bytes requested for spilling but not yet settled, including requests not yet executing.
     /// Last absolute estimate, including outstanding requests; retained even when larger than `allocated`.
     ResourceCost reclaimable = 0;
-    bool cancel_only_if_pending = false; /// The pending removal is a `cancelPendingAllocation`. Guarded by the queue mutex.
 
     IncreaseRequest increase;
     DecreaseRequest decrease;

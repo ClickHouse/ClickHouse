@@ -37,8 +37,6 @@ std::string readInvalidateQueryImpl(Pull && pull)
         throw Exception(ErrorCodes::RECEIVED_EMPTY_DATA, "Empty response");
 
     auto columns = block.columns();
-    if (columns == 0)
-        throw Exception(ErrorCodes::RECEIVED_EMPTY_DATA, "Expected single column in resultset, got 0");
     if (columns > 1)
         throw Exception(ErrorCodes::TOO_MANY_COLUMNS, "Expected single column in resultset, got {}", std::to_string(columns));
 
@@ -53,7 +51,7 @@ std::string readInvalidateQueryImpl(Pull && pull)
     /// The column of a block from a pipeline or from a remote server is not always a full column:
     /// it can be constant, sparse, etc. The default serialization of the type works only with a full one.
     auto full_column = column_type.column->convertToFullIfWrapped();
-    column_type.type->getDefaultSerialization()->serializeTextQuoted(*full_column, 0, out, getDefaultFormatSettings());
+    column_type.type->getDefaultSerialization()->serializeTextQuoted(*full_column, 0, out, FormatSettings());
 
     while (pull(block))
         if (block.rows() > 0)

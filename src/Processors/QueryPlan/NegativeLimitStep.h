@@ -13,7 +13,7 @@ public:
         const SharedHeader & input_header_,
         UInt64 limit_, UInt64 offset_,
         bool with_ties_ = false,
-        const SortDescription & description_ = {});
+        SortDescription description_ = {});
 
     [[nodiscard]] String getName() const override { return "NegativeLimit"; }
 
@@ -41,13 +41,15 @@ public:
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
 private:
-    void updateOutputHeader() override;
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
 
     UInt64 limit;
     UInt64 offset;
     bool with_ties;
-    /// The columns `WITH TIES` compares rows by, as positions in the input header.
-    PositionalSortDescription description;
+    const SortDescription description;
     bool is_shard_limit = false;
 };
 

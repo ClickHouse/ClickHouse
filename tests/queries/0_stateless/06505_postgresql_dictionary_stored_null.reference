@@ -1,8 +1,0 @@
---- HASHED
-1	(NULL,NULL,NULL,'p')
-2	('a','b',5,'c')
-3	('','x',7,'p')
---- DIRECT
-1	(NULL,NULL,NULL,'p')
-2	('a','b',5,'c')
-3	('','x',7,'p')

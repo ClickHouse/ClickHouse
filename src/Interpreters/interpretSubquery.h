@@ -8,7 +8,10 @@ namespace DB
 {
 
 std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
-    const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth);
+    const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth, const Names & required_source_columns);
+
+std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
+    const ASTPtr & table_expression, ContextPtr context, const Names & required_source_columns, const SelectQueryOptions & options);
 
 /** The same subquery, analyzed by the analyzer.
   * A table expression that is not a subquery - a table name or a table function - becomes `SELECT <columns> FROM it`,

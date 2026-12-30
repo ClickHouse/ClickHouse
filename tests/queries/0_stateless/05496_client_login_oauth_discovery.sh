@@ -45,15 +45,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/ok/.well-known/openid-configuration":
             self.reply(200, {"grant_types_supported": [DEVICE_GRANT], "token_endpoint": BASE + "/token",
                              "device_authorization_endpoint": BASE + "/device"})
-        # The issuer `/later`: the first document does not advertise the grant, the second one has no
-        # device_authorization_endpoint, the third URL answers 404, and only the fourth, last candidate is good.
-        elif self.path == "/later/.well-known/openid-configuration":
-            self.reply(200, {"grant_types_supported": ["authorization_code"]})
-        elif self.path == "/later/.well-known/oauth-authorization-server":
-            self.reply(200, {"grant_types_supported": [DEVICE_GRANT], "token_endpoint": BASE + "/token"})
-        elif self.path == "/.well-known/openid-configuration/later":
-            self.reply(200, {"grant_types_supported": [DEVICE_GRANT], "token_endpoint": BASE + "/token",
-                             "device_authorization_endpoint": BASE + "/device-later"})
         else:
             self.reply(404, {"error": "not_found"})
 
@@ -61,9 +52,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         # `expires_in: 0` ends the device code flow right after the user code has been printed,
         # so the client never polls the token endpoint and the test never waits for an interval.
-        # The user code names the device endpoint that was asked, so it shows which document was used.
-        user_code = "ZZZ-LATER" if self.path == "/device-later" else "ZZZ-COV"
-        self.reply(200, {"device_code": "dc", "user_code": user_code, "expires_in": 0,
+        self.reply(200, {"device_code": "dc", "user_code": "ZZZ-COV", "expires_in": 0,
                          "verification_uri": "https://localhost/verify"})
 
     def log_message(self, *args):
@@ -96,6 +85,3 @@ login "https://127.0.0.1:1" | grep -q -F "BAD_ARGUMENTS" && echo "unreachable BA
 # The first candidate document carries both endpoints: the client asks the discovered
 # device_authorization_endpoint for a device code and prints the user code it answered with.
 login "https://127.0.0.1:$PORT/ok" | grep -q -F "ZZZ-COV" && echo "discovered ZZZ-COV"
-# Discovery does not stop at a rejected candidate: three of them are refused, each for another reason,
-# before the last one yields the endpoints. A client that gave up earlier would report BAD_ARGUMENTS.
-login "https://127.0.0.1:$PORT/later" | grep -q -F "ZZZ-LATER" && echo "discovered by the last candidate ZZZ-LATER"

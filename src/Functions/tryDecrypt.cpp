@@ -1,4 +1,7 @@
 #include <Common/FunctionDocumentation.h>
+#include "config.h"
+
+#if USE_SSL
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsAES.h>
@@ -79,3 +82,5 @@ ORDER BY user_id ASC
 }
 
 }
+
+#endif

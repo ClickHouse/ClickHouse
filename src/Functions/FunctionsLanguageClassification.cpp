@@ -21,7 +21,7 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_nlp_functions;
+    extern const SettingsBool allow_experimental_nlp_functions;
 }
 
 /* Determine language of Unicode UTF-8 text.
@@ -38,8 +38,11 @@ struct FunctionDetectLanguageImpl
 {
     static std::string_view codeISO(std::string_view code_string)
     {
-        if (code_string.ends_with("-Latn") || code_string.ends_with("-Hant"))
-            code_string.remove_suffix(5);
+        if (code_string.ends_with("-Latn"))
+            code_string.remove_suffix(code_string.size() - 5);
+
+        if (code_string.ends_with("-Hant"))
+            code_string.remove_suffix(code_string.size() - 5);
 
         // Old deprecated codes
         if (code_string == "iw")
@@ -62,8 +65,8 @@ struct FunctionDetectLanguageImpl
     }
 
     static void vector(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -77,8 +80,8 @@ struct FunctionDetectLanguageImpl
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * str = data.data() + offsets[static_cast<ssize_t>(i) - 1];
-            const size_t str_len = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
+            const UInt8 * str = data.data() + offsets[i - 1];
+            const size_t str_len = offsets[i] - offsets[i - 1];
 
             std::string_view res;
 
@@ -114,10 +117,10 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
-        if (!context->getSettingsRef()[Setting::allow_nlp_functions])
+        if (!context->getSettingsRef()[Setting::allow_experimental_nlp_functions])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                            "Natural language processing function '{}' is in Beta. "
-                            "Set `allow_nlp_functions` setting to enable it", name);
+                            "Natural language processing function '{}' is experimental. "
+                            "Set `allow_experimental_nlp_functions` setting to enable it", name);
 
         return std::make_shared<FunctionDetectLanguageMixed>();
     }
@@ -167,8 +170,8 @@ public:
         IColumn::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const UInt8 * str = input_data.data() + input_offsets[static_cast<ssize_t>(i) - 1];
-            const size_t str_len = input_offsets[i] - input_offsets[static_cast<ssize_t>(i) - 1];
+            const UInt8 * str = input_data.data() + input_offsets[i - 1];
+            const size_t str_len = input_offsets[i] - input_offsets[i - 1];
 
             if (UTF8::isValidUTF8(str, str_len))
             {
@@ -221,13 +224,13 @@ using FunctionDetectLanguage = FunctionTextClassificationString<FunctionDetectLa
 REGISTER_FUNCTION(DetectLanguage)
 {
     FunctionDocumentation::Description description_detect = R"(
-<BetaBadge/>
+<ExperimentalBadge/>
 <CloudNotSupportedBadge/>
 
-<Note>
-This function is in Beta.
-Set `allow_nlp_functions = 1` to enable it.
-</Note>
+<Warning>
+This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
+Set `allow_experimental_nlp_functions = 1` to enable it.
+</Warning>
 
 Detects the language of the UTF8-encoded input string.
 The function uses the [CLD2 library](https://github.com/CLD2Owners/cld2) for detection and returns the 2-letter ISO language code.
@@ -240,7 +243,7 @@ The longer the input, the more precise the language detection will be.
     };
     FunctionDocumentation::ReturnedValue returned_value_detect = {"Returns the 2-letter ISO code of the detected language. Other possible results: `un` = unknown, can not detect any language, `other` = the detected language does not have 2 letter code.", {"String"}};
     FunctionDocumentation::Examples examples_detect = {
-        {"Basic usage", "SET allow_nlp_functions = 1;\nSELECT detectLanguage('Je pense que je ne parviendrai jamais à parler français comme un natif.')", "fr"}
+        {"Basic usage", "SET allow_experimental_nlp_functions = 1;\nSELECT detectLanguage('Je pense que je ne parviendrai jamais à parler français comme un natif.')", "fr"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_detect = {22, 2};
     FunctionDocumentation::Category category_detect = FunctionDocumentation::Category::NLP;
@@ -249,13 +252,13 @@ The longer the input, the more precise the language detection will be.
     factory.registerFunction<FunctionDetectLanguage>(documentation_detect);
 
     FunctionDocumentation::Description description_mixed = R"(
-<BetaBadge/>
+<ExperimentalBadge/>
 <CloudNotSupportedBadge/>
 
-<Note>
-This function is in Beta.
-Set `allow_nlp_functions = 1` to enable it.
-</Note>
+<Warning>
+This function is experimental and may change in unpredictable backwards-incompatible ways in future releases.
+Set `allow_experimental_nlp_functions = 1` to enable it.
+</Warning>
 
 Similar to the [`detectLanguage`](#detectLanguage) function, but `detectLanguageMixed` returns a `Map` of 2-letter language codes that are mapped to the percentage of the certain language in the text.
 )";
@@ -265,7 +268,7 @@ Similar to the [`detectLanguage`](#detectLanguage) function, but `detectLanguage
     };
     FunctionDocumentation::ReturnedValue returned_value_mixed = {"Returns a map with keys which are 2-letter ISO codes and corresponding values which are a percentage of the text found for that language", {"Map(String, Float32)"}};
     FunctionDocumentation::Examples examples_mixed = {
-        {"Mixed languages", "SET allow_nlp_functions = 1;\nSELECT detectLanguageMixed('二兎を追う者は一兎をも得ず二兎を追う者は一兎をも得ず A vaincre sans peril, on triomphe sans gloire.')", "{'ja':0.62,'fr':0.36}"}
+        {"Mixed languages", "SET allow_experimental_nlp_functions = 1;\nSELECT detectLanguageMixed('二兎を追う者は一兎をも得ず二兎を追う者は一兎をも得ず A vaincre sans peril, on triomphe sans gloire.')", "{'ja':0.62,'fr':0.36}"}
     };
     FunctionDocumentation::IntroducedIn introduced_in_mixed = {22, 2};
     FunctionDocumentation::Category category_mixed = FunctionDocumentation::Category::NLP;

@@ -1,10 +1,8 @@
-#include <base/pathToString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Storages/NamedCollectionsHelpers.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Disks/IDisk.h>
@@ -25,18 +23,11 @@ extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int BAD_ARGUMENTS;
 }
 
-static constexpr std::array<std::string_view, 5> named_collection_keys
-    = {"path", "format", "compression_method", "compression", "structure"};
-
 void LocalStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr)
 {
     path = collection.get<String>("path");
     format = collection.getOrDefault<String>("format", "auto");
-    if (collection.hasAny({"compression_method", "compression"}))
-    {
-        compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
-        compression_method_user_provided = true;
-    }
+    compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
     structure = collection.getOrDefault<String>("structure", "auto");
 }
 
@@ -101,13 +92,11 @@ void LocalStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool 
         if (args.size() > 3)
         {
             compression_method = checkAndGetLiteralArgument<String>(args[3], "compression_method");
-            compression_method_user_provided = true;
         }
     }
     else if (args.size() > 2)
     {
         compression_method = checkAndGetLiteralArgument<String>(args[2], "compression_method");
-        compression_method_user_provided = true;
     }
 }
 
@@ -148,17 +137,13 @@ void StorageLocalConfiguration::fromDisk(const String & disk_name_, ASTs & args,
     fs::path root = disk->getPath();
     fs::path suffix = parsed_arguments.path_suffix;
     initializeFromParsedArguments(parsed_arguments);
-    path = pathToGenericString(root / suffix);
+    path = String(root / suffix);
     setPathForRead(path);
     setPaths({path});
 }
 
 void StorageLocalConfiguration::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    /// A stored definition keeps loading with the keys it was created with.
-    if (!is_replayed_definition && !arguments_from_stored_definition)
-        validateNamedCollectionOverrides(collection, named_collection_keys, context);
-
     LocalStorageParsedArguments parsed_arguments;
     parsed_arguments.fromNamedCollection(collection, context);
     initializeFromParsedArguments(parsed_arguments);

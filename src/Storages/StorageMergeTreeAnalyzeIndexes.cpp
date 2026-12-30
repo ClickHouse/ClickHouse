@@ -92,23 +92,17 @@ protected:
         {
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index])
-            {
-                res_columns[res_index]->insert(ranges_in_part.data_part->name);
-                ++res_index;
-            }
-            ++src_index;
+            if (columns_mask[src_index++])
+                res_columns[res_index++]->insert(ranges_in_part.data_part->name);
 
             /// ranges
-            if (columns_mask[src_index])
+            if (columns_mask[src_index++])
             {
                 Array field;
                 for (const auto & range : ranges_in_part.ranges)
                     field.push_back(Tuple{range.begin, range.end});
-                res_columns[res_index]->insert(std::move(field));
-                ++res_index;
+                res_columns[res_index++]->insert(std::move(field));
             }
-            ++src_index;
 
             processed_parts.insert(ranges_in_part.data_part->name);
         }
@@ -121,18 +115,10 @@ protected:
 
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index])
-            {
-                res_columns[res_index]->insert(part->name);
-                ++res_index;
-            }
-            ++src_index;
-            if (columns_mask[src_index])
-            {
-                res_columns[res_index]->insertDefault();
-                ++res_index;
-            }
-            ++src_index;
+            if (columns_mask[src_index++])
+                res_columns[res_index++]->insert(part->name);
+            if (columns_mask[src_index++])
+                res_columns[res_index++]->insertDefault();
         }
 
         size_t rows = res_columns.front()->size();
@@ -174,7 +160,7 @@ protected:
             collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
             collectSets(expression, *planner_context);
 
-            ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
+            ColumnNodePtrWithHashSet empty_correlated_columns_set;
             auto [actions, correlated_subtrees] = buildActionsDAGFromExpressionNode(
                 expression,
                 /*input_columns=*/ {},
@@ -189,12 +175,9 @@ protected:
             {
                 auto query_tree = subquery->detachQueryTree();
                 createUniqueAliasesIfNecessary(query_tree, execution_context);
-                /// The `Planner` mutates the options it is given (see `Planner::markDistributedPlanContext`),
-                /// so each subquery gets its own copy and cannot affect the planning of its siblings.
-                SelectQueryOptions current_subquery_options = subquery_options;
                 Planner subquery_planner(
                     query_tree,
-                    current_subquery_options,
+                    subquery_options,
                     std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
                 subquery_planner.buildQueryPlanIfNeeded();
 
@@ -229,13 +212,11 @@ protected:
         indexes->use_skip_indexes_if_final_exact_mode = false; /// not supported in distributed index analysis
         MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
         {
-            .data = *merge_tree_data,
             .metadata_snapshot = metadata_snapshot,
             .mutations_snapshot = snapshot_data.mutations_snapshot,
             .query_info = query_info,
             .context = context,
             .indexes = *indexes,
-            .index_read_tasks = {},
             .top_k_filter_info = std::nullopt,
             .reader_settings = reader_settings,
             .log = getLogger("MergeTreeAnalyzeIndexSource"),
@@ -359,8 +340,8 @@ StorageMergeTreeAnalyzeIndexes::StorageMergeTreeAnalyzeIndexes(
 VirtualColumnsDescription StorageMergeTreeAnalyzeIndexes::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

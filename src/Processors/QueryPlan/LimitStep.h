@@ -17,7 +17,7 @@ public:
         size_t limit_, size_t offset_,
         bool always_read_till_end_ = false, /// Read all data even if limit is reached. Needed for totals.
         bool with_ties_ = false, /// Limit with ties.
-        const SortDescription & description_ = {});
+        SortDescription description_ = {});
 
     [[nodiscard]] String getName() const override { return "Limit"; }
 
@@ -44,9 +44,6 @@ public:
     [[nodiscard]] size_t getLimitForSorting() const { return getLimitWithOffset().value_or(0); }
 
     [[nodiscard]] bool withTies() const { return with_ties; }
-    /// The columns `WITH TIES` compares rows by.
-    [[nodiscard]] SortDescription getTiesDescription() const { return getNamedSortDescription(description, *input_headers.front()); }
-    [[nodiscard]] const PositionalSortDescription & getPositionalTiesDescription() const { return description; }
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
 
     void markAsShardLimit() { is_shard_limit = true; }
@@ -66,22 +63,22 @@ public:
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
-    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
-
     /// A `Limit` at the replica-output boundary is a shard limit, so its output is replicated, not
     /// partitioned: every replica emits up to `limit` rows and ships all of them.
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
 private:
-    void updateOutputHeader() override;
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
 
     size_t limit;
     size_t offset;
     bool always_read_till_end;
 
     bool with_ties;
-    /// The columns `WITH TIES` compares rows by, as positions in the input header.
-    PositionalSortDescription description;
+    const SortDescription description;
     bool is_shard_limit = false;
 };
 

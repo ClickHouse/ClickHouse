@@ -20,8 +20,6 @@
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 
-#include <aws/core/client/CoreErrors.h>
-
 
 namespace DB
 {
@@ -44,23 +42,6 @@ bool S3Exception::isRetryableError() const
 bool S3Exception::isAccessTokenExpiredError() const
 {
     return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
-}
-
-bool isSlowDownError(Aws::S3::S3Errors code, Aws::Http::HttpResponseCode http_status)
-{
-    /// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
-    if (code == Aws::S3::S3Errors::UNKNOWN)
-        code = static_cast<Aws::S3::S3Errors>(Aws::Client::CoreErrorsMapper::GetErrorForHttpResponseCode(http_status).GetErrorType());
-
-    switch (code)
-    {
-        case Aws::S3::S3Errors::SLOW_DOWN:
-        case Aws::S3::S3Errors::THROTTLING:
-        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
-            return true;
-        default:
-            return false;
-    }
 }
 
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
@@ -107,7 +88,7 @@ namespace ErrorCodes
 namespace S3
 {
 
-HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string & header_key)
+HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string header_key)
 {
     HTTPHeaderEntries headers;
     Poco::Util::AbstractConfiguration::Keys subconfig_keys;

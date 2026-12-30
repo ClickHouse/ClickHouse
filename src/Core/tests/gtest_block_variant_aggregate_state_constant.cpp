@@ -53,7 +53,7 @@ GTEST_TEST(BlockStructure, ConstantVariantKeepsTheActiveAggregateStateAlternativ
 
     auto quantile_type = DataTypeFactory::instance().get("AggregateFunction(quantile(0.5), UInt8)");
     auto quantiles_type = DataTypeFactory::instance().get("AggregateFunction(quantiles(0.9), UInt8)");
-    auto variant_type = DB::make_intrusive<DataTypeVariant>(DataTypes{quantile_type, quantiles_type});
+    auto variant_type = std::make_shared<DataTypeVariant>(DataTypes{quantile_type, quantiles_type});
 
     Block first = makeBlock(makeConstantVariantOfAggregateState(*variant_type, 0), variant_type);
     Block second = makeBlock(makeConstantVariantOfAggregateState(*variant_type, 1), variant_type);

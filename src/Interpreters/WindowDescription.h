@@ -2,7 +2,6 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
-#include <WindowFunctions/IGeneralWindowFunction_fwd.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
@@ -10,34 +9,33 @@
 #include <Common/IntervalKind.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/WindowFrameType.h>
 
 #include <memory>
 
 namespace DB
 {
 
+class ASTFunction;
+
 class ActionsDAG;
+class IGeneralWindowFunction;
 
 struct WindowFunctionDescription
 {
     std::string column_name;
+    const ASTFunction * function_node = nullptr;
     AggregateFunctionPtr aggregate_function;
-    GeneralWindowFunctionPtr general_function;
     Array function_parameters;
     DataTypes argument_types;
     Names argument_names;
 
-public:
-    [[nodiscard]] String getFunctionName() const;
-    [[nodiscard]] const DataTypePtr & getResultType() const;
     [[nodiscard]] std::string dump() const;
 };
 
 struct WindowFrame
 {
-    using FrameType = WindowFrameType;
-    using BoundaryType = WindowFrameBoundaryType;
+    enum class FrameType : uint8_t { ROWS, GROUPS, RANGE };
+    enum class BoundaryType : uint8_t { Unbounded, Current, Offset };
 
     // This flag signifies that the frame properties were not set explicitly by
     // user, but the fields of this structure still have to contain proper values
@@ -119,6 +117,7 @@ struct WindowDescription
 
 using WindowFunctionDescriptions = VectorWithMemoryTracking<WindowFunctionDescription>;
 
+std::shared_ptr<const IGeneralWindowFunction> asGeneralWindowFunction(const AggregateFunctionPtr & aggregate_function);
 void validateWindowFunctions(const WindowDescription & window);
 
 using WindowDescriptions = std::unordered_map<std::string, WindowDescription>;

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/Logger.h>
-#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 
 #include <utility>
@@ -11,7 +10,6 @@ namespace DB
 {
 
 struct DistributedAsyncInsertHeader;
-struct Settings;
 class ClientInfo;
 class ReadBufferFromFile;
 class RemoteInserter;
@@ -39,8 +37,6 @@ void writeRemoteConvert(
     RemoteInserter & remote,
     bool compression_expected,
     ReadBufferFromFile & in,
-    const Settings & insert_settings,
-    const ContextPtr & context,
     LoggerPtr log);
 
 }

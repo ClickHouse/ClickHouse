@@ -3,7 +3,7 @@
 #include <Interpreters/SystemLog.h>
 #include <Interpreters/ClientInfo.h>
 #include <Common/setThreadName.h>
-#include <Common/ProfileEventsNonZeroCounters.h>
+#include <Common/ProfileEvents.h>
 #include <Core/NamesAndAliases.h>
 #include <Storages/ColumnsDescription.h>
 
@@ -42,7 +42,7 @@ struct QueryThreadLogElement
 
     ClientInfo client_info;
 
-    std::optional<ProfileEvents::NonZeroCounters> profile_counters;
+    std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
 
     static std::string name() { return "QueryThreadLog"; }
 

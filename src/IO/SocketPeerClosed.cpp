@@ -4,22 +4,28 @@
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Net/SocketImpl.h>
 
-#include <Common/Socket.h>
+#include <sys/socket.h>
+#include <cerrno>
 
+#if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#endif
 
 namespace DB
 {
 
-SocketState getSocketState(Socket socket)
+SocketState getSocketState(int fd)
 {
-    if (!socket.isValid())
+    if (fd < 0)
         return SocketState::Closed;
 
     char c = 0;
-    const Int64 res = socket.peek(&c, 1);
+    ssize_t res = 0;
+    do
+        res = ::recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+    while (res < 0 && errno == EINTR);
 
     if (res > 0)
         return SocketState::DataPending;    /// Bytes are waiting to be read; the peer is alive.
@@ -27,10 +33,12 @@ SocketState getSocketState(Socket socket)
         return SocketState::Closed;         /// Orderly shutdown: the peer sent a FIN, the next read would return EOF.
 
     /// res < 0
-    if (Socket::isWouldBlock(Socket::lastError()))
+    if (errno == EAGAIN || errno == EWOULDBLOCK)
         return SocketState::Idle;           /// Nothing to read and no FIN: a healthy idle connection.
     return SocketState::Closed;             /// Any other error (e.g. ECONNRESET): treat as closed/broken.
 }
+
+#if USE_SSL
 
 namespace
 {
@@ -100,8 +108,11 @@ SocketState getSSLSocketState(ssl_st * ssl)
     return getSSLSocketStateImpl(ssl).state;
 }
 
+#endif
+
 SocketState getSocketState(const Poco::Net::StreamSocket & socket)
 {
+#if USE_SSL
     if (auto * secure = dynamic_cast<Poco::Net::SecureStreamSocketImpl *>(socket.impl()))
     {
         /// A connected secure socket has a live `SSL` object; the null case (handshake not yet
@@ -116,12 +127,13 @@ SocketState getSocketState(const Poco::Net::StreamSocket & socket)
             return result.state;
         }
     }
-    return getSocketState(Socket(socket.impl()->sockfd()));
+#endif
+    return getSocketState(socket.impl()->sockfd());
 }
 
-bool isSocketPeerClosed(Socket socket)
+bool isSocketPeerClosed(int fd)
 {
-    return getSocketState(socket) == SocketState::Closed;
+    return getSocketState(fd) == SocketState::Closed;
 }
 
 bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket)
@@ -129,9 +141,13 @@ bool isSocketPeerClosed(const Poco::Net::StreamSocket & socket)
     return getSocketState(socket) == SocketState::Closed;
 }
 
+#if USE_SSL
+
 bool isSSLPeerClosed(ssl_st * ssl)
 {
     return getSSLSocketState(ssl) == SocketState::Closed;
 }
+
+#endif
 
 }

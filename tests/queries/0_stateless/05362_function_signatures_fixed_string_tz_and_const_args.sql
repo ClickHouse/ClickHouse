@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: `lemmatize` is not available in the fast test build.
+-- no-fasttest: `ULIDStringToDateTime` and `lemmatize` are not available in the fast test build.
 
 -- Timezone arguments accept a constant `FixedString` as well as a constant `String`.
 SELECT ULIDStringToDateTime('01GNB2S2FGN2P93QPXDNB4EN2R', toFixedString('UTC', 3));
@@ -20,5 +20,5 @@ SELECT roundDown(5, [1, 4, 8]);
 SELECT minSampleSizeContinuous(20, 10, materialize(0.05), 0.8, 0.05); -- { serverError ILLEGAL_COLUMN }
 SELECT minSampleSizeConversion(0.9, materialize(0.01), 0.8, 0.05); -- { serverError ILLEGAL_COLUMN }
 SELECT __patchPartitionID('all', materialize('x')); -- { serverError ILLEGAL_COLUMN }
-SET allow_nlp_functions = 1;
+SET allow_experimental_nlp_functions = 1;
 SELECT lemmatize(materialize('en'), 'wolves'); -- { serverError ILLEGAL_COLUMN }

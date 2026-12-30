@@ -39,16 +39,14 @@ QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pip
     /// An all-constant description orders nothing, so any interleaving satisfies it. The merge is skipped
     /// there because it waits for every input to have data, which cannot complete while the streams share
     /// one upstream producer blocked on a stream the merge is not reading.
-    const auto sort_description
-        = maintain_sort_description ? bindSortDescription(*maintain_sort_description, pipeline.getHeader()) : PositionalSortDescription{};
     if (maintain_sort_description && pipeline.getNumStreams() > 1
-        && !sortDescriptionIsAllConstant(sort_description, pipeline.getHeader()))
+        && !sortDescriptionIsAllConstant(*maintain_sort_description, *pipeline.getSharedHeader()))
     {
         pipeline.addTransform(
             std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                sort_description,
+                *maintain_sort_description,
                 /* merge_block_size_rows */ DEFAULT_BLOCK_SIZE,
                 /* merge_block_size_bytes */ 0,
                 /* max_dynamic_subcolumns */ std::nullopt,
@@ -56,10 +54,11 @@ QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pip
                 /* limit */ 0,
                 /* always_read_till_end */ false,
                 /* rows_sources_write_buf */ nullptr,
+                /* filter_column_name */ std::nullopt,
                 /* blocks_are_granules_size */ false));
     }
 
-    /// Combine small chunks: every chunk becomes at least one packet. A sorted gather sends every chunk at
+    /// Combine small chunks: every chunk becomes one packet. A sorted gather sends every chunk at
     /// once, because `GatherReceiveStep` merges the streams in order and waits for the rows it needs next.
     if (!maintain_sort_description)
         ProgressiveSquashingChunksTransform::addToPipeline(pipeline, settings.max_block_size);
@@ -68,7 +67,7 @@ QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pip
     /// left, and its serializer is the only one.
     pipeline.addSimpleTransform([&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, exchange_id, /*advisory=*/ false);
+        return settings.exchange_lookup->createSerializer(header, exchange_id);
     });
     pipeline.resize(1);
 
@@ -117,7 +116,7 @@ std::unique_ptr<IQueryPlanStep> GatherSendStep::deserialize(Deserialization & ct
         if (has_maintain_sort_description)
         {
             maintain_sort_description.emplace();
-            deserializeSortDescription(*maintain_sort_description, ctx.in, ctx.max_type_complexity);
+            deserializeSortDescription(*maintain_sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
         }
     }
 

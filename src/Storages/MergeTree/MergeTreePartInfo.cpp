@@ -17,9 +17,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_DATA_PART_NAME;
-    extern const int INCORRECT_DATA;
     extern const int INVALID_PARTITION_VALUE;
-    extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_FORMAT_VERSION;
 }
 
@@ -292,14 +290,7 @@ String MergeTreePartInfo::getPartNameV0(DayNum left_date, DayNum right_date) con
 
 void MergeTreePartInfo::serialize(WriteBuffer & out) const
 {
-    serialize(out, DBMS_MERGE_TREE_PART_INFO_VERSION);
-}
-
-void MergeTreePartInfo::serialize(WriteBuffer & out, UInt64 version) const
-{
-    if (version == 0 || version > DBMS_MERGE_TREE_PART_INFO_VERSION)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write MergeTreePart info at version {}, the newest is {}",
-            version, DBMS_MERGE_TREE_PART_INFO_VERSION);
+    UInt64 version = DBMS_MERGE_TREE_PART_INFO_VERSION;
     /// Must be the first
     writeIntBinary(version, out);
 
@@ -322,9 +313,8 @@ void MergeTreePartInfo::deserialize(ReadBuffer & in)
 {
     UInt64 version = 0;
     readIntBinary(version, in);
-    /// A newer server reads what an older one wrote.
-    if (version == 0 || version > DBMS_MERGE_TREE_PART_INFO_VERSION)
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Version for MergeTreePart info mismatched. Got: {}, supported versions: 1 to {}",
+    if (version != DBMS_MERGE_TREE_PART_INFO_VERSION)
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Version for MergeTreePart info mismatched. Got: {}, supported version: {}",
             version, DBMS_MERGE_TREE_PART_INFO_VERSION);
 
     /// Through the setter, which re-derives `kind` from the id; a direct assignment to the field would not.
@@ -337,9 +327,6 @@ void MergeTreePartInfo::deserialize(ReadBuffer & in)
     readIntBinary(level, in);
     readIntBinary(mutation, in);
     readBoolText(use_legacy_max_level, in);
-    if (use_legacy_max_level && level != MAX_LEVEL)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Part info {}_{}_{} has the legacy max level flag with level {}, expected {}",
-            partition_id, min_block, max_block, level, MAX_LEVEL);
 }
 
 bool MergeTreePartInfo::areAllBlockNumbersCovered(const MergeTreePartInfo & blocks_range, std::vector<MergeTreePartInfo> candidates)

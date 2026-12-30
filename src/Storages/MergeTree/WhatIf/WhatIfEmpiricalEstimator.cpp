@@ -26,6 +26,15 @@ namespace Setting
 {
     extern const SettingsUInt64 merge_tree_min_rows_for_seek;
     extern const SettingsUInt64 merge_tree_min_bytes_for_seek;
+    extern const SettingsUInt64 max_rows_to_read;
+    extern const SettingsUInt64 max_bytes_to_read;
+    extern const SettingsOverflowMode read_overflow_mode;
+}
+
+namespace ErrorCodes
+{
+    extern const int TOO_MANY_ROWS;
+    extern const int TOO_MANY_BYTES;
 }
 
 namespace
@@ -123,10 +132,8 @@ bool tryEstimateEmpirical(
     const RangesInDataParts & saved_parts,
     std::vector<UInt8> * surviving_marks,
     UInt64 index_scan_budget_rows,
-    WhatIfScanBudget & budget)
+    ContextPtr context)
 {
-    /// the scan runs with the settings of the scope that reads the table
-    const auto context = read_step->getContext();
     const auto & data = read_step->getMergeTreeData();
     const auto & storage_snapshot = read_step->getStorageSnapshot();
     const auto & mutations_snapshot = read_step->getMutationsSnapshot();
@@ -149,9 +156,15 @@ bool tryEstimateEmpirical(
     UInt64 skipped_data_granules = 0;
     Stopwatch watch;
 
-    /// the scan is not the normal read pipeline, so the budget checks the read limits of the query
-    UInt64 & total_rows_read = budget.rows_read;
-    UInt64 & total_bytes_read = budget.bytes_read;
+    /// The whole-part scan is not the normal read pipeline, so enforce the query's
+    /// read limits explicitly (max_execution_time is handled by the process-list element)
+    const auto & limit_settings = context->getSettingsRef();
+    const SizeLimits read_limits(
+        limit_settings[Setting::max_rows_to_read],
+        limit_settings[Setting::max_bytes_to_read],
+        limit_settings[Setting::read_overflow_mode]);
+    UInt64 total_rows_read = 0;
+    UInt64 total_bytes_read = 0;
 
     const size_t skip_index_granularity = index_helper->index.granularity;
     auto index_expression = index_helper->index.expression;
@@ -172,7 +185,8 @@ bool tryEstimateEmpirical(
         windows_to_scan += part_windows[i];
         marks_to_scan += saved_parts[i].ranges.getNumberOfMarks();
     }
-    const size_t step = samplingStep(rows_to_scan, windows_to_scan, index_scan_budget_rows, budget.rowsShare());
+    const UInt64 read_limit = limit_settings[Setting::max_rows_to_read];
+    const size_t step = samplingStep(rows_to_scan, windows_to_scan, index_scan_budget_rows, read_limit);
     /// the baseline marks of `step` windows on average, so the sample reads about one window of every `step`
     const size_t run = step <= 1 ? 0 : (marks_to_scan * step + windows_to_scan - 1) / windows_to_scan;
 
@@ -188,29 +202,15 @@ bool tryEstimateEmpirical(
         sampled |= countWindows(read_ranges[i], skip_index_granularity) < part_windows[i];
         rows_planned += part.index_granularity->getRowsCountInRanges(read_ranges[i]);
     }
-    if (const UInt64 share = budget.rowsShare(); share != 0 && rows_planned > share)
+    if (read_limit != 0 && rows_planned > read_limit)
     {
-        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, "index windows");
+        result.empirical_unsupported_reason = fmt::format(
+            "The estimate would read {} rows, over max_rows_to_read = {} (a sample keeps at least ~{} index windows and one per part)",
+            rows_planned,
+            read_limit,
+            min_sampled_units);
         return false;
     }
-    if (budget.count_only)
-    {
-        /// with no baseline granules the estimate reads nothing
-        if (rows_planned != 0)
-            ++budget.scans;
-        return false;
-    }
-    if (budget.reachedLimit())
-    {
-        result.empirical_unsupported_reason = "The statement already reached `max_rows_to_read` or "
-            "`max_bytes_to_read`, so the index is not scanned";
-        return false;
-    }
-    UInt64 marks_planned = 0;
-    for (const auto & ranges : read_ranges)
-        marks_planned += ranges.getNumberOfMarks();
-    budget.admitScan(marks_planned, *read_step);
-    const UInt64 rows_before_scan = total_rows_read;
     /// the windows out of the sample are unknown, so the caller does not combine this candidate
     if (sampled)
         surviving_marks = nullptr;
@@ -279,7 +279,28 @@ bool tryEstimateEmpirical(
                 false,
                 /*allow_remote_fs_prefetch=*/ true);
 
-            QueryPipeline pipeline = budget.makeScanPipeline(std::move(pipe), *read_step);
+            /// Apply the query's execution-speed limits here too (size is the explicit check below)
+            if (auto query_limits = read_step->getQueryInfo().storage_limits)
+            {
+                auto speed_limits = std::make_shared<StorageLimitsList>(*query_limits);
+                for (auto & entry : *speed_limits)
+                {
+                    entry.local_limits.size_limits = {};
+                    entry.leaf_limits = {};
+                    entry.local_limits.speed_limits.max_execution_time = {};
+                }
+                for (const auto & processor : pipe.getProcessors())
+                    processor->setStorageLimits(speed_limits);
+            }
+
+            QueryPipeline pipeline(std::move(pipe));
+            /// Tie the scan to the query so quota / speed / time limits apply
+            pipeline.setProcessListElement(context->getProcessListElement());
+            pipeline.setProgressCallback(context->getProgressCallback());
+            pipeline.setQuota(context->getQuota());
+            /// Carry the query hash so the empirical scan's `read_rows`/`read_bytes` are accounted to the
+            /// query's own bucket under a `KEYED BY normalized_query_hash` quota, not the shared hash-0 one.
+            pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
             PullingPipelineExecutor executor(pipeline);
 
             auto aggregator = index_helper->createIndexAggregator();
@@ -320,10 +341,7 @@ bool tryEstimateEmpirical(
                 {
                     ++baseline_marks_in_window;
                     if (surviving_marks)
-                    {
-                        window_baseline_marks.push_back(baseline_mark_pos);
-                        ++baseline_mark_pos;
-                    }
+                        window_baseline_marks.push_back(baseline_mark_pos++);
                 }
 
                 if (data_granules_in_window >= skip_index_granularity)
@@ -338,10 +356,7 @@ bool tryEstimateEmpirical(
                 ++current_mark;
                 /// one source reads all ranges in order, and each range ends at the end of a window
                 if (current_mark == ranges[range_idx].end && range_idx + 1 < ranges.size())
-                {
-                    ++range_idx;
-                    current_mark = ranges[range_idx].begin;
-                }
+                    current_mark = ranges[++range_idx].begin;
                 rows_remaining_in_mark = current_mark < total_marks
                     ? part_index_granularity->getMarkRows(current_mark)
                     : 0;
@@ -355,7 +370,9 @@ bool tryEstimateEmpirical(
 
                 total_rows_read += block.rows();
                 total_bytes_read += block.bytes();
-                if (!budget.checkScan(/*rows_left=*/total_rows_read - rows_before_scan < rows_planned))
+                /// throw mode raises here; break mode returns false so we don't pass off a partial scan as done
+                if (!read_limits.check(total_rows_read, total_bytes_read, "rows or bytes to read",
+                                       ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
                 {
                     result.empirical_unsupported_reason = "The scan hit `max_rows_to_read` or "
                         "`max_bytes_to_read` before finishing, so the partial result is discarded";

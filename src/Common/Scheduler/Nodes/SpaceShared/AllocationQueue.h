@@ -28,13 +28,12 @@ public:
 
     std::string_view getTypeName() const override;
     void insertAllocation(ResourceAllocation & allocation, ResourceCost initial_size) override;
-    void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size, bool non_evicting) override;
+    void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size) override;
     void decreaseAllocation(ResourceAllocation & allocation, ResourceCost decrease_size) override;
     void setReclaimable(ResourceAllocation & allocation, ResourceCost reclaimable_total) override;
     ResourceCost requestSpill(ResourceAllocation & allocation, ResourceCost max_bytes) override;
     void finishSpill(ResourceAllocation & allocation, ResourceCost settled_bytes, ResourceCost reclaimable_total) override;
     void removeAllocation(ResourceAllocation & allocation) override;
-    void cancelPendingAllocation(ResourceAllocation & allocation) override;
     void purgeQueue() override;
     void propagateUpdate(ISpaceSharedNode &, Update &&) override;
     void approveIncrease() override;

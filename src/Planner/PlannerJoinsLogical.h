@@ -3,6 +3,7 @@
 #include <Core/Joins.h>
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/TableJoin.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
 #include <Processors/QueryPlan/QueryPlan.h>

@@ -3,14 +3,12 @@
 #include <Columns/IColumn_fwd.h>
 #include <Core/SettingsTierType.h>
 #include <Core/Types.h>
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/IFactoryWithAliases.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <bitset>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -27,6 +25,7 @@ static constexpr auto DEFAULT_CODEC_NAME = "Default";
 class ICompressionCodec;
 class IDataType;
 struct Settings;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
@@ -45,15 +44,6 @@ struct CompressionCodecFamilyProperties
     /// interpret the values and so applies to any type (e.g. `ZSTD`). Used by `FirstApplicable` to choose among
     /// alternatives: the choice must not depend on catching the exception the creator throws for a wrong type.
     std::function<bool(const IDataType & type)> is_applicable_to_type = {};
-
-    /// With `is_applicable_to_type`: the codec takes the width of its values from its argument, and from the data type only
-    /// when there is none, e.g. `Delta(1)` compresses data of any type as values of one byte. Created without a data type it
-    /// takes one byte and keeps the width in its description, so it can be used where the data type is not known.
-    bool fixes_width_without_type = false;
-
-    /// The settings that enable particular variants of the family in addition to the setting of the family itself, see
-    /// `ICompressionCodec::getVariantGateSettingName`. Declared here so that `getGateSettingNames` lists them.
-    Strings variant_gate_setting_names = {};
 };
 
 struct CodecValidationSettings
@@ -109,19 +99,13 @@ public:
     ASTPtr validateCodecAndGetPreprocessedAST( /// NOLINT(modernize-use-nodiscard): often called only for its side effect
         const ASTPtr & ast, const DataTypePtr & column_type, const CodecValidationSettings & validation_settings) const;
 
-    /// For a column whose values get their data types at insert (`Dynamic`, `JSON`), throws if `codec`, the chain as
-    /// stored, has a codec applicable only to some data types. Does nothing for other column types.
-    void checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const IDataType & column_type) const;
-
     /// Validate codecs AST specified by user
     void validateCodec(const String & family_name, std::optional<int> level, const CodecValidationSettings & validation_settings) const;
 
     /// Validate a full codec expression given as a string, e.g. "ZSTD(3)" or "Delta, LZ4", without a column
     /// data type. This is the form stored in the codec-valued MergeTree settings (`marks_compression_codec`,
     /// `primary_key_compression_codec`, `default_compression_codec`). The suspicious-codec sanity checks do not apply to this form.
-    /// With `reject_type_specific_codecs`, a codec applicable only to some data types is rejected unless `allow_suspicious_codecs` is set.
-    void validateCodecString(
-        const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs) const;
+    void validateCodecString(const String & compression_codec, const CodecValidationSettings & validation_settings) const;
 
     /// Get codec by AST and possible column_type. Some codecs can use
     /// information about type to improve inner settings, but every codec should
@@ -144,12 +128,6 @@ public:
     /// For backward compatibility with config settings
     [[nodiscard]] CompressionCodecPtr get(const String & family_name, std::optional<int> level) const;
 
-    /// The argument of a codec for a level that is given as a number (in the `compression` section of the server
-    /// configuration, in a setting) and not parsed from a codec expression. The literal has the type that the parser
-    /// gives it, `Int64` for a negative number and `UInt64` for the others, so that a codec with negative levels,
-    /// such as `MinLZ(-1)`, reads them the same way from both.
-    [[nodiscard]] static ASTPtr makeLevelLiteral(int level);
-
     /// Get codec by name with optional params. Example: LZ4, ZSTD(3)
     [[nodiscard]] CompressionCodecPtr get(const String & compression_codec) const;
 
@@ -157,17 +135,7 @@ public:
     /// For a caller that applies a codec chain directly to bytes, e.g. `estimateCompressionRatio`.
     void checkCodecChainIsNotDeclarative(const ASTPtr & ast) const;
 
-    /// Throws if any codec of the chain in `ast`, or the variant of it selected by its arguments, is gated by a setting
-    /// that is disabled in `validation_settings`.
-    /// For a caller that creates a codec chain without the full validation, e.g. `estimateCompressionRatio`.
-    void checkCodecChainIsEnabled(const ASTPtr & ast, const CodecValidationSettings & validation_settings) const;
-
-    /// Throws `SUPPORT_IS_DISABLED` if `byte_code` is the method byte of a codec family gated by a setting (experimental
-    /// or beta), unless `allow_gated` is true. For compressed data received from a client or another server, whose
-    /// decoder is selected by the method byte of the data: ClickHouse sends only generally available codecs.
-    void checkMethodByteIsNotGated(uint8_t byte_code, bool allow_gated) const;
-
-    /// Names of the dedicated settings gating registered codec families and their variants.
+    /// Names of the dedicated settings gating registered codec families.
     [[nodiscard]] Strings getGateSettingNames() const;
 
     /// Insert codec information into MutableColumns to show in the system table
@@ -224,23 +192,20 @@ private:
     void checkCodecChainIsNotColumnLevelOnly(const ASTPtr & ast) const;
 
     ASTPtr validateCodecAndGetPreprocessedASTImpl(
-        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-        bool reject_type_specific_codecs) const;
+        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const;
 
     /// Validates `FirstApplicable` in the codec chain `ast`: every alternative must be a valid codec by itself, and
     /// the chain resolved for every substream of `column_type` (or for no type) must pass the usual validation.
     void validateCodecWithFirstApplicable(
-        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
-        bool reject_type_specific_codecs) const;
+        const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const;
 
     /// Validates an alternative of `FirstApplicable` by itself, without a data type. With `reject_lossy`, throws if it
     /// has a lossy codec: where the data type is unknown, the combinator is selected again for the type of every column,
     /// so a lossy alternative would bypass the checks that keep lossy codecs away from a sorting key, a Map or a LowCardinality.
     void validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const;
 
-    /// Throws if the codec family, or the variant of it that `codec` is, is gated by a setting that is disabled in
-    /// `settings` (nullptr: accepts every codec).
-    static void checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings);
+    /// Throws if the codec family is gated by a setting that is disabled in `settings` (nullptr: accepts every codec).
+    static void checkCodecIsEnabled(const String & family_name, const Settings * settings);
 
     /// Name of the gate setting: `enable_<lowercase family>_codec`.
     static String getGateSettingName(const String & family_name);
@@ -250,9 +215,6 @@ private:
 
     CompressionCodecsDictionary family_name_with_codec;
     CompressionCodecsCodeDictionary family_code_with_codec;
-    /// The family name of each method byte, and the method bytes of the families gated by a setting. See `checkMethodByteIsNotGated`.
-    UnorderedMapWithMemoryTracking<uint8_t, String> family_code_with_name;
-    std::bitset<256> gated_family_codes;
     /// The source file where each codec family was registered, keyed by family name. See `getCodecDocumentations`.
     UnorderedMapWithMemoryTracking<String, const char *> family_name_with_source;
     /// The properties declared by each codec family at registration, keyed by family name.

@@ -15,6 +15,7 @@ unchecked in the log, unless they return 404 or 410.
 """
 
 import ipaddress
+import json
 import re
 import socket
 import sys
@@ -44,16 +45,7 @@ USER_AGENT = (
 
 # Test data and third-party code are full of fake or placeholder URLs. Vendored copies of
 # third-party libraries are kept identical to upstream, so their links cannot be fixed here.
-# The changelog of a release is generated, and every entry of it links to a pull request and to
-# the profile of its author: hundreds of links to GitHub, thousands for the first release of a
-# version. It comes in a pull request of the release job (`ci/jobs/scripts/release_changelog.py`),
-# which nobody is there to fix when an author has deleted the account.
-EXCLUDED_PATH_PREFIXES = (
-    "contrib/",
-    "tests/",
-    "programs/server/js/",
-    "docs/changelogs/",
-)
+EXCLUDED_PATH_PREFIXES = ("contrib/", "tests/", "programs/server/js/")
 EXCLUDED_PATH_PATTERNS = ("/tests/", "/gtest", "/examples/", "/vendor/")
 
 # In documentation, bare URLs are mostly placeholders in code blocks; check only the actual links.
@@ -66,9 +58,7 @@ APT_SOURCE_RE = re.compile(r"\bdeb(?:-src)?\s+(?:\[[^\]]*\]\s+)?$")
 BROKEN_STATUSES = {404, 410}
 DEFINITE_ERRORS = {f"HTTP {status}" for status in BROKEN_STATUSES}
 
-# Keep the opening brace of an attached replacement field for the template filter.
-# Leave closing braces as delimiters so they can enclose an otherwise concrete URL.
-URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+(?:\{(?=[^}\n]*\}))?")
+URL_RE = re.compile(r"https?://[^\s\"'<>`\\^{}|\[\]]+")
 TEMPLATE_MARKERS = ("$", "*", "%s", "%d", "...", "{", "}")
 TRAILING_PUNCTUATION = ".,;:!?'\""
 RESERVED_SUFFIXES = (
@@ -162,52 +152,25 @@ def load_ignore_list():
         for line in f:
             line = line.strip()
             if line and not line.startswith("#"):
-                ignored.append(line.lower())
+                ignored.append(line)
     return ignored
 
 
-def split_lines(text):
-    """The lines of `text`, separated by a line feed only.
-
-    `str.splitlines` also splits on the other line boundaries of Unicode (U+2028, U+2029, U+0085)
-    and on a few control characters. A diff can contain them inside a line, and JSON does not
-    escape U+2028, so a JSON document on one line would be cut in the middle.
-    """
-    return [line.removesuffix("\r") for line in text.split("\n")]
-
-
-def _diff_path(target):
-    """The repo-relative path from a `+++ b/<path>` diff header, undoing git's C-style
-    quoting of a path with special characters, e.g. `"b/docs/caf\\303\\251.mdx"`."""
-    if len(target) >= 2 and target[0] == '"' and target[-1] == '"':
-        try:
-            target = (
-                target[1:-1]
-                .encode("latin-1", "backslashreplace")
-                .decode("unicode_escape")
-                .encode("latin-1")
-                .decode("utf-8")
-            )
-        except (UnicodeDecodeError, UnicodeEncodeError):
-            target = target[1:-1]
-    return target[2:] if target[:2] in ("a/", "b/") else None
-
-
 def added_lines_from_unified_diff(text):
-    """Yield (path, line) for every added line of a `git diff` output. Tracks hunk
-    boundaries so a `+++ b/<path>` file header is not confused with an added line whose
-    content begins with `++ ` (which appears as `+++ ` inside a hunk)."""
+    """Yield (path, line) for every added line of a `git diff` output."""
     path = None
-    in_hunk = False
-    for line in split_lines(text):
-        if line.startswith("diff --git "):
-            in_hunk = False
-            path = None
-        elif line.startswith("@@ "):
-            in_hunk = True
-        elif not in_hunk and line.startswith("+++ "):
-            path = _diff_path(line[4:])
-        elif in_hunk and line.startswith("+") and path is not None:
+    for line in text.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:]
+            path = target[2:] if target.startswith("b/") else None
+        elif line.startswith("+") and path is not None:
+            yield path, line[1:]
+
+
+def added_lines_from_patch(path, patch):
+    """Yield (path, line) for every added line of a per-file patch from the GitHub API."""
+    for line in patch.splitlines():
+        if line.startswith("+"):
             yield path, line[1:]
 
 
@@ -221,7 +184,7 @@ def collect_urls(added_lines):
         for url in extract_urls(path, line):
             if url in urls or not is_checkable(url):
                 continue
-            if any(url.lower().startswith(prefix) for prefix in ignored):
+            if any(url.startswith(prefix) for prefix in ignored):
                 continue
             # A link to a file of this repository that the change itself adds.
             same_repo = SAME_REPO_FILE_RE.match(url)
@@ -335,30 +298,28 @@ def report(broken):
     )
 
 
-def check_pr():
-    """Check the links added by the PR. Returns "" on success or an error message.
+def check_pr(repo_name, pr_number):
+    """Check the links added by the PR. Returns "" on success or an error message."""
 
-    Reads the diff the Config workflow published, from the public bucket anonymously, so
-    this check needs no `gh`/token (nor AWS secrets) inside the container that runs fork
-    PR code. Every PR workflow that runs this job must publish the diff
-    (`ext={"enable_change_diff": True}`)."""
+    from ci.praktika.gh import GH
 
-    from ci.praktika.info import Info
-
-    info = Info()
-    change_diff = info.get_change_diff(anonymous=True)
-    if change_diff is None:
-        if info.is_local_run:
-            # No published diff locally; `main()` (reads a diff from stdin) covers that.
-            print("No change diff available (local run); skipping the added-links check")
-            return ""
-        # The workflow must publish the diff; a missing object means the added links
-        # cannot be checked, so fail instead of silently passing.
-        return (
-            "The PR change diff was not published, so the added links were not checked. "
-            "The workflow must set ext={'enable_change_diff': True}."
-        )
-    urls = collect_urls(added_lines_from_unified_diff(change_diff.get("diff") or ""))
+    out = GH.get_output_with_retries(
+        f"gh api repos/{repo_name}/pulls/{pr_number}/files --paginate "
+        "--jq '.[] | {filename, patch} | @json'",
+        verbose=True,
+        strict=True,
+    )
+    added_lines = []
+    for line in out.splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        if entry.get("patch") is None:
+            # GitHub omits the patch of binary files and of very large diffs.
+            print(f"No patch for {entry['filename']}, its links are not checked")
+            continue
+        added_lines.extend(added_lines_from_patch(entry["filename"], entry["patch"]))
+    urls = collect_urls(added_lines)
     print(f"Checking {len(urls)} added links")
     return report(check_urls(urls))
 

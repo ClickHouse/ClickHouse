@@ -111,7 +111,7 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesInstantValue, Traits>;
     using Base::Base;
 
-    typename Traits::Aggregator createAggregator() const
+    typename Traits::Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
         return typename Traits::Aggregator{Base::column_to_grid_multiplier, Base::column_ticks_per_second};
     }

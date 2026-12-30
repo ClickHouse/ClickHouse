@@ -152,24 +152,16 @@ class AsyncInsertInfo : public ChunkInfoCloneable<AsyncInsertInfo>
 public:
     AsyncInsertInfo() = default;
     AsyncInsertInfo(const AsyncInsertInfo & other) = default;
-    AsyncInsertInfo(const VectorWithMemoryTracking<size_t> & offsets_, const VectorWithMemoryTracking<String> & tokens_)
+    AsyncInsertInfo(const std::vector<size_t> & offsets_, const std::vector<String> & tokens_)
         : offsets(offsets_)
         , tokens(tokens_)
     {}
 
-    VectorWithMemoryTracking<size_t> offsets;
-    VectorWithMemoryTracking<String> tokens;
+    std::vector<size_t> offsets;
+    std::vector<String> tokens;
 };
 
 using AsyncInsertInfoPtr = std::shared_ptr<AsyncInsertInfo>;
-
-/// The size of a chunk before `removeSpecialColumnRepresentationsKeepingBytes` converted it. Result limits and quotas count it.
-class ChunkBytesBeforeConversion : public ChunkInfoCloneable<ChunkBytesBeforeConversion>
-{
-public:
-    explicit ChunkBytesBeforeConversion(size_t bytes_) : bytes(bytes_) {}
-    size_t bytes;
-};
 
 /// Converts all columns to full serialization in chunk.
 /// It's needed, when you have to access to the internals of the column,
@@ -178,7 +170,6 @@ public:
 void convertToFullIfConst(Chunk & chunk);
 void convertToFullIfSparse(Chunk & chunk);
 void removeSpecialColumnRepresentations(Chunk & chunk);
-void removeSpecialColumnRepresentationsKeepingBytes(Chunk & chunk);
 
 /// Analog of materializeBlock: converts const columns to full and removes sparse/replicated representations.
 void materializeChunk(Chunk & chunk);

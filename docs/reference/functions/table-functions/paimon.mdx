@@ -2,6 +2,7 @@
 description: 'Provides a read-only table-like interface to Apache Paimon tables in
   Amazon S3, Azure, HDFS or locally stored.'
 sidebarTitle: 'paimon'
+slug: /sql-reference/table-functions/paimon
 title: 'paimon'
 doc_type: 'reference'
 ---
@@ -16,20 +17,16 @@ Provides a read-only table-like interface to Apache [Paimon](https://paimon.apac
 ## Syntax {#syntax}
 
 ```sql
-paimon(url [,access_key_id, secret_access_key] [,format] [,structure] [,extra_credentials])
+paimon(url [,access_key_id, secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
 
-paimonS3(url [,access_key_id, secret_access_key] [,format] [,structure] [,extra_credentials])
+paimonS3(url [,access_key_id, secret_access_key] [,format] [,structure] [,compression] [,extra_credentials])
 
-paimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
+paimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
 
-paimonHDFS(path_to_table, [,format])
+paimonHDFS(path_to_table, [,format] [,compression_method])
 
-paimonLocal(path_to_table, [,format])
+paimonLocal(path_to_table, [,format] [,compression_method])
 ```
-
-`format` accepts only `Parquet`, `ORC` or `Avro`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
-
-The `compression_method` / `compression` argument is not supported by data lake table functions: the underlying data file format carries its own internal codec. Only `auto` (the default), `none` or an empty string is accepted, which is the same as omitting the argument. To configure the codec used when writing, use the format-specific server setting such as `output_format_parquet_compression_method`.
 
 ## Arguments {#arguments}
 
@@ -114,10 +111,10 @@ Table function `paimon` is an alias to `paimonS3` now.
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Int64      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
-|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
-|CHAR(n)     |FixedString(n)      |
+|TIME(p),TIME     |Time('UTC')      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
+|TIMESTAMP(p)     |DateTime64('UTC')      |
+|CHAR     |FixedString(1)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |

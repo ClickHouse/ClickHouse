@@ -4,19 +4,25 @@
 
 #include <boost/container/flat_set.hpp>
 
-#include <openssl/bio.h>
-#include <openssl/crypto.h>
-#include <openssl/err.h>
-#include <openssl/pem.h>
-#include <openssl/x509.h>
-#include <openssl/x509v3.h>
-#include <Common/OpenSSLHelpers.h>
+#include "config.h"
+
+#if USE_SSL
+#    include <openssl/bio.h>
+#    include <openssl/crypto.h>
+#    include <openssl/err.h>
+#    include <openssl/pem.h>
+#    include <openssl/x509.h>
+#    include <openssl/x509v3.h>
+#    include <Common/OpenSSLHelpers.h>
+#endif
 
 #include <memory>
 
 namespace DB
 {
 
+
+#if USE_SSL
 class X509Certificate
 {
     using BIO_ptr = std::unique_ptr<BIO, decltype(&BIO_free)>;
@@ -46,8 +52,8 @@ public:
     [[nodiscard]] std::string signatureAlgorithm() const;
     [[nodiscard]] std::string issuerName() const;
     [[nodiscard]] std::string subjectName() const;
-    [[nodiscard]] std::string issuerName(unsigned nid) const;
-    [[nodiscard]] std::string subjectName(unsigned nid) const;
+    [[nodiscard]] std::string issuerName(uint nid) const;
+    [[nodiscard]] std::string subjectName(uint nid) const;
     [[nodiscard]] std::string commonName() const;
     [[nodiscard]] std::string publicKeyAlgorithm() const;
     [[nodiscard]] std::string validFrom() const;
@@ -70,15 +76,11 @@ public:
     private:
         std::array<container, size_t(Type::SAN) + 1> subjects;
 
-        static void canonicalizeSANTypePrefix(String & subject);
-
     public:
         [[nodiscard]] const container & at(Type type_) const;
         bool empty();
 
         void insert(const String & subject_type_, String && subject);
-        /// A SAN subject with a recognized type prefix ("DNS:", "URI:", "EMAIL:") in any case
-        /// is stored with the prefix in canonical uppercase form.
         void insert(Type type_, String && subject);
 
         static X509Certificate::Subjects::Type parseSubjectType(const String & type_);
@@ -92,5 +94,6 @@ public:
 private:
     X509 * certificate;
 };
+#endif
 
 }

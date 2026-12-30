@@ -10,8 +10,6 @@
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <span>
-
 
 namespace DB
 {
@@ -36,7 +34,7 @@ public:
     /// Adds computed gradient in new point (weights, bias) to batch_gradient
     virtual void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        std::span<const Float64> weights,
+        const VectorWithMemoryTracking<Float64> & weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -63,7 +61,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        std::span<const Float64> weights,
+        const VectorWithMemoryTracking<Float64> & weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -88,7 +86,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        std::span<const Float64> weights,
+        const VectorWithMemoryTracking<Float64> & weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -358,7 +356,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
@@ -366,7 +364,7 @@ public:
     /// This function is called from evalMLMethod function for correct predictValues call
     [[nodiscard]] DataTypePtr getReturnTypeToPredict() const override
     {
-        return make_intrusive<DataTypeNumber<Float64>>();
+        return std::make_shared<DataTypeNumber<Float64>>();
     }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT

@@ -8,7 +8,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Functions/Regexps.h>
-#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Common/StringUtils.h>
@@ -80,14 +79,6 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
-    {
-        if constexpr (requires(const DataTypesWithConstInfo & a) { Generator::canThrowIfKnown(a); })
-            return Generator::canThrowIfKnown(arguments);
-        else
-            return {};
-    }
-
     [[nodiscard]] bool isVariadic() const override { return Generator::isVariadic(); }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
@@ -110,10 +101,10 @@ public:
     {
         Generator::checkArguments(*this, arguments);
 
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         Generator generator{};
         /// Only generators that opt in (currently `ExtractAllImpl`) take the JIT compile-count threshold.
@@ -121,22 +112,6 @@ public:
             generator.init(arguments, max_substrings_includes_remaining_string, regexp_jit_min_count);
         else
             generator.init(arguments, max_substrings_includes_remaining_string);
-
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
-        CancellationBudget budget(check_cancellation);
-
-        /// One unit per token plus its bytes. A regexp search can also read past the token it returns, up to the
-        /// end of the value (e.g. `.*q|a` reads the whole rest of the value to rule out `.*q`), so generators that
-        /// search with a regexp report those bytes too. They are capped per token, so that a long value with many
-        /// short tokens runs the check at most once per 64 tokens instead of on every token.
-        constexpr size_t max_read_ahead_units = CancellationBudget::units_per_check / 64;
-        auto charge_token = [&](size_t token_size)
-        {
-            size_t units = 1 + token_size / CancellationBudget::bytes_per_unit;
-            if constexpr (requires { generator.bytesAfterLastSearch(); })
-                units += std::min(generator.bytesAfterLastSearch() / CancellationBudget::bytes_per_unit, max_read_ahead_units);
-            budget.chargeUnits(units);
-        };
 
         const auto & array_argument = arguments[generator.strings_argument_position];
 
@@ -154,8 +129,8 @@ public:
 
         if (col_str)
         {
-            ColumnString::CharsView src_chars = col_str->getChars();
-            ColumnString::OffsetsView src_offsets = col_str->getOffsets();
+            const ColumnString::Chars & src_chars = col_str->getChars();
+            const ColumnString::Offsets & src_offsets = col_str->getOffsets();
 
             res_offsets.reserve(input_rows_count);
             res_strings_offsets.reserve(input_rows_count * 5);    /// Constant 5 - at random.
@@ -187,7 +162,6 @@ public:
                     current_dst_strings_offset += token_size;
                     res_strings_offsets.push_back(current_dst_strings_offset);
                     ++j;
-                    charge_token(token_size);
                 }
 
                 current_dst_offset += j;
@@ -199,20 +173,16 @@ public:
         if (col_str_const)
         {
             String src = col_str_const->getValue<String>();
+            Array dst;
 
             generator.set(src.data(), src.data() + src.size());
             Pos token_begin = nullptr;
             Pos token_end = nullptr;
 
             while (generator.get(token_begin, token_end))
-            {
-                res_strings.insertData(token_begin, token_end - token_begin);
-                charge_token(token_end - token_begin);
-            }
-            res_offsets.push_back(res_strings.size());
+                dst.push_back(String(token_begin, token_end - token_begin));
 
-            return ColumnConst::create(
-                ColumnArray::create(std::move(res_strings_column), std::move(res_offsets_column)), col_str_const->size());
+            return result_type->createColumnConst(col_str_const->size(), dst);
         }
         throw Exception(
             ErrorCodes::ILLEGAL_COLUMN,
@@ -245,12 +215,12 @@ static inline void checkArgumentsWithSeparatorAndOptionalMaxSubstrings(
     const IFunction & func, const ColumnsWithTypeAndName & arguments)
 {
     FunctionArgumentDescriptors mandatory_args{
-        {"separator", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+        {"separator", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
         {"s", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"}
     };
 
     FunctionArgumentDescriptors optional_args{
-        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
     };
 
     validateFunctionArguments(func, arguments, mandatory_args, optional_args);
@@ -263,7 +233,7 @@ static inline void checkArgumentsWithOptionalMaxSubstrings(const IFunction & fun
     };
 
     FunctionArgumentDescriptors optional_args{
-        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+        {"max_substrings", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
     };
 
     validateFunctionArguments(func, arguments, mandatory_args, optional_args);

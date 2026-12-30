@@ -102,7 +102,7 @@ F_LARGE_STRING = lambda: 'randomPrintableASCII(1024*1024)'
 SOON_SECONDS = 3
 NEVER_SECONDS = 24*3600
 F_ALREADY_EXPIRED_DATETIME = lambda now_ts: f'toDateTime({now_ts - 1})'
-F_SOON_TO_EXPIRE_DATETIME = lambda now_ts: f'now() + INTERVAL {SOON_SECONDS} SECOND'
+F_SOON_TO_EXPIRE_DATETIME = lambda now_ts: f'toDateTime({now_ts + SOON_SECONDS})'
 F_NEVER_EXPIRE_DATETIME = lambda now_ts: f'toDateTime({now_ts + NEVER_SECONDS})'
 
 def gen_uni_records(num, f_gen_string_field):

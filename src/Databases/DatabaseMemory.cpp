@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DDLLoadingDependencyVisitor.h>
 #include <Databases/DatabaseFactory.h>
@@ -34,7 +33,7 @@ static ASTPtr parseCreateQuery(std::string_view query)
 
 DatabaseMemory::DatabaseMemory(const String & name_, ContextPtr context_)
     : DatabaseWithOwnTablesBase(name_, "DatabaseMemory(" + name_ + ")", context_)
-    , data_path(pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""))
+    , data_path(DatabaseCatalog::getDataDirPath(name_) / "")
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseMemory::DatabaseMemory");
     /// Temporary database should not have any data at the moment of its creation.
@@ -78,7 +77,6 @@ void DatabaseMemory::dropTable(
     const String & table_name,
     bool /*sync*/)
 {
-    auto component_guard = Coordination::setCurrentComponent("DatabaseMemory::dropTable");
     ensurePopulated();
     StoragePtr table;
     {
@@ -140,9 +138,7 @@ ASTPtr DatabaseMemory::getCreateTableQueryImpl(const String & table_name, Contex
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "There is no metadata of table {} in database {}", table_name, database_name);
         return {};
     }
-    ASTPtr create_query = parseCreateQuery(it->second);
-    rewriteStoredDataTypes(create_query->as<ASTCreateQuery &>());
-    return create_query;
+    return parseCreateQuery(it->second);
 }
 
 void DatabaseMemory::checkMetadataFilenameAvailability(const String & table_name) const

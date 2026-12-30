@@ -1,6 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
-#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -115,19 +114,9 @@ bool isPartitionKeyFunctionOfKeys(
     return allOutputsDependsOnlyOnAllowedNodes(partition_key_outputs, irreducible_nodes, matches);
 }
 
-bool partitionKeyCanDistinguishSignedZeros(const ActionsDAG & partition_actions)
-{
-    for (const auto * input : partition_actions.getInputs())
-        if (hasTypeThatCanContainFloat(input->result_type))
-            return true;
-    return false;
-}
-
 bool isPartitionKeyFunctionOfKeys(const KeyDescription & partition_key, const ActionsDAG & key_actions, const Names & key_names)
 {
     const auto & partition_actions = partition_key.expression->getActionsDAG();
-    if (partitionKeyCanDistinguishSignedZeros(partition_actions))
-        return false;
     /// The DAG may output both partition key columns and source columns. For example, with
     /// `PARTITION BY toYYYYMM(date)`, its outputs can be `[toYYYYMM(date), date]`. Only `toYYYYMM(date)`
     /// defines the partition key; checking the source column `date` separately would be too strict.
@@ -141,8 +130,6 @@ ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
     const NameSet joined(columns.begin(), columns.end());
 
     ActionsDAG dag(array_join.getInputHeaders().front()->getColumnsWithTypeAndName());
-    /// the step does not return every column that it reads
-    std::erase_if(dag.getOutputs(), [&](const auto * output) { return !array_join.getOutputHeader()->has(output->result_name); });
     for (auto & output : dag.getOutputs())
         if (joined.contains(output->result_name))
             output = &dag.addArrayJoin(*output, output->result_name);

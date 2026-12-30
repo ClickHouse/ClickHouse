@@ -14,10 +14,12 @@ ClickStack에서는 이벤트(로그 및 트레이스)에 대해 전문 검색�
 이와 동일한 검색 구문은 Dashboards 및 Charts에서 이벤트를 필터링할 때에도 사용됩니다.
 
 <div id="search-features">
-  ## 검색 기능 {#search-features}
+  ## 검색 기능
 </div>
 
-### 자연어 검색 구문 {#natural-language-syntax}
+<div id="natural-language-syntax">
+  ### 자연어 검색 구문
+</div>
 
 * 검색은 대소문자를 구분하지 않습니다
 * 검색은 기본적으로 완전한 단어 단위로 일치합니다(예: `Error`는 `Error here`에는 일치하지만
@@ -32,13 +34,17 @@ ClickStack에서는 이벤트(로그 및 트레이스)에 대해 전문 검색�
 * 큰따옴표를 사용하면 정확히 일치하는 항목을 검색할 수 있습니다(예: `"Error tests not found"`)
 
 <div className="ch-image-md">
-  <Frame>
-    ![검색](/images/use-cases/observability/hyperdx-27.webp)
-  </Frame>
+
+<Frame>
+
+![검색](/images/use-cases/observability/hyperdx-27.webp)
+
+</Frame>
+
 </div>
 
 <div id="column-search">
-  #### 컬럼/속성 검색 {#column-search}
+  #### 컬럼/속성 검색
 </div>
 
 * `column:value`를 사용해 컬럼과 JSON/맵 속성을 검색할 수 있습니다(예: `level:Error`,
@@ -49,7 +55,7 @@ ClickStack에서는 이벤트(로그 및 트레이스)에 대해 전문 검색�
   `duration:*`)
 
 <div id="time-input">
-  ### 시간 입력 {#time-input}
+  ### 시간 입력
 </div>
 
 * 시간 입력은 자연어 표현(예: `1 hour ago`, `yesterday`,
@@ -57,31 +63,9 @@ ClickStack에서는 이벤트(로그 및 트레이스)에 대해 전문 검색�
 * 단일 시점을 지정하면 해당 시점부터 현재까지를 검색합니다.
 * 시간 쿼리를 쉽게 디버깅할 수 있도록, 검색 시 시간 범위는 항상 파싱된 시간 범위로 변환됩니다.
 * 히스토그램 막대를 선택해 특정 시간 범위로 확대할 수도 있습니다.
-* 검색 및 대시보드의 시간은 **User preferences → 시간대**에서 설정한 시간대를 기준으로 표시되고 입력됩니다.
-* 특정 페이지에서만 다른 시간대를 사용하려면 시간 선택기의 **시간대**에서 원하는 시간대를 선택하십시오.
-* 시간 선택기에서 **Live tail ranges**를 켜면 **Last 6 hours** 이하의 모든 사전 설정에서 실시간 로그 보기를 시작할 수 있습니다.
-
-### 히스토그램 {#histogram}
-
-결과 위의 히스토그램은 시간에 따른 이벤트 양을 보여 줍니다.
-
-이벤트 양을 세분화하려면 히스토그램 위의 **그룹화(Group by)** 컨트롤을 사용하십시오.
-
-* **필드**: 하나 이상의 문자열 필드(String 필드)를 선택합니다. `LogAttributes`와 같은 `Map` 컬럼의 키도 선택할 수 있습니다.
-* **SQL**: 목록에 없는 필드나 계산된 값을 사용하려면 SQL 표현식(SQL expression)을 입력합니다.
-
-**적용(Apply)**&#xC744; 클릭하면 히스토그램이 갱신됩니다. 그룹화를 해제하려면 **Clear**를 클릭한 후 **적용(Apply)**&#xC744; 클릭하십시오. **Reset to default**를 클릭하면 소스의 기본 그룹화가 복원됩니다.
-
-### 필터 사이드바 {#filter-sidebar}
-
-필터 사이드바에는 필드와 해당 값이 표시됩니다. 값을 선택하면 해당 값으로 필터링됩니다.
-
-* 기본적으로 사이드바는 현재 검색어나 필터를 적용하지 않은 상태에서 값을 제안하므로, 선택한 값에 해당하는 결과가 없을 수도 있습니다. 현재 검색어와 필터를 기준으로 값을 제안하도록 하려면 **Filter Settings**(톱니바퀴 아이콘)를 열고 **Show All Values**를 해제하십시오.
-* `LogAttributes`, `ResourceAttributes`와 같은 `Map` 컬럼은 컬럼명 아래에 그룹화되어 표시됩니다. 규모가 큰 그룹에는 별도의 **Search keys...** 입력란이 제공됩니다.
-* 각 `Map` 컬럼은 키를 개별적으로 가져오므로, 규모가 큰 컬럼 하나 때문에 다른 컬럼의 키가 밀려나지 않습니다. 컬럼별로 더 많은 키를 확인하려면 [ClickHouse 클라이언트 설정](/ko/clickstack/managing/config#clickhouse-client-settings)에서 **Filter Keys Fetch Limit** 값을 늘리십시오(로컬 모드에서는 사용할 수 없음).
 
 <div id="sql-syntax">
-  ### SQL 검색 구문 {#sql-syntax}
+  ### SQL 검색 구문
 </div>
 
 필요에 따라 검색 입력을 SQL 모드로 전환할 수 있습니다. 이 모드에서는 검색 조건으로 유효한 모든
@@ -89,38 +73,42 @@ SQL WHERE 절을 사용할 수 있습니다. Lucene 구문으로 표현할 수 �
 복잡한 쿼리를 작성할 때 유용합니다.
 
 <div id="select-statement">
-  ### SELECT 문 {#select-statement}
+  ### SELECT 문
 </div>
 
 검색 결과에 표시할 컬럼을 지정하려면 `SELECT` 입력란을 사용할 수 있습니다. 이는 검색 페이지에서 선택할 컬럼을 지정하는 SQL SELECT 표현식입니다.
 현재는 별칭이 지원되지 않습니다(예: `column as "alias"`는 사용할 수 없습니다).
 
-### 행 복사 및 내보내기 {#copy-export-rows}
-
-결과 테이블(Results Table)에서 행 위에 마우스를 올리면 나타나는 체크박스로 행(rows)을 선택할 수 있으며, `Shift` 키를 누른 채 체크박스를 클릭하면 범위를 선택할 수 있습니다. 그런 다음 테이블 위의 선택 메뉴(예: **3 selected**)를 열고 **Download CSV**, **Copy as CSV**, **Copy as JSON** 또는 **Clear selection**을 선택하십시오.
-
-내보내기에는 선택한 행과 현재 표시된 컬럼만 포함됩니다. 행을 선택하면 실시간 로그 보기가 꺼집니다. 검색을 다시 실행하거나 시간 범위 또는 정렬 순서(sort order)를 변경하면 선택이 해제될 수 있으므로, 그 전에 내보내십시오.
-
-## 저장된 검색 {#saved-searches}
+<div id="saved-searches">
+  ## 저장된 검색
+</div>
 
 나중에 빠르게 접근할 수 있도록 검색을 저장할 수 있습니다. 한 번 저장하면 검색이 `Saved Searches` 페이지에 표시되므로, 자주 사용하는 검색 쿼리를 매번 다시 만들지 않고도 쉽게 불러올 수 있습니다.
 
 <div className="ch-image-lg">
-  <Frame>
-    ![저장된 검색 목록 페이지](/images/use-cases/observability/clickstack-saved-search-listing.webp)
-  </Frame>
+
+<Frame>
+
+![저장된 검색 목록 페이지](/images/use-cases/observability/clickstack-saved-search-listing.webp)
+
+</Frame>
+
 </div>
 
 검색을 저장하려면 검색 쿼리를 설정한 다음 저장 버튼을 클릭하면 됩니다. 나중에 쉽게 구분할 수 있도록 저장된 검색에 설명적인 이름을 지정할 수 있습니다.
 
 <div className="ch-image-md">
-  <Frame>
-    ![검색 저장](/images/use-cases/observability/clickstack-saved-search.webp)
-  </Frame>
+
+<Frame>
+
+![검색 저장](/images/use-cases/observability/clickstack-saved-search.webp)
+
+</Frame>
+
 </div>
 
 <div id="alerts-on-saved-searches">
-  ### 저장된 검색에 알림 추가하기 {#alerts-on-saved-searches}
+  ### 저장된 검색에 알림 추가하기
 </div>
 
 저장된 검색은 특정 조건이 충족될 때 알림을 보내도록 모니터링할 수 있습니다. 저장된 검색과 일치하는 이벤트 수가 지정된 임계값을 초과하거나 그보다 낮아질 때 알림이 발생하도록 설정할 수 있습니다.
@@ -128,7 +116,7 @@ SQL WHERE 절을 사용할 수 있습니다. Lucene 구문으로 표현할 수 �
 알림을 설정하고 구성하는 방법에 대한 자세한 내용은 [알림 문서](/ko/clickstack/features/alerts)를 참조하십시오.
 
 <div id="tagging">
-  ### 태그 지정 {#tagging}
+  ### 태그 지정
 </div>
 
 <Tagging />
