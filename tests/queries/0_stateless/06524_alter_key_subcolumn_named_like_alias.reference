@@ -1,0 +1,20 @@
+Sorting key, ALIAS
+10	10
+Sorting key, EPHEMERAL
+Partition key
+Key expression
+MATERIALIZED column behind the key
+Sign column
+Lazy change of a JSON type hint
+The ALIAS itself: a RENAME would move the key to another subcolumn
+Allowed: the key subcolumn keeps its type
+(0,1)	Tuple(\n    f UInt64,\n    g UInt16)	100
+(1,1)	Tuple(\n    f UInt64,\n    g UInt16)	101
+(2,1)	Tuple(\n    f UInt64,\n    g UInt16)	102
+Allowed: the key does not read the subcolumn
+0	9	100
+1	8	101
+2	7	102
+Allowed: no column has the name of the subcolumn
+Allowed: a MATERIALIZED column reads the EPHEMERAL column, not the subcolumn
+{"a":"5"}	101
