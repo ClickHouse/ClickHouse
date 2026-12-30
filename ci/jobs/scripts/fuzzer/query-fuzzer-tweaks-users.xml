@@ -110,7 +110,6 @@
             <enable_pco_codec>1</enable_pco_codec>
             <enable_polyglot_dialect>1</enable_polyglot_dialect>
             <enable_positional_arguments>1</enable_positional_arguments>
-            <enable_prql_dialect>1</enable_prql_dialect>
             <enable_pulsar>1</enable_pulsar>
             <enable_quantized_codec>1</enable_quantized_codec>
             <enable_streaming_queries>1</enable_streaming_queries>
