@@ -1205,13 +1205,13 @@ std::optional<DataLakeReadEstimate> DeltaLakeMetadataDeltaKernel::estimateRead(
 
     ConditionSelectivityEstimatorBuilder builder(context);
     builder.incrementRowCount(rows);
-    for (const auto & name : column_names)
+    for (const auto & column_name : column_names)
     {
-        const auto column = storage_metadata_snapshot->getColumns().tryGetPhysical(name);
-        const auto it = statistics.columns.find(name);
+        const auto column = storage_metadata_snapshot->getColumns().tryGetPhysical(column_name);
+        const auto it = statistics.columns.find(column_name);
         if (!column || it == statistics.columns.end())
             continue;
-
+        
         builder.addStatistics(name, ColumnStatistics::createBasicFromSummary(column->type, rows, {}, {}, std::nullopt));
         builder.setCardinality(name, std::clamp<UInt64>(it->second.ndv, 1, rows));
     }
