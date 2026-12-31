@@ -1,0 +1,22 @@
+HAVING, 10 rows	o ⋈ i
+10
+EXCEPT ALL, 10 rows	o ⋈ i
+10
+INTERSECT ALL, 10 rows	o ⋈ i
+10
+EXCEPT ALL, 10 rows, subquery first	o ⋈ i
+UNION ALL and GROUP BY above EXCEPT ALL, 20 rows	o ⋈ i
+EXCEPT ALL, 99990 rows	i ⋈ o
+EXCEPT ALL, three tables, subquery first	i ⋈ (o ⋈ t)
+EXCEPT ALL, three tables, subquery last	i ⋈ (o ⋈ t)
+3995
+INTERSECT ALL, three tables, subquery first	i ⋈ (o ⋈ t)
+INTERSECT ALL, three tables, subquery last	i ⋈ (o ⋈ t)
+4000
+HAVING, three tables, subquery first	i ⋈ (o ⋈ t)
+HAVING, three tables, subquery last	i ⋈ (o ⋈ t)
+4000
+UNION ALL	i ⋈ o
+not measured	o ⋈ i
+80000
+measured	i ⋈ o

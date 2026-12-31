@@ -37,6 +37,10 @@ struct RelationStats
     /// `estimated_rows` rests on a join key assumed unique for lack of NDV, see `joinEstimateAssumesUniqueKey`.
     bool estimate_assumes_unique_key = false;
 
+    /// `estimated_rows` rests on the middle of a range, because nothing tells how many rows a `HAVING`, `INTERSECT` or
+    /// `EXCEPT` below keeps. A measured row count then replaces it also if it is larger.
+    bool estimate_is_middle_of_range = false;
+
     /// The number of rows produced by this node, if it is known exactly.
     [[nodiscard]] std::optional<UInt64> exactRows() const { return rows_exact ? estimated_rows : std::nullopt; }
 

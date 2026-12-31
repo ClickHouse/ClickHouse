@@ -75,6 +75,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
+    aggregation_stats.estimate_is_middle_of_range = input_stats.estimate_is_middle_of_range;
     aggregation_stats.source = input_stats.source;
     for (const auto & key : aggregator_params.keys)
     {
@@ -856,6 +857,7 @@ RelationStats estimateUnionStats(QueryPlan::Node & node, const UnionStep & union
         result.imprecise_estimate |= input_stats.imprecise_estimate;
         result.rows_exact &= input_stats.rows_exact;
         result.estimate_assumes_unique_key |= input_stats.estimate_assumes_unique_key;
+        result.estimate_is_middle_of_range |= input_stats.estimate_is_middle_of_range;
         /// One input without statistics makes the whole estimate one without statistics.
         if (input_stats.source != RowEstimateSource::Statistics && !isMissingStatisticsSource(result.source))
             result.source = input_stats.source;
@@ -879,7 +881,8 @@ RelationStats estimateUnionStats(QueryPlan::Node & node, const UnionStep & union
 }
 
 /// The statistics of an `INTERSECT` or `EXCEPT`. The output has a part of the rows of the first input, and that of an
-/// `INTERSECT` is not larger than any input.
+/// `INTERSECT` is not larger than any input. How large the part is, is unknown, so the estimate is the middle between the
+/// fewest and the most possible rows.
 RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const IntersectOrExceptStep & step, RelationStatsOptions options)
 {
     auto result = estimateRelationStatsUnderFilter(
@@ -888,16 +891,24 @@ RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const Inter
         return {};
 
     const auto set_operator = step.getOperator();
-    if (set_operator == IntersectOrExceptStep::Operator::INTERSECT_ALL
-        || set_operator == IntersectOrExceptStep::Operator::INTERSECT_DISTINCT)
+    const bool is_intersect = set_operator == IntersectOrExceptStep::Operator::INTERSECT_ALL
+        || set_operator == IntersectOrExceptStep::Operator::INTERSECT_DISTINCT;
+    constexpr UInt64 all_rows = std::numeric_limits<UInt64>::max();
+    /// Each row of the other inputs of `EXCEPT ALL` removes at most one row.
+    UInt64 removable_rows = set_operator == IntersectOrExceptStep::Operator::EXCEPT_ALL ? 0 : all_rows;
+    for (size_t input_index = 1; input_index < node.children.size(); ++input_index)
     {
-        for (size_t input_index = 1; input_index < node.children.size(); ++input_index)
-        {
-            const auto input_stats = estimateRelationStatsUnderFilter(
-                *node.children[input_index], /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
-            if (input_stats.estimated_rows)
-                result.estimated_rows = std::min(*result.estimated_rows, *input_stats.estimated_rows);
-        }
+        const auto input_stats = estimateRelationStatsUnderFilter(
+            *node.children[input_index], /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
+        if (is_intersect && input_stats.estimated_rows)
+            result.estimated_rows = std::min(*result.estimated_rows, *input_stats.estimated_rows);
+        removable_rows = addSaturating(removable_rows, input_stats.estimated_rows.value_or(all_rows));
+    }
+    /// The transport of runtime filters takes the estimate as a hard limit, so there it stays the most possible rows.
+    if (!options.for_runtime_filter_transport)
+    {
+        *result.estimated_rows -= std::min(*result.estimated_rows, removable_rows) / 2;
+        result.estimate_is_middle_of_range = true;
     }
     result.imprecise_estimate = true;
     result.rows_exact = false;
@@ -937,7 +948,8 @@ RelationStats estimateRelationStatsUnderFilter(
         return {};
 
     /// A filter above an array join can read its output, which the statistics of the input do not describe.
-    /// A filter above an aggregation (`HAVING`) drops groups, not input rows, so the estimate stays the number of groups.
+    /// A filter above an aggregation (`HAVING`) drops groups, not input rows. How many is unknown, so the estimate is half
+    /// of the groups, the middle between none and all of them.
     /// The transport of runtime filters takes the estimate as a hard limit, so there it stays unknown.
     const bool is_filtered_aggregation = !options.for_runtime_filter_transport && filter && !prunesNothingAtPlanTime(filter)
         && (kind == UnaryStepStatsKind::Aggregating || kind == UnaryStepStatsKind::MergingAggregated);
@@ -963,6 +975,11 @@ RelationStats estimateRelationStatsUnderFilter(
         if (isMissingStatisticsSource(stats->source))
             return {};
         stats->imprecise_estimate = true;
+        if (stats->estimated_rows)
+        {
+            *stats->estimated_rows -= *stats->estimated_rows / 2;
+            stats->estimate_is_middle_of_range = true;
+        }
     }
     return std::move(stats).value_or(RelationStats{});
 }
