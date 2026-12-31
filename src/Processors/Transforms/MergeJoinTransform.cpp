@@ -538,8 +538,9 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
         values.resize_fill(values.size() + num, value);
 }
 
-/// A cheap check whether a run of matching unique keys may start at two equal keys that have one row each: the next two
-/// keys must be equal on both sides too. The last key column changes most often, it is compared first.
+/// A cheap check whether a run of at least three matching unique keys starts at two equal keys that have one row each:
+/// the next two keys must be equal on both sides too and differ from each other. The last key column changes most often,
+/// it is compared first.
 class UniqueRunProbe
 {
 public:
@@ -565,17 +566,22 @@ public:
         const char * right = right_ahead + rpos * value_size;
         if (!valuesEqual(left, right, value_size) || !valuesEqual(left - value_size, right - value_size, value_size))
             return false;
-        return num_other_keys == 0 || (otherKeysEqual(lpos + rows_ahead, rpos + rows_ahead) && otherKeysEqual(lpos + 1, rpos + 1));
+        if (num_other_keys != 0
+            && (!otherKeysEqual(left_cursor, lpos + rows_ahead, right_cursor, rpos + rows_ahead)
+                || !otherKeysEqual(left_cursor, lpos + 1, right_cursor, rpos + 1)))
+            return false;
+        return !valuesEqual(left, left - value_size, value_size)
+            || (num_other_keys != 0 && !otherKeysEqual(left_cursor, lpos + rows_ahead, left_cursor, lpos + 1));
     }
 
 private:
-    [[nodiscard]] bool otherKeysEqual(size_t left_row, size_t right_row) const
+    [[nodiscard]] bool otherKeysEqual(const FullMergeJoinCursor & lhs, size_t lhs_row, const FullMergeJoinCursor & rhs, size_t rhs_row) const
     {
         for (size_t k = 0; k < num_other_keys; ++k)
         {
-            const auto & left_key = left_cursor.fixed_keys[k];
-            const auto & right_key = right_cursor.fixed_keys[k];
-            if (!valuesEqual(left_key.data + left_row * left_key.value_size, right_key.data + right_row * right_key.value_size, left_key.value_size))
+            const auto & lhs_key = lhs.fixed_keys[k];
+            const auto & rhs_key = rhs.fixed_keys[k];
+            if (!valuesEqual(lhs_key.data + lhs_row * lhs_key.value_size, rhs_key.data + rhs_row * rhs_key.value_size, lhs_key.value_size))
                 return false;
         }
         return true;
