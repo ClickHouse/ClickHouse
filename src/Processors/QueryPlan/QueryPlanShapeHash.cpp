@@ -426,11 +426,12 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
     hash.update(params.only_merge);
 
     /// The top-K and `HAVING` strategies used, without their limits and thresholds.
-    hash.update(params.bucket_top_k != 0);
-    if (params.bucket_top_k)
+    hash.update(params.bucket_top_k.keepsTies());
+    hash.update(params.bucket_top_k.hasRank());
+    if (params.bucket_top_k.hasRank())
     {
-        hash.update(params.bucket_top_k_ascending);
-        hash.update(params.bucket_top_k_rank_index);
+        hash.update(params.bucket_top_k.rankAscending());
+        hash.update(params.bucket_top_k.getAggregateIndex());
     }
 
     hash.update(params.threshold_top_k.has_value());
@@ -453,6 +454,11 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
             hash.update(nulls_direction);
         hash.update(params.top_k->threshold_tracker != nullptr);
     }
+
+    const auto & having = params.bucket_top_k.getHavingBound();
+    hash.update(having.has_value());
+    if (having)
+        hash.update(having->strict);
 
     hash.update(params.having_prefilter_op);
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
@@ -676,7 +682,7 @@ void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
 void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 {
     const Block * header = firstInputHeader(aggregating);
-    hashAggregatorParams(aggregating.getParams(), header, hash);
+    hashAggregatorParams(aggregating.makeAggregatorParams(), header, hash);
     hashGroupingSets(aggregating.getGroupingSetsParamsList(), header, hash);
     hash.update(aggregating.isFinal());
     hash.update(aggregating.isGroupByUseNulls());
@@ -688,7 +694,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
 {
     const Block * header = firstInputHeader(merging_aggregated);
-    hashAggregatorParams(merging_aggregated.getParams(), header, hash);
+    hashAggregatorParams(merging_aggregated.makeAggregatorParams(), header, hash);
     hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
 }
 

@@ -1,0 +1,37 @@
+-- Tags: log-engine
+-- A projection is stored in a directory named after it, and a column of a `Log` or `TinyLog` table in files named after it.
+
+{% set longest = 'p' * 214 -%}
+{% set too_long = 'p' * 215 -%}
+
+CREATE TABLE t_create (x Int, PROJECTION {{ longest }} (SELECT x ORDER BY x)) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE t_create_as AS t_create;
+CREATE TABLE t_add (x Int) ENGINE = MergeTree ORDER BY x;
+ALTER TABLE t_add ADD PROJECTION {{ longest }} (SELECT x ORDER BY x);
+INSERT INTO t_create VALUES (1);
+INSERT INTO t_create_as VALUES (1);
+INSERT INTO t_add VALUES (1);
+SELECT table, length(name) FROM system.projections WHERE database = currentDatabase() ORDER BY table;
+
+CREATE TABLE t_rejected (x Int, PROJECTION {{ too_long }} (SELECT x ORDER BY x)) ENGINE = MergeTree ORDER BY x; -- { serverError ARGUMENT_OUT_OF_BOUND }
+ALTER TABLE t_add ADD PROJECTION {{ too_long }} (SELECT x ORDER BY x); -- { serverError ARGUMENT_OUT_OF_BOUND }
+
+-- `ATTACH` accepts the longer name, and in a `Memory` database it needs no UUID.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH TABLE t_source (x Int, PROJECTION {{ too_long }} (SELECT x ORDER BY x)) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE t_rejected AS t_source; -- { serverError ARGUMENT_OUT_OF_BOUND }
+USE {CLICKHOUSE_DATABASE:Identifier};
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
+DROP TABLE t_create, t_create_as, t_add;
+
+{% for engine in ['Log', 'TinyLog'] -%}
+{% for type, value, character, length in [('Int', '1', 'c', 251), ('Nullable(Int)', '1', 'c', 246), ('Array(Int)', '[1]', 'c', 245), ('Int', '1', '-', 83)] -%}
+CREATE TABLE t_log (`{{ character * length }}` {{ type }}) ENGINE = {{ engine }};
+INSERT INTO t_log VALUES ({{ value }});
+SELECT '{{ engine }}', '{{ type }}', * FROM t_log;
+DROP TABLE t_log;
+CREATE TABLE t_log (`{{ character * (length + 1) }}` {{ type }}) ENGINE = {{ engine }}; -- { serverError ARGUMENT_OUT_OF_BOUND }
+{% endfor -%}
+{% endfor -%}

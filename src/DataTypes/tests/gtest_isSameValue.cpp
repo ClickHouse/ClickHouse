@@ -192,8 +192,12 @@ TEST(IsSameValue, Dynamic)
     EXPECT_FALSE(isSame("Dynamic", UInt64(1), "Dynamic", Int64(1)));
     EXPECT_FALSE(isSame("Dynamic", UInt64(1), "Dynamic", String("1")));
 
-    /// A value in the shared variant is not decoded.
-    EXPECT_FALSE(isSame("Dynamic(max_types=0)", UInt64(1), "Dynamic(max_types=0)", UInt64(1)));
+    /// A value in the shared variant is compared by its binary form, which has its type and the bits of its value.
+    EXPECT_TRUE(isSame("Dynamic(max_types=0)", UInt64(1), "Dynamic(max_types=0)", UInt64(1)));
+    EXPECT_TRUE(isSame("Dynamic(max_types=0)", UInt64(1), "Dynamic", UInt64(1)));
+    EXPECT_FALSE(isSame("Dynamic(max_types=0)", UInt64(1), "Dynamic(max_types=0)", UInt64(2)));
+    EXPECT_FALSE(isSame("Dynamic(max_types=0)", UInt64(1), "Dynamic(max_types=0)", Int64(1)));
+    EXPECT_FALSE(isSame("Dynamic(max_types=0)", Float64(0.0), "Dynamic(max_types=0)", Float64(-0.0)));
 }
 
 TEST(IsSameValue, Scalars)
