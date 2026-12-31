@@ -3725,27 +3725,33 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     }
 
     /// The path of the field a column is read from, as `ArrowIPC::buildChunk` finds the column: the whole name as a
-    /// top-level field, else its first component as a top-level field and the rest as a field below it. The rest
-    /// can also name a subcolumn that is not a field (a key lookup `key_1` of a map, `size0` of an array): the path
-    /// is then that of the deepest field the name goes through, followed by the remaining part as it is spelled.
-    /// So the names requested below a field all start with its path, whatever their case.
+    /// top-level field, else a prefix of it up to a dot as a top-level field (the shortest one first, as
+    /// `Nested::getAllColumnAndSubcolumnPairs` gives them, so a top-level field `t.u` is found for `T.U.S` when there
+    /// is no field `t`) and the rest as a field below it. The rest can also name a subcolumn that is not a field
+    /// (a key lookup `key_1` of a map, `size0` of an array): the path is then that of the deepest field the name
+    /// goes through, followed by the remaining part as it is spelled. A prefix whose rest names a field below it is
+    /// preferred, else the shortest prefix that is a top-level field is taken. So the names requested below a field
+    /// all start with its path, whatever their case.
     auto bind = [&](const String & name) -> String
     {
         if (auto path = top_level_fields.find("", name))
             return *path;
-        const auto [table, rest] = Nested::splitName(std::string_view(name));
-        if (rest.empty())
-            return name;
-        const auto root = top_level_fields.find("", table);
-        if (!root)
-            return name;
-        const String prefix = *root + ".";
-        for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
+        std::optional<String> first_root_path;
+        for (const auto & [table, rest] : Nested::getAllColumnAndSubcolumnPairs(name))
         {
-            if (auto path = nested_fields.find(prefix, rest.substr(0, end)))
-                return *path + String(rest.substr(end));
+            const auto root = top_level_fields.find("", table);
+            if (!root)
+                continue;
+            const String prefix = *root + ".";
+            for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
+            {
+                if (auto path = nested_fields.find(prefix, rest.substr(0, end)))
+                    return *path + String(rest.substr(end));
+            }
+            if (!first_root_path)
+                first_root_path = prefix + String(rest);
         }
-        return prefix + String(rest);
+        return first_root_path.value_or(name);
     };
 
     /// Several header columns can read one field (`T String` and `t Tuple(s IPv6)` for the field `t`). They are all

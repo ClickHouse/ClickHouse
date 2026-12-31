@@ -1418,8 +1418,12 @@ DataTypePtr typeWithoutNullability(const DataTypePtr & type)
 /// alone is decoded without the null map, and its null rows read as the values the decoder has materialized for
 /// them: these values are kept, where the cast to the requested type would replace a null row with the default
 /// of that type, or serialize it as `NULL`.
+///
+/// With `keep_only_nullable_requested`, the null map of a struct is kept only when the requested type is `Nullable`,
+/// not when it is a `Tuple` (see `requestedSubcolumnPathType`).
 std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
-    const ColumnPtr & column, const DataTypePtr & type, const DataTypePtr & to_type, bool case_insensitive)
+    const ColumnPtr & column, const DataTypePtr & type, const DataTypePtr & to_type, bool case_insensitive,
+    bool keep_only_nullable_requested = false)
 {
     const DataTypePtr to_stripped = ArrowIPC::stripHint(to_type);
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
@@ -1428,13 +1432,13 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         if (!nullable)
             return {column, type};
         const DataTypePtr & nested_type = nullable_type->getNestedType();
-        if (isTuple(nested_type) && !(to_stripped && isTuple(to_stripped))
+        if (isTuple(nested_type) && (keep_only_nullable_requested || !(to_stripped && isTuple(to_stripped)))
             && !(to_type && (to_type->isNullable() || to_type->isLowCardinalityNullable())))
         {
             /// The structs below the dropped one may keep null maps requested only by another column too.
-            return dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
+            return dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive, keep_only_nullable_requested);
         }
-        auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
+        auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive, keep_only_nullable_requested);
         if (nested.get() == nullable->getNestedColumnPtr().get())
             return {column, type};
         return {ColumnNullable::create(nested, nullable->tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
@@ -1445,7 +1449,7 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         if (!array)
             return {column, type};
         auto [data, data_type] = dropUnrequestedStructNulls(
-            array->getDataPtr(), array_type->getNestedType(), ArrowIPC::arrayElementHint(to_stripped), case_insensitive);
+            array->getDataPtr(), array_type->getNestedType(), ArrowIPC::arrayElementHint(to_stripped), case_insensitive, keep_only_nullable_requested);
         if (data.get() == array->getDataPtr().get())
             return {column, type};
         return {ColumnArray::create(data, array->getOffsetsPtr()), make_intrusive<DataTypeArray>(data_type)};
@@ -1463,7 +1467,7 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         for (size_t i = 0; i < columns.size(); ++i)
         {
             std::tie(columns[i], types[i]) = dropUnrequestedStructNulls(
-                tuple->getColumnPtr(i), tuple_type->getElement(i), element_targets[i], case_insensitive);
+                tuple->getColumnPtr(i), tuple_type->getElement(i), element_targets[i], case_insensitive, keep_only_nullable_requested);
             changed |= columns[i].get() != tuple->getColumnPtr(i).get();
         }
         if (!changed)
@@ -1480,15 +1484,80 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
             return {column, type};
         const auto & entries = map->getNestedData();
         auto [keys, keys_type] = dropUnrequestedStructNulls(
-            entries.getColumnPtr(0), map_type->getKeyType(), to_map ? to_map->getKeyType() : nullptr, case_insensitive);
+            entries.getColumnPtr(0), map_type->getKeyType(), to_map ? to_map->getKeyType() : nullptr, case_insensitive, keep_only_nullable_requested);
         auto [values, values_type] = dropUnrequestedStructNulls(
-            entries.getColumnPtr(1), map_type->getValueType(), to_map ? to_map->getValueType() : nullptr, case_insensitive);
+            entries.getColumnPtr(1), map_type->getValueType(), to_map ? to_map->getValueType() : nullptr, case_insensitive, keep_only_nullable_requested);
         if (keys.get() == entries.getColumnPtr(0).get() && values.get() == entries.getColumnPtr(1).get())
             return {column, type};
         return {ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{keys, values}), map->getNestedColumn().getOffsetsPtr())),
                 make_intrusive<DataTypeMap>(keys_type, values_type)};
     }
     return {column, type};
+}
+
+/// The type that describes, for `dropUnrequestedStructNulls` with `keep_only_nullable_requested`, a column of the
+/// type `type` from which the subcolumn `subcolumn` of the type `subcolumn_type` is requested: a `Tuple` with only
+/// the field the next part of the name selects, for each struct along the name, an `Array` for each list it goes
+/// through, and `subcolumn_type` at the selected field. So the requested field keeps its own null map when
+/// `subcolumn_type` is `Nullable` (`t.NULL Nullable(String)`), and the structs above it do not keep theirs. Null if
+/// the name does not go through the fields of the type (a key lookup of a map, the null map of a field), so that
+/// the null maps of all the structs are dropped then.
+DataTypePtr requestedSubcolumnPathType(
+    const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & subcolumn_type, bool case_insensitive)
+{
+    if (!subcolumn_type)
+        return nullptr;
+    if (subcolumn.empty())
+        return subcolumn_type;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return requestedSubcolumnPathType(nullable->getNestedType(), subcolumn, subcolumn_type, case_insensitive);
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        const auto * array_subcolumn_type = typeid_cast<const DataTypeArray *>(subcolumn_type.get());
+        if (!array_subcolumn_type)
+            return nullptr;
+        auto element = requestedSubcolumnPathType(array->getNestedType(), subcolumn, array_subcolumn_type->getNestedType(), case_insensitive);
+        if (!element)
+            return nullptr;
+        return make_intrusive<DataTypeArray>(element);
+    }
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
+    if (!tuple || !tuple->hasExplicitNames())
+        return nullptr;
+    const Strings & names = tuple->getElementNames();
+    /// The longest field name that is a prefix of the name up to a dot: a field can have a dot in its name.
+    for (size_t end = subcolumn.size(); end != std::string_view::npos && end > 0; end = subcolumn.rfind('.', end - 1))
+    {
+        const std::string_view part = subcolumn.substr(0, end);
+        std::optional<size_t> found;
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            if (names[i] == part)
+            {
+                found = i;
+                break;
+            }
+        }
+        if (!found && case_insensitive)
+        {
+            for (size_t i = 0; i < names.size(); ++i)
+            {
+                if (!boost::iequals(names[i], part))
+                    continue;
+                if (found)
+                    return nullptr;
+                found = i;
+            }
+        }
+        if (!found)
+            continue;
+        const std::string_view rest = end == subcolumn.size() ? std::string_view{} : subcolumn.substr(end + 1);
+        auto element = requestedSubcolumnPathType(tuple->getElement(*found), rest, subcolumn_type, case_insensitive);
+        if (!element)
+            return nullptr;
+        return make_intrusive<DataTypeTuple>(DataTypes{element}, Strings{names[*found]});
+    }
+    return nullptr;
 }
 
 /// Whether `subcolumn` names a subcolumn the type declares (an element of a tuple, `keys` of a map), which
@@ -2092,20 +2161,39 @@ Chunk ArrowIPC::buildChunk(
                     {
                         const std::string_view subcolumn = requested_subcolumn;
                         {
-                            auto extractor_it = struct_nulls_dropped_extractors.find(*nested_index);
-                            if (extractor_it == struct_nulls_dropped_extractors.end())
+                            auto make_dropped_extractor = [&](const DataTypePtr & to_type)
                             {
                                 NestedExtractor extractor;
-                                auto [own_column, own_type] = dropUnrequestedStructNulls(src.column, src.type, /*to_type=*/nullptr, case_insensitive);
+                                auto [own_column, own_type] = dropUnrequestedStructNulls(
+                                    src.column, src.type, to_type, case_insensitive, /*keep_only_nullable_requested=*/true);
                                 if (own_column.get() != src.column.get())
                                 {
                                     auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, src.name)}));
                                     auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
                                     extractor = NestedExtractor{std::move(block), std::move(helper)};
                                 }
-                                extractor_it = struct_nulls_dropped_extractors.emplace(*nested_index, std::move(extractor)).first;
+                                return extractor;
+                            };
+                            /// The requested field keeps its own null map if the requested type asks for it
+                            /// (`t.NULL Nullable(String)`): only the null maps of the structs above it and of the
+                            /// other fields are dropped. This depends on the requested column, so such an extractor
+                            /// is not cached, unlike the one that drops the null maps of all the structs.
+                            const DataTypePtr path_type = requestedSubcolumnPathType(src.type, subcolumn, header_column.type, case_insensitive);
+                            std::optional<NestedExtractor> own_extractor;
+                            const NestedExtractor * dropped_extractor = nullptr;
+                            if (path_type)
+                            {
+                                own_extractor = make_dropped_extractor(path_type);
+                                dropped_extractor = &*own_extractor;
                             }
-                            if (const auto & own_helper = extractor_it->second.second)
+                            else
+                            {
+                                auto extractor_it = struct_nulls_dropped_extractors.find(*nested_index);
+                                if (extractor_it == struct_nulls_dropped_extractors.end())
+                                    extractor_it = struct_nulls_dropped_extractors.emplace(*nested_index, make_dropped_extractor(nullptr)).first;
+                                dropped_extractor = &extractor_it->second;
+                            }
+                            if (const auto & own_helper = dropped_extractor->second)
                             {
                                 resolved_without_visibility_only_nulls = true;
                                 if (auto own = own_helper->extractColumn(header_column.name, &name_in_file))
@@ -2118,7 +2206,7 @@ Chunk ArrowIPC::buildChunk(
                                     const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
                                     if (converts)
                                     {
-                                        const auto & own_root = extractor_it->second.first->getByPosition(0);
+                                        const auto & own_root = dropped_extractor->first->getByPosition(0);
                                         const String declared_name = own_root.name + "." + declaredSubcolumnName(
                                             own_root.type, subcolumn, case_insensitive);
                                         auto extractor_with_nulls_it = nested_extractors.find(*nested_index);
