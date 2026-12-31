@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/RowRefs.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
@@ -21,6 +22,16 @@ public:
     VectorWithMemoryTracking<size_t> row_offsets;
 
     UInt8 * offsetFlags() { return row_offsets.empty() ? per_offset_flags.data() : nullptr; }
+
+    /// Null in the cell layout.
+    [[nodiscard]] const size_t * rowOffsets() const { return row_offsets.empty() ? nullptr : row_offsets.data(); }
+
+    /// `word` is the match word of a unique key: the ref of its only row.
+    static size_t offsetOfRow(const size_t * offsets, UInt64 word)
+    {
+        chassert(refWordIsInline(word));
+        return offsets[refWordBlockNo(word)] + refWordRowNo(word);
+    }
 
     /// Could be set simultaneously from different threads.
     static void setUsedAt(UInt8 * flags, size_t offset)

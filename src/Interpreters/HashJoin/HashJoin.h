@@ -847,8 +847,8 @@ public:
         }
     };
 
-    /// For INNER/LEFT ALL JOINs, if the right side has no duplicates inside the join key columns,
-    /// we can switch from ALL to RightAny strictness for better performance.
+    /// If the right side of an `ALL` join has no duplicates inside the join key columns,
+    /// we can switch to `RightAny` strictness for better performance, see `canRunAsRightAny`.
     /// Only ever goes from true to false, so a relaxed store needs no further ordering.
     std::atomic<bool> all_values_unique = true;
     bool all_join_was_promoted_to_right_any = false;
@@ -1112,6 +1112,11 @@ private:
     /// The used flags of a join with a flag per cell, for a table of `cells` cells. Zero for any other join.
     size_t cellFlagsBytes(size_t cells) const;
     void settleCellFlags();
+    /// Whether the build found an `ALL` join in which a left row matches at most one right row, so that it can run as `RightAny`.
+    bool canRunAsRightAny() const;
+    /// Makes a `RIGHT` or `FULL` join with unique right keys mark rows instead of cells, so that the scan after the probe reads the
+    /// stored blocks in order. Call when the last round closes. Returns false if the keys repeat or the row flags do not fit.
+    bool tryMarkRowsOfUniqueKeys();
     /// Whether the maps keep no reference to a block that brings no new key, so that a round drops it. Only such maps run the
     /// repeated rounds that no store requested.
     bool canRunRepeatedRounds() const;

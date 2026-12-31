@@ -98,6 +98,8 @@ struct MatchHandling
         = on_match == OnMatch::AllRowsOfKey || on_match == OnMatch::FirstRowOfKey || on_match == OnMatch::AsofRow;
     static constexpr bool sets_filter_on_match = adds_row_ref || on_match == OnMatch::LeftRowOnly;
     static constexpr bool mark_only = on_match == OnMatch::NoOutput && !add_missing && !keeps_rows_without_match;
+    /// RIGHT and FULL `RightAny`. The join marks right rows instead of keys if it was promoted from ALL.
+    static constexpr bool can_mark_rows = used_flag_action == UsedFlagAction::SetUsed && on_match == OnMatch::FirstRowOfKey;
 };
 
 /// What a join kind does with a match and with a row that has none, derived from `JoinFeatures`.
@@ -174,7 +176,12 @@ public:
             added_columns.offsets_to_replicate.resize(rows);
             offsets = added_columns.offsets_to_replicate.data();
         }
-        if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+        if constexpr (Handling::can_mark_rows)
+        {
+            offset_flags = data.used_flags.per_offset_flags.data();
+            row_offsets = data.used_flags.rowOffsets();
+        }
+        else if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added_columns.leftAsofKey();
@@ -198,7 +205,12 @@ public:
             }
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
+        {
+            if (Handling::can_mark_rows && row_offsets)
+                JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, JoinStuff::JoinUsedFlags::offsetOfRow(row_offsets, word_of_key()));
+            else
+                JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
+        }
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
@@ -387,6 +399,7 @@ private:
     const bool record_row_refs;
     const bool need_filter_at_run_time;
     UInt8 * offset_flags = nullptr;
+    const size_t * row_offsets = nullptr;
     UInt8 * filter = nullptr;
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
@@ -440,10 +453,29 @@ public:
             added.matched_rows.resize(rows);
             matched = added.matched_rows.data();
         }
-        if constexpr (Handling::used_flag_action != UsedFlagAction::None)
+        if constexpr (Handling::can_mark_rows)
+        {
+            offset_flags = data.used_flags.per_offset_flags.data();
+            row_offsets = data.used_flags.rowOffsets();
+        }
+        else if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added.leftAsofKey();
+    }
+
+    template <typename Result>
+    ALWAYS_INLINE size_t usedFlagOffset(const Result & result) const
+    {
+        if (Handling::can_mark_rows && row_offsets)
+            return JoinStuff::JoinUsedFlags::offsetOfRow(row_offsets, matchWordOf<typename Handling::Maps>(result));
+        return result.getOffset();
+    }
+
+    template <typename Result>
+    ALWAYS_INLINE void prefetchUsedFlag(const Result & result) const
+    {
+        __builtin_prefetch(offset_flags + usedFlagOffset(result), 0, 3);
     }
 
     template <typename Result>
@@ -456,7 +488,7 @@ public:
                 return addMiss(i);
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, result.getOffset());
+            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, usedFlagOffset(result));
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
@@ -563,6 +595,7 @@ private:
     const bool record_row_refs;
     const bool need_filter;
     UInt8 * offset_flags = nullptr;
+    const size_t * row_offsets = nullptr;
     const IColumn * asof_key = nullptr;
     MatchWord * words = nullptr;
     UInt8 * filter = nullptr;
@@ -953,19 +986,18 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
     AmacMatchAdder<Handling, layout> adder(data);
     ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
-    /// The used flags take one byte per cell. Prefetching them pays when they do not fit in the L2 cache, on AArch64 also when
-    /// they fill it.
-    const UInt8 * flags_to_prefetch = nullptr;
+    /// The used flags take one byte per cell, or per right row in a join that marks rows. Prefetching them pays when they do not
+    /// fit in the L2 cache, on AArch64 also when they fill it.
+    bool prefetch_pays = false;
     if constexpr (prefetch_used_flags)
     {
-        const size_t flag_bytes = data.tables[0]->bufferSizeInCells();
+        const auto & table = *data.tables[0];
+        const size_t flag_bytes = data.used_flags.rowOffsets() ? table.keys() : table.bufferSizeInCells();
 #if defined(__aarch64__)
-        const bool prefetch_pays = flag_bytes >= getMinBytesForPrefetchInJoin();
+        prefetch_pays = flag_bytes >= getMinBytesForPrefetchInJoin();
 #else
-        const bool prefetch_pays = flag_bytes > getMinBytesForPrefetchInJoin();
+        prefetch_pays = flag_bytes > getMinBytesForPrefetchInJoin();
 #endif
-        if (prefetch_pays)
-            flags_to_prefetch = data.used_flags.offsetFlags();
     }
 
     /// A match waits here until its prefetched flag arrives, `amac_ring_size` matches later.
@@ -999,9 +1031,9 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
             {
                 if constexpr (prefetch_used_flags)
                 {
-                    if (flags_to_prefetch)
+                    if (prefetch_pays)
                     {
-                        __builtin_prefetch(flags_to_prefetch + result.getOffset(), 0, 3);
+                        adder.prefetchUsedFlag(result);
                         if (queued >= amac_ring_size)
                             add_waiting(queued);
                         waiting[queued % amac_ring_size] = {begin + i, source_row, result};

@@ -2177,14 +2177,19 @@ public:
         if (parent.use_row_flags)
         {
             /// Each worker scans the stored blocks assigned to it, in build order.
-            for (; next_block != parent.data->blocks.end() && words.size() < max_block_size; ++next_block)
+            while (next_block != parent.data->blocks.end() && words.size() < max_block_size)
             {
                 const auto block_no = next_block->block_no;
-                if (num_buckets > 1 && block_no % num_buckets != bucket_idx)
-                    continue;
-                for (size_t row = 0; row < next_block->rows; ++row)
-                    if (!parent.used_flags->getUsedSafe(block_no, row))
-                        words.push_back(RowRef(block_no, row).encode());
+                if (num_buckets <= 1 || block_no % num_buckets == bucket_idx)
+                {
+                    for (; next_row < next_block->rows && words.size() < max_block_size; ++next_row)
+                        if (!parent.used_flags->getUsedSafe(block_no, next_row))
+                            words.push_back(RowRef(block_no, next_row).encode());
+                    if (next_row < next_block->rows)
+                        break;
+                }
+                next_row = 0;
+                ++next_block;
             }
         }
         else
@@ -2236,6 +2241,7 @@ private:
     HashJoinTable::Cursor position;
     size_t next_nullmap;
     HashJoin::StoredBlocksList::const_iterator next_block;
+    size_t next_row = 0;
     std::vector<GatherColumn> emit_gather;
     std::optional<size_t> emit_row_store_row_length;
 };
@@ -2935,6 +2941,31 @@ void HashJoin::settleCellFlags()
     data->flag_bytes = flags;
 }
 
+bool HashJoin::canRunAsRightAny() const
+{
+    return all_values_unique && strictness == JoinStrictness::All && parameters->spec->hasOneClause()
+        && (isInnerOrLeft(kind) || (isRightOrFull(kind) && !parameters->spec->mixed));
+}
+
+bool HashJoin::tryMarkRowsOfUniqueKeys()
+{
+    if (!canRunAsRightAny())
+        return false;
+    const size_t bytes = data->rows_to_join + (data->stored_columns_index->size() + 1) * sizeof(size_t);
+    if (bytes > data->flag_bytes)
+    {
+        /// The round has reserved a flag per cell. A row with a `NULL` key has no cell.
+        const size_t extra = bytes - data->flag_bytes;
+        if (bytes > getQueryRoom() || extra > data->budget->remaining() || !delayed->round->tryReserve(extra, extra))
+            return false;
+    }
+    else
+        data->budget->release(data->flag_bytes - bytes);
+    data->flag_bytes = bytes;
+    use_row_flags = true;
+    return true;
+}
+
 bool HashJoin::canRunRepeatedRounds() const
 {
     const auto & table = *data->tables.front();
@@ -3306,7 +3337,7 @@ void HashJoin::closeRound()
     /// Allocate only when the final maps are ready, before releasing the workload reservation.
     if (state.stage.load(std::memory_order_relaxed) == DelayedBuild::Stage::Done && !state.stopped() && used_flags->need_flags)
     {
-        if (use_row_flags)
+        if (use_row_flags || tryMarkRowsOfUniqueKeys())
         {
             /// A discarded block leaves a hole.
             const auto & index = *data->stored_columns_index;
@@ -3421,7 +3452,7 @@ void HashJoin::onBuildPhaseFinish()
     delayed->sketches.clear();
     freezeMapsForProbing();
 
-    if (all_values_unique && strictness == JoinStrictness::All && isInnerOrLeft(kind) && parameters->spec->hasOneClause())
+    if (canRunAsRightAny() && (isInnerOrLeft(kind) || use_row_flags))
     {
         strictness = JoinStrictness::RightAny;
         all_join_was_promoted_to_right_any = true;
