@@ -11,6 +11,7 @@ hide_advert: true
 
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 import { Video } from "/snippets/components/Video/Video.jsx";
+import { Carousel } from "/snippets/components/Carousel/Carousel.jsx";
 
 <BetaBadge/>
 
@@ -216,6 +217,70 @@ Build me a metrics explorer so I can understand all the metrics, their propertie
 
 An app can also query other tables in your ClickHouse service that you can read, not only the sources set up in ClickHouse Observability. To bring business context into an app, such as customer or order data, name those tables in your prompt and explain how they relate to your telemetry.
 
+### Gallery of ideas {#gallery-of-ideas}
+
+Each of these apps was built from a prompt on OpenTelemetry demo data, and most of them work on any services that send standard logs, traces, or metrics. To build one like it, describe it in your own words in the prompt box, or select **Apps guide & ideas** for suggestions based on your own data. Use the arrows or the dots to flip through them.
+
+<Carousel
+  label="Gallery of app ideas"
+  slides={[
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-red-signals.webp",
+      alt: "An app showing request rate, error rate, and p95 duration, with each service as a hexagon colored by its error rate",
+      title: "RED signal monitor",
+      description: "Rate, errors, and duration for every service, as a honeycomb colored by error rate.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-kubernetes.webp",
+      alt: "A Kubernetes overview with container and pod counts, node health, events, and CPU and memory charts per node and pod",
+      title: "Kubernetes infrastructure",
+      description: "Containers, pods, nodes, and events, with CPU and memory use per node and pod.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-ingest-flow.webp",
+      alt: "A pipeline diagram showing node agents, the OpenTelemetry gateway collector, ClickHouse tables, and the UI, with throughput on each link",
+      title: "Telemetry ingest flow",
+      description: "The whole pipeline on one screen, from agents through the gateway into ClickHouse.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-slo.webp",
+      alt: "A table of services with availability, latency percentiles, and remaining availability and latency budgets",
+      title: "SLOs and error budgets",
+      description: "Availability and latency targets for each service, and how much budget is left.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-metrics-explorer.webp",
+      alt: "A metrics explorer with a metric catalog, a rate chart for the selected metric, and a table of its attributes and cardinality",
+      title: "Metrics explorer",
+      description: "Browse and chart every metric, and inspect its attributes and cardinality.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-what-changed.webp",
+      alt: "An app ranking the biggest changes in log errors, span latency, and metrics against the previous window, with a per-service overview",
+      title: "What changed",
+      description: "The biggest shifts in logs, traces, and metrics compared with a baseline window.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-data-catalog.webp",
+      alt: "A data catalog with database and table counts, a storage treemap, findings about unread and duplicated tables, and a table list",
+      title: "Data catalog",
+      description: "Every database and table, with storage, compression, and unused or duplicated tables.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-journey-map.webp",
+      alt: "User journey cards with request and error sparklines above a dependency map of the services a checkout journey calls",
+      title: "Critical journey map",
+      description: "User journeys such as checkout, and the services and queues each one depends on.",
+    },
+    {
+      src: "/images/clickstack/getting-started/observability-apps-gallery-observatory.webp",
+      alt: "An animated galaxy of services connected by orbits, above a 3D view of users, services, pods, and hosts",
+      title: "Observatory",
+      description: "An animated galaxy of services, with orbits for call depth and particles for live calls.",
+    },
+  ]}
+/>
+
 ### And one just for fun {#and-one-just-for-fun}
 
 Apps are not limited to charts and tables. Once your first app works, try this:
@@ -223,6 +288,14 @@ Apps are not limited to charts and tables. Once your first app works, try this:
 ```text wrap
 Build a tiny pixel-art town where each of my services is a building. Lights are on when a service is healthy, smoke rises from the roof as its error rate climbs, and a fire engine races to whichever building is having the worst hour. Let me click a building to see its latest errors.
 ```
+
+Here is the town that this prompt built on demo data:
+
+<Frame>
+
+![A pixel-art town where each service is a building, with smoke over the buildings that have errors and a fire engine at the busiest one](/images/clickstack/getting-started/observability-apps-service-town.webp)
+
+</Frame>
 
 ## If it does not work {#if-it-does-not-work}
 
