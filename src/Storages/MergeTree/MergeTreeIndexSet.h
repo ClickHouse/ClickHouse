@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/SetVariants.h>
 
 
@@ -152,7 +153,7 @@ private:
     String actions_output_column_name;
 
     DataTypes index_data_types;
-    std::vector<size_t> columns_may_hide_value_above_max;
+    VectorWithMemoryTracking<size_t> columns_may_hide_value_above_max;
     KeyCondition condition;
 };
 

@@ -2360,16 +2360,16 @@ bool KeyCondition::typeMayHideValueAboveMax(const DataTypePtr & type)
     });
 }
 
-std::vector<size_t> KeyCondition::getColumnsMayHideValueAboveMax(const DataTypes & types)
+VectorWithMemoryTracking<size_t> KeyCondition::getColumnsMayHideValueAboveMax(const DataTypes & types)
 {
-    std::vector<size_t> columns;
+    VectorWithMemoryTracking<size_t> columns;
     for (size_t i = 0; i < types.size(); ++i)
         if (typeMayHideValueAboveMax(types[i]))
             columns.push_back(i);
     return columns;
 }
 
-Hyperrectangle KeyCondition::widenBoundsMayHideValues(const Hyperrectangle & bounds, const std::vector<size_t> & columns)
+Hyperrectangle KeyCondition::widenBoundsMayHideValues(const Hyperrectangle & bounds, const VectorWithMemoryTracking<size_t> & columns)
 {
     Hyperrectangle widened = bounds;
     for (size_t i : columns)
