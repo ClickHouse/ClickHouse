@@ -395,6 +395,8 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 {
     try
     {
+        /// Refuse a forbidden header before the `gcp_oauth` client requests its token and before a connection is made.
+        /// `makeRequestInternalImpl` checks again right before each send, as a config reload or a `307` can come in between.
         if (http_header_filter)
             http_header_filter->checkHeaders(headers_to_check);
 
@@ -790,6 +792,20 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 }
             }
             addOpenTelemetryTraceContextHeaders(poco_request);
+
+            if (http_header_filter)
+            {
+                try
+                {
+                    http_header_filter->checkHeaders(headers_to_check);
+                }
+                catch (...)
+                {
+                    /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+                    session->reset();
+                    throw;
+                }
+            }
 
             const Poco::Net::HTTPHeaderLimits response_header_limits{
                 .fields = static_cast<int>(http_max_fields),
