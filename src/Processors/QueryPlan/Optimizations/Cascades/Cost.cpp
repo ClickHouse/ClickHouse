@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
+#include <Processors/QueryPlan/CommonBufferExchangeStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
@@ -27,6 +28,7 @@
 #include <base/types.h>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
@@ -184,8 +186,11 @@ static Cost fullReadCost(const CostInputs & inputs)
 static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & inputs)
 {
     const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
-    if (!aggregating_step || !aggregating_step->getParams().keys.empty() || aggregating_step->canUseRadixUniqExact())
+    if (!aggregating_step || aggregating_step->isGroupingSets() || aggregating_step->canUseRadixUniqExact())
         return {0, 0};
+    /// The input has states and not the arguments, and the merge inserts the values of these states.
+    if (aggregating_step->getDescription().only_merge)
+        return {estimateDistinctValuesInStates(*aggregating_step->getInputHeaders().front(), inputStats(inputs, 0)), 0};
     auto [values, bytes] = estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
     return {values, aggregating_step->getFinal() ? bytes : 0};
 }
@@ -338,12 +343,12 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
     /// The network term is wall-clock per node, like the work term. A shuffle (N->N) moves
     /// 1/N of the data per node, all nodes concurrently; without the division one node
     /// scanning the whole table is priced the same as the cluster shuffling it, and the
-    /// optimizer keeps big scans on a single node.
+    /// optimizer keeps big scans on a single node. If only some nodes get rows, each of them gets a larger part.
     /// The row width has the distinct values in `uniqExact` states. The exchange sends and reads such a state
     /// value by value, so a value has the price of a row in the funnel below.
     Float64 network_bytes = rows * inputs.output_stats.estimated_bytes_per_row;
     if (dynamic_cast<const ShuffleExchangeStep *>(&step))
-        network_bytes /= std::max(1.0, inputs.node_count);
+        network_bytes /= inputs.parallelism;
     cost.network += network_bytes;
     cost.sequential += exchangeFixedCost(inputs);
     /// Gather (N->1) and Scatter (1->N) funnel every row through a single node that
@@ -405,6 +410,25 @@ static Cost sortCost(const CostInputs & inputs, const SortingStep & sorting_step
     return cost;
 }
 
+/// The writer of the result of a common subplan sends the whole result to a `Persisted` exchange, split among the
+/// nodes of its input, and its parent reads the whole result back, split among the output nodes. The reader receives
+/// the whole result too, split among its tasks. The subplan below the writer is priced once, because the reader is a leaf.
+Cost TemporaryFilesCommonBufferStrategy::estimateOperatorCost(const CostInputs & inputs) const
+{
+    const Float64 bytes = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row;
+    const Float64 read_nodes = std::max(1.0, Float64(inputs.node_count));
+    Cost cost;
+    cost.network += bytes / read_nodes;
+    cost.sequential += inputs.config.exchange_fixed_overhead;
+    if (typeid_cast<const CommonBufferExchangeStep *>(inputs.step))
+    {
+        const Float64 write_nodes = inputs.first_input_properties ? Float64(inputs.first_input_properties->distribution.node_count) : 1.0;
+        cost.network += bytes / std::max(1.0, write_nodes);
+        cost.sequential += inputs.config.exchange_fixed_overhead;
+    }
+    return cost;
+}
+
 /// Steps with a physical strategy price themselves; the rest are matched here - exchanges by
 /// `dynamic_cast` (they form a hierarchy under `LogicalExchangeStep`), other steps by
 /// `typeid_cast` (exact types).
@@ -456,6 +480,9 @@ Cost estimateOperatorCost(const CostInputs & inputs, const IImplementationStrate
         return windowCost(inputs);
     }
 
+    if (const auto * common_buffer_strategy = dynamic_cast<const ICommonBufferStrategy *>(strategy))
+        return common_buffer_strategy->estimateOperatorCost(inputs);
+
     if (dynamic_cast<const BroadcastExchangeStep *>(step))
         return broadcastExchangeCost(inputs);
 
@@ -471,6 +498,49 @@ Cost estimateOperatorCost(const CostInputs & inputs, const IImplementationStrate
     /// Non-leaf steps without a specific model (e.g. `LimitStep`, `BuildRuntimeFilterStep`) get zero
     /// local cost: they are cheap per row and identical across the alternatives being compared.
     return {};
+}
+
+/// The count of the value combinations that the rows of an input can have in the distribution columns: at most the
+/// product of the counts of the columns. Infinity if the count of a column is not known.
+static Float64 maxValueCombinations(const DistributionColumns & distribution_columns, const ExpressionStatistics & input_statistics)
+{
+    Float64 value_combinations = 1;
+    for (const auto & equivalent_columns : distribution_columns)
+    {
+        Float64 distinct_values = std::numeric_limits<Float64>::infinity();
+        for (const auto & column : equivalent_columns)
+        {
+            auto column_statistics = input_statistics.column_statistics.find(column);
+            if (column_statistics != input_statistics.column_statistics.end() && column_statistics->second.num_distinct_values > 0)
+                distinct_values = std::min(distinct_values, static_cast<Float64>(column_statistics->second.num_distinct_values));
+        }
+        value_combinations *= distinct_values;
+    }
+    return value_combinations;
+}
+
+/// The count of the nodes that can get input rows. Rows with equal values in the distribution columns are on one
+/// node, so columns with a few values use only a few nodes. The inputs of a join can have different values, and the
+/// input with the most values decides. The output does not count: a selective join reads rows with many values and
+/// emits only a few of them, and an outer join does not name the keys of both inputs in its output distribution.
+static Float64 estimateNodesWithRows(const GroupExpression & expression, const CostInputs & inputs)
+{
+    std::optional<Float64> value_combinations;
+    for (size_t i = 0; i < expression.inputs.size(); ++i)
+    {
+        const auto & input_distribution = expression.inputs[i].required_properties.distribution;
+        /// Each node gets all rows of a replicated input, so the other input decides which nodes have work.
+        if (input_distribution.is_replicated)
+            continue;
+
+        /// The input of a shuffle has no distribution columns yet: the shuffle distributes the rows by its own.
+        const auto & distribution_columns
+            = input_distribution.columns.empty() ? expression.properties.distribution.columns : input_distribution.columns;
+        if (distribution_columns.empty() || !inputs.input_stats[i])
+            return inputs.node_count;
+        value_combinations = std::max(value_combinations.value_or(1), maxValueCombinations(distribution_columns, *inputs.input_stats[i]));
+    }
+    return std::min(inputs.node_count, value_combinations.value_or(inputs.node_count));
 }
 
 String Cost::dump(const CostConfig & config) const
@@ -490,11 +560,6 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
             expression->group_id, expression->getDescription(), group->dump(memo.getContext().cost_config));
 
     const Float64 distribution_node_count = static_cast<Float64>(std::max<size_t>(expression->properties.distribution.node_count, 1));
-    /// Partitioned = 1/N per node; replicated = full work per node.
-    const Float64 parallelism = expression->properties.distribution.is_replicated
-        ? 1.0
-        : distribution_node_count;
-
     /// Select the best implementation of each input first: the subtree cost accumulates over
     /// them, and an exchange prices its transfer on the selected child's physical output rows.
     VectorWithMemoryTracking<ExpressionWithCost> selected_inputs;
@@ -526,7 +591,6 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         .step = step,
         .output_stats = *group->statistics,
         .input_stats = {},
-        .parallelism = parallelism,
         .node_count = distribution_node_count,
         .input_physical_rows = input_physical_rows,
         .first_input_properties = selected_inputs.empty() || !selected_inputs[0].expression
@@ -540,6 +604,10 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         auto input_group = memo.getGroup(input.group_id);
         inputs.input_stats.push_back(input_group->statistics ? &*input_group->statistics : nullptr);
     }
+
+    /// Partitioned = 1/N per node with rows; replicated = full work per node.
+    if (!expression->properties.distribution.is_replicated)
+        inputs.parallelism = estimateNodesWithRows(*expression, inputs);
 
     /// A partial top-N emits at most L rows on each of its nodes, while the group statistics are
     /// trimmed to the final L. Record the physical output for parents; the input statistics are
@@ -560,7 +628,8 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
         if (distinct_step && distinct_step->isPreliminary() && !inputs.input_stats.empty() && inputs.input_stats[0])
         {
             const auto & distribution = expression->properties.distribution;
-            const NameSet distinct_columns(distinct_step->getColumnNames().begin(), distinct_step->getColumnNames().end());
+            const auto column_names = distinct_step->getColumnNames();
+            const NameSet distinct_columns(column_names.begin(), column_names.end());
             const bool split_by_distinct_columns = !distribution.columns.empty()
                 && std::ranges::all_of(distribution.columns, [&](const NameSet & equivalent_columns)
                     {

@@ -352,7 +352,7 @@
     M(ReaderExecutorCachePopulateRequests, "Number of ICacheHandle::put invocations in ReaderExecutor. Zero until the ReaderExecutor cache tiers are introduced.", ValueType::Number) \
     M(ReaderExecutorIncompleteConnections, "Number of source connections ReaderExecutor dropped before draining them to their right bound; not pool-reusable, forcing a re-establishment. Zero until ReaderExecutor live source-buffer reuse is introduced.", ValueType::Number) \
     M(ReaderExecutorWorkMicroseconds, "Total wall-clock time spent inside ReaderExecutor::readNextWindow (opening, seeking and reading the served window). Direct contributor to query read latency.", ValueType::Microseconds) \
-    M(ReaderExecutorDecryptMicroseconds, "Time ReaderExecutor spent decrypting served payload in place (CTR, position-addressable). Zero for unencrypted reads and in builds without SSL.", ValueType::Microseconds) \
+    M(ReaderExecutorDecryptMicroseconds, "Time ReaderExecutor spent decrypting served payload in place (CTR, position-addressable). Zero for unencrypted reads.", ValueType::Microseconds) \
     M(ReaderExecutorModeledCostMicroseconds, "Modeled I/O cost of ReaderExecutor reads: a synthetic proxy KPI for read-path optimality, NOT measured latency. Weighted sum of the counters above with heuristic S3 weights: 30ms per source request + 5ms per incomplete connection + 20ms per MiB transferred from source (useful payload plus over-read) + 0.1ms per cache put + 0.05ms per cache get. Divide by ReaderExecutorDeliveredBytes for a load-independent cost-per-byte. Experimental, tracks the experimental ReaderExecutor.", ValueType::Microseconds) \
     M(ReaderExecutorLongConnectionOpened, "Number of long source connections opened by ReaderExecutor for sequential read optimization.", ValueType::Number) \
     M(ReaderExecutorLongConnectionHits, "Number of windows ReaderExecutor served by reading from an already-open long source connection.", ValueType::Number) \
@@ -575,6 +575,7 @@
     M(GPUAggregationMicroseconds, "Total time spent transferring batches of rows to a GPU and aggregating them there.", ValueType::Microseconds) \
     M(GPUDecompressionBytes, "Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.", ValueType::Bytes) \
     M(GPUDecompressionHostBytes, "Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.", ValueType::Bytes) \
+    M(GPUQueryMemoryPeakBytes, "The most device memory that a query of the experimental GPU aggregation held at once. Of the server, the sum of those of its queries.", ValueType::Bytes) \
     M(ExternalJoinWritePart, "Number of times a temporary file was written to disk for JOIN in external memory.", ValueType::Number) \
     M(ExternalJoinMerge, "Number of times temporary files were merged for JOIN in external memory.", ValueType::Number) \
     M(ExternalJoinCompressedBytes, "Number of compressed bytes written for JOIN in external memory.", ValueType::Bytes) \
@@ -631,6 +632,7 @@
     M(HashJoinBuiltWithSerialLayout, "Number of hash tables built for hash joins as one part, one insert at a time. Each hash table counts once, so a grace hash join adds one for every bucket that it builds with this layout. See HashJoinBuiltWithParallelLayout.", ValueType::Number) \
     M(JoinRobinHoodHalvedBuckets, "Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
     M(JoinRobinHoodSwitchesOnMemoryPressure, "Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
+    M(RobinHoodHashTableFallbacks, "Number of times a large hash table of `GROUP BY`, `uniqExact` or `JOIN` in the Robin Hood mode went back to growing when it is half full, because the inserts were moving too many cells. This happens when the keys come in the order of their places in the hash table, for example from an inner `GROUP BY` by the same keys, or when the hash function spreads them unevenly. Each bucket of a two-level hash table counts separately.", ValueType::Number) \
     M(JoinReorderMicroseconds, "Total time spent executing JOIN reordering algorithm.", ValueType::Microseconds) \
     M(JoinOptimizeMicroseconds, "Total time spent executing JOIN plan optimizations.", ValueType::Microseconds) \
     M(QueryPlanOptimizeMicroseconds, "Total time spent executing query plan optimizations.", ValueType::Microseconds) \
@@ -1069,7 +1071,8 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromS3Microseconds, "Time spent on reading from S3.", ValueType::Microseconds) \
     M(ReadBufferFromS3InitMicroseconds, "Time spent initializing connection to S3.", ValueType::Microseconds) \
     M(ReadBufferFromS3Bytes, "Bytes read from S3.", ValueType::Bytes) \
-    M(ReadBufferFromS3RequestsErrors, "Number of exceptions while reading from S3.", ValueType::Number) \
+    M(ReadBufferFromS3RequestsErrors, "Number of exceptions while reading from S3, including those followed by a successful retry.", ValueType::Number) \
+    M(ReadBufferFromS3RequestsFailed, "Number of S3 read requests that failed with an exception that was not retried or after the last retry.", ValueType::Number) \
     M(ReadBufferFromS3RequestsCut, "Number of requests from S3 disks cut to one buffer fill because the connection group of the disks was at or above `disk_connections_soft_limit`.", ValueType::Number) \
     \
     M(WriteBufferFromS3Microseconds, "Time spent on writing to S3.", ValueType::Microseconds) \
@@ -1115,7 +1118,7 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromGCSMicroseconds, "Time spent on reading from GCS.", ValueType::Microseconds) \
     M(ReadBufferFromGCSInitMicroseconds, "Time spent opening a GCS object read stream, which includes connecting.", ValueType::Microseconds) \
     M(ReadBufferFromGCSBytes, "Bytes read from GCS.", ValueType::Bytes) \
-    M(ReadBufferFromGCSRequestsErrors, "Number of exceptions while reading from GCS.", ValueType::Number) \
+    M(ReadBufferFromGCSRequestsErrors, "Number of failed reads reported by the native GCS client. Errors that the client resolves by retrying are excluded.", ValueType::Number) \
     \
     M(WriteBufferFromGCSMicroseconds, "Time spent on writing to GCS.", ValueType::Microseconds) \
     M(WriteBufferFromGCSBytes, "Bytes written to GCS.", ValueType::Bytes) \
@@ -1152,7 +1155,8 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromAzureMicroseconds, "Time spent on reading from Azure.", ValueType::Microseconds) \
     M(ReadBufferFromAzureInitMicroseconds, "Time spent initializing connection to Azure.", ValueType::Microseconds) \
     M(ReadBufferFromAzureBytes, "Bytes read from Azure.", ValueType::Bytes) \
-    M(ReadBufferFromAzureRequestsErrors, "Number of exceptions while reading from Azure", ValueType::Number) \
+    M(ReadBufferFromAzureRequestsErrors, "Number of errors while reading from Azure, including those followed by a successful retry.", ValueType::Number) \
+    M(ReadBufferFromAzureRequestsFailed, "Number of Azure read requests that failed because the error was not retryable or all attempts failed.", ValueType::Number) \
     \
     M(WriteBufferFromAzureBytes, "Bytes written to Azure.", ValueType::Bytes) \
     \
@@ -1290,7 +1294,7 @@ The server successfully detected this situation and will download merged part fr
     M(AggregationPreallocatedElementsInHashTables, "How many elements were preallocated in hash tables for aggregation.", ValueType::Number) \
     M(AdaptiveAggregationLocalFreezes, "How many local hash tables the adaptive aggregation froze at the freeze threshold.", ValueType::Number) \
     M(AdaptiveAggregationThaws, "How many times the adaptive aggregation thawed the local tables because the staged stream proved repeat-dominated.", ValueType::Number) \
-    M(AdaptiveAggregationProbeBypasses, "How many threads stopped probing their frozen local table in the adaptive aggregation because almost no row hit it.", ValueType::Number) \
+    M(AdaptiveAggregationProbeBypasses, "How many times a thread stopped probing its frozen local table in the adaptive aggregation because too few rows hit it.", ValueType::Number) \
     M(AdaptiveAggregationStagedRecords, "How many delayed records the adaptive aggregation staged into its partition buffers.", ValueType::Number) \
     M(AdaptiveAggregationStagedBytes, "How many key bytes the adaptive aggregation staged into its partition buffers.", ValueType::Bytes) \
     M(AdaptiveAggregationStagedRecordBytes, "How many bytes of records the adaptive aggregation wrote into its partition buffers: keys, argument values, and the extra copies of argument values that a record keeps when functions such as `argMin` and `argMax` choose different rows. A record that a later row of the same key replaces leaves the buffer, but its bytes stay counted.", ValueType::Bytes) \
@@ -1305,9 +1309,9 @@ The server successfully detected this situation and will download merged part fr
     M(AdaptiveAggregationTableSpills, "How many times adaptive aggregation wrote a local table to disk, partitioned by the same hash as staged records. A thread can spill its table when the query crosses the external aggregation threshold, when the memory scheduler requests a spill, or when it finishes after the query has started spilling.", ValueType::Number) \
     M(AdaptiveAggregationSpilledGroups, "How many groups adaptive aggregation wrote to disk from local tables.", ValueType::Number) \
     M(AdaptiveAggregationMergeUnits, "How many merge units, runs of the partitions of a two-level bucket merged in one table, the adaptive aggregation merged and converted.", ValueType::Number) \
-    M(AdaptiveAggregationPrunedUnits, "How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.", ValueType::Number) \
-    M(AdaptiveAggregationPrunedRecords, "How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max` or an ascending `min` needed none of their groups. This counts both staged records and groups from spilled local tables.", ValueType::Number) \
-    M(AdaptiveAggregationCountFirstUnits, "How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.", ValueType::Number) \
+    M(AdaptiveAggregationPrunedUnits, "How many merge units the adaptive aggregation skipped without draining them, because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max`, an ascending `min`, an `avg` in either order, or a descending `sum`, `countIf` or `sumIf` needed none of their groups: their bins were bounded below the threshold of a descending top-K, or an ascending top-K had already found enough groups with the smallest possible rank.", ValueType::Number) \
+    M(AdaptiveAggregationPrunedRecords, "How many records the adaptive aggregation merge skipped because the top-K by `count`, `uniqExact`, `uniqExactIf`, a descending `max`, an ascending `min`, an `avg` in either order, or a descending `sum`, `countIf` or `sumIf` needed none of their groups. This counts both staged records and groups from spilled local tables.", ValueType::Number) \
+    M(AdaptiveAggregationCountFirstUnits, "Number of adaptive merge units that counted the groups first and used the qualifying hashes to filter the inputs of the other aggregates. With additional sort keys, all groups tied at the cutoff qualify.", ValueType::Number) \
     M(AdaptiveAggregationBucketsRetired, "Number of two-level buckets whose arena slot the adaptive aggregation's merge released right after the bucket's last unit was converted. The slot holds the merged states of one unit at a time, so the states of every earlier unit are released after its own conversion.", ValueType::Number) \
     M(AggregationBucketTopKConversions, "Number of two-level buckets converted through the bucket-local Top-K selection (the aggregationBucketTopK plan optimization).", ValueType::Number) \
     M(AggregationThresholdTopKMerges, "Number of two-level buckets merged through the top-K threshold merge (Fagin's Threshold Algorithm) instead of the ordinary merge of every group.", ValueType::Number) \
@@ -1316,7 +1320,7 @@ The server successfully detected this situation and will download merged part fr
     M(AggregationHavingPrefilterGroupsSkipped, "Number of groups whose key columns were not materialized while a two-level bucket of an aggregation was converted, because a HAVING bound on that group's own count() already rejected it (the aggregationHavingPrefilter plan optimization).", ValueType::Number) \
     M(AggregationHashTablesInitializedAsTwoLevel, "How many hash tables were inited as two-level for aggregation.", ValueType::Number) \
     M(AggregationConvertedToTwoLevel, "How many times a single-level aggregation hash table was converted to two-level at runtime.", ValueType::Number) \
-    M(AggregationIndexedTables, "How many single-level aggregation hash tables had their cells indexed by partitions of the hashes, so that the merges read the cells of a part of a table without converting it to two-level or walking the whole table. The adaptive aggregation indexes the single-level table of each thread when the thread finishes.", ValueType::Number) \
+    M(AggregationIndexedTables, "How many single-level aggregation hash tables were indexed by hash partition for merging or spilling. The index lets ClickHouse read one partition at a time without converting the table to two levels or scanning the whole table. A thread can index several tables during adaptive aggregation.", ValueType::Number) \
     M(AggregationPartitionsMergedByCellIndex, "How many hash partitions the parallel merge of single-level aggregation hash tables read through the cell indexes of the tables (see `AggregationIndexedTables`), instead of scanning every cell of every table for each partition (see `enable_parallel_single_level_merge_by_index`).", ValueType::Number) \
     M(AggregationOptimizedEqualRangesOfKeys, "For how many blocks optimization of equal ranges of keys was applied", ValueType::Number) \
     M(ReplicatedColumnsRepeatedRowsSkipped, "Number of rows that `GROUP BY` without aggregate functions, `DISTINCT`, `LIMIT BY` and the aggregate functions that ignore repeated values did not process, because the rows referred to the same values of replicated columns as other rows of the block.", ValueType::Number) \
@@ -1349,6 +1353,10 @@ The server successfully detected this situation and will download merged part fr
     M(MetadataFromKeeperBackgroundCleanupBlobs, "Number of times an empty blob layout part was cleaned up by background task", ValueType::Number) \
     M(MetadataFromKeeperBackgroundCleanupErrors, "Number of times an error was encountered in background cleanup task", ValueType::Number) \
     \
+    M(PersistentRemovalQueueWriterElapsedMicroseconds, "Total time batch writers spent waiting for the persistent removal log lock and flushing their batches, including log sync and in-memory queue updates.", ValueType::Microseconds) \
+    M(PersistentRemovalQueueFollowerWaitMicroseconds, "Total time other submitters spent waiting for the batch writer to complete their removal requests.", ValueType::Microseconds) \
+    M(PersistentRemovalQueueWriterRequests, "Number of removal requests that started a new batch.", ValueType::Number) \
+    M(PersistentRemovalQueueFollowerRequests, "Number of removal requests that joined an existing batch.", ValueType::Number) \
     M(BlobKillerThreadRuns, "Number of BlobKiller thread executes", ValueType::Number) \
     M(BlobKillerThreadLockedBlobs, "Number of blobs returned from metadata storage", ValueType::Number) \
     M(BlobKillerThreadLockedSingleBlobs, "Number of blobs returned from metadata storage one by one", ValueType::Number) \
@@ -2051,7 +2059,7 @@ The server successfully detected this situation and will download merged part fr
     M(ExecutableUserDefinedFunctionPoolWaitMicroseconds, "Time spent waiting on tryBorrowObject when the executable_pool user-defined function pool is exhausted, in microseconds.", ValueType::Microseconds) \
     \
     M(TextFormatRowsParsedInBatches, "Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of rows, column by column (see the setting `input_format_text_batch_parsing`), instead of row by row.", ValueType::Number) \
-    M(TextFormatRowsSkippedInBatches, "Number of rows of the text formats (`CSV`, `TabSeparated`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split `CSV` data into segments for parallel parsing.", ValueType::Number) \
+    M(TextFormatRowsSkippedInBatches, "Number of rows of the text formats (`CSV`, `TabSeparated`, `TSKV`) whose ends were found many at a time, without parsing the rows: to count the rows of a file, or to split the data into segments for parallel parsing.", ValueType::Number) \
     \
     M(ParquetReadRowGroups, "The total number of row groups read from parquet data", ValueType::Number) \
     M(ParquetPrunedRowGroups, "The total number of row groups pruned from parquet data before reading them (by min/max statistics and row group selection). Row groups pruned later by bloom filters and dictionaries are counted in `ParquetBloomFilterPrunedRowGroups` and `ParquetDictionaryFilterPrunedRowGroups`.", ValueType::Number) \
@@ -2064,12 +2072,13 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetColumnChunksParsed, "Number of Parquet columns whose column chunk metadata was parsed from a file footer; each counts the chunks of the column in all row groups of the file.", ValueType::Number) \
     M(ParquetPrefetcherReadBytes, "Total bytes read from parquet files by DB::Parquet::Prefetcher. It is larger than `ParquetPrefetcherUsedBytes` when reads are coalesced over ranges that are not used in the end, e.g. column chunks of row groups pruned later by bloom filters.", ValueType::Bytes) \
     M(ParquetPrefetcherUsedBytes, "Total bytes of the ranges read by DB::Parquet::Prefetcher that were actually used by the parquet reader.", ValueType::Bytes) \
+    M(ParquetPrefetcherAdaptiveGapReads, "Read tasks of DB::Parquet::Prefetcher planned with a coalescing gap below `remote_read_min_bytes_for_seek`, measured from the S3 requests of the table read (see `input_format_parquet_adaptive_remote_min_bytes_for_seek`).", ValueType::Number) \
     M(ParquetDecompressedBytes, "Total uncompressed size of parquet pages (data and dictionary pages) decompressed by the parquet reader.", ValueType::Bytes) \
     M(ParquetPagesDecompressedToSkipRows, "Number of parquet data pages whose decompression was triggered by skipping rows filtered out by PREWHERE (the page may also serve rows read later).", ValueType::Number) \
     M(ParquetTopKRowGroupsBoundedByDictionary, "The number of parquet row groups whose `ORDER BY ... LIMIT` sort column range was taken from the values of its dictionary that can pass the filter, because its min/max statistics could not bound it (see `use_top_k_dynamic_filtering`)", ValueType::Number) \
     M(ParquetTopKSkippedRowGroups, "The number of parquet row groups skipped while reading because their min/max statistics showed that they can't contain rows of the `ORDER BY ... LIMIT` result (see `use_top_k_dynamic_filtering`)", ValueType::Number) \
     M(ParquetFilesSkippedByCachedStatistics, "The number of Parquet files that a read skipped without opening them, because the min/max statistics of the filter columns, kept with the cached file metadata by an earlier read of the same file version, exclude every row group", ValueType::Number) \
-    M(ParquetReadMinMaxFromStatistics, "The number of parquet files whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
+    M(ParquetReadMinMaxFromStatistics, "The number of parquet files (or row group buckets, if a file is read in several parts) whose `min` / `max` were computed from column chunk statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
     M(ParquetReadPages, "The total number of Parquet data pages read", ValueType::Number) \
     M(ParquetPrunedPages, "The total number of pages pruned from parquet data via column index", ValueType::Number) \
     M(ParquetTopKPrunedPages, "The number of Parquet pages skipped because the column index showed that the `ORDER BY ... LIMIT` sort column values of the page are beyond the top-K threshold (see `use_top_k_dynamic_filtering`). Since version 26.12.", ValueType::Number) \
@@ -2104,6 +2113,8 @@ The server successfully detected this situation and will download merged part fr
     M(IndexBinarySearchAlgorithm, "Number of times the binary search algorithm is used over the index marks", ValueType::Number) \
     M(IndexGenericExclusionSearchAlgorithm, "Number of times the generic exclusion search algorithm is used over the index marks", ValueType::Number) \
     M(IndexGenericExclusionSearchStepLimitReached, "Number of times the generic exclusion search over the index marks reached merge_tree_generic_exclusion_search_max_steps and accepted the remaining mark ranges without further splitting", ValueType::Number) \
+    M(IndexBulkFilteringEvaluatedGranules, "Number of skip-index granules evaluated by bulk filtering (in batches instead of one at a time). It counts the granules of every index that takes this path, such as `set` and, with `use_minmax_index_bulk_filtering`, `minmax`.", ValueType::Number) \
+    M(IndexBulkFilteringBatches, "Number of batches of skip-index granules evaluated by bulk filtering. The condition of the index is calculated once per batch, and a batch can hold the granules of many mark ranges.", ValueType::Number) \
     M(ParallelReplicasQueryCount, "Number of (sub)queries planned to be executed using parallel replicas during a query execution. Automatic parallel replicas also increments this for the plan it builds to make its decision, so a counted query may never have run with parallel replicas - see `AutoParallelReplicasApplied` and `ParallelReplicasUsedCount` for what was actually executed", ValueType::Number) \
     \
     M(AutoParallelReplicasSkippedDueToSettings, "Number of times automatic parallel replicas skipped a query before building the plan with parallel replicas, because of the settings it was given. The `AutoParallelReplicas` logger says which case it was. Settings that switch automatic parallel replicas off altogether are not counted: with `enable_parallel_replicas` disabled or forced, or `parallel_replicas_mode` other than `read_tasks`, the optimization does not run at all, as with `automatic_parallel_replicas_mode = 0`", ValueType::Number) \
@@ -2119,6 +2130,7 @@ The server successfully detected this situation and will download merged part fr
     M(AutoParallelReplicasStatisticsDrifted, "Number of times the rows read from storage differed from the cached statistics by more than `automatic_parallel_replicas_statistics_drift_ratio`, so automatic parallel replicas recollected them instead of deciding", ValueType::Number) \
     M(AutoParallelReplicasCostModelEvaluated, "Number of times automatic parallel replicas reached the cost model and compared the local plan against the parallel replicas plan", ValueType::Number) \
     M(AutoParallelReplicasApplied, "Number of times automatic parallel replicas replaced the query plan with the parallel replicas one", ValueType::Number) \
+    M(AutoParallelReplicasStatisticsReceived, "Number of times this server stored automatic parallel replicas statistics sent by the initiator of a parallel replicas query. Not counted when the server already had statistics for that query", ValueType::Number) \
     M(AutoParallelReplicasSkippedEarly, "Number of times automatic parallel replicas did not even build the plan with parallel replicas, because index analysis already showed the largest read in the plan gives less than `automatic_parallel_replicas_min_bytes_per_replica` per replica", ValueType::Number) \
     M(AutoParallelReplicasRejectedByThreshold, "Number of times automatic parallel replicas declined although the cost model favoured parallel replicas, because the read was below `automatic_parallel_replicas_min_bytes_per_replica`", ValueType::Number) \
     M(AutoParallelReplicasRejectedByDuplicatedReads, "Number of times automatic parallel replicas declined although the cost model favoured parallel replicas, because too large a share of the bytes read would be read by every replica in full rather than split between them, above `automatic_parallel_replicas_max_duplicated_read_ratio`", ValueType::Number) \

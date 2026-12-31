@@ -232,11 +232,12 @@ Chunk FileLogSource::generateImpl()
             if (exception_message)
             {
                 auto & skipped = skipped_records[consumer->getFileName()];
-                if (skipped.count++ == 0)
+                if (skipped.count == 0)
                 {
                     skipped.first_offset = consumer->getOffset();
                     skipped.first_error = std::move(*exception_message);
                 }
+                ++skipped.count;
             }
         }
 
@@ -264,7 +265,7 @@ Chunk FileLogSource::generateImpl()
     auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
 
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())
-        result_block.insert(column);
+        result_block.insertUnique(column);
 
     auto converting_dag = ActionsDAG::makeConvertingActions(
         result_block.cloneEmpty().getColumnsWithTypeAndName(),
