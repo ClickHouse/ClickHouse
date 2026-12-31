@@ -73,6 +73,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Common/FailPoint.h>
 #include <Common/ServerOwnedMemory.h>
@@ -122,6 +123,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool per_part_index_stats;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsString force_data_skipping_indexes;
@@ -1669,7 +1671,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.settings,
             log,
             params.stop_at_first_match,
-            params.query_status.get());
+            params.query_status.get(),
+            params.update_client);
 
         stats.primary_key.search_algorithm.store(ranges.ranges.search_algorithm, std::memory_order_relaxed);
         stats.primary_key.granules_dropped.fetch_add(total_marks_count - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -1966,6 +1969,20 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
         auto query_status = context->getProcessListElement();
 
+        /// While no pipeline of the query runs, nothing else sends the progress to the client and reads a cancel from it.
+        AtomicStopwatch update_watch;
+        std::function<void()> update_client;
+        if (query_status && !query_status->hasPipelineExecutors() && context->hasQueryContext())
+        {
+            if (auto cancel_callback = context->getQueryContext()->getInteractiveCancelCallback())
+                update_client = [&update_watch, callback = std::move(cancel_callback),
+                                 interval = static_cast<double>(settings[Setting::interactive_delay].value) / 1e6]
+                {
+                    if (auto lock = update_watch.compareAndRestartDeferred(interval))
+                        callback();
+                };
+        }
+
         // These limits are checked per part so that we can fail very quickly
         // if we hit row limits on large datasets. Row counts use an atomic
         // counter as part processing typically uses multiple threads (max_threads)
@@ -2005,6 +2022,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             .uncompressed_cache = uncompressed_cache.get(),
             .vector_similarity_index_cache = vector_similarity_index_cache.get(),
             .query_status = query_status,
+            .update_client = update_client,
         };
         const size_t num_indexes = skip_indexes.useful_indices.size();
 
@@ -2014,6 +2032,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
             if (query_status)
                 query_status->checkTimeLimit();
+            if (update_client)
+                update_client();
 
             auto & ranges = parts_with_ranges[part_index];
             const LoadedMergeTreeDataPartInfoForReader part_info(ranges.data_part, /*alter_conversions_=*/ nullptr);
@@ -2990,7 +3010,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const Settings & settings,
     LoggerPtr log,
     bool stop_at_first_match,
-    QueryStatus * query_status)
+    QueryStatus * query_status,
+    const std::function<void()> & update_client)
 {
     MarkRanges res;
 
@@ -3499,11 +3520,16 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             {
                 const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
                 ++probes;
-                if (need_time_limit_check && !query_status->checkTimeLimit())
+                if (need_time_limit_check)
                 {
-                    /// The range is not evaluated: the search accepts it whole and not as an exact range.
-                    deadline_reached = true;
-                    return BoolMask(true, true);
+                    if (!query_status->checkTimeLimit())
+                    {
+                        /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                        deadline_reached = true;
+                        return BoolMask(true, true);
+                    }
+                    if (update_client)
+                        update_client();
                 }
             }
             return check_in_range(mark_range, BoolMask());

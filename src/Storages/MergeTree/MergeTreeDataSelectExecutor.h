@@ -152,7 +152,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const std::function<void()> & update_client = {});
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -440,6 +441,8 @@ public:
         UncompressedCache * uncompressed_cache = nullptr;
         VectorSimilarityIndexCache * vector_similarity_index_cache = nullptr;
         QueryStatusPtr query_status;
+        /// Sends the progress to the client and reads a cancel from it. Can be empty, can throw, is called from several threads.
+        std::function<void()> update_client;
     };
 
     /// References into the caller's per-part state.
