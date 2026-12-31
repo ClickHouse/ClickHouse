@@ -1,4 +1,4 @@
-<test max_query_seconds="60">
+<test>
     <!-- `GROUP BY` a `UInt32` and a `String` of 12 to 15 bytes, such as an ID or a date and a short name or code. The
          `keys32_packed_string` method keeps such strings inline in its keys; a wider fixed-width part leaves room for
          11 bytes only, and longer strings are stored out of line. The keys have 200 thousand groups in `k`, `s` and
