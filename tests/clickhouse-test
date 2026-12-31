@@ -3677,6 +3677,10 @@ class TestCase:
         if args.skip and any(s in self.name for s in args.skip):
             return FailureReason.SKIP
 
+        # A test made from a template (`.sql.j2`) runs under its name with `.gen` at the end.
+        if removesuffix(self.name, ".gen") in args.skip_list:
+            return FailureReason.SKIP
+
         if not USE_JINJA and self.ext.endswith("j2"):
             return FailureReason.NO_JINJA
 
@@ -7783,6 +7787,14 @@ ORDER BY (test_name, callee_offset)
         )
         blacklist_check.extend(skip_list_async_inserts)
 
+    # Tests that fail on big-endian s390x, where only the `Fast test (s390x, qemu)` CI job of master runs them.
+    # No pull request can see that a test of this list began to pass, so they are not required to fail.
+    if "cpu-s390x" in args.build_flags:
+        s390x_blacklist = try_get_skip_list(base_dir, "../s390x_blacklist.txt")
+        blacklist_tolerate_only.extend(s390x_blacklist)
+        # A test made from a template (`.sql.j2`) runs under its name with `.gen` at the end.
+        blacklist_tolerate_only.extend(name + ".gen" for name in s390x_blacklist)
+
     if os.getenv("CLOUD_ENABLE_PARALLEL_REPLICAS", "0") == "1":
         private_skip_list_parallel_replicas = try_get_skip_list(
             base_dir, "../queries-no-cloud-no-pr-tests.txt"
@@ -8330,6 +8342,11 @@ def parse_args():
     )
     parser.add_argument("--skip", nargs="+", help="Skip these tests")
     parser.add_argument(
+        "--skip-list-file",
+        help="Skip the tests whose names are listed in this file, one per line. "
+        "Unlike --skip, a name is not a pattern: it does not skip the tests that contain it",
+    )
+    parser.add_argument(
         "--sequential",
         nargs="+",
         help="Run all tests sequentially",
@@ -8713,6 +8730,12 @@ def parse_args():
         if not listed_tests:
             parser.error(f"--test-list-file {args.test_list_file} lists no tests")
         args.test += listed_tests
+    args.skip_list = set()
+    if args.skip_list_file:
+        with open(args.skip_list_file, encoding="utf-8") as f:
+            args.skip_list = {
+                removesuffix(line.strip(), *TEST_FILE_EXTENSIONS) for line in f if line.strip()
+            }
     args.new_tests = set()
     if args.new_tests_file:
         with open(args.new_tests_file, encoding="utf-8") as f:
