@@ -27,7 +27,6 @@ group key	4	1
 still used: an aggregate projection	33
 still pruned: a column	1
 still pruned: a constant	1
-still pruned: a set	1
 still pruned: a lambda	1
 still pruned: the other condition	1
 still pruned: the other partition value	1

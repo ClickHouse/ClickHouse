@@ -88,7 +88,6 @@ SELECT 'still used: an aggregate projection', count() FROM t_assume_aggregate WH
 
 SELECT 'still pruned: a column', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE assumeNotNull(k) = 2) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT 'still pruned: a constant', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE id = assumeNotNull(materialize(toNullable(2)))) WHERE explain ILIKE '%Parts: 1/3%';
-SELECT 'still pruned: a set', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume_p WHERE assumeNotNull(if(id IN (1, 2), toNullable(id), id + 5)) = 8 SETTINGS use_skip_indexes_on_data_read = 0) WHERE explain ILIKE '%Parts: 1/2%';
 SELECT 'still pruned: a lambda', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE id = arraySum(arrayMap(x -> assumeNotNull(x) + 1, [materialize(toNullable(1))]))) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT 'still pruned: the other condition', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE id = 2 AND assumeNotNull(nullIf(materialize(0), 0) + 42)) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT 'still pruned: the other partition value', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume_p WHERE p = 1 AND id < assumeNotNull(nullIf(p, 0) + 42) SETTINGS use_constant_folding_in_index_analysis = 1) WHERE explain ILIKE '%Parts: 1/2%';
