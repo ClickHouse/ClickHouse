@@ -398,7 +398,8 @@ TEST(ColumnsCache, ConcurrentWritesOfStripeKeepTheGranulesOfBoth)
     cache.on_entries_staged_for_test = [&]
     {
         /// In the first pass of the write of the test: not in the write made here, and not in its next pass.
-        if (++staged == 1)
+        ++staged;
+        if (staged == 1)
             cache.setMany({entry_of_another_reader}, generation);
     };
 
