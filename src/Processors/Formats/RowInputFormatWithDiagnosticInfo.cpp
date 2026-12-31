@@ -37,6 +37,8 @@ void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfo()
 
     offset_of_prev_row = offset_of_current_row;
     offset_of_current_row = in->offset();
+    prev_row_between_delimiter_already_skipped = current_row_between_delimiter_already_skipped;
+    current_row_between_delimiter_already_skipped = row_between_delimiter_already_skipped;
 }
 
 void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfoAfterBatch(size_t rows, size_t offset_of_previous_row, size_t offset_of_last_row)
@@ -56,6 +58,12 @@ void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfoAfterBatch(size_t row
 
     bytes_read_at_start_of_buffer_on_current_row = bytes_read_at_start_of_buffer;
     offset_of_current_row = offset_of_last_row;
+    /// Batches are read only by CSV and TSV, which have no row-between delimiter and whose
+    /// `syncAfterError` never sets the recovery flag. Clear the state and the live flag anyway,
+    /// so that a reader supporting both features cannot keep it across a batch.
+    row_between_delimiter_already_skipped = false;
+    prev_row_between_delimiter_already_skipped = false;
+    current_row_between_delimiter_already_skipped = false;
 }
 
 std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawDataImpl(bool is_errors_record, size_t bytes_read_before_buffer)
@@ -100,7 +108,7 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
 
         const size_t row_number = getRowNum() - 1;
         out_diag << "\nRow " << row_number << ":\n";
-        if (!parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number))
+        if (!parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, prev_row_between_delimiter_already_skipped))
             return std::make_pair(out_diag.str(), out_data.str());
     }
     else
@@ -124,7 +132,7 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
 
     const size_t row_number = getRowNum();
     out_diag << "\nRow " << row_number << ":\n";
-    parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number);
+    parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, current_row_between_delimiter_already_skipped);
     out_diag << "\n";
 
     return std::make_pair(out_diag.str(), out_data.str());
@@ -242,6 +250,9 @@ void RowInputFormatWithDiagnosticInfo::resetParser()
     bytes_read_at_start_of_buffer_on_prev_row = 0;
     offset_of_current_row = std::numeric_limits<size_t>::max();
     offset_of_prev_row = std::numeric_limits<size_t>::max();
+    current_row_between_delimiter_already_skipped = false;
+    prev_row_between_delimiter_already_skipped = false;
+    row_between_delimiter_already_skipped = false;
     max_length_of_column_name = 0;
     max_length_of_data_type_name = 0;
 }
