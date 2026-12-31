@@ -171,10 +171,9 @@ CorrelatedPlanStepMap buildCorrelatedPlanStepMap(QueryPlan & correlated_query_pl
     return result;
 }
 
-/// A column name with its type for equivalence tracking. The names are unique within one header, not in
-/// the whole plan, so the classes hold columns of one header at a time (see translateEquivalencesToInput),
-/// and hash and equality use only the name. The type is a payload used by the substitution to build a
-/// conversion between the types of equivalent columns.
+/// A column name with its type for equivalence tracking. Names are unique only within one header, so the
+/// classes hold columns of one header at a time, and hash and equality use only the name. The type is a
+/// payload used by the substitution to build a conversion between the types of equivalent columns.
 struct ColumnWithType
 {
     String name;
@@ -359,8 +358,7 @@ void collectIdentifiersUsedOutsideEqualities(
     }
 }
 
-/// Rewrites the classes from the output columns of the step to its input columns: the input can use the same name for
-/// another column. An output that is an input under another name becomes this input, a computed output leaves its class.
+/// Rewrites the classes from the output columns of the step to its input columns, where a name can mean another column.
 void translateEquivalencesToInput(
     ColumnEquivalenceClasses & equivalence_classes,
     const ExpressionStep & expression_step,
@@ -1113,9 +1111,8 @@ QueryPlan decorrelateQueryPlan(
             /// A parent-scope equality on a union output column (e.g. `u.x = o.x` above the union)
             /// constrains each arm's rows exactly like an arm-local equality would: for the arm's rows the
             /// union output IS the arm column, and the retained parent conjunct keeps filtering after
-            /// decorrelation. Seed the arm scope with the columns of the arm's header at the positions of the
-            /// parent members so the arm can substitute; the type guard is re-checked against the type of the
-            /// arm's column (it may differ per arm).
+            /// decorrelation. Seed the arm scope with the arm's columns at the positions of the parent members;
+            /// their types may differ per arm, so the type guard is re-checked.
             for (const auto & correlated_column_identifier : current_context.correlated_subquery.correlated_column_identifiers)
             {
                 auto parent_class = current_context.scope_stack.back().equivalence_classes.getClass(
