@@ -11,11 +11,12 @@ SET collect_hash_table_stats_during_aggregation = 0;
 -- The profile events of the query are checked below.
 SET enable_parallel_replicas = 0;
 
+-- The keys are long, because a table is written to disk only when it takes more memory than an empty one.
 SELECT count(), sum(c)
 FROM
 (
     SELECT k, count() AS c
-    FROM (SELECT toString(number % 100) AS k FROM numbers(1048576))
+    FROM (SELECT repeat(toString(number % 100), 50) AS k FROM numbers(1048576))
     ARRAY JOIN range(4) AS a
     GROUP BY k
 )
@@ -24,9 +25,9 @@ SETTINGS log_comment = '06139_spills';
 SYSTEM FLUSH LOGS query_log;
 
 -- Every block is over the threshold, so the table is written to disk after every one of the 64 blocks.
--- Without the right accounting it was written twice.
+-- Without the right accounting it would be written only at the start.
 SELECT
     ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped'] > 0 AS skipped,
-    ProfileEvents['ExternalAggregationWritePart'] >= 32 AS written_all_along
+    ProfileEvents['AdaptiveAggregationTableSpills'] >= 32 AS written_all_along
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment = '06139_spills';

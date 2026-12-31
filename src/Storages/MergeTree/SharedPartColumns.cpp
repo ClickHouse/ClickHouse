@@ -42,7 +42,10 @@ SharedPartColumns::NameToNumber buildColumnPositions(const NamesAndTypesList & c
     positions.reserve(columns.size());
     size_t pos = 0;
     for (const auto & column : columns)
-        positions.emplace(std::string_view(column.name), pos++);
+    {
+        positions.emplace(std::string_view(column.name), pos);
+        ++pos;
+    }
     return positions;
 }
 
@@ -517,7 +520,8 @@ std::shared_ptr<const ColumnsSubstreams> SharedPartColumns::internColumnsSubstre
         size_t entry_index = 0;
         interned.internColumnEntries([&](const ColumnsSubstreams::ColumnEntryPtr & entry) TSA_NO_THREAD_SAFETY_ANALYSIS
         {
-            UInt128 entry_hash = entry_hashes[entry_index++];
+            UInt128 entry_hash = entry_hashes[entry_index];
+            ++entry_index;
 
             /// The entry is shared and long-lived, but it was built incrementally (e.g. by a part
             /// writer) and may carry container growth overshoot, so what gets interned is a compact copy

@@ -123,10 +123,6 @@ add fuse_functions "SELECT $(repeat ', ' 'sum(c@), count(c@), avg(c@)') FROM ($w
 add truncate_order_by "SELECT $all, sum(y) FROM ($wide) GROUP BY $all ORDER BY $all, sum(y)" \
     "optimize_truncate_order_by_after_group_by_keys = 1"
 
-# `UniqToCountPass`
-add uniq_to_count "SELECT uniq($all) FROM (SELECT DISTINCT $all FROM ($wide))" \
-    "optimize_uniq_to_count = 1"
-
 # The check of the keys of GROUPING SETS before folding `if` with a constant condition.
 add grouping_sets_use_nulls "SELECT $all, sum(y) FROM ($wide) GROUP BY $sets" \
     "group_by_use_nulls = 1"

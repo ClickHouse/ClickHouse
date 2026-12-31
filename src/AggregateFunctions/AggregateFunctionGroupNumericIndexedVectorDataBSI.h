@@ -252,7 +252,7 @@ public:
         if (integer_bit_num > MAX_INTEGER_BIT_NUM || fraction_bit_num > MAX_FRACTION_BIT_NUM)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "integer_bit_num({}) and fraction_bit_num({}) must <= {} and {} respectly",
+                "integer_bit_num({}) and fraction_bit_num({}) must <= {} and {} respectively",
                 integer_bit_num,
                 fraction_bit_num,
                 MAX_INTEGER_BIT_NUM,
@@ -760,7 +760,8 @@ public:
                     UInt64 t = w & (~w + 1);
                     /// on x64, should compile to TZCNT
                     int i = __builtin_ctzll(w);
-                    bit_buffer[i][cnt[i]++] = static_cast<UInt16>(indexes[offset + j]);
+                    bit_buffer[i][cnt[i]] = static_cast<UInt16>(indexes[offset + j]);
+                    ++cnt[i];
                     w ^= t;
                 }
             }
@@ -939,7 +940,8 @@ public:
                     UInt64 t = w & (~w + 1);
                     /// on x64, should compile to TZCNT
                     int i = __builtin_ctzll(w);
-                    bit_buffer[i][cnt[i]++] = key;
+                    bit_buffer[i][cnt[i]] = key;
+                    ++cnt[i];
                     w ^= t;
                 }
             }

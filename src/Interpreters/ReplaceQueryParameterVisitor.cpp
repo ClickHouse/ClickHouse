@@ -12,6 +12,7 @@
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
@@ -152,6 +153,15 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             }
             else
                 visitChildren(ast);
+        }
+        else if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>();
+                 attribute && attribute->expression && attribute->expression->as<ASTQueryParameter>())
+        {
+            const String type_name = attribute->expression->as<ASTQueryParameter &>().type;
+            visitChildren(ast);
+            /// A string literal at the root of `EXPRESSION` is the text of the expression, so a parameter there stays a value.
+            if (attribute->expression->as<ASTLiteral>())
+                attribute->replace(attribute->expression, addTypeConversionToAST(ASTPtr(attribute->expression), type_name));
         }
         else
             visitChildren(ast);
@@ -353,7 +363,8 @@ void ReplaceQueryParameterVisitor::visitIdentifier(ASTPtr & ast)
     {
         if (name_parts[i].empty())
         {
-            const auto & ast_param = ast_identifier->children[j++]->as<ASTQueryParameter &>();
+            const auto & ast_param = ast_identifier->children[j]->as<ASTQueryParameter &>();
+            ++j;
             name_parts[i] = getParamValue(ast_param.name);
             if (name_parts[i].empty())
                 throw Exception(ErrorCodes::BAD_QUERY_PARAMETER, "Empty Identifier part after parameter {} substitution",

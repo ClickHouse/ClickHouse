@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# A fake server sends clickhouse-client a parallel replicas read request (MergeTreeReadTaskRequest)
+# whose part sets the legacy max level flag. The flag is valid only with the max level, so a part with
+# another level must be rejected when it is read, while a legacy part with the max level still decodes.
+
+import os
+import struct
+import sys
+
+CURDIR = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(CURDIR, "helpers"))
+
+from fake_native_server import runClientAgainstFakeServer, writeStringBinary, writeVarUInt
+
+MAX_LEVEL = 999999999
+
+
+def readTaskRequest(level):
+    reply = bytearray()
+    writeVarUInt(16, reply)  # MergeTreeReadTaskRequest
+    reply.extend(struct.pack("<Q", 9))  # parallel replicas protocol version of the request
+    reply.extend(struct.pack("<B", 0))  # coordination mode
+    reply.extend(struct.pack("<Q", 0))  # replica number
+    reply.extend(struct.pack("<Q", 0))  # min marks per request
+    writeVarUInt(1, reply)  # number of parts
+    reply.extend(struct.pack("<Q", 1))  # part info version
+    writeStringBinary("all", reply)  # partition id
+    reply.extend(struct.pack("<qqIq", 1, 1, level, 0))  # min block, max block, level, mutation
+    reply.extend(b"1")  # use legacy max level
+    reply.extend(struct.pack("<Q", 0))  # number of mark ranges
+    writeVarUInt(0, reply)  # rows
+    return bytes(reply)
+
+
+output = runClientAgainstFakeServer(readTaskRequest(0))
+assert "(INCORRECT_DATA)" in output, output
+print("legacy max level flag with level 0: INCORRECT_DATA")
+
+output = runClientAgainstFakeServer(readTaskRequest(MAX_LEVEL))
+assert "(INCORRECT_DATA)" not in output, output
+assert "(CANNOT_READ_ALL_DATA)" not in output, output
+assert "(UNKNOWN_PACKET_FROM_SERVER)" in output, output
+print("legacy max level flag with the max level: decoded")
