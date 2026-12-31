@@ -42,8 +42,8 @@ protected:
         /// `timeSeriesTagsToGroup`, `nowInBlock`, `rand`, ...) produce different values when the stream
         /// is split across nodes or recomputed per replica, so such a step runs on a single node only.
         /// `canHoistGatherThroughStep` applies the same rule when the rule-based planner moves a gather.
-        if (const ActionsDAG * step_dag = QueryPlanOptimizations::tryGetActionsDAG(expression->getQueryPlanStep());
-            step_dag && step_dag->hasNonDeterministicOrStatefulFunctions())
+        const ActionsDAG * step_dag = QueryPlanOptimizations::tryGetActionsDAG(expression->getQueryPlanStep());
+        if (step_dag && step_dag->hasNonDeterministicOrStatefulFunctions())
         {
             DistributionDescription single_node;    /// node_count=1, not replicated (default)
             if (auto implementation_expression = tryCreateAtDistribution(expression, single_node))
@@ -51,8 +51,12 @@ protected:
             return result;
         }
 
-        /// Implementation at the parent's required distribution.
-        if (auto implementation_expression = tryCreateAtDistribution(expression, required_properties.distribution))
+        /// Implementation at the parent's required distribution. A step whose values differ between servers must not
+        /// process the same rows on each node: the nodes share the rows, and a `BroadcastExchange` above replicates the result.
+        DistributionDescription distribution = required_properties.distribution;
+        if (step_dag && !QueryPlanOptimizations::dagGivesSameValuesOnEachServer(*step_dag))
+            distribution.is_replicated = false;
+        if (auto implementation_expression = tryCreateAtDistribution(expression, distribution))
             addPhysicalToMemo(implementation_expression, required_properties, memo, result);
 
         /// Speculative implementations at each candidate node count.

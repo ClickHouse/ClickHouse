@@ -58,6 +58,11 @@ size_t RowRef::checkEqualsFirstNonEqual(size_t size, size_t offset, const IColum
     return size;
 }
 
+bool RowRef::sortValuesEqualGeneric(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row)
+{
+    return SortCursorImpl::sortValuesEqual(lhs, lhs_row, rhs, rhs_row);
+}
+
 SharedChunkPtr SharedChunkAllocator::alloc(Chunk & chunk)
 {
     if (free_chunks.empty())
@@ -95,16 +100,6 @@ void SharedChunkAllocator::release(SharedChunk * ptr) noexcept
     }
 
     free_chunks.push_back(ptr->position);
-}
-
-void RowRefWithOwnedChunk::set(SortCursor & cursor, SharedChunkPtr chunk)
-{
-    owned_chunk = std::move(chunk);
-    row_num = cursor.impl->getRow();
-    all_columns = &owned_chunk->all_columns;
-    sort_columns = &owned_chunk->sort_columns;
-    current_cursor = cursor.impl;
-    source_stream_index = cursor.impl->order;
 }
 
 }

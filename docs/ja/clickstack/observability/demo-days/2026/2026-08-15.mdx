@@ -51,7 +51,11 @@ keywords: ['ClickStack', 'デモデイズ']
 
 このページは引き続き `NEXT_PUBLIC_ENABLE_ALERT_DETAILS` で有効化する必要があります。
 
-**関連 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) アラート評価の読み取りモデルと `GET /alerts/:id/evaluations`、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) アラート評価のエラーと分析情報を AlertHistory に永続化、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 評価履歴を備えたアラート詳細ページ、[#2928](https://github.com/hyperdxio/hyperdx/pull/2928) アラートチャートのマーカーを評価対象バケットの開始時刻に揃える、[#2931](https://github.com/hyperdxio/hyperdx/pull/2931) アラート詳細ページからアラートを編集・削除できるようにする
+<Note>
+  評価履歴はアラート詳細ページで確認できます。`GET /alerts/:id/evaluations` エンドポイントは UI の内部用であり、公開されている ClickStack API (`/api/v2`) には含まれず、ClickHouse Cloud API からも公開されていません。このエンドポイント経由で、APIキーを使用して評価履歴を取得することはできません。
+</Note>
+
+**関連 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) アラート評価の読み取りモデルと UI 内部エンドポイント、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) アラート評価のエラーと分析情報を AlertHistory に永続化、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 評価履歴を備えたアラート詳細ページ、[#2928](https://github.com/hyperdxio/hyperdx/pull/2928) アラートチャートのマーカーを評価対象バケットの開始時刻に揃える、[#2931](https://github.com/hyperdxio/hyperdx/pull/2931) アラート詳細ページからアラートを編集・削除できるようにする
 
 ## アラートの調査と MCP ツールのアノテーション {#investigating-alerts-and-mcp-tool-annotations}
 

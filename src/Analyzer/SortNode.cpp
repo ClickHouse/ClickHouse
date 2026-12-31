@@ -29,7 +29,7 @@ SortNode::SortNode(QueryTreeNodePtr expression_,
     std::optional<SortDirection> nulls_sort_direction_,
     std::shared_ptr<Collator> collator_,
     bool with_fill_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::SORT, children_size)
     , sort_direction(sort_direction_)
     , nulls_sort_direction(nulls_sort_direction_)
     , collator(std::move(collator_))

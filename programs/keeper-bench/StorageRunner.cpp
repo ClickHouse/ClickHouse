@@ -69,7 +69,7 @@ StorageRunner::StorageRunner(
     if (config_path.empty())
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "--config is required in --storage mode");
 
-    auto log_channel = Poco::AutoPtr<Poco::ConsoleChannel>(new Poco::ConsoleChannel(std::cerr));
+    auto log_channel = Poco::AutoPtr<Poco::ConsoleChannel>(new Poco::ConsoleChannel);
     Poco::Logger::root().setChannel(log_channel);
     Poco::Logger::root().setLevel("error");
 

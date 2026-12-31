@@ -264,14 +264,14 @@ $ ./clickhouse local --structure "table_structure" --input-format "format_of_inc
 
 ### Файлы конфигурации {#configuration-files}
 
-`clickhouse-local` не использует конфигурацию сервера ClickHouse, установленного на том же
-хосте, — он ищет собственный основной файл конфигурации и использует первый из найденных:
+Если передан параметр `--config-file`, `clickhouse-local` использует указанный путь и завершает работу с ошибкой, если файл отсутствует.
 
-1. путь, переданный через `--config-file`;
-2. `./config.xml`, `./config.yaml` или `./config.yml`;
-3. `./clickhouse-local.xml`, `./clickhouse-local.yaml` или `./clickhouse-local.yml`;
-4. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` или `~/.clickhouse-local/config.yml`;
-5. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` или `/etc/clickhouse-local/config.yml`.
+Если `--config-file` не указан, `clickhouse-local` использует первый найденный файл конфигурации, проверяя их в следующем порядке:
+
+1. `./config.xml`, `./config.yaml` или `./config.yml`
+2. `./clickhouse-local.xml`, `./clickhouse-local.yaml` или `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` или `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` или `/etc/clickhouse-local/config.yml`
 
 Как и в случае с `clickhouse-server`, файлы `.xml`, `.yaml`, `.yml` и `.conf` из каталогов слияния,
 расположенных рядом с основным файлом конфигурации, сливаются с ним: `config.d` и `conf.d` для

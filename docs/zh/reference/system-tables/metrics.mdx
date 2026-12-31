@@ -50,6 +50,14 @@ Aggregator 线程池中正在执行任务的线程数。
 
 Aggregator 线程池中处于排队或运行状态的作业数量。
 
+### AICallResultCacheBytes {#aicallresultcachebytes}
+
+AI 调用结果缓存的总大小 (以字节为单位)
+
+### AICallResultCacheCells {#aicallresultcachecells}
+
+AI 调用结果缓存中的条目总数
+
 ### AIRequestThreads {#airequestthreads}
 
 AI 请求线程池中的线程数。
@@ -1130,10 +1138,6 @@ IO 写入线程池中排队或正在运行的作业数量。
 
 已分配分区的活跃 Kafka 消费者数量。
 
-### KafkaLibrdkafkaThreads {#kafkalibrdkafkathreads}
-
-活跃 librdkafka 线程数
-
 ### KafkaProducers {#kafkaproducers}
 
 已创建的活跃 Kafka 生产者数量
@@ -2082,6 +2086,18 @@ StartupSystemTables 线程池中正在执行任务的线程数。
 
 StartupSystemTables 线程池中处于排队中或正在运行状态的作业数量。
 
+### StatelessWorkerDiscoveryClientThreads {#statelessworkerdiscoveryclientthreads}
+
+线程池中的线程数，该线程池负责向无状态工作线程发现服务发送租用请求。
+
+### StatelessWorkerDiscoveryClientThreadsActive {#statelessworkerdiscoveryclientthreadsactive}
+
+负责向无状态工作线程发现服务发送租用请求的线程池中，正在执行请求的线程数。
+
+### StatelessWorkerDiscoveryClientThreadsScheduled {#statelessworkerdiscoveryclientthreadsscheduled}
+
+发往无状态工作线程发现服务的租用请求中，处于排队或运行状态的请求数。
+
 ### StatelessWorkerDiscoveryDyingWorkers {#statelessworkerdiscoverydyingworkers}
 
 已被逐出并等待移除的 无状态工作线程 数量,由 无状态工作线程 discovery 服务跟踪。
@@ -2105,6 +2121,18 @@ StartupSystemTables 线程池中处于排队中或正在运行状态的作业数
 ### StatelessWorkerInUse {#statelessworkerinuse}
 
 当前正在运行的查询所占用的无状态工作线程数。
+
+### StatelessWorkerProbeThreads {#statelessworkerprobethreads}
+
+线程池中的线程数，该线程池用于检查新租用的无状态工作节点是否可访问。
+
+### StatelessWorkerProbeThreadsActive {#statelessworkerprobethreadsactive}
+
+线程池中正在执行检查的线程数。该线程池用于检查新租用的无状态工作节点是否可访问。
+
+### StatelessWorkerProbeThreadsScheduled {#statelessworkerprobethreadsscheduled}
+
+针对新租用的无状态工作节点、处于排队或运行中状态的可达性检查数量。
 
 ### StatelessWorkerServerActiveTasks {#statelessworkerserveractivetasks}
 
@@ -2293,6 +2321,10 @@ TCP 服务器的连接数 (使用原生接口的客户端) ，也包括服务器
 ### 外部聚合产生的临时 File 数量 {#temporaryfilesforaggregation}
 
 外部聚合产生的临时 File 数量
+
+### TemporaryFilesForBackupPacks {#temporaryfilesforbackuppacks}
+
+RESTORE 下载的打包式备份中包含打包对象的临时 File 数量
 
 ### TemporaryFilesForDistinct {#temporaryfilesfordistinct}
 

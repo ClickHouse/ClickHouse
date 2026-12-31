@@ -10,11 +10,11 @@ namespace
 
 /// Writes `input` through the sanitizing buffer, flushing it after each of the `splits` bytes, so
 /// that a multi-byte sequence can be cut between two chunks.
-String sanitize(std::string_view input, const std::vector<size_t> & splits = {}, bool keep_sgr = false)
+String sanitize(std::string_view input, const std::vector<size_t> & splits = {})
 {
     WriteBufferFromOwnString out;
     {
-        WriteBufferSanitizingTerminalOutput sanitizing(out, keep_sgr);
+        WriteBufferSanitizingTerminalOutput sanitizing(out);
         size_t written = 0;
         for (size_t split : splits)
         {
@@ -90,8 +90,6 @@ TEST(WriteBufferSanitizingTerminalOutput, WholeString)
          std::string_view{"\0x", 2}})
         EXPECT_EQ(sanitizeTerminalOutput(input), sanitize(input)) << input;
 
-    EXPECT_EQ(sanitizeTerminalOutput("x\x1b[31my"), "x␛[31my");
-
     /// A sequence that the string ends in the middle of is not UTF-8: nothing can complete it.
     EXPECT_EQ(sanitizeTerminalOutput("a\xC2"), "a\xEF\xBF\xBD");
     EXPECT_EQ(sanitizeTerminalOutput("a\xE2\x82"), "a\xEF\xBF\xBD");
@@ -102,8 +100,8 @@ TEST(WriteBufferSanitizingTerminalOutput, KeepsSGR)
 {
     const auto check = [](std::string_view input, std::string_view expected)
     {
-        EXPECT_EQ(sanitize(input, {}, /*keep_sgr=*/ true), expected) << input;
-        EXPECT_EQ(sanitizeTerminalOutput(input, /*keep_sgr=*/ true), expected) << input;
+        EXPECT_EQ(sanitize(input), expected) << input;
+        EXPECT_EQ(sanitizeTerminalOutput(input), expected) << input;
     };
 
     /// The colors, 256 colors and truecolor among them, the attributes, the underline style and the reset.
@@ -115,13 +113,9 @@ TEST(WriteBufferSanitizingTerminalOutput, KeepsSGR)
         "␛[2J|␛[?25l|␛]0;t␇|␛c|␛=|␛[>4;2m|␛[31;?m|␛\x1b[1mX\x1b[0m|␛");
     /// An SGR sequence that the text ends in the middle of is not one.
     check("x\x1b[31", "x␛[31");
-    /// The C1 controls, CSI and NEL, and the bytes that are not UTF-8 are replaced as without it.
+    /// The C1 controls, CSI and NEL, and the bytes that are not UTF-8 are replaced.
     check("a\xc2\x9b" "2Jb\xc2\x85" "c", "a�2Jb�c");
     check("a\xff" "b\x9b" "c", "a�b�c");
-
-    /// Without it, nothing is kept.
-    EXPECT_EQ(sanitize("x\x1b[31my"), "x␛[31my");
-    EXPECT_EQ(sanitizeTerminalOutput("x\x1b[31my"), "x␛[31my");
 }
 
 TEST(WriteBufferSanitizingTerminalOutput, SGRSizeLimit)
@@ -133,42 +127,41 @@ TEST(WriteBufferSanitizingTerminalOutput, SGRSizeLimit)
     const std::vector<std::vector<size_t>> all_splits{{}, {100}, {255}, {100, 255}};
     for (const auto & splits : all_splits)
     {
-        EXPECT_EQ(sanitize(longest, splits, /*keep_sgr=*/ true), longest);
-        EXPECT_EQ(sanitize(too_long, splits, /*keep_sgr=*/ true), "␛" + too_long.substr(1));
+        EXPECT_EQ(sanitize(longest, splits), longest);
+        EXPECT_EQ(sanitize(too_long, splits), "␛" + too_long.substr(1));
     }
-    EXPECT_EQ(sanitizeTerminalOutput(longest, /*keep_sgr=*/ true), longest);
-    EXPECT_EQ(sanitizeTerminalOutput(too_long, /*keep_sgr=*/ true), "␛" + too_long.substr(1));
+    EXPECT_EQ(sanitizeTerminalOutput(longest), longest);
+    EXPECT_EQ(sanitizeTerminalOutput(too_long), "␛" + too_long.substr(1));
 }
 
 TEST(WriteBufferSanitizingTerminalOutput, SGRSplitBetweenChunks)
 {
     /// Every split of the input gives the same output as the input written at once.
     const std::string input = "x\x1b[38;2;1;2;3mA\x1b[0m\x1b[2J\xc2\x9b\x1b[31\xc3\xa9\x1b[1m\x1b";
-    const String expected = sanitize(input, {}, /*keep_sgr=*/ true);
+    const String expected = sanitize(input);
     EXPECT_EQ(expected, "x\x1b[38;2;1;2;3mA\x1b[0m␛[2J�␛[31é\x1b[1m␛");
-    EXPECT_EQ(sanitizeTerminalOutput(input, /*keep_sgr=*/ true), expected);
+    EXPECT_EQ(sanitizeTerminalOutput(input), expected);
     for (size_t split = 1; split < input.size(); ++split)
-        EXPECT_EQ(sanitize(input, {split}, /*keep_sgr=*/ true), expected) << split;
+        EXPECT_EQ(sanitize(input, {split}), expected) << split;
     /// And so does a chunk per byte.
     std::vector<size_t> every_byte;
     for (size_t split = 1; split < input.size(); ++split)
         every_byte.push_back(split);
-    EXPECT_EQ(sanitize(input, every_byte, /*keep_sgr=*/ true), expected);
+    EXPECT_EQ(sanitize(input, every_byte), expected);
 }
 
 TEST(WriteBufferSanitizingTerminalOutput, NoFlushPerValue)
 {
-    /// Without `flush_out`, the underlying buffer is written to, but never flushed.
-    for (const bool flush_out : {false, true})
+    /// The underlying buffer is written to, but never flushed.
+    WriteBufferFromOwnString out;
     {
-        WriteBufferFromOwnString out;
-        {
-            WriteBufferSanitizingTerminalOutput sanitizing(out, /*keep_sgr=*/ true, flush_out);
-            const std::string_view value = "a\x1b[31mb\x01";
-            sanitizing.write(value.data(), value.size());
-            sanitizing.finalize();
-        }
-        EXPECT_EQ(out.getFlushCount() != 0, flush_out);
-        EXPECT_EQ(out.str(), "a\x1b[31mb␁");
+        WriteBufferSanitizingTerminalOutput sanitizing(out);
+        const std::string_view value = "a\x1b[31mb\x01";
+        sanitizing.write(value.data(), value.size());
+        sanitizing.next();
+        sanitizing.write(value.data(), value.size());
+        sanitizing.finalize();
     }
+    EXPECT_EQ(out.getFlushCount(), 0);
+    EXPECT_EQ(out.str(), "a\x1b[31mb␁a\x1b[31mb␁");
 }

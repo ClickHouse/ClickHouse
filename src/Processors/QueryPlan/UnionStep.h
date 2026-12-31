@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -41,6 +42,15 @@ public:
     /// multiply the parallel states of a downstream aggregation.
     void resizeToMaxThreads() { resize_to_max_threads = true; }
 
+    /// Makes the union concatenate the streams of every input with a set flag. They are consecutive ranges of one data part
+    /// read in order, and the sorting above then merges one stream of that input. See `useConcatForReadInOrderOfSinglePart`.
+    void concatStreamsOfInputs(VectorWithMemoryTracking<bool> inputs, size_t max_bytes_to_prefetch, size_t max_bytes_per_stream)
+    {
+        inputs_to_concat = std::move(inputs);
+        concat_max_bytes_to_prefetch = max_bytes_to_prefetch;
+        concat_max_bytes_per_stream = max_bytes_per_stream;
+    }
+
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
 
@@ -56,6 +66,11 @@ private:
     size_t max_threads;
     bool allow_narrowing;
     bool resize_to_max_threads = false;
+
+    /// See `concatStreamsOfInputs`. Not copied by `clone` and not serialized: without it the sorting above merges all the streams.
+    VectorWithMemoryTracking<bool> inputs_to_concat;
+    size_t concat_max_bytes_to_prefetch = 0;
+    size_t concat_max_bytes_per_stream = 0;
 };
 
 }

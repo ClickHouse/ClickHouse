@@ -75,11 +75,13 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t_05255_s3 WHERE v % 20 = 0 SE
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_05255_s3"
 
 echo "--- Iceberg"
+# An Iceberg table takes its format settings from the server's settings and its own `SETTINGS`, not from the `INSERT`,
+# so the row group size goes there: the filter skips the row groups that cannot enter the top-K, as on S3.
 ${CLICKHOUSE_CLIENT} --query "
     ${ICEBERG_INSERT_SETTINGS}
-    CREATE TABLE t_05255_sorted (k Int64, v Int64) ENGINE = IcebergLocal('${ICEBERG_DIR}/sorted', 'Parquet');
-    INSERT INTO t_05255_sorted SELECT number, number * 10 FROM numbers(200000)
+    CREATE TABLE t_05255_sorted (k Int64, v Int64) ENGINE = IcebergLocal('${ICEBERG_DIR}/sorted', 'Parquet')
     SETTINGS output_format_parquet_row_group_size = 10000;
+    INSERT INTO t_05255_sorted SELECT number, number * 10 FROM numbers(200000);
 "
 run_counting "SELECT k FROM t_05255_sorted ORDER BY k LIMIT 3" 200000
 compare "SELECT k, v FROM t_05255_sorted ORDER BY k DESC LIMIT 7"

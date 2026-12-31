@@ -9,6 +9,7 @@
 -- `system.users` (its display in `SHOW CREATE USER` is server-time-zone-dependent). `valid_until[i]`
 -- follows the authentication method declaration order.
 -- 2100-01-01 00:00:00 UTC = 4102444800, 2105-01-01 00:00:00 UTC = 4260211200.
+-- The windows add calendar days, like VALID FOR does: across a DST change in the session time zone a day is 23 or 25 hours.
 
 DROP USER IF EXISTS user_04611_a, user_04611_b, user_04611_c, user_04611_d;
 
@@ -28,7 +29,7 @@ CREATE USER user_04611_b
     IDENTIFIED WITH plaintext_password BY 'p1',
                     plaintext_password BY 'p2' VALID FOR INTERVAL 30 DAY;
 SELECT length(valid_until),
-       valid_until[1] BETWEEN now() + INTERVAL 23 HOUR AND now() + INTERVAL 25 HOUR,
+       valid_until[1] BETWEEN now() + INTERVAL 1 DAY - INTERVAL 1 HOUR AND now() + INTERVAL 1 DAY + INTERVAL 1 HOUR,
        valid_until[2] BETWEEN now() + INTERVAL 29 DAY AND now() + INTERVAL 31 DAY
 FROM system.users WHERE name = 'user_04611_b';
 
@@ -39,7 +40,7 @@ ALTER USER user_04611_c
     VALID FOR INTERVAL 1 DAY
     ADD IDENTIFIED WITH plaintext_password BY 'p2' VALID FOR INTERVAL 30 DAY;
 SELECT length(valid_until),
-       valid_until[1] BETWEEN now() + INTERVAL 23 HOUR AND now() + INTERVAL 25 HOUR,
+       valid_until[1] BETWEEN now() + INTERVAL 1 DAY - INTERVAL 1 HOUR AND now() + INTERVAL 1 DAY + INTERVAL 1 HOUR,
        valid_until[2] BETWEEN now() + INTERVAL 29 DAY AND now() + INTERVAL 31 DAY
 FROM system.users WHERE name = 'user_04611_c';
 

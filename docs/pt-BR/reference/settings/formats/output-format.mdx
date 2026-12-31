@@ -1285,6 +1285,25 @@ Se definido como true, o fim de linha no formato TSV será \r\n em vez de \n.
 
 Se true, escapa &#39; como &#39;&#39;; caso contrário, coloca entre aspas com &#39;
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "Nova configuração para gravar arquivos `Vortex` com a predefinição compact do compressor, que também usa Zstd para strings e Pco para números."}]}]} />
+
+A predefinição do compressor que grava arquivos `Vortex`. Valores possíveis:
+
+* `default` — a predefinição padrão do Vortex: apenas codificações leves, rápidas de gravar e de decodificar.
+* `compact` — também tenta usar Zstd para strings e dados binários e Pco para inteiros e números de ponto flutuante. Os arquivos ficam menores, mas a gravação e a decodificação são mais lentas. Um filtro ou uma leitura pontual em uma coluna desse tipo descomprime o bloco primeiro, por isso essa predefinição é indicada para arquivos armazenados por muito tempo ou lidos pela rede.
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Nova configuração para selecionar a predefinição do compressor `Vortex` para colunas individuais."}]}]} />
+
+Substitui a predefinição de compressão `Vortex` em colunas de saída individuais de nível superior. As chaves são os nomes exatos das colunas de saída, incluindo aliases. Os valores podem ser `default` ou `compact`. As colunas que não constam no map usam [output&#95;format&#95;vortex&#95;compression](/pt-BR/reference/settings/formats/output-format#output_format_vortex_compression).
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #include <Columns/ColumnsNumber.h>
 #include <Common/PODArray.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
@@ -166,6 +168,9 @@ struct FixedSizeConverter
     /// convertColumn.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
 
+    /// Whether `convertColumn` may throw on a value.
+    [[nodiscard]] virtual bool canThrow() const { return !isTrivial(); }
+
     virtual void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
     {
         chassert(isTrivial());
@@ -189,6 +194,9 @@ struct FixedSizeConverter
     /// True if convertField can return a Null Field, so a chunk is bounded only if both its min and max are known.
     [[nodiscard]] virtual bool statsNeedBothBounds() const { return false; }
 
+    /// True if the stored min is greater than the stored max in the column's sort order.
+    [[nodiscard]] virtual bool statsInverted(std::span<const char> /*min*/, std::span<const char> /*max*/) const { return false; }
+
     virtual ~FixedSizeConverter() = default;
 };
 
@@ -199,7 +207,9 @@ struct StringConverter
 
     /// i-th string is range [offsets[static_cast<ssize_t>(i) - 1], offsets[i]-separator_bytes) in `chars`.
     /// `offsets[-1]` must be valid and is not necessarily 0.
-    /// Does no range checks, the caller must ensure that `offsets` are valid and `chars` are long enough.
+    /// Does no range checks, the caller must ensure that `offsets` are valid and `chars` are long enough:
+    /// they contain all the strings, but not necessarily the separator after the last one.
+    /// The memory after `chars` is not necessarily readable.
     virtual void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn &) const = 0;
     [[nodiscard]] virtual std::optional<Field> convertField(std::span<const char> /*data*/, bool /*is_max*/) const
     {
@@ -266,14 +276,26 @@ struct PageDecoderInfo
     /// `final_output_type` (see cast_stats_to_output_type), leaves `out` unchanged.
     /// Returns false if none of the chunk's statistics may be used (see FixedSizeConverter::convertField).
     bool decodeField(std::span<const char> data, bool is_max, const IDataType & decoded_type, const IDataType & final_output_type, Field & out) const;
+
+    /// Checked before decodeField, which can leave an out-of-range bound at infinity and so hide the inversion.
+    [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const;
 };
 
+
+/// Little-endian numbers: INT32, INT64, FLOAT, DOUBLE, or a wide integer in a FIXED_LEN_BYTE_ARRAY.
+struct NumberConverter : public FixedSizeConverter
+{
+    [[nodiscard]] bool isTrivial() const override { return std::endian::native == std::endian::little || input_size == 1; }
+    [[nodiscard]] bool canThrow() const override { return false; }
+
+    void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
+};
 
 /// Input physical type: BOOLEAN, INT32, or INT64.
 /// input_size in {1, 4, 8}.
 /// Output column type: [U]Int{8,16,32,64}.
 /// Output Field type: [U]Int64, IPv4, or Decimal{32,64}.
-struct IntConverter : public FixedSizeConverter
+struct IntConverter : public NumberConverter
 {
     bool input_signed = true;
 
@@ -313,27 +335,32 @@ struct IntConverter : public FixedSizeConverter
 
     [[nodiscard]] bool isTrivial() const override
     {
-        return !output_size.has_value() && date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore;
+        return NumberConverter::isTrivial() && !output_size.has_value()
+            && date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore;
     }
+    [[nodiscard]] bool canThrow() const override { return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw; }
 
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
+    [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const override;
 
     [[nodiscard]] bool statsNeedBothBounds() const override
     {
         return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw;
     }
+
+private:
+    /// The stored value, sign-extended to 64 bits if `input_signed`.
+    [[nodiscard]] UInt64 loadValue(std::span<const char> data) const;
 };
 
 /// Input physical type: FLOAT or DOUBLE.
 /// Output column type: Float{32,64}.
 /// Output Field type: Float{32,64}.
 template <typename T>
-struct FloatConverter : public FixedSizeConverter
+struct FloatConverter : public NumberConverter
 {
     FloatConverter() { input_size = sizeof(T); }
-
-    [[nodiscard]] bool isTrivial() const override { return true; }
 
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
 };
@@ -388,6 +415,7 @@ struct BigEndianHelper
     /// Mask off extra bytes, reverse bytes, sign-extend.
     void fixupValue(T & x) const;
 
+    /// Reads `sizeof(T)` bytes from `data`, which is more than the value. The caller checks that they are readable.
     T convertPaddedValue(const char * data) const;
     [[nodiscard]] T convertUnpaddedValue(std::span<const char> data) const;
 };

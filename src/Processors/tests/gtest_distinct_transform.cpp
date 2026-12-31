@@ -52,7 +52,7 @@ size_t runDistinct(SharedHeader header, Chunks chunks, bool allow_abandoning, bo
 {
     auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
     auto transform = std::make_shared<DistinctTransform>(
-        header, SizeLimits{}, /*limit_hint_=*/ 0, Names{}, allow_abandoning, skip_null_keys);
+        header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{}, allow_abandoning, skip_null_keys);
 
     connect(source->getPort(), transform->getInputs().front());
 
@@ -76,7 +76,7 @@ size_t runDistinct(SharedHeader header, Chunks chunks, bool allow_abandoning, bo
 TEST(DistinctTransformAbandon, AbandonsOnMostlyUniqueInput)
 {
     const auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k")});
 
     /// Five fully unique chunks fill the observation window with a unique rate of 1, then a fully
     /// duplicate chunk follows: with abandoning allowed the transform has dropped its set by then and
@@ -104,7 +104,7 @@ TEST(DistinctTransformAbandon, AbandonsOnMostlyUniqueInput)
 TEST(DistinctTransformAbandon, KeepsDeduplicatingDuplicateHeavyInput)
 {
     const auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k")});
 
     /// Every chunk repeats the same values: the unique rate stays near zero, so the transform must
     /// keep deduplicating even with abandoning allowed.
@@ -125,7 +125,7 @@ TEST(DistinctTransformAbandon, KeepsDeduplicatingDuplicateHeavyInput)
 
 TEST(DistinctTransformSkipNullKeys, DropsNullKeyRows)
 {
-    const auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    const auto type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
     const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
 
     auto make_chunks = [&]
@@ -151,7 +151,7 @@ TEST(DistinctTransformSkipNullKeys, DropsNullKeyRows)
 
 TEST(DistinctTransformSkipNullKeys, ConstNullKeyEmitsNothing)
 {
-    const auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    const auto type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
     const auto header = std::make_shared<const Block>(
         Block{ColumnWithTypeAndName(type->createColumnConst(1, Field{}), type, "c")});
 
@@ -176,8 +176,8 @@ TEST(DistinctTransformSkipNullKeys, ConstNullKeyEmitsNothing)
 
 TEST(DistinctTransformSkipNullKeys, DropsLowCardinalityNullableNullRows)
 {
-    const auto type = std::make_shared<DataTypeLowCardinality>(
-        std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+    const auto type = DB::make_intrusive<DataTypeLowCardinality>(
+        DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeString>()));
     const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
 
     auto make_chunks = [&]
@@ -210,7 +210,7 @@ TEST(DistinctTransformMemory, PassThroughBeforeLowCardinalityBitmapAllocation)
         ThreadStatus thread_status;
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
-        const auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        const auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
         const auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(type, "k")});
         constexpr size_t dictionary_size = 200000;
         auto dictionary = type->createColumn();
@@ -221,7 +221,7 @@ TEST(DistinctTransformMemory, PassThroughBeforeLowCardinalityBitmapAllocation)
         ASSERT_GE(assert_cast<const ColumnLowCardinality &>(*column).getDictionary().size(), dictionary_size);
         /// The hash table can hold the three keys, but the dictionary bitmap exceeds the remaining budget.
         const UInt64 threshold = query.get() + 128 * 1024;
-        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{},
+        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{},
             /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
         for (size_t i = 0; i < 2; ++i)
         {
@@ -241,8 +241,8 @@ TEST(DistinctTransformMemory, FilteringWidePayloadsWithSpareTableCapacity)
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
         const auto header = std::make_shared<const Block>(Block{
-            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k"),
-            ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "payload")});
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k"),
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
         constexpr size_t num_rows = 8;
         auto value = ColumnString::create();
         value->insert(Field(String(1 << 20, 'x')));
@@ -274,7 +274,7 @@ TEST(DistinctTransformMemory, FilteringWidePayloadsWithSpareTableCapacity)
                 const UInt64 threshold = constrained
                     ? query.get() + materialization_bytes + filtering_bytes / 4 + 65536
                     : 1ULL << 30;
-                DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"},
+                DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{header->getPositionByName("k")},
                     /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
                 ASSERT_NO_THROW(static_cast<ISimpleTransform &>(transform).transform(input));
                 ASSERT_EQ(input.getNumRows(), constrained ? num_rows : num_rows - 1);
@@ -299,8 +299,8 @@ TEST(DistinctTransformMemory, PassThroughBeforeFilteringExceedsQueryThreshold)
         thread_status.memory_tracker.setParent(&query);
         thread_status.untracked_memory_limit = 0;
         const auto header = std::make_shared<const Block>(Block{
-            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k"),
-            ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "payload")});
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k"),
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
         auto payload = ColumnString::create();
         for (size_t row = 0; row < 8; ++row)
             payload->insert(Field(String(1 << 20, 'x')));
@@ -309,7 +309,7 @@ TEST(DistinctTransformMemory, PassThroughBeforeFilteringExceedsQueryThreshold)
 
         /// Input fits below the threshold, but copying its seven selected rows would exceed it.
         const UInt64 threshold = query.get() + input.allocatedBytes() / 4;
-        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"},
+        DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{header->getPositionByName("k")},
             /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
         ASSERT_LT(query.get(), threshold);
         static_cast<ISimpleTransform &>(transform).transform(input);
@@ -337,12 +337,12 @@ TEST(DistinctTransformMemory, PassThroughBeforePackingDuplicateKeys)
         for (const bool packed : {false, true})
         {
             SCOPED_TRACE(packed);
-            Block block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")};
+            Block block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k")};
             if (packed)
-                block.insert(ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "other"));
+                block.insert(ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt8>(), "other"));
             const auto header = std::make_shared<const Block>(std::move(block));
             constexpr UInt64 threshold = 1 << 20;
-            DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, Names{},
+            DistinctTransform transform(header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{},
                 /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false, threshold);
             std::vector<UInt64> keys(2049);
             iota(keys.data(), keys.size(), UInt64{0});
@@ -375,7 +375,7 @@ TEST(DistinctTransformMemory, PassThroughBeforePackingDuplicateKeys)
 TEST(DistinctTransformCoalescing, KeepsChunksWithChunkInfo)
 {
     const auto header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "k")});
+        Block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "k")});
 
     /// A chunk with a `ChunkInfo` (here also a rowless marker chunk) must not be squashed with the held
     /// back rows: they are emitted before it, and it reaches the consumer with its `ChunkInfo` and in order.
@@ -390,7 +390,7 @@ TEST(DistinctTransformCoalescing, KeepsChunksWithChunkInfo)
 
     auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
     auto transform = std::make_shared<DistinctTransform>(
-        header, SizeLimits{}, /*limit_hint_=*/ 0, Names{"k"}, /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false,
+        header, SizeLimits{}, /*limit_hint_=*/ 0, ColumnNumbers{header->getPositionByName("k")}, /*allow_abandoning_=*/ false, /*skip_null_keys_=*/ false,
         /*max_bytes_before_pass_through_=*/ 0, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 1000);
 
     connect(source->getPort(), transform->getInputs().front());

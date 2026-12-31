@@ -1,0 +1,15 @@
+<test>
+    <!-- Conditions on the key columns behind a range on the first key column `c1`: the key analysis cannot filter by them.
+         `=` on the last key column must run in PREWHERE before the conditions on the wide key columns, which compress
+         to almost nothing but are expensive to decode and to compare. -->
+
+    <create_query>CREATE TABLE pk_behind_range (c1 DateTime64(3, 'UTC'), c2 String, c3 String, c4 String) ENGINE = MergeTree ORDER BY (c1, c2, c3, c4) SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0</create_query>
+
+    <fill_query>INSERT INTO pk_behind_range SELECT toDateTime64('2020-01-01 00:00:00', 3, 'UTC') + intDiv(number, 100), concat(if(number % 10 = 9, 'b', 'a'), repeat('x', 200)), concat(if(number % 11 = 10, 'b', 'a'), repeat('y', 200)), leftPad(toString(number), 30, '0') FROM numbers(3000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE pk_behind_range FINAL</fill_query>
+
+    <query>SELECT c1, c4 FROM pk_behind_range WHERE c2 = concat('a', repeat('x', 200)) AND c3 = concat('a', repeat('y', 200)) AND c4 = '000000000000000000000000500000' AND c1 >= '2020-01-01 00:00:00' FORMAT Null SETTINGS use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM pk_behind_range WHERE c1 >= '2020-01-01 00:00:00' AND c2 LIKE '%ax%' AND c3 = concat('a', repeat('y', 200)) AND c4 = '000000000000000000000000500000' FORMAT Null SETTINGS use_query_condition_cache = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS pk_behind_range</drop_query>
+</test>

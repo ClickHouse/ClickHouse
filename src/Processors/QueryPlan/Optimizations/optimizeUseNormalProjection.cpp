@@ -3,7 +3,6 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
 #include <Common/FailPoint.h>
-#include <Common/FieldAccurateComparison.h>
 #include <Common/quoteString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ExpressionActions.h>
@@ -11,6 +10,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
@@ -25,12 +25,6 @@
 #include <Storages/ProjectionsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Interpreters/Context.h>
-#include <Functions/FunctionFactory.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/IAST.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
 #include <unordered_map>
@@ -62,238 +56,6 @@ namespace FailPoints
 
 namespace DB::QueryPlanOptimizations
 {
-
-/// Extract AND-connected conjuncts from an AST expression tree.
-/// For example, (a = 1 AND b = 2 AND c = 3) yields {a = 1, b = 2, c = 3}.
-static void extractConjunctsFromAST(const ASTPtr & expr, VectorWithMemoryTracking<ASTPtr> & result)
-{
-    if (const auto * func = expr->as<ASTFunction>(); func && func->name == "and" && func->arguments)
-    {
-        for (const auto & child : func->arguments->children)
-            extractConjunctsFromAST(child, result);
-    }
-    else
-    {
-        result.push_back(expr);
-    }
-}
-
-/// Strip a leading analyzer table qualifier (e.g. `__table1.`) from a column name.
-/// The analyzer decorates input column names with a per-table-expression qualifier that is
-/// absent from the projection's WHERE AST, so it must be ignored when comparing identifiers.
-static std::string_view stripTableQualifier(std::string_view name)
-{
-    static constexpr std::string_view prefix = "__table";
-    if (!name.starts_with(prefix))
-        return name;
-
-    size_t pos = prefix.size();
-    while (pos < name.size() && isdigit(static_cast<unsigned char>(name[pos])))
-        ++pos;
-
-    if (pos > prefix.size() && pos < name.size() && name[pos] == '.')
-        return name.substr(pos + 1);
-
-    return name;
-}
-
-/// Structurally compare a query-filter DAG node against a projection-WHERE AST conjunct.
-///
-/// Textual comparison of names is unreliable here: the analyzer decorates query-filter DAG
-/// `result_name`s with table qualifiers (`__table1.event_type`) and literal type suffixes
-/// (`'pageview'_String`), none of which appear in the projection's WHERE AST. So we compare
-/// the structure instead, conservatively:
-///   - FUNCTION    vs ASTFunction:   same function name and positionally matching arguments;
-///   - INPUT       vs ASTIdentifier: same column name, ignoring a leading `__tableN.` qualifier;
-///   - COLUMN const vs ASTLiteral:   equal constant value (accurate, type-aware comparison).
-/// ALIAS nodes are unwrapped first. Any other node kind, or a mismatch, yields false.
-///
-/// This may reject some valid equivalences (e.g. reordered commutative arguments, or a predicate
-/// rewritten by the analyzer), but it never accepts a predicate that is not literally present in
-/// the query filter — preserving the conservative containment guarantee.
-static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
-{
-    while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
-        node = node->children.front();
-
-    if (const auto * func = ast->as<ASTFunction>())
-    {
-        if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
-            return false;
-        if (node->function_base->getName() != func->name)
-            return false;
-
-        const auto & ast_args = func->arguments ? func->arguments->children : ASTs{};
-        if (node->children.size() != ast_args.size())
-            return false;
-
-        for (size_t i = 0; i < ast_args.size(); ++i)
-            if (!matchDAGNodeToAST(node->children[i], ast_args[i]))
-                return false;
-
-        return true;
-    }
-
-    if (const auto * ident = ast->as<ASTIdentifier>())
-    {
-        if (node->type != ActionsDAG::ActionType::INPUT)
-            return false;
-        return stripTableQualifier(node->result_name) == ident->name();
-    }
-
-    if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
-
-    return false;
-}
-
-/// Recursively check if an AST tree contains any aliases.
-/// If the projection WHERE uses aliases, textual conjunct matching becomes unsafe
-/// because the same expression may have different canonical representations when aliased.
-static bool containsAliases(const ASTPtr & expr)
-{
-    if (!expr)
-        return false;
-
-    if (!expr->tryGetAlias().empty())
-        return true;
-
-    for (const auto & child : expr->children)
-    {
-        if (containsAliases(child))
-            return true;
-    }
-
-    return false;
-}
-
-/// Recursively check if an AST tree contains calls to non-deterministic functions
-/// by querying function metadata via FunctionFactory.
-/// Non-deterministic predicates (rand(), now(), nowInBlock(), etc.) evaluate differently
-/// at materialization time vs query time, so textual conjunct matching is unsound for them.
-static bool containsNonDeterministicFunctions(const ASTPtr & expr, ContextPtr context)
-{
-    if (!expr)
-        return false;
-
-    if (const auto * func = expr->as<ASTFunction>())
-    {
-        /// Use FunctionFactory metadata instead of a hardcoded blacklist.
-        /// This automatically covers all current and future non-deterministic functions.
-        /// IFunctionOverloadResolver provides isDeterministic() and isDeterministicInScopeOfQuery()
-        /// without needing to resolve argument types.
-        auto resolver = FunctionFactory::instance().tryGet(func->name, context);
-        if (resolver)
-        {
-            if (!resolver->isDeterministic() || !resolver->isDeterministicInScopeOfQuery())
-                return true;
-        }
-        else
-        {
-            /// Unknown function — conservatively treat as non-deterministic.
-            return true;
-        }
-    }
-
-    for (const auto & child : expr->children)
-    {
-        if (containsNonDeterministicFunctions(child, context))
-            return true;
-    }
-
-    return false;
-}
-
-/// Check whether a query's WHERE condition logically implies a projection's WHERE condition.
-/// Uses CNF conjunct containment: every conjunct of the projection's WHERE must appear
-/// (as a textually identical sub-expression) among the conjuncts of the query's WHERE.
-///
-/// Both sides are compared using canonical column-name representations:
-/// - Projection WHERE conjuncts use ASTPtr::getColumnName() (canonical AST serialization)
-/// - Query filter conjuncts use ActionsDAG::Node::result_name (set by the analyzer)
-/// These produce identical strings for semantically equivalent expressions.
-///
-/// Safety guards:
-/// 1. Reject if projection WHERE contains aliases (may differ from analyzer representation)
-/// 2. Reject if projection WHERE contains non-deterministic functions (unsafe for implication)
-/// 3. Reject if projection has a non-empty WITH clause (aliases referenced by identifier in WHERE
-///    won't be detected by `containsAliases` and could cause false-positive matches)
-///
-/// This is a conservative check — it may reject some valid cases (e.g., range implications),
-/// but it is safe: it will never incorrectly accept a query that doesn't match the projection.
-static bool doesQueryFilterImplyProjectionWhere(
-    const ActionsDAG::Node * query_filter_node,
-    const ASTPtr & projection_where,
-    const ASTPtr & projection_query_ast,
-    ContextPtr context)
-{
-    if (!projection_where)
-        return true; /// No projection filter = always applicable
-
-    if (!query_filter_node)
-        return false; /// Projection has filter but query doesn't
-
-    /// Safety guard 1: reject if projection WHERE contains any aliases.
-    /// Aliases could cause the canonical column-name to differ from the analyzer's
-    /// result_name, leading to false positive implication matches.
-    if (containsAliases(projection_where))
-        return false;
-
-    /// Safety guard 2: reject if projection WHERE contains non-deterministic functions.
-    /// Such expressions evaluate differently at materialization time vs query time,
-    /// so textual equality does not imply semantic equivalence.
-    if (containsNonDeterministicFunctions(projection_where, context))
-        return false;
-
-    /// Safety guard 3: reject if the projection has a non-empty WITH clause.
-    /// An alias of the SELECT list is safe: the projection WHERE is the resolved one.
-    if (projection_query_ast)
-    {
-        if (const auto * projection_select = projection_query_ast->as<ASTSelectQuery>())
-        {
-            if (projection_select->with())
-                return false;
-        }
-    }
-
-    /// Extract projection's WHERE conjuncts from the AST.
-    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
-    extractConjunctsFromAST(projection_where, proj_conjuncts);
-
-    /// Unwrap a leading ALIAS wrapper before splitting conjuncts. `QueryDAG::build` wraps the
-    /// query filter in an ALIAS named `_projection_filter`, and `extractConjunctionAtoms` only
-    /// descends into `and` functions, not aliases. Without unwrapping, a top-level `and` stays
-    /// hidden behind the alias, so the stricter-`AND` case would yield a single `and(...)` atom
-    /// instead of its individual conjuncts.
-    const auto * filter_root = query_filter_node;
-    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
-        filter_root = filter_root->children.front();
-
-    /// Extract query's filter conjuncts using ClickHouse's built-in DAG utility.
-    /// This is the same function used by the filter pushdown optimizer.
-    auto query_atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
-
-    /// Every projection conjunct must structurally match at least one query conjunct.
-    for (const auto & proj_conj : proj_conjuncts)
-    {
-        bool found = std::any_of(
-            query_atoms.begin(),
-            query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
-
-        if (!found)
-            return false;
-    }
-
-    return true;
-}
 
 /// Normal projection analysis result in case it can be applied.
 /// For now, it is empty.
@@ -452,7 +214,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (need_parent_part_offset)
         {
             ActionsDAG rename_dag;
-            const auto * node = &rename_dag.addInput("_parent_part_offset", std::make_shared<DataTypeUInt64>());
+            const auto * node = &rename_dag.addInput("_parent_part_offset", make_intrusive<DataTypeUInt64>());
             node = &rename_dag.addAlias(*node, "_part_offset");
             rename_dag.getOutputs() = {node};
 
@@ -506,11 +268,12 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     auto logger = getLogger("optimizeUseNormalProjections");
 
+    const auto & table_columns = metadata->getColumns();
     auto has_all_required_columns = [&](const ProjectionDescription * projection)
     {
         for (const auto & col : required_columns)
         {
-            if (!projection->sample_block.findColumnOrSubcolumnByName(col) && !projection->metadata->virtuals.has(col))
+            if (!projection->providesColumn(col, table_columns))
                 return false;
         }
 
@@ -525,8 +288,11 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (!reading->hasLazilyReadColumns() || (need_parent_part_offset && projection->with_parent_part_offset))
             return true;
 
+        /// The lazy read reads the columns from the projection part, so the projection has to provide them with the
+        /// same identity as the columns read eagerly: a projection that stores only an `Array` column `a` does not
+        /// provide a column `a.size0` of the table.
         return std::ranges::all_of(
-            reading->getColumnsReadLazily(), [&](const auto & column) { return projection->sample_block.findColumnOrSubcolumnByName(column).has_value(); });
+            reading->getColumnsReadLazily(), [&](const auto & column) { return projection->providesColumn(column, table_columns); });
     };
 
     auto projection_sort_order_useful = [&](const ProjectionDescription * projection)
@@ -695,8 +461,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         {
             const size_t parent_reading_marks = parent_reading_select_result->selected_marks;
             const bool sort_order_helps = projection_sort_order_useful(projection);
-            const bool worse_by_cost = candidate.sum_marks > parent_reading_marks
-                || (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !sort_order_helps);
+            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, sort_order_helps);
             hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
             hypothetical->outcome.serves_order = sort_order_helps;
         }
@@ -768,8 +533,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// Whether phase 4 accepts a candidate against the parent estimate, see the criteria there.
     auto beats_parent = [&](const NormalProjectionCandidate & candidate)
     {
-        return candidate.sum_marks < parent_reading_marks
-            || (candidate.sum_marks == parent_reading_marks && (parent_reading_marks == 0 || projection_sort_order_useful(candidate.projection)));
+        return projectionBeatsParent(candidate.sum_marks, parent_reading_marks, projection_sort_order_useful(candidate.projection));
     };
 
     /// The pass is driven only by the base table's deferred skip indexes and the ratio: a projection
@@ -813,6 +577,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
             {
+                .data = reading->getMergeTreeData(),
                 .metadata_snapshot = reading->getStorageMetadata(),
                 .mutations_snapshot = reading->getMutationsSnapshot(),
                 .query_info = query_info,
@@ -891,31 +656,33 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     bool best_sort_order_helps = projection_sort_order_useful(best_candidate->projection);
 
+    /// A parent read still over the row limits after the projections pruned its parts throws,
+    /// so it cannot beat the projection whatever its mark count. The rows are checked instead of `isUsable`,
+    /// because the exact count optimization clears `exceeded_row_limits` for the remaining read.
+    const auto [limits, leaf_limits] = MergeTreeDataSelectExecutor::getRowLimits(*context, query_info);
+    const size_t parent_reading_rows = parent_reading_select_result->selected_rows;
+    const bool parent_exceeds_row_limits = (limits.max_rows && parent_reading_rows > limits.max_rows)
+        || (leaf_limits.max_rows && parent_reading_rows > leaf_limits.max_rows);
+    const bool compare_with_parent = !relax_projection_checks && !parent_exceeds_row_limits;
+
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.
     /// Consider projections with equal read cost only if:
     /// - `force_optimize_projection` or `prefer_optimize_projection` is enabled, or
     /// - the parent reading's `selected_marks` becomes zero, or
     /// - the projection's sort order matches the query's ORDER BY,
     bool best_rejected = false;
-    if (!relax_projection_checks && best_candidate->sum_marks > parent_reading_marks)
+    if (compare_with_parent && !projectionBeatsParent(best_candidate->sum_marks, parent_reading_marks, best_sort_order_helps))
     {
-        auto message = PreformattedMessage::create(
-            "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
-            best_candidate->projection->name,
-            best_candidate->sum_marks,
-            parent_reading_marks);
-        best_candidate->stat->description = message.text;
-        result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
-        LOG_DEBUG(logger, message);
-        best_rejected = true;
-    }
-    else if (best_candidate->sum_marks == parent_reading_marks && parent_reading_marks > 0
-        && !relax_projection_checks && !best_sort_order_helps)
-    {
-        auto message = PreformattedMessage::create(
-            "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
-            best_candidate->projection->name,
-            best_candidate->sum_marks);
+        auto message = best_candidate->sum_marks > parent_reading_marks
+            ? PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                best_candidate->projection->name,
+                best_candidate->sum_marks,
+                parent_reading_marks)
+            : PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
+                best_candidate->projection->name,
+                best_candidate->sum_marks);
         best_candidate->stat->description = message.text;
         result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
         LOG_DEBUG(logger, message);
@@ -1085,6 +852,23 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     if (query.dag)
     {
+        /// Read columns that are not inputs pass through after the outputs, which is not their order in the replaced header.
+        const auto & replaced_header = *iter->node->children[iter->next_child - 1]->step->getOutputHeader();
+        const auto & read_header = *projection_reading_node.step->getOutputHeader();
+        const auto read_by = mapHeaderColumnsToInputs(query.dag->getInputs(), read_header);
+        auto & outputs = query.dag->getOutputs();
+        for (size_t i = 0; i < read_header.columns(); ++i)
+            if (read_by.passesThrough(i))
+                outputs.push_back(&query.dag->addInput(read_header.getByPosition(i)));
+
+        const auto positions = ActionsDAG::bindInputsByNames(outputs, replaced_header);
+        ActionsDAG::NodeRawConstPtrs ordered_outputs(replaced_header.columns());
+        for (size_t i = 0; i < outputs.size(); ++i)
+            if (positions[i])
+                ordered_outputs[*positions[i]] = outputs[i];
+        std::erase(ordered_outputs, nullptr);
+        outputs = std::move(ordered_outputs);
+
         auto & expr_or_filter_node = nodes.emplace_back();
         expr_or_filter_node.step = std::make_unique<ExpressionStep>(projection_reading_node.step->getOutputHeader(), std::move(*query.dag));
         expr_or_filter_node.step->setStepDescription(query.description, optimization_settings.max_step_description_length);
@@ -1126,6 +910,9 @@ UseProjectionsResult optimizeUseNormalProjections(
         union_node.step = std::make_unique<UnionStep>(std::move(input_headers));
         union_node.children = {iter->node->children[iter->next_child - 1], next_node};
         iter->node->children[iter->next_child - 1] = &union_node;
+
+        if (auto * projection_read = typeid_cast<ReadFromMergeTree *>(projection_reading_node.step.get()))
+            projection_read->setSplitFrom(*reading);
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection

@@ -211,6 +211,8 @@ true の場合、ClickHouse はレプリケートされていない MergeTree �
 
 クエリツリーベースの分析ではなくクエリプランを分析し、並列レプリカを使用するかどうか、およびどこで使用するかを決定します。その結果、SQLクエリではなくプランフラグメントがリモートレプリカに送信されます。実験的機能です。
 
+レプリカが他のサーバーからのプランフラグメントを受け付けるのは、[cluster&#95;for&#95;parallel&#95;replicas](/ja/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) で指定されたクラスターに、そのすべてのサーバーで共通の `secret` が設定されている場合か、レプリカ側でサーバー設定 `process_query_plan_packet` が有効化されている場合に限られます。それ以外の場合、並列レプリカを使用するクエリは `SUPPORT_IS_DISABLED` エラーで失敗します。`Distributed`テーブル、または名前付きクラスターを対象とする `cluster` および `remote` テーブル関数を使用する場合は、そのクラスターに `secret` を設定する必要があります。
+
 分散 `INSERT SELECT` ([parallel&#95;distributed&#95;insert&#95;select](/ja/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2) には影響しません。この場合、`INSERT` 全体がクエリとして各レプリカに送信されます。そのクエリを実行するレプリカはクエリツリーベースの実装で読み取りを行うため、自身もレプリカの1つとして参加するイニシエーターも同じ実装を使用します。
 
 ## parallel_replicas_prefer_local_join {#parallel_replicas_prefer_local_join}

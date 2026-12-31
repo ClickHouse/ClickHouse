@@ -95,7 +95,7 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
 
     if (attach_arrival_numbers)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         const auto name = uniqueColumnName(input, ARRIVAL_NUMBER_COLUMN_NAME);
         input.insert({type->createColumn(), type, name});
         arrival_number_sort_description.emplace_back(name, 1, 1);
@@ -105,7 +105,7 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
     Block seen;
     if (key_representation == SpillKeyRepresentation::Hash128)
     {
-        auto type = std::make_shared<DataTypeUInt128>();
+        auto type = make_intrusive<DataTypeUInt128>();
         input.insert({type->createColumn(), type, uniqueColumnName(input, FINGERPRINT_COLUMN_NAME)});
         seen.insert(input.getByPosition(input.columns() - 1));
     }
@@ -122,10 +122,16 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
     seen_rows_column_name = uniqueColumnName(input, SEEN_ROWS_COLUMN_NAME);
     seen.insert({seen_rows_type->createColumn(), seen_rows_type, seen_rows_column_name});
 
-    /// Seen runs are inputs of the final merge, so they follow its order.
-    run_sort_description = GroupLimitSortedAlgorithm::inputSortDescription(key_sort_description, seen_rows_column_name);
     input_run_header = std::make_shared<const Block>(std::move(input));
     seen_run_header = std::make_shared<const Block>(std::move(seen));
+
+    input_run_sort_description = bindSortDescription(key_sort_description, *input_run_header);
+    /// Seen runs are inputs of the final merge, so they follow its order.
+    seen_run_sort_description = bindSortDescription(
+        group_limit_end == 1
+            ? key_sort_description
+            : GroupLimitSortedAlgorithm::inputSortDescription(key_sort_description, seen_rows_column_name),
+        *seen_run_header);
 }
 
 bool GroupLimitSpillLayout::spillsSortColumns(const Block & input_header, const SortDescription & description)

@@ -211,6 +211,8 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 
 Определяет, следует ли использовать параллельные реплики и где именно, на основе анализа плана запроса, а не дерева запроса. В результате удалённым репликам вместо SQL-запроса отправляется фрагмент плана. Экспериментальная.
 
+Реплики принимают фрагмент плана от другого сервера, только если для кластера, указанного в [cluster&#95;for&#95;parallel&#95;replicas](/ru/reference/settings/session-settings/cluster#cluster_for_parallel_replicas), задан `secret`, одинаковый на всех его серверах, либо если на репликах включена настройка сервера `process_query_plan_packet`. В противном случае запрос с параллельными репликами завершается ошибкой `SUPPORT_IS_DISABLED`. Для таблицы `Distributed` или табличных функций `cluster` и `remote`, работающих с именованным кластером, `secret` должен быть задан именно для этого кластера.
+
 Не влияет на распределённый `INSERT SELECT` ([parallel&#95;distributed&#95;insert&#95;select](/ru/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2), при котором каждой реплике отправляется весь запрос `INSERT`: выполняя его, реплика считывает данные с помощью реализации на основе дерева запроса. Initiator, участвующий в выполнении как ещё одна реплика, также использует эту реализацию.
 
 ## parallel_replicas_prefer_local_join {#parallel_replicas_prefer_local_join}

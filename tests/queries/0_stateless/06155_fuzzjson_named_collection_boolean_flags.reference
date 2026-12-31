@@ -1,0 +1,10 @@
+reuse true = 1	1
+reuse false = 0	1
+reuse 1 = 0	0
+malform true = 1	1
+malform false = 0	1
+malform 1 = 0	0
+reuse override true = 1	1
+reuse altered to true = 1	1
+reuse engine true = 1	1
+malform engine true = 1	1

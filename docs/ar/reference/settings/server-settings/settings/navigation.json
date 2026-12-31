@@ -5,6 +5,7 @@
     "ar/reference/settings/server-settings/settings",
     "ar/reference/settings/server-settings/settings/access-control",
     "ar/reference/settings/server-settings/settings/aggregate-function",
+    "ar/reference/settings/server-settings/settings/ai-call",
     "ar/reference/settings/server-settings/settings/ai-function",
     "ar/reference/settings/server-settings/settings/allow",
     "ar/reference/settings/server-settings/settings/allow-experimental",

@@ -128,6 +128,9 @@ enum class FFI_VortexCompression : int32_t
 
 struct FFI_VortexExpression;
 
+/// The parsed footer of a file. The readers opened with it share it, also on several threads.
+struct FFI_VortexFooter;
+
 struct FFI_VortexReader;
 
 struct FFI_VortexRuntime;
@@ -178,6 +181,9 @@ struct FFI_VortexReaderOptions
     /// merging.
     uint64_t coalesce_max_gap_bytes;
     uint64_t coalesce_max_read_bytes;
+    /// The footer of this file from `vortex_ffi_reader_footer`, or null. With a footer the open reads
+    /// nothing.
+    const FFI_VortexFooter *footer;
 };
 
 /// Nothing here is required: zero-initialize to read every row of every column.
@@ -210,6 +216,14 @@ struct FFI_VortexScanOptions
     /// order has nothing to do with it - and on a selective scan almost every split is empty, so
     /// reporting them costs far more than the rows do.
     bool report_empty_splits;
+    /// Divides the file into buckets of `bucket_rows` rows (the last one can be shorter): bucket
+    /// `i` has the rows `[i * bucket_rows, (i + 1) * bucket_rows)`. The scan reads only the rows of
+    /// `buckets`, and `on_chunk` gets the rows of each split, which can have rows of more than one
+    /// bucket. Zero means no buckets. Cannot be combined with a row range or a row selection.
+    uint64_t bucket_rows;
+    /// The buckets to read, sorted and unique. Null reads all buckets.
+    const uint64_t *buckets;
+    uint64_t num_buckets;
 };
 
 /// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
@@ -222,10 +236,12 @@ struct FFI_VortexScanCallbacks
 {
     void *context;
     /// Delivers a decoded split, borrowed until the callback returns. The callback reads it in
-    /// blocks with `vortex_ffi_split_next`.
+    /// blocks with `vortex_ffi_split_next`. With buckets (`FFI_VortexScanOptions::bucket_rows`),
+    /// the rows of the split are in the rows `[row_begin, row_end)` of the file; without them both
+    /// are zero.
     /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
     /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
-    int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index);
+    int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index, uint64_t row_begin, uint64_t row_end);
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one
@@ -399,6 +415,18 @@ FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
 /// Returns the total number of rows in the file.
 uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
 
+/// Returns the footer of the file for `FFI_VortexReaderOptions::footer`, to free with
+/// `vortex_ffi_footer_free`. It outlives the reader. Null for a reader opened with a footer, and for
+/// a file that the first read of the open brings whole, which a footer does not open faster.
+FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader);
+
+/// An estimate of the memory that the footer keeps, in bytes. Readers add to the footer the layouts
+/// they build, so the estimate counts the layouts of every column.
+uint64_t vortex_ffi_footer_memory_estimate(const FFI_VortexFooter *footer);
+
+/// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.
+void vortex_ffi_footer_free(FFI_VortexFooter *footer);
+
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
 /// Returns zero on success.
 int32_t vortex_ffi_reader_schema(const FFI_VortexReader *reader, ArrowSchema *out_schema, char **error);
@@ -453,9 +481,16 @@ void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
 void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
-/// `write` with the given `context`; `options` may be null. It drives a runtime of its own on the
-/// calling thread, so writing needs no threads from the caller. Returns null on failure.
-FFI_VortexWriter *vortex_ffi_writer_create(void *context,
+/// `write` with the given `context`, always on the thread inside `vortex_ffi_writer_write` or
+/// `vortex_ffi_writer_finish`; `options` may be null. Returns null on failure.
+///
+/// The chunks are compressed by tasks in the CPU queue of `runtime`, several at a time, and the
+/// threads that run the queue share the work with the thread inside the call. The file is the same
+/// byte for byte, whichever threads run the tasks: the segments are written in the order of the
+/// chunks. A null `runtime` gives the writer one of its own, without a notification callback, so
+/// all of the work is done inside the calls and writing needs no threads from the caller.
+FFI_VortexWriter *vortex_ffi_writer_create(const FFI_VortexRuntime *runtime,
+                                           void *context,
                                            FFI_VortexWriteCallback write,
                                            ArrowSchema *schema,
                                            const FFI_VortexWriterOptions *options,
