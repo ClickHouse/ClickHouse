@@ -5,6 +5,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# CI may inject `enable_software_prefetch_in_join = 0`, and then nothing below prefetches.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_software_prefetch_in_join=1"
+
 # Joins on keys that use the `hashed` and `two_level_hashed` maps, on a table with 150000 rows, so that they prefetch. A
 # prefetching join must neither build nor prefetch the key of a row that it skips.
 

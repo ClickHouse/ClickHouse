@@ -3,6 +3,9 @@
 
 -- The `LIMIT 0` skip of the range analysis follows the planning mode of the plan, not `make_distributed_plan` of the read's context.
 
+-- Pin (randomized in CI): a preferred projection needs the ranges, so it turns off the `LIMIT 0` skip this test checks.
+SET prefer_optimize_projection = 0;
+
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (k UInt64, flag UInt8) ENGINE = MergeTree ORDER BY (k, flag) SETTINGS index_granularity = 64;
 INSERT INTO t SELECT intDiv(number, 1000), number % 2 FROM numbers(100000);

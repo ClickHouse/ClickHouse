@@ -25,6 +25,7 @@ $CLICKHOUSE_CLIENT -q "
 
 # Without these, the randomized values turn lazy materialization off or make the counters vary from run to run.
 SETTINGS="query_plan_max_limit_for_lazy_materialization = 0, enable_parallel_replicas = 0, use_top_k_dynamic_filtering = 0,
+    max_bytes_for_lazy_final = 256000000,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0"
 
 # Prints `read_rows read_bytes total_rows_to_read` of the query.

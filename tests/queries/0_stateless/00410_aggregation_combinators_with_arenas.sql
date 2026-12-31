@@ -12,5 +12,8 @@ SELECT min(x), max(x) FROM (SELECT length(arrayReduce('groupUniqArray', [hex(num
 -- Disable external aggregation because the state is reset for each new block of data in 'runningAccumulate' function.
 SET max_bytes_before_external_group_by = 0;
 SET max_bytes_ratio_before_external_group_by = 0;
+-- For the same reason: CI may inject low adaptive aggregator freeze thresholds, and a frozen table emits the groups
+-- in many small blocks.
+SET adaptive_aggregator_freeze_threshold = 16384, adaptive_aggregator_freeze_threshold_bytes = 4194304, adaptive_aggregator_disable_thaw = 0;
 
 SELECT sum(length(runningAccumulate(x))) FROM (SELECT groupUniqArrayState(toString(number % 10)) AS x, number FROM (SELECT * FROM system.numbers LIMIT 11) GROUP BY number ORDER BY number);

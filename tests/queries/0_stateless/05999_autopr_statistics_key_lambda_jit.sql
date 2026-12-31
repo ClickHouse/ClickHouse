@@ -65,12 +65,12 @@ SELECT l.k, count() FROM t_hash_left AS l
 INNER JOIN (SELECT k FROM t_hash_right WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v])) AS r ON l.k = r.k
 GROUP BY l.k FORMAT Null SETTINGS enable_parallel_replicas = 0, enable_adaptive_aggregator = 0, optimize_aggregation_in_order = 0,
     max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_single_level_merge = 0,
-    query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, compile_expressions = 0, log_comment = '05999_key_hash_tables_collect';
+    query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, hash_join_layout = 'auto', compile_expressions = 0, log_comment = '05999_key_hash_tables_collect';
 SELECT l.k, count() FROM t_hash_left AS l
 INNER JOIN (SELECT k FROM t_hash_right WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v])) AS r ON l.k = r.k
 GROUP BY l.k FORMAT Null SETTINGS enable_parallel_replicas = 0, enable_adaptive_aggregator = 0, optimize_aggregation_in_order = 0,
     max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_parallel_single_level_merge = 0,
-    query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05999_key_hash_tables_compiled';
+    query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, hash_join_layout = 'auto', compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05999_key_hash_tables_compiled';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SYSTEM FLUSH LOGS query_log;

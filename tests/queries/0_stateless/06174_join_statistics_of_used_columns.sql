@@ -6,7 +6,7 @@
 SET use_statistics = 1, materialize_statistics_on_insert = 1;
 SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0, query_plan_join_swap_table = 'auto';
 SET collect_hash_table_stats_during_joins = 0, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, make_distributed_plan = 0;
-SET enable_join_runtime_filters = 0, join_algorithm = 'hash';
+SET enable_join_runtime_filters = 0, join_algorithm = 'hash', enable_hash_join_row_store = 1;
 
 DROP TABLE IF EXISTS wide;
 DROP TABLE IF EXISTS wide_small;

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Random settings limits: max_generic_compression_threads=(0, 0)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -11,8 +12,8 @@ ${CLICKHOUSE_CLIENT} -q "SELECT type, default LIKE 'auto(%)' FROM system.setting
 ${CLICKHOUSE_CLIENT} -q "SELECT value FROM system.settings WHERE name = 'max_generic_compression_threads' SETTINGS max_generic_compression_threads = 1"
 ${CLICKHOUSE_CLIENT} -q "SELECT value LIKE 'auto(%)' FROM system.settings WHERE name = 'max_generic_compression_threads' SETTINGS max_generic_compression_threads = 0"
 ${CLICKHOUSE_CLIENT} -q "SELECT value LIKE 'auto(%)' FROM system.settings WHERE name = 'max_generic_compression_threads' SETTINGS max_generic_compression_threads = 'auto'"
-# Versions before 26.12 compressed gzip on one thread.
-${CLICKHOUSE_CLIENT} -q "SET compatibility = '26.11'; SELECT getSetting('max_generic_compression_threads')"
+# Versions before 26.12 compressed gzip on one thread. `compatibility` does not change a setting passed on the command line.
+${CLICKHOUSE_CLIENT} -q "SET max_generic_compression_threads = DEFAULT; SET compatibility = '26.11'; SELECT getSetting('max_generic_compression_threads')"
 
 # The number of threads `auto` resolves to on this server, read without relying on the default.
 threads=$(${CLICKHOUSE_CLIENT} -q "SELECT getSetting('max_generic_compression_threads') SETTINGS max_generic_compression_threads = 0")

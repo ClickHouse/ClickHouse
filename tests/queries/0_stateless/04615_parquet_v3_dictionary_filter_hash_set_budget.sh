@@ -32,7 +32,7 @@ ${CLICKHOUSE_CLIENT} --query="
 
 # Isolate the dictionary filter and keep it always applicable. The watermark is budgeted per reader
 # stream, so pin the parsing parallelism to keep the per-reader share deterministic.
-CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_format_parquet_page_filter_push_down=0 --input_format_parquet_bloom_filter_push_down=0 --optimize_move_to_prewhere=0 --use_cache_for_count_from_files=0 --input_format_parquet_dictionary_filter_push_down=100000000 --max_threads=1 --max_parsing_threads=1"
+CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_format_parquet_page_filter_push_down=0 --input_format_parquet_bloom_filter_push_down=0 --optimize_move_to_prewhere=0 --use_cache_for_count_from_files=0 --input_format_parquet_dictionary_filter_push_down=100000000 --max_threads=1 --max_parsing_threads=1 --use_parquet_metadata_cache=1"
 
 run() {
     local watermark="$1"

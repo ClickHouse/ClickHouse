@@ -10,6 +10,9 @@
 -- Disable force_primary_key_reverse_order: the rows the boundary lets the reader skip follow the sorting key direction.
 SET force_primary_key_reverse_order = 0;
 
+-- Pin (randomized in CI): a small byte threshold freezes the local hash table, and then the dynamic filter skips no rows.
+SET adaptive_aggregator_freeze_threshold_bytes = 4194304;
+
 SET serialize_query_plan = 0;
 SET enable_parallel_replicas = 0;
 SET max_rows_to_group_by = 0;

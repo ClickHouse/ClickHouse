@@ -1,3 +1,6 @@
+-- Tags: no-random-settings
+-- no-random-settings: the test counts the changed settings, and CI injects hundreds of them.
+
 -- The settings changed by `compatibility` are logged in `system.query_log` along with those changed by the query itself.
 
 CREATE TABLE expected (test_case String, settings Map(String, String)) ENGINE = Memory;

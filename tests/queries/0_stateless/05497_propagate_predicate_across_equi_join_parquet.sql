@@ -4,6 +4,9 @@
 
 SET allow_nondeterministic_engine_arguments = 1;
 
+-- The test checks this pass
+SET query_plan_propagate_predicate_across_join = 1;
+
 -- Runtime filters would skip target data too
 SET enable_join_runtime_filters = 0;
 -- Under parallel replicas the reads are remote and the pass bails

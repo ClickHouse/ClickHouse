@@ -232,7 +232,7 @@ SELECT 'thaw',
     arraySort(groupArray(m)) = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT toUInt64(number % 20000) AS k, if(k < 100, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers(800000)) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1)),
     countIf((k, m) NOT IN (SELECT k, max(v) AS m FROM (SELECT toUInt64(number % 20000) AS k, if(k < 100, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers(800000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) = 0
 FROM (SELECT k, max(v) AS m FROM (SELECT toUInt64(number % 20000) AS k, if(k < 100, toUInt64(1000000000000 - number), number % 1000) AS v, number FROM numbers(800000)) GROUP BY k ORDER BY m DESC LIMIT 10)
-SETTINGS log_comment = '05978/thaw', max_threads = 1, adaptive_aggregator_freeze_threshold = 16384;
+SETTINGS log_comment = '05978/thaw', max_threads = 1, adaptive_aggregator_freeze_threshold = 16384, adaptive_aggregator_disable_thaw = 0;
 
 SELECT 'sparse argument',
     arraySort(groupArray(m)) = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT k, v, number FROM t_sparse) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1)),

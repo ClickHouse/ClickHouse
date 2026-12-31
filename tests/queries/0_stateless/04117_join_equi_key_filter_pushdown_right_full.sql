@@ -620,6 +620,7 @@ SELECT 'INNER JOIN ON, equal-typed float equi-key under a comparison: both Merge
 SELECT count() FROM (
     EXPLAIN PLAN indexes = 1
     SELECT count() FROM eq_pk_l AS l INNER JOIN eq_pk_r AS r ON l.a = r.x WHERE l.a = 5
+    SETTINGS query_plan_propagate_predicate_across_join = 1
 ) WHERE explain LIKE '%Granules: 1/%';
 
 DROP TABLE eq_pk_l;

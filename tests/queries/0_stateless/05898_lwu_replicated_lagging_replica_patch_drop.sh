@@ -25,7 +25,8 @@ $CLICKHOUSE_CLIENT --query "
     SYSTEM STOP REPLICATION QUEUES t_r2;
     UPDATE t_r1 SET val = 25 WHERE id = 2 SETTINGS enable_lightweight_update = 1;
     ALTER TABLE t_r1 APPLY PATCHES IN PARTITION 2 SETTINGS mutations_sync = 1;
-    ALTER TABLE t_r1 UPDATE val = 15 WHERE part_key = 1 SETTINGS mutations_sync = 1;
+    -- Without partition pruning (CI may inject it) each mutation would also queue a MUTATE_PART for the other partition.
+    ALTER TABLE t_r1 UPDATE val = 15 WHERE part_key = 1 SETTINGS mutations_sync = 1, optimize_mutations_with_partition_pruning = 1;
 "
 
 # Wait until t_r1 drops the applied patch part and t_r2 pulls that DROP_PART into its stopped queue.
@@ -39,7 +40,7 @@ echo "$pulled"
 # The next mutation of partition 2 can only run on t_r2: its source part there will already contain the update.
 $CLICKHOUSE_CLIENT --query "
     SYSTEM STOP REPLICATION QUEUES t_r1;
-    ALTER TABLE t_r1 UPDATE val = val + 1 WHERE part_key = 2 SETTINGS mutations_sync = 0;
+    ALTER TABLE t_r1 UPDATE val = val + 1 WHERE part_key = 2 SETTINGS mutations_sync = 0, optimize_mutations_with_partition_pruning = 1;
 "
 for _ in {1..120}; do
     queued=$($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.replication_queue WHERE database = currentDatabase() AND table = 't_r2' AND type = 'MUTATE_PART' AND startsWith(new_part_name, '2_')")

@@ -2,6 +2,8 @@
 -- The adaptive aggregator can add rows to a state that it merged into before. Every row is in its own part.
 
 SET enable_funnel_functions = 1;
+-- CI may inject `enable_adaptive_aggregator = 0`, which would skip the adaptive aggregator this test exercises.
+SET enable_adaptive_aggregator = 1;
 SET max_threads = 3, max_block_size = 66153, group_by_two_level_threshold = 166130, group_by_two_level_threshold_bytes = 1;
 
 DROP TABLE IF EXISTS t_sequence_next_node;

@@ -7,7 +7,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-CLIENT="$CLICKHOUSE_CLIENT --async_insert 1 --wait_for_async_insert 1 --async_insert_deduplicate 1
+# The test checks that the deduplication cache was hit, so it must be on.
+CLIENT="$CLICKHOUSE_CLIENT --async_insert 1 --wait_for_async_insert 1 --async_insert_deduplicate 1 --async_insert_use_deduplication_cache 1
     --async_insert_busy_timeout_min_ms 10 --async_insert_busy_timeout_max_ms 20"
 
 # A deduplicated insert schedules the cache update that loads its hash. It has to finish before the

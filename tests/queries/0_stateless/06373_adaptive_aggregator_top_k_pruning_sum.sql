@@ -14,6 +14,7 @@ SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size 
     query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 1,
     enable_adaptive_aggregator = 1, adaptive_aggregator_combine_rows = 1,
     adaptive_aggregator_freeze_threshold = 1024, adaptive_aggregator_freeze_threshold_bytes = 0,
+    adaptive_aggregator_disable_thaw = 0, -- CI may inject 1, with which the cell `thaw` does not thaw
     enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, serialize_query_plan = 0,
     exact_rows_before_limit = 0;
 
@@ -238,7 +239,7 @@ SELECT 'thaw',
     arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
     hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
 FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(number % 20000) AS k, toUInt32(if(k < 100, 1000000 - k, number % 1000)) AS v, number FROM numbers(800000)) GROUP BY k ORDER BY s DESC LIMIT 10)
-SETTINGS log_comment = '06373/thaw', max_threads = 1, adaptive_aggregator_freeze_threshold = 16384;
+SETTINGS log_comment = '06373/thaw', max_threads = 1, adaptive_aggregator_freeze_threshold = 16384, adaptive_aggregator_disable_thaw = 0;
 
 WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, toInt32(if(number % 4 = 0, 100000 - toInt64(number), toInt64(number % 1000) - 500)) AS v, number FROM numbers_mt(40000)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
 SELECT 'classic, sum Int32',

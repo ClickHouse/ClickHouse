@@ -1,5 +1,7 @@
 -- DISTINCT is removed from aggregate functions that ignore identical values: duplicates do not change the result.
 SET enable_analyzer = 1;
+-- The optimization under test, which CI may disable.
+SET optimize_redundant_distinct_in_aggregate_functions = 1;
 
 SELECT minDistinct(number % 5), maxDistinct(number % 5), MIN(DISTINCT number % 5), max(DISTINCT number % 5) FROM numbers(100);
 SELECT minDistinctIf(number % 5, number > 50), maxIfDistinct(number % 5, number < 3) FROM numbers(100);

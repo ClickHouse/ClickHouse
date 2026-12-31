@@ -11,6 +11,9 @@ INSERT INTO t_lazy_final_gates SELECT number, if(number < 20000, 7, 999), toStri
 INSERT INTO t_lazy_final_gates SELECT number, if(number < 20000, 7, 999), 'updated' FROM numbers(100000);
 
 SET query_plan_optimize_lazy_final = 1, optimize_read_in_order = 1, max_threads = 4;
+-- CI may inject `force_primary_key_reverse_order = 1` with `optimize_read_in_reverse_order_final = 0`: `ORDER BY k` is
+-- then a reverse read of the key, which `FINAL` refuses, so nothing is read in order and lazy `FINAL` stays enabled.
+SET optimize_read_in_reverse_order_final = 1;
 SET exact_rows_before_limit = 0;
 
 -- Filter without ORDER BY and LIMIT: lazy FINAL applies.

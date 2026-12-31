@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Random settings limits: output_format_parquet_data_page_size=(65536, None)
+# Random settings limits: output_format_parquet_data_page_size=(65536, None); output_format_parquet_data_page_row_limit=(20000, None)
 # - no-fasttest: writes and reads Parquet files
 
 # ORDER BY ... LIMIT over Parquet: a row group admitted before the top-K threshold excluded it is
