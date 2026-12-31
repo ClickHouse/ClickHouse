@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
+#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -114,9 +115,19 @@ bool isPartitionKeyFunctionOfKeys(
     return allOutputsDependsOnlyOnAllowedNodes(partition_key_outputs, irreducible_nodes, matches);
 }
 
+bool partitionKeyCanDistinguishSignedZeros(const ActionsDAG & partition_actions)
+{
+    for (const auto * input : partition_actions.getInputs())
+        if (hasTypeThatCanContainFloat(input->result_type))
+            return true;
+    return false;
+}
+
 bool isPartitionKeyFunctionOfKeys(const KeyDescription & partition_key, const ActionsDAG & key_actions, const Names & key_names)
 {
     const auto & partition_actions = partition_key.expression->getActionsDAG();
+    if (partitionKeyCanDistinguishSignedZeros(partition_actions))
+        return false;
     /// The DAG may output both partition key columns and source columns. For example, with
     /// `PARTITION BY toYYYYMM(date)`, its outputs can be `[toYYYYMM(date), date]`. Only `toYYYYMM(date)`
     /// defines the partition key; checking the source column `date` separately would be too strict.
@@ -130,6 +141,8 @@ ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
     const NameSet joined(columns.begin(), columns.end());
 
     ActionsDAG dag(array_join.getInputHeaders().front()->getColumnsWithTypeAndName());
+    /// the step does not return every column that it reads
+    std::erase_if(dag.getOutputs(), [&](const auto * output) { return !array_join.getOutputHeader()->has(output->result_name); });
     for (auto & output : dag.getOutputs())
         if (joined.contains(output->result_name))
             output = &dag.addArrayJoin(*output, output->result_name);
@@ -154,7 +167,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     /// more groups (or apply `group_by_overflow_mode`) per partition than the global limit allows.
     /// Fall back to normal aggregation, matching `make_distributed_plan`, which rejects this
     /// case for the same reason.
-    if (aggregating_step->getParams().max_rows_to_group_by != 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by != 0)
         return;
 
     const auto * expression_node = node.children.front();
@@ -178,7 +191,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
 
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(
-            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getParams().keys))
+            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getKeyNames()))
     {
         if (reading->requestOutputEachPartitionThroughSeparatePortForAggregation())
             aggregating_step->skipMerging();

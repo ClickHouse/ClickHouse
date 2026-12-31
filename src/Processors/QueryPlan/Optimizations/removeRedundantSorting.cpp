@@ -1,13 +1,15 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/FractionalLimitStep.h>
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
-#include <Processors/QueryPlan/IEJoinStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -31,6 +33,31 @@
 
 namespace DB::QueryPlanOptimizations
 {
+bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating)
+{
+    for (const auto & aggregate : aggregating.getDescription().aggregates)
+    {
+        auto action = NullsAction::EMPTY;
+        auto aggregate_function_properties
+            = AggregateFunctionFactory::instance().tryGetProperties(aggregate.function->getName(), action);
+        if (aggregate_function_properties && aggregate_function_properties->is_order_dependent)
+            return true;
+
+        /// sum*() with Floats depends on order
+        /// but currently, there is no way to specify property `is_order_dependent` for combination of aggregating function and data type as argument
+        /// so, we check explicitly for sum*() functions with Floats here
+        const auto aggregate_function = aggregate.function;
+        const String & func_name = aggregate_function->getName();
+        if (func_name.starts_with("sum"))
+        {
+            DataTypePtr data_type = aggregate_function->getArgumentTypes().front();
+            if (WhichDataType(removeNullable(data_type)).isFloat())
+                return true;
+        }
+    }
+    return false;
+}
+
 class RemoveRedundantSorting : public QueryPlanVisitor<RemoveRedundantSorting>
 {
     /// stack with nodes which affect order
@@ -146,6 +173,10 @@ private:
         chassert(!stack.empty());
         chassert(typeid_cast<const SortingStep *>(stack.back().node->step.get()));
 
+        /// The join above merges its sorted inputs. A local plan of parallel replicas has physical joins here already.
+        if (typeid_cast<const SortingStep &>(*stack.back().node->step).isSortingForMergeJoin())
+            return false;
+
         return checkNodeAffectingOrder(nodes_affect_order.back()) && checkPathFromCurrentSortingNode(nodes_affect_order.back());
     }
 
@@ -161,33 +192,7 @@ private:
 
         /// (1) aggregation
         if (const AggregatingStep * parent_aggr = typeid_cast<AggregatingStep *>(step_affect_order); parent_aggr)
-        {
-            if (parent_aggr->inOrder())
-                return false;
-
-            auto const & aggregates = parent_aggr->getParams().aggregates;
-            for (const auto & aggregate : aggregates)
-            {
-                auto action = NullsAction::EMPTY;
-                auto aggregate_function_properties
-                    = AggregateFunctionFactory::instance().tryGetProperties(aggregate.function->getName(), action);
-                if (aggregate_function_properties && aggregate_function_properties->is_order_dependent)
-                    return false;
-
-                /// sum*() with Floats depends on order
-                /// but currently, there is no way to specify property `is_order_dependent` for combination of aggregating function and data type as argument
-                /// so, we check explicitly for sum*() functions with Floats here
-                const auto aggregate_function = aggregate.function;
-                const String & func_name = aggregate_function->getName();
-                if (func_name.starts_with("sum"))
-                {
-                    DataTypePtr data_type = aggregate_function->getArgumentTypes().front();
-                    if (WhichDataType(removeNullable(data_type)).isFloat())
-                        return false;
-                }
-            }
-            return true;
-        }
+            return !parent_aggr->inOrder() && !aggregationDependsOnInputOrder(*parent_aggr);
         /// (2) sorting
         if (const auto * next_sorting = typeid_cast<const SortingStep *>(step_affect_order); next_sorting)
         {
@@ -230,14 +235,22 @@ private:
                 if (filter->getExpression().hasStatefulFunctions())
                     return false;
             }
-            else
+            else if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step); logical_join)
             {
-                const auto * trans = dynamic_cast<const ITransformingStep *>(step);
-                if (!trans)
-                    break;
-
-                if (!trans->getDataStreamTraits().preserves_sorting)
-                    break;
+                if (logical_join->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            /// The optimization runs again when the joins are already physical, see `optimizeTreeSecondPass`
+            else if (const auto * join = typeid_cast<const JoinStep *>(step); join)
+            {
+                const auto & condition = join->getJoin()->getJoinSpec().mixed;
+                if (condition && condition->actions->getActionsDAG().hasStatefulFunctions())
+                    return false;
+            }
+            else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(step); nested_loop_join)
+            {
+                if (nested_loop_join->getCondition().hasStatefulFunctions())
+                    return false;
             }
         }
 
@@ -259,22 +272,17 @@ private:
             if (typeid_cast<const WindowStep *>(step))
                 return false;
 
-            if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step)
-            {
-                if (typeid_cast<const FullSortingMergeJoin *>(join_step->getJoin().get()))
-                    return false;
-
-                /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
-                if (join_step->getJoin()->getTableJoin().kind() == JoinKind::Paste)
-                    return false;
-            }
+            /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
+            if (const auto * join_step = typeid_cast<const JoinStep *>(step);
+                join_step && join_step->getJoin()->getJoinSpec().kind == JoinKind::Paste)
+                return false;
 
             if (const auto * logical_join = typeid_cast<const JoinStepLogical *>(step);
                 logical_join && logical_join->getJoinOperator().kind == JoinKind::Paste)
                 return false;
 
-            /// (3) IEJoin merges its pre-sorted inputs, its sortings are not redundant
-            if (typeid_cast<const IEJoinStep *>(step))
+            /// (3) DISTINCT in order needs its sorted input
+            if (const auto * distinct = typeid_cast<const DistinctStep *>(step); distinct && !distinct->getSortDescription().empty())
                 return false;
         }
 

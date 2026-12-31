@@ -1,5 +1,6 @@
 #include <Processors/Transforms/RollupTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
+#include <Processors/Transforms/finalizeChunk.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnNullable.h>
@@ -95,7 +96,7 @@ bool hasExactlyCommutativeMerge(const IAggregateFunction & function)
     return true;
 }
 
-bool allMergesAreExactlyCommutative(const AggregateDescriptions & aggregates)
+bool allMergesAreExactlyCommutative(const BoundAggregates & aggregates)
 {
     for (const auto & aggregate : aggregates)
     {
@@ -151,21 +152,22 @@ Chunk finalizeAndConcatenate(Chunks && chunks, const ColumnsMask & aggregates_ma
 }
 
 GroupByModifierTransform::GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
+    : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys_size, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
+    , keys_size(params->params.keys_size)
     , finalized_header(params->getHeader())
+    , aggregates_mask(getAggregatesMask(keys_size, params->params.aggregates_size))
 {
-    keys.reserve(params->params.keys_size);
-    for (const auto & key : params->params.keys)
-        keys.emplace_back(input.getHeader().getPositionByName(key));
-
     intermediate_header = getOutputPort().getHeader();
     intermediate_header.erase(0);
 
     if (use_nulls)
     {
+        /// The states of the output have nullable keys.
         auto output_aggregator_params = params->params;
+        for (size_t key = 0; key < keys_size; ++key)
+            output_aggregator_params.states_header.getByPosition(key) = intermediate_header.getByPosition(key);
         output_aggregator = std::make_unique<Aggregator>(intermediate_header, output_aggregator_params);
     }
 }
@@ -194,7 +196,7 @@ void GroupByModifierTransform::makeKeysNullableIfNeeded(Columns & columns) const
 {
     if (!use_nulls)
         return;
-    for (auto key : keys)
+    for (size_t key = 0; key < keys_size; ++key)
         columns[key] = makeNullableOrLowCardinalityNullableSafe(columns[key]);
 }
 
@@ -219,9 +221,13 @@ MutableColumnPtr GroupByModifierTransform::getColumnWithDefaults(size_t key, siz
     return result_column;
 }
 
+void GroupByModifierTransform::finalize(Chunk & chunk) const
+{
+    finalizeChunk(chunk, aggregates_mask, finalized_header);
+}
+
 RollupTransform::RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_)
-    , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
+    : GroupByModifierTransform(std::move(header), std::move(params_), use_nulls_)
     , input_merge_is_redundant(allMergesAreExactlyCommutative(params->params.aggregates))
 {}
 
@@ -253,7 +259,7 @@ Chunk RollupTransform::generate()
             mergeConsumed();
         }
 
-        last_removed_key = keys.size();
+        last_removed_key = keys_size;
     }
 
     if (gen_chunks.empty())
@@ -262,7 +268,6 @@ Chunk RollupTransform::generate()
     if (last_removed_key)
     {
         --last_removed_key;
-        auto key = keys[last_removed_key];
 
         Chunks chunks;
         chunks.reserve(gen_chunks.size());
@@ -270,7 +275,7 @@ Chunk RollupTransform::generate()
         {
             auto num_rows = gen_chunk.getNumRows();
             auto columns = gen_chunk.getColumns();
-            columns[key] = getColumnWithDefaults(key, num_rows);
+            columns[last_removed_key] = getColumnWithDefaults(last_removed_key, num_rows);
             chunks.emplace_back(std::move(columns), num_rows);
         }
 
@@ -280,7 +285,10 @@ Chunk RollupTransform::generate()
     /// Only after the merge above: finalizing mutates the aggregate state columns it reads.
     auto gen_chunk = finalizeAndConcatenate(std::move(gen_chunks), aggregates_mask, finalized_header);
     if (!gen_chunk.empty())
-        gen_chunk.addColumn(0, ColumnUInt64::create(gen_chunk.getNumRows(), set_counter++));
+    {
+        gen_chunk.addColumn(0, ColumnUInt64::create(gen_chunk.getNumRows(), set_counter));
+        ++set_counter;
+    }
     return gen_chunk;
 }
 

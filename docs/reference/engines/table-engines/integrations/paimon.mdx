@@ -2,7 +2,6 @@
 description: 'This engine provides a read-only integration with existing Apache Paimon
   tables in Amazon S3, Azure, HDFS and locally stored tables.'
 sidebarTitle: 'Paimon'
-slug: /engines/table-engines/integrations/paimon
 title: 'Paimon table engine'
 doc_type: 'reference'
 ---
@@ -20,22 +19,24 @@ Creating `Paimon*` tables is gated by `enable_paimon_storage_engine` (disabled b
 SET enable_paimon_storage_engine = 1;
 
 CREATE TABLE paimon_table_s3
-    ENGINE = PaimonS3(url, [, access_key_id, secret_access_key] [,format] [,compression])
+    ENGINE = PaimonS3(url, [, access_key_id, secret_access_key] [,format])
 
 CREATE TABLE paimon_table_azure
-    ENGINE = PaimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format] [,compression_method])
+    ENGINE = PaimonAzure(connection_string|storage_account_url, container_name, blobpath, [,account_name], [,account_key] [,format])
 
 CREATE TABLE paimon_table_hdfs
-    ENGINE = PaimonHDFS(path_to_table, [,format] [,compression_method])
+    ENGINE = PaimonHDFS(path_to_table, [,format])
 
 CREATE TABLE paimon_table_local
-    ENGINE = PaimonLocal(path_to_table, [,format] [,compression_method])
+    ENGINE = PaimonLocal(path_to_table, [,format])
 ```
 
 ## Engine arguments {#engine-arguments}
 
 Description of the arguments coincides with description of arguments in engines `S3`, `AzureBlobStorage`, `HDFS` and `File` correspondingly.
-`format` stands for the format of data files in the Paimon table.
+`format` stands for the format of data files in the Paimon table, and accepts only `Parquet`, `ORC` or `Avro`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+Unlike the plain object-storage engines, data lake engines do not accept a `compression_method` (or `compression`) argument other than `auto` (the default; an empty string means the same) or `none`: the data files use the format's own internal codec, so the outer codec would be silently dropped on write and misinterpreted on read. Control file compression with the format-specific setting (for example, `output_format_parquet_compression_method`) instead.
 
 Engine parameters can be specified using [Named Collections](/concepts/features/configuration/server-config/named-collections)
 
@@ -323,10 +324,10 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |

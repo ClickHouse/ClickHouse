@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+f="f_04891_${CLICKHOUSE_DATABASE}"
+g="g_04891_${CLICKHOUSE_DATABASE}"
+
+${CLICKHOUSE_CLIENT} --multiquery <<SQL
+CREATE TABLE t_04891 (a UInt64) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE s_04891 (a UInt64) ENGINE = Memory;
+CREATE FUNCTION ${f} AS x -> x IN s_04891;
+CREATE FUNCTION ${g} AS x -> COLUMNS('^a$');
+SQL
+
+${CLICKHOUSE_CLIENT} -q "ALTER TABLE t_04891 ADD CONSTRAINT c CHECK ${f}(a)" 2>&1 | grep -m1 -o 'BAD_ARGUMENTS'
+${CLICKHOUSE_CLIENT} -q "CREATE HYPOTHETICAL INDEX i_04891 ON t_04891 (${f}(a)) TYPE minmax GRANULARITY 1" 2>&1 | grep -m1 -o 'BAD_ARGUMENTS'
+${CLICKHOUSE_CLIENT} -q "CREATE HYPOTHETICAL INDEX i_04891 ON t_04891 (${g}(a)) TYPE minmax GRANULARITY 1" 2>&1 | grep -m1 -o 'BAD_ARGUMENTS'
+
+${CLICKHOUSE_CLIENT} --multiquery <<SQL
+DROP FUNCTION ${f};
+DROP FUNCTION ${g};
+DROP TABLE s_04891;
+DROP TABLE t_04891;
+SQL

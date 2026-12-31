@@ -1,0 +1,27 @@
+--- the user cannot read the Backup database
+ACCESS_DENIED
+--- CREATE TABLE with its storage policy in a database named like the database inside the backup
+ok
+BAD_ARGUMENTS
+0
+--- a Distributed table with its storage policy
+BAD_ARGUMENTS
+0
+--- ATTACH TABLE with its storage policy
+ok
+BAD_ARGUMENTS
+0
+--- a custom disk with the name of its storage policy
+ok
+BAD_ARGUMENTS
+0
+--- the Backup database reads its backup, also after it is attached again
+[42]
+ok
+ok
+[42]
+--- the storage policy outlives the Backup database, a database created again with its name cannot use it
+ok
+ok
+BAD_ARGUMENTS
+0

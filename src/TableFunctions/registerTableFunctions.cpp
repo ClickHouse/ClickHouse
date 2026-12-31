@@ -31,6 +31,7 @@ void registerTableFunctions()
     registerTableFunctionRedis(factory);
     registerTableFunctionBigQuery(factory);
     registerTableFunctionElasticsearch(factory);
+    registerTableFunctionMSSQL(factory);
 
 #if USE_ARROWFLIGHT
     registerTableFunctionArrowFlight(factory);
@@ -70,6 +71,8 @@ void registerTableFunctions()
     registerTableFunctionSQLite(factory);
 #endif
 
+    registerTableFunctionOracle(factory);
+
     registerTableFunctionDictionary(factory);
 
     registerTableFunctionFormat(factory);
@@ -82,10 +85,7 @@ void registerTableFunctions()
     registerDataLakeTableFunctions(factory);
     registerDataLakeClusterTableFunctions(factory);
 
-#if USE_YTSAURUS
     registerTableFunctionYTsaurus(factory);
-#endif
-
 }
 
 }

@@ -1,6 +1,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
@@ -33,22 +34,21 @@ UInt64 computeWindowSize(UInt64 length, UInt64 offset)
 /// same value on every row and cannot distinguish groups.
 struct GroupingKeys
 {
-    Names names;
+    DataTypes types;
     VectorWithMemoryTracking<size_t> positions;
 };
 
-GroupingKeys filterNonConstKeys(const SharedHeader & header, const Names & column_names)
+GroupingKeys filterNonConstKeys(const SharedHeader & header, const ColumnNumbers & columns)
 {
     GroupingKeys out;
-    out.names.reserve(column_names.size());
-    out.positions.reserve(column_names.size());
-    for (const auto & name : column_names)
+    out.types.reserve(columns.size());
+    out.positions.reserve(columns.size());
+    for (const auto position : columns)
     {
-        auto position = header->getPositionByName(name);
-        const auto & column = header->getByPosition(position).column;
-        if (!(column && isColumnConst(*column)))
+        const auto & column = header->getByPosition(position);
+        if (!(column.column && isColumnConst(*column.column)))
         {
-            out.names.emplace_back(name);
+            out.types.emplace_back(column.type);
             out.positions.emplace_back(position);
         }
     }
@@ -105,16 +105,16 @@ void releaseHashTable(AggregatedDataVariants & data)
 }
 
 NegativeLimitByTransform::NegativeLimitByTransform(
-    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const Names & column_names)
+    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const ColumnNumbers & columns)
     : IAccumulatingTransform(header, header)
     , group_offset(group_offset_)
     , group_window_size(computeWindowSize(group_length_, group_offset_))
 {
-    auto grouping_keys = filterNonConstKeys(header, column_names);
+    auto grouping_keys = filterNonConstKeys(header, columns);
     key_positions = std::move(grouping_keys.positions);
 
-    data.keys_size = grouping_keys.names.size();
-    auto type = AggregatedDataVariants::chooseMethod(*header, grouping_keys.names, data.key_sizes);
+    data.keys_size = grouping_keys.types.size();
+    auto type = AggregatedDataVariants::chooseMethod(grouping_keys.types, data.key_sizes);
     data.init(type);
 
     ColumnsHashing::HashMethodContextSettings ctx_settings;
@@ -258,17 +258,21 @@ void NegativeLimitByTransform::consume(Chunk chunk)
         key_columns.push_back(normalized_cols.back().get());
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(key_columns, normalized_cols);
+
+    /// The table is of the method that `chooseMethod` returned and stays of it: single-level and not of
+    /// `Aggregator::mergeBlocks`, so the row loop is not compiled for the other variants.
     switch (data.type)
     {
-#define M(NAME, IS_TWO_LEVEL) \
+#define M(NAME) \
     case AggregatedDataVariants::Type::NAME: \
         consumeImpl(*data.NAME, key_columns, columns_ptr, num_rows); \
         break;
-        APPLY_FOR_AGGREGATED_VARIANTS(M)
+        APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
 
-        case AggregatedDataVariants::Type::EMPTY:
-        case AggregatedDataVariants::Type::without_key:
+        default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AggregatedDataVariants type in NegativeLimitByTransform::consume");
     }
 }
@@ -358,16 +362,18 @@ Chunk NegativeLimitByTransform::generate()
 
 
 NegativeLimitBySortedStreamTransform::NegativeLimitBySortedStreamTransform(
-    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr)
+    SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const PositionalSortDescription & sorted_columns_descr)
     : IInflatingTransform(header, header)
     , group_offset(group_offset_)
     , group_window_size(computeWindowSize(group_length_, group_offset_))
 {
-    Names key_names;
-    key_names.reserve(sorted_columns_descr.size());
-    for (const auto & column_description : sorted_columns_descr)
-        key_names.push_back(column_description.column_name);
-    key_positions = filterNonConstKeys(header, key_names).positions;
+    for (const auto & key : sorted_columns_descr)
+    {
+        /// A constant key has the same value in every row, so it does not tell the groups apart.
+        const auto & column = header->getByPosition(key.column_number).column;
+        if (!column || !isColumnConst(*column))
+            key_positions.push_back(key.column_number);
+    }
 
     prev_key_columns.reserve(key_positions.size());
     for (size_t position : key_positions)
@@ -388,8 +394,7 @@ void NegativeLimitBySortedStreamTransform::rememberKey(const Columns & cols, UIn
 {
     for (size_t i = 0; i < prev_key_columns.size(); ++i)
     {
-        if (!prev_key_columns[i]->empty())
-            prev_key_columns[i]->popBack(prev_key_columns[i]->size());
+        prev_key_columns[i] = prev_key_columns[i]->cloneEmpty();
         prev_key_columns[i]->insertFrom(*cols[i], row);
     }
 }
@@ -442,7 +447,8 @@ void NegativeLimitBySortedStreamTransform::dropOffsetRows(GroupWindow & window) 
     }
 }
 
-void NegativeLimitBySortedStreamTransform::appendToPending(const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
+void NegativeLimitBySortedStreamTransform::appendToPending(
+    DequeWithMemoryTracking<ChunkSlice> & pending, const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
 {
     if (!pending.empty())
     {
@@ -462,7 +468,7 @@ void NegativeLimitBySortedStreamTransform::finalizeWindow(GroupWindow & window)
     for (const auto & slice : window.slices)
     {
         chassert(slice.length > 0);
-        appendToPending(slice.columns, slice.start, slice.length);
+        appendToPending(pending, slice.columns, slice.start, slice.length);
     }
     window = {};
 }
@@ -501,6 +507,11 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
     /// Segment the sorted chunk into maximal runs of rows that share the same key; each run is
     /// one group.
     SortedKeyRuns key_runs(normalized_keys.size());
+
+    /// The slice at the back of `pending` that holds the kept rows of the last whole group, to extend with the rows of
+    /// the next one. Null when something else was appended after it.
+    ChunkSlice * kept_slice = nullptr;
+
     while (run_start < num_rows)
     {
         const UInt64 run_end = getEqualRangeEndAssumeSorted(key_runs, normalized_keys, run_start, num_rows, 1);
@@ -511,7 +522,21 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
             const UInt64 kept = std::min(run_end - run_start, group_window_size);
             const UInt64 dropped = std::min(group_offset, kept);
             if (kept > dropped)
-                appendToPending(columns_ptr, run_end - kept, kept - dropped);
+            {
+                const UInt64 start = run_end - kept;
+                if (kept_slice && kept_slice->start + kept_slice->length == start)
+                {
+                    kept_slice->length += kept - dropped;
+                }
+                else
+                {
+                    if (kept_slice)
+                        pending.push_back({columns_ptr, start, kept - dropped});
+                    else
+                        appendToPending(pending, columns_ptr, start, kept - dropped);
+                    kept_slice = &pending.back();
+                }
+            }
         }
         else
         {
@@ -519,7 +544,10 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
 
             /// Group boundary: close the current run, finalize, start a new run.
             if (run_end != num_rows)
+            {
                 finalizeWindow(current_group_window);
+                kept_slice = nullptr;
+            }
         }
 
         run_start = run_end;

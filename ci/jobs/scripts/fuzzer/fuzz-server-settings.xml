@@ -11,7 +11,7 @@
         <allow_tuple_element_aggregation>1</allow_tuple_element_aggregation>
         <allow_commit_order_projection>1</allow_commit_order_projection>
         <!-- `support_phrase_search` in a text index definition -->
-        <allow_experimental_text_index_phrase_search>1</allow_experimental_text_index_phrase_search>
+        <enable_text_index_phrase_search>1</enable_text_index_phrase_search>
         <!-- `is_deleted` column of ReplacingMergeTree and `OPTIMIZE ... CLEANUP` -->
         <allow_experimental_replacing_merge_with_cleanup>1</allow_experimental_replacing_merge_with_cleanup>
         <enable_adaptive_codec_selection>1</enable_adaptive_codec_selection>

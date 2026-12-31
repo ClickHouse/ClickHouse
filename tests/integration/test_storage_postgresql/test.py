@@ -1,10 +1,11 @@
 import logging
+import os
 import time
 from multiprocessing.dummy import Pool
 
 import pytest
 
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, get_docker_compose_path, run_and_check
 from helpers.config_cluster import pg_pass
 from helpers.postgres_utility import get_postgres_conn
 
@@ -47,6 +48,28 @@ def setup_teardown():
     node1.query("CREATE DATABASE test")
 
 
+@pytest.fixture(scope="module")
+def postgres13(started_cluster):
+    """A PostgreSQL 13 server in the cluster's network, started only for the tests that request it."""
+    compose = os.path.join(get_docker_compose_path(), "docker_compose_postgres_13.yml")
+    try:
+        run_and_check(started_cluster.compose_cmd("-f", compose, "up", "-d", "--no-build"))
+        ip = started_cluster.get_instance_ip("postgres13")
+        deadline = time.time() + 120
+        while True:  # the image restarts the server once after initdb
+            try:
+                conn = get_postgres_conn(ip, 5432)
+                break
+            except Exception:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.5)
+        yield conn
+        conn.close()
+    finally:
+        run_and_check(started_cluster.compose_cmd("-f", compose, "rm", "--stop", "--force", "-v"))
+
+
 def test_postgres_select_insert(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
     table_name = "test_many"
@@ -67,10 +90,6 @@ def test_postgres_select_insert(started_cluster):
     assert (node1.query(check2)).rstrip() == "30000"
     assert (node1.query(check3)).rstrip() == "5000"
     assert (node1.query(check4)).rstrip() == "1"
-
-    # Triggers issue https://github.com/ClickHouse/ClickHouse/issues/26088
-    # for i in range(1, 1000):
-    #     assert (node1.query(check1)).rstrip() == '10000', f"Failed on {i}"
 
     node1.query(
         f"""
@@ -969,6 +988,15 @@ def test_limit_pushdown(started_cluster):
     assert result == "99"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
 
+    # A `LIMIT` above the signed 64-bit range is valid in ClickHouse, while the `LIMIT` of PostgreSQL
+    # is a `bigint`. Such a limit cuts off nothing, so it is not sent, instead of failing the query
+    # with `bigint out of range`.
+    result, queries = run(
+        "SELECT count() FROM (SELECT * FROM pg_limit_pushdown LIMIT 9223372036854775808)"
+    )
+    assert result == "100"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
     # A real `LIMIT 0` returns nothing and never asks PostgreSQL for a single row.
     result, _ = run("SELECT count() FROM (SELECT * FROM pg_limit_pushdown LIMIT 0)")
     assert result == "0"
@@ -976,6 +1004,20 @@ def test_limit_pushdown(started_cluster):
     # ORDER BY is applied locally, so the remote result must not be truncated.
     result, queries = run(
         "SELECT count() FROM (SELECT * FROM pg_limit_pushdown ORDER BY id DESC LIMIT 5)"
+    )
+    assert result == "5"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
+    # `SHUFFLE` samples from all rows, so its LIMIT must stay local. This table is read in insertion order, so a
+    # sample of its first 10 rows would have `max(id) = 10`.
+    result, queries = run(
+        "SELECT count(), max(id) > 10 FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 10)"
+    )
+    assert result == "10\t1"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
+    result, queries = run(
+        "SELECT count() FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 5 OFFSET 3)"
     )
     assert result == "5"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
@@ -1444,6 +1486,34 @@ def test_postgres_unqualified_pg_catalog_relation(started_cluster):
         started_cluster.postgres_conn.commit()
 
 
+def test_postgres13_schema_inference(started_cluster, postgres13):
+    """Structure discovery without a schema works against PostgreSQL 13, whose `array_position` is (anyarray, anyelement)."""
+    cursor = postgres13.cursor()
+    cursor.execute("SHOW server_version_num")
+    assert cursor.fetchone()[0].startswith("13")
+    cursor.execute("DROP TABLE IF EXISTS pg13_items")
+    cursor.execute(
+        "CREATE TABLE pg13_items (id integer, value text, doubled integer GENERATED ALWAYS AS (id * 2) STORED)"
+    )
+    cursor.execute("INSERT INTO pg13_items (id, value) VALUES (1, 'a'), (2, 'b')")
+
+    args = f"'postgres13:5432', 'postgres', 'pg13_items', 'postgres', '{pg_pass}'"
+    expected = "1\ta\t2\n2\tb\t4\n"
+    assert node1.query(f"SELECT id, value, doubled FROM postgresql({args}) ORDER BY id") == expected
+
+    node1.query(f"CREATE TABLE test.pg13_items ENGINE = PostgreSQL({args})")
+    assert node1.query("SELECT id, value, doubled FROM test.pg13_items ORDER BY id") == expected
+
+    node1.query("DROP DATABASE IF EXISTS pg13")
+    node1.query(
+        f"CREATE DATABASE pg13 ENGINE = PostgreSQL('postgres13:5432', 'postgres', 'postgres', '{pg_pass}')"
+    )
+    try:
+        assert node1.query("SELECT id, value, doubled FROM pg13.pg13_items ORDER BY id") == expected
+    finally:
+        node1.query("DROP DATABASE pg13")
+
+
 def test_postgres_cancel_propagates_mid_stream(started_cluster):
     """Cancelling a query over `postgresql(...)` must interrupt the server-side `COPY` mid-stream.
 
@@ -1766,6 +1836,13 @@ def test_postgres_query_passing(started_cluster):
     assert node1.query(f"SELECT big FROM {q_wide}").rstrip() == big_value
     assert node1.query(f"SELECT arr2 FROM {q_wide}").rstrip() == "[[1,2],[3,4]]"
 
+    # A query that ends with a comment: the structure, the array dimensions and the data are all read through it.
+    q_comment = (
+        f"postgresql('{host}', 'postgres', query('SELECT arr2 FROM {wide_name} -- the arrays'), "
+        f"'postgres', '{pg_pass}')"
+    )
+    assert node1.query(f"SELECT arr2 FROM {q_comment}").rstrip() == "[[1,2],[3,4]]"
+
     # When the first sampled row of an array column is NULL or an empty array, the number of dimensions
     # cannot be inferred. The query path must fail early during schema inference with a clear error (as the
     # table-name path does in its recheck_array step) instead of silently inferring a one-dimensional array
@@ -1922,6 +1999,132 @@ def test_postgres_strict_query_local_only_column(started_cluster):
     node1.query("DROP TABLE pg_strict_local_only")
     cursor.execute(f"DROP TABLE {table_name}")
     started_cluster.postgres_conn.commit()
+
+
+def test_postgres_bytea(started_cluster):
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_bytea, test_bytea_copy")
+    cursor.execute("DROP DOMAIN IF EXISTS bytea_domain")
+    cursor.execute("CREATE DOMAIN bytea_domain AS bytea")
+    for name in ("test_bytea", "test_bytea_copy"):
+        cursor.execute(
+            f"CREATE TABLE {name} (id integer NOT NULL, t text, b bytea, d bytea_domain, f bytea NOT NULL, a bytea[] NOT NULL)"
+        )
+    cursor.execute(
+        r"""INSERT INTO test_bytea VALUES
+        (1, '\xdeadbeef', '\xdeadbeef', '\x005c', '\x00ff', ARRAY['\xdeadbeef', '\x22', NULL]::bytea[]),
+        (2, 'abc', 'abc', '', '\x6162', ARRAY['\x']::bytea[]),
+        (3, NULL, NULL, NULL, '\x0000', ARRAY['\x5c']::bytea[])"""
+    )
+
+    def func(table, user="postgres"):
+        return f"postgresql('postgres1:5432', 'postgres', '{table}', '{user}', '{pg_pass}')"
+
+    select = "SELECT id, t, hex(b), hex(d), hex(f), arrayMap(x -> hex(x), a) FROM {} ORDER BY id"
+    expected = (
+        "1\t\\\\xdeadbeef\tDEADBEEF\t005C\t00FF\t['DEADBEEF','22',NULL]\n"
+        "2\tabc\t616263\t\t6162\t['']\n"
+        "3\t\\N\t\\N\t\\N\t0000\t['5C']\n"
+    )
+
+    columns = "id Int32, t Nullable(String), b Nullable(String), d Nullable(String), f FixedString(2), a Array(Nullable(String))"
+    for name in ("test_bytea", "test_bytea_copy"):
+        node1.query(
+            f"CREATE TABLE test.{name} ({columns}) ENGINE = PostgreSQL('postgres1:5432', 'postgres', '{name}', 'postgres', '{pg_pass}')"
+        )
+    assert node1.query(select.format("test.test_bytea")) == expected
+
+    # A query passed to PostgreSQL as is.
+    assert (
+        node1.query(
+            f"SELECT hex(x) FROM postgresql('postgres1:5432', 'postgres', query('SELECT b AS x FROM test_bytea WHERE id = 1'), 'postgres', '{pg_pass}')"
+        )
+        == "DEADBEEF\n"
+    )
+
+    # The bytes that are read can be written back.
+    node1.query("INSERT INTO test.test_bytea_copy SELECT * FROM test.test_bytea")
+    assert node1.query(select.format("test.test_bytea_copy")) == expected
+    cursor.execute("SELECT count(*) FROM (SELECT * FROM test_bytea EXCEPT SELECT * FROM test_bytea_copy) AS t")
+    assert cursor.fetchall() == [(0,)]
+
+    # The other way to insert, with prepared statements.
+    cursor.execute("CREATE UNIQUE INDEX ON test_bytea_copy (id)")
+    node1.query(
+        f"""INSERT INTO FUNCTION postgresql('postgres1:5432', 'postgres', 'test_bytea_copy', 'postgres', '{pg_pass}', '', 'ON CONFLICT DO NOTHING')
+        (id, b, f, a) VALUES (4, unhex('00FE5C'), unhex('FF00'), [unhex('FE')])"""
+    )
+    cursor.execute("SELECT encode(b, 'hex'), encode(f, 'hex'), encode(a[1], 'hex') FROM test_bytea_copy WHERE id = 4")
+    assert cursor.fetchall() == [("00fe5c", "ff00", "fe")]
+
+    # A condition on a `bytea` column is not pushed down, the others are.
+    table = "test.test_bytea"
+    assert node1.query(f"SELECT id FROM {table} WHERE b = unhex('DEADBEEF')") == "1\n"
+    assert node1.query(f"SELECT id FROM {table} WHERE id < 3 AND b != unhex('DEADBEEF')") == "2\n"
+    assert node1.query(f"SELECT id FROM {table} WHERE b = unhex('DEADBEEF') OR id = 3 ORDER BY id") == "1\n3\n"
+    assert node1.query(f"SELECT id FROM {table} WHERE b = 'abc' LIMIT 1") == "2\n"
+    assert node1.query(f"SELECT id FROM {table} WHERE t = 'abc' SETTINGS external_table_strict_query = 1") == "2\n"
+    assert "INCORRECT_QUERY" in node1.query_and_get_error(
+        f"SELECT id FROM {table} WHERE b = 'abc' SETTINGS external_table_strict_query = 1"
+    )
+
+    # The result does not depend on the text format that is configured in PostgreSQL.
+    # A user that can only insert is able to insert.
+    cursor.execute("DROP ROLE IF EXISTS bytea_user")
+    cursor.execute(f"CREATE ROLE bytea_user LOGIN PASSWORD '{pg_pass}'")
+    cursor.execute("ALTER ROLE bytea_user SET bytea_output = 'escape'")
+    cursor.execute("GRANT SELECT ON test_bytea TO bytea_user")
+    cursor.execute("GRANT INSERT ON test_bytea_copy TO bytea_user")
+    assert (
+        node1.query(f"SELECT id, hex(b), hex(d) FROM {func('test_bytea', 'bytea_user')} ORDER BY id")
+        == "1\tDEADBEEF\t005C\n2\t616263\t\n3\t\\N\t\\N\n"
+    )
+    node1.query(
+        """INSERT INTO test.test_bytea_copy (id, b, f, a)
+        SELECT 5, 'x', 'yz', [] SETTINGS postgresql_decode_bytea = 1"""
+    )
+    node1.query(
+        f"""CREATE TABLE test.insert_only (id Int32, b String, f String, a Array(String))
+        ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_bytea_copy', 'bytea_user', '{pg_pass}')"""
+    )
+    node1.query("INSERT INTO test.insert_only VALUES (6, unhex('C0'), unhex('C1'), [])")
+    cursor.execute("SELECT encode(b, 'hex') FROM test_bytea_copy WHERE id = 6")
+    assert cursor.fetchall() == [("c0",)]
+
+    # The text form, as before the setting was added.
+    settings = {"postgresql_decode_bytea": 0}
+    assert (
+        node1.query(f"SELECT b, a FROM {func('test_bytea')} WHERE b = '\\\\xdeadbeef'", settings=settings)
+        == "\\\\xdeadbeef\t['\\\\xdeadbeef','\\\\x22','']\n"
+    )
+    node1.query("INSERT INTO test.insert_only VALUES (7, '\\\\xc0', 'a', [])", settings=settings)
+    cursor.execute("SELECT encode(b, 'hex') FROM test_bytea_copy WHERE id = 7")
+    assert cursor.fetchall() == [("c0",)]
+
+    cursor.execute("DROP TABLE test_bytea, test_bytea_copy")
+    cursor.execute("DROP DOMAIN bytea_domain")
+    cursor.execute("DROP ROLE bytea_user")
+
+
+def test_postgres_bytea_array_domain_copy(started_cluster):
+    # A domain over `bytea[]` is inferred as `Nullable(String)`, so it is copied in its text form, not as a scalar `bytea`.
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_bytea_array_src, test_bytea_array_dst")
+    cursor.execute("DROP DOMAIN IF EXISTS bytea_array_domain")
+    cursor.execute("CREATE DOMAIN bytea_array_domain AS bytea[]")
+    cursor.execute("CREATE TABLE test_bytea_array_src (a bytea_array_domain)")
+    cursor.execute("CREATE TABLE test_bytea_array_dst (a bytea_array_domain)")
+    cursor.execute("INSERT INTO test_bytea_array_src VALUES (ARRAY[decode('deadbeef', 'hex')])")
+
+    def func(table):
+        return f"postgresql('postgres1:5432', 'postgres', '{table}', 'postgres', '{pg_pass}')"
+
+    node1.query(f"INSERT INTO FUNCTION {func('test_bytea_array_dst')} SELECT * FROM {func('test_bytea_array_src')}")
+    cursor.execute("SELECT encode(a[1], 'hex') FROM test_bytea_array_dst")
+    assert cursor.fetchall() == [("deadbeef",)]
+
+    cursor.execute("DROP TABLE test_bytea_array_src, test_bytea_array_dst")
+    cursor.execute("DROP DOMAIN bytea_array_domain")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 #if USE_AWS_S3
 
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadPoolTaskTracker.h>
 #include <Common/ThreadStatus.h>
@@ -13,11 +14,12 @@
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Interpreters/Context.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/LimitSeekableReadBuffer.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/S3Common.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/ReadBufferFromString.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/StdStreamFromReadBuffer.h>
 #include <IO/ReadBufferFromS3.h>
 
@@ -91,14 +93,14 @@ namespace
             const std::optional<ObjectAttributes> & object_metadata_,
             ThreadPoolCallbackRunnerUnsafe<void> schedule_,
             BlobStorageLogWriterPtr blob_storage_log_,
-            const LoggerPtr log_,
+            const LoggerPtr & log_,
             bool use_upload_checksum_algorithm_)
             : client_ptr(client_ptr_)
             , dest_bucket(dest_bucket_)
             , dest_key(dest_key_)
             , request_settings(request_settings_)
             , object_metadata(object_metadata_)
-            , schedule(schedule_)
+            , schedule(std::move(schedule_))
             , blob_storage_log(blob_storage_log_)
             , log(log_)
             /// `GCS` does not accept the AWS flexible checksum headers (`x-amz-checksum-*`, `x-amz-sdk-checksum-algorithm`)
@@ -275,6 +277,9 @@ namespace
         {
             /// Keep the retries of this cleanup when the query or merge is cancelled. The in-flight parts are already waited for.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
+            /// The upload may be aborted because a part did not fit in the memory limit, and the memory can still be at
+            /// that limit: do not let it interrupt the cleanup, which would leave the uploaded parts in the bucket.
+            LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
             LOG_TRACE(log, "Aborting multipart upload. Bucket: {}, Key: {}, Upload_id: {}", dest_bucket, dest_key, multipart_upload_id);
             S3::AbortMultipartUploadRequest abort_request;
@@ -294,10 +299,10 @@ namespace
                                            outcome.IsSuccess() ? "" : outcome.GetError().GetMessage());
         }
 
-        void checkObjectAfterUpload()
+        void checkObjectAfterUpload(const S3::Client & client)
         {
             LOG_TRACE(log, "Checking object {} exists after upload", dest_key);
-            S3::checkObjectExists(*client_ptr, dest_bucket, dest_key, {}, "Immediately after upload");
+            S3::checkObjectExists(client, dest_bucket, dest_key, {}, "Immediately after upload");
             LOG_TRACE(log, "Object {} exists after upload", dest_key);
         }
 
@@ -497,7 +502,7 @@ namespace
                 dest_key_,
                 request_settings_,
                 object_metadata_,
-                schedule_,
+                std::move(schedule_),
                 blob_storage_log_,
                 getLogger("copyDataToS3File"),
                 /* use_upload_checksum_algorithm =*/ true)
@@ -515,7 +520,7 @@ namespace
                 performMultipartUpload();
 
             if (request_settings[S3RequestSetting::check_objects_after_upload])
-                checkObjectAfterUpload();
+                checkObjectAfterUpload(*client_ptr);
         }
 
     private:
@@ -692,6 +697,7 @@ namespace
             size_t src_offset_,
             size_t src_size_,
             size_t src_object_size_,
+            const std::shared_ptr<const S3::Client> & dest_client_ptr_,
             const String & dest_bucket_,
             const String & dest_key_,
             const S3::S3RequestSettings & request_settings_,
@@ -707,7 +713,7 @@ namespace
                 dest_key_,
                 request_settings_,
                 object_metadata_,
-                schedule_,
+                std::move(schedule_),
                 blob_storage_log_,
                 getLogger("copyS3File"),
                 /* use_upload_checksum_algorithm =*/ false)
@@ -716,6 +722,7 @@ namespace
             , offset(src_offset_)
             , size(src_size_)
             , src_object_size(src_object_size_)
+            , dest_client_ptr(dest_client_ptr_)
             /// Native multipart copy is disabled for `S3Express` buckets: there `Client::doRequest` forces
             /// `CreateMultipartUpload` to use a flexible checksum, but the copy path does not propagate the per-part
             /// checksums returned by `UploadPartCopy` into `CompleteMultipartUpload`, which then fails. Large objects
@@ -761,8 +768,9 @@ namespace
 
             bool copied = use_single_operation_copy ? performSingleOperationCopy() : performMultipartUploadCopy();
 
+            /// The source client may be refused by the destination, e.g. for lacking its `x-amz-request-payer`.
             if (copied && request_settings[S3RequestSetting::check_objects_after_upload])
-                checkObjectAfterUpload();
+                checkObjectAfterUpload(*dest_client_ptr);
             return copied;
         }
 
@@ -772,6 +780,7 @@ namespace
         size_t offset;
         size_t size;
         size_t src_object_size;
+        std::shared_ptr<const S3::Client> dest_client_ptr;
         bool supports_multipart_copy;
         bool is_ranged_copy;
         const ReadSettings read_settings;
@@ -952,6 +961,21 @@ namespace
 }
 
 
+namespace
+{
+    /// Reads from the memory it owns. Like `ReadBufferFromOwnString`, but the data is in a `Memory`, which is allocated
+    /// with a check of the memory limit, while a `String` is allocated with `operator new`, which by default is not.
+    class ReadBufferFromOwnMemory : private Memory<>, public ReadBufferFromMemory
+    {
+    public:
+        explicit ReadBufferFromOwnMemory(Memory<> && memory_)
+            : Memory<>(std::move(memory_)), ReadBufferFromMemory(Memory<>::data(), Memory<>::size())
+        {
+        }
+    };
+}
+
+
 std::unique_ptr<StdStreamFromReadBuffer> createS3UploadBody(
     const CreateReadBuffer & create_read_buffer, size_t offset, size_t size)
 {
@@ -959,14 +983,18 @@ std::unique_ptr<StdStreamFromReadBuffer> createS3UploadBody(
     /// the read from the write: a source read failure happens here and is contained, while the
     /// upload body has no failable inner source buffer, so the SDK can rewind and resend it on a
     /// retry without re-reading the (possibly broken) source.
-    String part_data;
-    part_data.resize(size);
+    ///
+    /// Many bodies are in memory at once: up to `max_inflight_parts_for_one_file` for every file that is being copied,
+    /// and a backup copies many files in parallel. So the memory of a body is allocated with a check of the memory
+    /// limit: at the limit the upload fails with `MEMORY_LIMIT_EXCEEDED` instead of the server growing past it.
+    /// It is allocated before the source is opened, so a refused allocation leaves nothing to undo.
+    Memory<> part_data(size);
 
     LimitSeekableReadBuffer read_buffer(create_read_buffer(), offset, size);
     read_buffer.readStrict(part_data.data(), size);
 
     return std::make_unique<StdStreamFromReadBuffer>(
-        std::make_unique<ReadBufferFromOwnString>(std::move(part_data)), size);
+        std::make_unique<ReadBufferFromOwnMemory>(std::move(part_data)), size);
 }
 
 
@@ -991,7 +1019,7 @@ void copyDataToS3File(
         dest_key,
         settings,
         object_metadata,
-        schedule,
+        std::move(schedule),
         blob_storage_log};
     helper.performCopy();
 }
@@ -1053,6 +1081,7 @@ namespace
             src_offset,
             src_size,
             src_object_size,
+            dest_s3_client,
             dest_bucket,
             dest_key,
             settings,

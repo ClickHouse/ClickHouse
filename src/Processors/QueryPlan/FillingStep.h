@@ -26,7 +26,7 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return sort_description; }
+    [[nodiscard]] SortDescription getSortDescription() const override { return sort_description; }
     [[nodiscard]] const InterpolateDescriptionPtr & getInterpolateDescription() const { return interpolate_description; }
 
     void serialize(Serialization & ctx) const override;
@@ -34,6 +34,9 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
+
+    /// How many leading `ORDER BY` keys the output is still sorted by.
+    [[nodiscard]] size_t getPreservedSortPrefixSize() const;
 
 private:
     void updateOutputHeader() override;

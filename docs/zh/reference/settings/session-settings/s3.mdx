@@ -3,7 +3,7 @@ title: 's3_* 会话设置'
 sidebarTitle: 's3_*'
 toc_max_heading_level: 2
 description: 's3_* 自动生成分组中的 ClickHouse 会话设置。'
-doc_type: '参考'
+doc_type: 'reference'
 ---
 
 {/*自动生成开始*/}
@@ -75,6 +75,24 @@ initial: `data.Parquet.gz` -&gt; `data.1.Parquet.gz` -&gt; `data.2.Parquet.gz`�
 
 ListObject 请求一次批次中可返回的最大文件数
 
+## s3_list_object_parallelism {#s3_list_object_parallelism}
+
+<SettingsInfoBlock type="UInt64" default_value="16" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16"},{"label": "新增设置：在兼容 S3 的对象存储上（`s3` 和 `s3Cluster` 表函数、`S3` 表引擎，以及它们的 `gcs`、`cosn`、`oss` 别名）列出含通配符的路径时，通过并行遍历公共前缀树，使用多个并发 `ListObjects` 请求进行列出。previous_value=1，因此将 `compatibility` 设为 26.12 之前的版本时会恢复原有行为（串行列出）。"}]}]} />
+
+从兼容 S3 的对象存储读取数据 (`s3` 表函数、`S3` 表引擎、`s3Cluster` 表函数，以及它们的 `gcs`、`cosn`、`oss` 别名) 且路径包含通配符时，用于列出文件的并发 `ListObjects` 请求数。
+
+当该值大于 `1` 时，将通过遍历“目录”树 (即由 `/` 分隔符构成的公共前缀) 来列出匹配的文件，最多使用该数量的线程并行执行，而不是在单个串行流中对整个前缀逐页列出。对于包含数百万个对象的桶，这可以大幅提升查询速度，尤其适用于分层分区的布局 (例如 `year=*/month=*/`) ，因为遍历过程中会直接剪除整个不匹配的子树。
+
+列出过程起初与串行列出相同：先获取路径固定前缀下键的前两个数据页 (参见 `s3_list_object_keys_size`) 。如果这两页已包含所有键，则列出过程与串行列出完全一致：请求相同，文件也按键的字典序排列。否则，这些数据页中的文件排在最前面。如果这些数据页显示存在大量“目录”且每个目录仅含少量文件，同时路径未排除其中任何一个，则继续按串行方式列出。否则，遍历仅列出这些数据页之后的键，并按需启动线程。例外情况是读取 `_tags` 虚拟列的查询以及 S3 Express 目录桶：此时会立即开始遍历。
+
+遍历以未指定的顺序列出文件，因此文件的读取顺序同样是未指定的。此外，遍历会为每个“目录”单独发送一个带 `/` 分隔符的请求，并通过只请求单个键的请求来探测键；而串行列出仅请求路径的固定前缀，不带分隔符，每页 `s3_list_object_keys_size` 个键。因此，凭证必须允许此类请求：如果存储桶策略仅允许针对该确切前缀、仅在不带分隔符时或仅在每页为特定键数时执行 `s3:ListBucket`，则足以支持串行列出，但不足以支持遍历。使用此类策略时，请设置 `s3_list_object_parallelism = 1`。
+
+schema 推断和 hive 分区检测始终使用串行列出，因此其结果不受此设置影响。
+
+值为 `0` 或 `1` 时保持串行列出，与 26.12 之前的版本一致。递归通配符 (`**`) 始终使用串行列出。
+
 ## s3_min_upload_part_size {#s3_min_upload_part_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
@@ -89,6 +107,16 @@ ListObject 请求一次批次中可返回的最大文件数
 
 可从查询过滤器中提取并用于文件迭代的 `_path` 值的最大数量，而不是通过 glob 列举文件。
 0 表示禁用。
+
+## s3_request_payer {#s3_request_payer}
+
+<SettingsInfoBlock type="S3RequestPayer" default_value="none" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "none"},{"label": "新增设置，用于访问请求者付费的 S3 存储桶。"}]}]} />
+
+设置为 `requester` 即可访问请求者付费的 `S3` 存储桶：此后每个请求都会携带请求头 `x-amz-request-payer: requester`，由请求者承担请求费用和数据传输费用。可选值：`none` (默认值，不发送该请求头) 、`requester`。
+
+该设置在创建 `S3` 客户端时生效，因此适用于查询级别的用法，例如 `s3` 表函数和 `BACKUP ... TO S3`；对于已创建的长期存在的客户端，例如 `S3` 磁盘或配置了独立凭证的 `S3` 表，之后在单个查询中执行的 `SET` 不会对其重新配置。对于这类情况，请在 `<s3>` 服务器配置的端点配置节或磁盘定义中使用 `request_payer` 键，该键的优先级也高于此设置。
 
 ## s3_request_timeout_ms {#s3_request_timeout_ms}
 
@@ -108,6 +136,19 @@ ListObject 请求一次批次中可返回的最大文件数
 
 * 0 — 如果空文件与请求的格式不兼容，`SELECT` 会抛出异常。
 * 1 — 对于空文件，`SELECT` 返回空结果。
+
+## s3_skip_hidden_files {#s3_skip_hidden_files}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置：按通配符列出文件时，跳过非通配符前缀之下存在以 `_` 或 `.` 开头的路径分段的对象，与其他 Hive 生态读取器的行为保持一致。设置了 `partition_strategy = 'hive'` 的表始终会跳过此类路径。"}]}]} />
+
+启用或禁用在 [S3](/zh/reference/engines/table-engines/integrations/s3) 引擎表中按通配符列出文件时跳过隐藏路径。隐藏路径指的是：在路径的非通配符前缀之下，存在以 `_` 或 `.` 开头的路径分段的对象。包含 `=` 的分段属于分区目录 (例如分区列 `_p` 对应的 `_p=1`) ，不视为隐藏路径。Hive 生态的写入器 (Hive、Spark、Trino) 会在此类路径下暂存尚未完成的输出并写入标记对象 (`_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) ，读取这些对象会与写入器的提交产生竞争：查询可能返回未提交的数据；若写入器在读取过程中重命名或删除暂存对象，查询还可能失败。非通配符前缀内的分段不做检查。对于设置了 `partition_strategy = 'hive'` 的表，无论此设置取何值，都会始终跳过隐藏路径。
+
+可选值：
+
+* 0 — 读取通配符匹配到的所有对象。
+* 1 — 跳过非通配符前缀之下包含隐藏路径分段的对象。
 
 ## s3_slow_all_threads_after_network_error {#s3_slow_all_threads_after_network_error}
 

@@ -60,3 +60,47 @@ SELECT id FROM tab ORDER BY L2Distance(vec, [0.0, 0.0, 0.0]) LIMIT 1; -- { serve
 SELECT id FROM tab ORDER BY L2Distance(vec, [1e300, 1.0, 1.0]) LIMIT 1; -- { serverError INCORRECT_QUERY }
 
 DROP TABLE tab;
+
+-- The reference vector is checked against the quantization of the stored index, not of the index definition.
+-- The two differ until the mutation has run. No search before the ALTER: it would cache the index with the old definition.
+
+CREATE TABLE tab (id Int32, vec Array(Float32), INDEX idx vec TYPE vector_similarity('hnsw', 'L2Distance', 3, 'i8', 32, 128))
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO tab VALUES (0, [1.0, 0.0, 0.0]), (1, [0.0, 1.0, 0.0]), (2, [0.0, 0.0, 1.0]);
+
+SYSTEM STOP MERGES tab;
+ALTER TABLE tab DROP INDEX idx, ADD INDEX idx vec TYPE vector_similarity('hnsw', 'L2Distance', 3, 'f32', 32, 128) SETTINGS alter_sync = 0;
+
+SELECT id FROM tab ORDER BY L2Distance(vec, [0.0, 0.0, 0.0]) LIMIT 1; -- { serverError INCORRECT_QUERY }
+
+DROP TABLE tab;
+
+-- A stored index with another distance function than the definition is refused, its order would be wrong
+
+CREATE TABLE tab (id Int32, vec Array(Float32), INDEX idx vec TYPE vector_similarity('hnsw', 'L2Distance', 3, 'i8', 32, 128))
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO tab VALUES (0, [1.0, 0.0, 0.0]), (1, [0.0, 1.0, 0.0]), (2, [0.0, 0.0, 1.0]);
+
+SYSTEM STOP MERGES tab;
+ALTER TABLE tab DROP INDEX idx, ADD INDEX idx vec TYPE vector_similarity('hnsw', 'cosineDistance', 3, 'i8', 32, 128) SETTINGS alter_sync = 0;
+
+SELECT id FROM tab ORDER BY cosineDistance(vec, [1.0, 0.0, 0.0]) LIMIT 1; -- { serverError INCORRECT_DATA }
+
+DROP TABLE tab;
+
+-- The same if the index was cached before the ALTER
+
+CREATE TABLE tab (id Int32, vec Array(Float32), INDEX idx vec TYPE vector_similarity('hnsw', 'L2Distance', 3, 'i8', 32, 128))
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO tab VALUES (0, [1.0, 0.0, 0.0]), (1, [0.0, 1.0, 0.0]), (2, [0.0, 0.0, 1.0]);
+SELECT id FROM tab ORDER BY L2Distance(vec, [1.0, 0.0, 0.0]) LIMIT 1 FORMAT Null;
+
+SYSTEM STOP MERGES tab;
+ALTER TABLE tab DROP INDEX idx, ADD INDEX idx vec TYPE vector_similarity('hnsw', 'cosineDistance', 3, 'i8', 32, 128) SETTINGS alter_sync = 0;
+
+SELECT id FROM tab ORDER BY cosineDistance(vec, [1.0, 0.0, 0.0]) LIMIT 1; -- { serverError INCORRECT_DATA }
+
+DROP TABLE tab;

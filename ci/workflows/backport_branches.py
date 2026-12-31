@@ -1,6 +1,6 @@
 from praktika import Workflow
 
-from ci.defs.defs import DOCKERS, SECRETS, ArtifactConfigs
+from ci.defs.defs import DOCKERS, GH_AUTH_WRITE_LAMBDA_NAME, SECRETS, ArtifactConfigs
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.workflow_hooks.filter_job import should_skip_job
 
@@ -17,7 +17,10 @@ workflow = Workflow.Config(
         *[
             job
             for job in JobConfigs.build_jobs
-            if any(t in job.name for t in ("amd_asan_ubsan", "amd_tsan", "amd_debug"))
+            if any(
+                t in job.name
+                for t in ("amd_asan_ubsan", "amd_tsan", "amd_debug", "arm_asan_ubsan", "arm_tsan")
+            )
         ],
         *JobConfigs.release_build_jobs,
         *[
@@ -71,6 +74,12 @@ workflow = Workflow.Config(
     ],
     workflow_filter_hooks=[should_skip_job],
     post_hooks=[],
+    # `enable_automerge` merges a green backport from the final job, and merging
+    # a pull request needs `contents: write`. The default token minter
+    # (`Settings.GH_AUTH_LAMBDA_NAME`) gives `contents: read` only, and the merge
+    # is refused with "Resource not accessible by integration
+    # (mergePullRequest)" - mint the token from the write-capable lambda.
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 WORKFLOWS = [

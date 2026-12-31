@@ -3,6 +3,8 @@
 -- `Aggregating` below on the pushed input. It wins when the pushed side is huge but has few
 -- distinct keys.
 
+SET query_plan_remove_unused_joins = 0; -- The joins are what is tested, including the ones whose other side is not read
+
 DROP TABLE IF EXISTS t_push_facts;
 DROP TABLE IF EXISTS t_push_dims;
 DROP TABLE IF EXISTS t_push_dims_multi;
@@ -44,6 +46,8 @@ SET query_plan_join_swap_table = 'auto';
 SET join_runtime_filter_min_probe_rows = 1000;
 SET query_plan_optimize_join_order_limit = 10;
 SET param__internal_cascades_cluster_node_count = 4;
+-- The expected plans depend on the cost model, so the test sets its values.
+SET param__internal_cascades_cost_config = '{"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
 SET param__internal_join_table_stat_hints = '{"t_push_facts": {"cardinality": 100000000, "avg_row_bytes": 12, "distinct_keys": {"key": 100}}, "t_push_dims": {"cardinality": 1000, "avg_row_bytes": 20, "distinct_keys": {"key": 1000}}}';
 
 SELECT '-- 1. huge left side, few distinct keys: partial aggregation is pushed below the LEFT JOIN';

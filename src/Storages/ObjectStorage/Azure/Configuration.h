@@ -78,6 +78,8 @@ struct AzureStorageParsedArguments : private StorageParsedArguments
 
     Path blob_path;
     AzureBlobStorage::ConnectionParams connection_params;
+    /// The `version_id` argument: the version of the blob to read. Empty for the current version.
+    String blob_version_id;
 };
 
 class StorageAzureConfiguration : public StorageObjectStorageConfiguration
@@ -98,10 +100,12 @@ public:
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
     std::string getEngineName() const override { return engine_name; }
+    SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     Path getRawPath() const override { return blob_path; }
     void setRawPath(const Path & path) override { blob_path = path; }
-    std::string_view getRawURI() const override { return blob_path.path; }
+    String getRawURI() const override;
+    String getURIForAccessCheck(const String & write_path) const override;
 
     String getNamespace() const override { return connection_params.getContainer(); }
 
@@ -110,9 +114,15 @@ public:
     StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const override;
 
     String getContainer() const { return connection_params.getContainer(); }
+    String getConnectionURLWithoutQuery() const
+    {
+        return getSasKey().empty() ? connection_params.getConnectionURLWithoutQuery() : connection_params.endpoint.storage_account_url;
+    }
     String getAccountName() const { return connection_params.endpoint.account_name; }
     String getAccountKey() const { return connection_params.endpoint.account_key; }
     String getSasKey() const { return connection_params.endpoint.sas_auth; }
+    /// The version of the blob that is read (the `version_id` argument), or an empty string for the current version.
+    const String & getBlobVersionId() const { return blob_version_id; }
 
     void check(ContextPtr context) override;
 
@@ -155,6 +165,7 @@ private:
     Path blob_path;
     Paths blobs_paths TSA_GUARDED_BY(paths_mutex);
     AzureBlobStorage::ConnectionParams connection_params;
+    String blob_version_id;
     DiskPtr disk;
 
     String onelake_client_id;
