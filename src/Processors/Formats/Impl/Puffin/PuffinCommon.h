@@ -17,6 +17,7 @@ inline constexpr Int64 DELETION_VECTOR_MAX_POSITION = 0x7FFFFFFE80000000LL;
 inline constexpr Int32 DELETION_VECTOR_MAX_KEY = std::numeric_limits<Int32>::max() - 1;
 inline constexpr const char * PUFFIN_DELETION_VECTOR_BLOB_TYPE = "deletion-vector-v1";
 inline constexpr const char * PUFFIN_DATASKETCHES_THETA_BLOB_TYPE = "apache-datasketches-theta-v1";
+inline constexpr const char * PUFFIN_DATASKETCHES_HLL_BLOB_TYPE = "apache-datasketches-hll-v1";
 
 struct PuffinBlob
 {

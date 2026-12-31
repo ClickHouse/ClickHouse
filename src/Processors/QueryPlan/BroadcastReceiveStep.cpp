@@ -43,7 +43,6 @@ std::unique_ptr<IQueryPlanStep> BroadcastReceiveStep::deserialize(Deserializatio
     size_t shard_id_count = 0;
     readVarUInt(shard_id_count, ctx.in);
     Strings list_of_shard_ids;
-    list_of_shard_ids.reserve(shard_id_count);
     for (size_t i = 0; i < shard_id_count; ++i)
     {
         String shard_id;
