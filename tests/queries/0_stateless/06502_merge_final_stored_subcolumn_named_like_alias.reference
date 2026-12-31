@@ -56,5 +56,7 @@ added_key: merged	1	zero	(0)
 only_alias	8	7
 only_alias	8	7
 only_alias	8	7
+only_alias: default	33
+only_alias: default with PREWHERE	33
 version_default: FINAL	new	1
 version_default: merged	new	1

@@ -71,9 +71,12 @@ SELECT 'added_key: merged', id, s, tup FROM added_key ORDER BY s;
 -- A part whose only column became an ALIAS still gives the number of rows.
 CREATE TABLE only_alias (a UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS {{ compact }};
 INSERT INTO only_alias SELECT number FROM numbers(3);
-ALTER TABLE only_alias ADD COLUMN b UInt64 DEFAULT 7;
+ALTER TABLE only_alias ADD COLUMN b UInt64 DEFAULT 7, ADD COLUMN c UInt64 DEFAULT a + 10;
 ALTER TABLE only_alias MODIFY COLUMN a UInt64 ALIAS b + 1;
 SELECT 'only_alias', a, b FROM only_alias;
+-- `PREWHERE` reads `a` for the number of rows of `b`. It does not change the values of `c`.
+SELECT 'only_alias: default', sum(c) FROM only_alias;
+SELECT 'only_alias: default with PREWHERE', sum(c) FROM only_alias PREWHERE b = 7;
 
 -- The part does not store the parent of the version (a TTL removed it), so the version comes from its DEFAULT. `d` still means the ALIAS.
 CREATE TABLE version_default (id UInt64, v UInt64, public UInt64, s String, tup Tuple(f UInt64) DEFAULT tuple(v))

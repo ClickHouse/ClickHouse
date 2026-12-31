@@ -550,11 +550,12 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             return description && is_not_stored(*description);
         };
 
-        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): a column with the name
-        /// of an `EPHEMERAL` or `ALIAS` column there is not that column.
+        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`). If the table has no such
+        /// subcolumn, the name is of the `ALIAS` column itself, which can be read to know the number of rows.
         /// The block may become empty, the number of rows is passed to the expressions separately.
         for (const auto & column : combined_columns)
-            if (is_not_stored(column) && additional_columns.has(column.name))
+            if (is_not_stored(column) && additional_columns.has(column.name)
+                && combined_columns.hasSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column.name))
                 additional_columns.erase(column.name);
 
         /// Convert columns list to block. And convert subcolumns to full columns.
