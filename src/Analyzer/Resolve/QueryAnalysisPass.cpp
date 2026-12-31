@@ -49,16 +49,14 @@ bool canBeSentToOtherServers(const QueryTreeNodePtr & query_or_union_node)
 {
     if (const auto * query_node = query_or_union_node->as<QueryNode>())
     {
-        for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
-        {
-            const auto * table_node = table_expression->as<TableNode>();
-            const auto * table_function_node = table_expression->as<TableFunctionNode>();
-            const auto storage = table_node ? table_node->getStorage() : table_function_node ? table_function_node->getStorage() : nullptr;
+        /// Only the servers of the leftmost table can get the query. Other remote tables return only columns, and so does an external database.
+        const auto table_expression = extractLeftTableExpression(query_node->getJoinTreeNodeTyped());
+        const auto * table_node = table_expression->as<TableNode>();
+        const auto * table_function_node = table_expression->as<TableFunctionNode>();
+        const auto storage = table_node ? table_node->getStorage() : table_function_node ? table_function_node->getStorage() : nullptr;
 
-            /// An external database returns only columns.
-            if (storage && storage->isRemote() && !storage->isExternalDatabase())
-                return true;
-        }
+        if (storage && storage->isRemote() && !storage->isExternalDatabase())
+            return true;
     }
 
     const auto context = getQueryContext(query_or_union_node, {});

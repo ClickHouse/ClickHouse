@@ -9,9 +9,11 @@ own filters, self join	[3]
 refreshable reading the target	[1]
 local insert
 IN t OR IN u	[1,2,3]
+IN t OR IN u, joined with a remote table	[1,2]
 IN u OR IN t	[1,2,3]
 insert from another server
 IN t OR IN u	[1,2,3]
+IN t OR IN u, joined with a remote table	[1,2]
 IN u OR IN t	[1,2,3]
 RETURNING
 [1,2,3]
@@ -26,5 +28,5 @@ GLOBAL IN over a remote table
 IN inside GLOBAL JOIN with a remote table
 [1,2,3]
 IN inside a materialized CTE that is read twice, with a remote table
-[1,2,3]
-[1,2,3]
+[1,2]
+[1,2]

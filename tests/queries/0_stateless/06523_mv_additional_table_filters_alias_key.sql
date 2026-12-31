@@ -40,6 +40,7 @@ DROP TABLE a, o, a_refresh, dst;
 -- Two `IN` subqueries that differ only in the alias have different filters: https://github.com/ClickHouse/ClickHouse/issues/148205
 CREATE TABLE src (n UInt64) ENGINE = Memory;
 CREATE TABLE lookup (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE lookup_remote AS lookup ENGINE = Distributed(test_shard_localhost, currentDatabase(), lookup);
 CREATE TABLE dst (name String, n UInt64) ENGINE = Memory;
 INSERT INTO lookup VALUES (1), (2), (3);
 
@@ -47,6 +48,9 @@ CREATE MATERIALIZED VIEW mv_t_u TO dst AS SELECT 'IN t OR IN u' AS name, n FROM 
     SETTINGS additional_table_filters = {'t': 'n = 1', 'u': 'n > 1'};
 CREATE MATERIALIZED VIEW mv_u_t TO dst AS SELECT 'IN u OR IN t' AS name, n FROM src WHERE n IN (SELECT n FROM src AS u) OR n IN (SELECT n FROM src AS t)
     SETTINGS additional_table_filters = {'t': 'n = 1', 'u': 'n > 1'};
+CREATE MATERIALIZED VIEW mv_join_remote TO dst AS SELECT 'IN t OR IN u, joined with a remote table' AS name, s.n AS n FROM src AS s JOIN lookup_remote AS r ON s.n = r.n
+    WHERE s.n IN (SELECT n FROM lookup AS t) OR s.n IN (SELECT n FROM lookup AS u)
+    SETTINGS additional_table_filters = {'t': 'n = 1', 'u': 'n = 2'};
 
 SELECT 'local insert';
 INSERT INTO src VALUES (1), (2), (3);
@@ -74,10 +78,10 @@ GLOBAL JOIN (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS t) OR n IN
 SELECT 'IN inside a materialized CTE that is read twice, with a remote table';
 WITH cte AS MATERIALIZED (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS t) OR n IN (SELECT n FROM lookup AS u))
 SELECT arraySort(groupUniqArray(n)) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup) GLOBAL JOIN cte AS c1 USING (n) GLOBAL JOIN cte AS c2 USING (n)
-SETTINGS enable_materialized_cte = 1;
+SETTINGS enable_materialized_cte = 1, additional_table_filters = {'t': 'n = 1', 'u': 'n = 2'};
 WITH cte AS MATERIALIZED (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS u) OR n IN (SELECT n FROM lookup AS t))
 SELECT arraySort(groupUniqArray(n)) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup) GLOBAL JOIN cte AS c1 USING (n) GLOBAL JOIN cte AS c2 USING (n)
-SETTINGS enable_materialized_cte = 1;
+SETTINGS enable_materialized_cte = 1, additional_table_filters = {'t': 'n = 1', 'u': 'n = 2'};
 
-DROP TABLE mv_t_u, mv_u_t;
-DROP TABLE src, lookup, dst;
+DROP TABLE mv_t_u, mv_u_t, mv_join_remote;
+DROP TABLE src, lookup, lookup_remote, dst;
