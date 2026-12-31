@@ -209,6 +209,26 @@ SELECT 'projection', toString((assumeNotNull(k), assumeNotNull(k) > 5)) AS v, co
 SETTINGS optimize_use_implicit_projections = 1;
 DROP TABLE t_float_tuple;
 
+SELECT '-- a function below assumeNotNull: the value under a NULL depends on the other rows in the block';
+SET short_circuit_function_evaluation_for_nulls_threshold = 1;
+CREATE TABLE t_calculated (n UInt64, k Nullable(String)) ENGINE = MergeTree PARTITION BY assumeNotNull(empty(k)) ORDER BY n
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0;
+INSERT INTO t_calculated SELECT number, nullIf(materialize('a'), if(number % 2, 'a', 'b')) FROM numbers(100);
+SELECT partition, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_calculated' AND active;
+SELECT 'pruning', count() FROM t_calculated WHERE assumeNotNull(empty(k)) = 1;
+SELECT 'constant folding', count() FROM t_calculated WHERE assumeNotNull(empty(k)) = 1
+SETTINGS use_partition_pruning = 0, use_constant_folding_in_index_analysis = 1;
+SELECT 'projection', assumeNotNull(empty(k)) AS v, count() FROM t_calculated GROUP BY v ORDER BY v SETTINGS optimize_use_implicit_projections = 1;
+DROP TABLE t_calculated;
+
+CREATE TABLE t_lambda (n UInt64, k Nullable(String)) ENGINE = MergeTree PARTITION BY arrayMap(x -> assumeNotNull(concat(k, x)), ['x'])[1] ORDER BY n
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0;
+INSERT INTO t_lambda SELECT number, nullIf(materialize('a'), if(number % 2, 'a', 'b')) FROM numbers(100);
+SELECT 'in a lambda', count() FROM t_lambda WHERE arrayMap(x -> assumeNotNull(concat(k, x)), ['x'])[1] = 'x';
+DROP TABLE t_lambda;
+
 SELECT '-- the projection is used for NULLs with the default under them';
 CREATE TABLE t_default (n UInt64, k Nullable(UInt64)) ENGINE = MergeTree PARTITION BY assumeNotNull(k) ORDER BY n
 SETTINGS allow_nullable_key = 1;

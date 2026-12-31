@@ -58,5 +58,12 @@ projection	0	100
 (1,(-0,0))	100
 constant folding	100
 projection	(0,0)	100
+-- a function below assumeNotNull: the value under a NULL depends on the other rows in the block
+0	100
+pruning	50
+constant folding	50
+projection	0	50
+projection	1	50
+in a lambda	50
 -- the projection is used for NULLs with the default under them
 1

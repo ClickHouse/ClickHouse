@@ -27,9 +27,9 @@ namespace
 
 using Nodes = VectorWithMemoryTracking<const ActionsDAG::Node *>;
 
-Nodes getInputs(const ActionsDAG::Node * root)
+Nodes getSubtree(const ActionsDAG::Node * root)
 {
-    Nodes inputs;
+    Nodes nodes;
     Nodes stack{root};
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     while (!stack.empty())
@@ -38,11 +38,28 @@ Nodes getInputs(const ActionsDAG::Node * root)
         stack.pop_back();
         if (!visited.insert(node).second)
             continue;
-        if (node->type == ActionsDAG::ActionType::INPUT)
-            inputs.push_back(node);
+        nodes.push_back(node);
         stack.insert(stack.end(), node->children.begin(), node->children.end());
     }
-    return inputs;
+    return nodes;
+}
+
+Nodes getInputs(const ActionsDAG::Node * root)
+{
+    auto nodes = getSubtree(root);
+    std::erase_if(nodes, [](const auto * node) { return node->type != ActionsDAG::ActionType::INPUT; });
+    return nodes;
+}
+
+/// The value under a NULL in the result of a function depends on the other rows of the block: the function is not executed if all of
+/// them are NULL. The body of a lambda is not in this DAG, so it counts as such a function.
+bool mayCalculateNullable(const ActionsDAG::Node * root)
+{
+    return std::ranges::any_of(getSubtree(root), [](const auto * node)
+    {
+        return (node->type == ActionsDAG::ActionType::FUNCTION && node->result_type->isNullable())
+            || WhichDataType(node->result_type).isFunction();
+    });
 }
 
 bool canHoldNull(const ActionsDAG::Node * input)
@@ -109,6 +126,7 @@ PartitionKeyOfNullRows::PartitionKeyOfNullRows(const KeyDescription & partition_
 
     std::optional<String> single_column;
     bool is_single = true;
+    bool reads_only_columns = true;
 
     for (size_t i = 0; i < key_nodes.size(); ++i)
     {
@@ -127,12 +145,13 @@ PartitionKeyOfNullRows::PartitionKeyOfNullRows(const KeyDescription & partition_
         if (elements[i].reads_under_null)
         {
             elements[i].can_contain_float = hasTypeThatCanContainFloat(key_nodes[i]->result_type);
+            reads_only_columns &= !mayCalculateNullable(key_nodes[i]);
             is_single &= inputs.size() == 1 && (!single_column || *single_column == inputs.front()->result_name);
             single_column = inputs.front()->result_name;
         }
     }
 
-    if (!single_column || !is_single || !reads_only_nullable_columns)
+    if (!single_column || !is_single || !reads_only_columns || !reads_only_nullable_columns)
         return;
 
     try
