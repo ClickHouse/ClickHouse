@@ -1,0 +1,28 @@
+merge()
+1	all_1_1_0
+all_1_1_0	1
+all_1_1_0	1	101
+101	1
+0	all_1_1_0	1
+1
+1
+Merge
+1	all_1_1_0
+all_1_1_0	1
+all_1_1_0	1	101
+101	1
+0	all_1_1_0	1
+1
+1
+PREWHERE
+all_1_1_0	1
+101	1
+no filter
+all_1_1_0	100	0
+all_1_1_0	101	1
+all_1_1_0	102	2
+all_1_1_0	103	3
+all_1_1_0	104	4
+some parts have no projection
+all_2_2_0	101	1
+all_1_1_0	202	2
