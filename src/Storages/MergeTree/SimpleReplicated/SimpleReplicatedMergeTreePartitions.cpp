@@ -1119,7 +1119,9 @@ PartitionCommandsResultInfo StorageSimpleReplicatedMergeTree::attachPartition(
 
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, query_context, renamed_parts);
+    /// An attached part gets a mutation version newer than every mutation (`reset_mutation`), so no pending mutation applies to it.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, query_context, renamed_parts, /* check_simple_aggregate_functions */ true, /* pending_metadata_mutations_apply */ false);
 
     /// The parts that are attached to several replicas are attached to the table only once:
     /// the hash of the part is used as the identifier of the block for deduplication.
