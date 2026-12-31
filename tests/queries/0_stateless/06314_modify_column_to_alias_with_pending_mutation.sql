@@ -2,7 +2,7 @@
 -- One of the same type is refused while an unfinished mutation reads the column, also through a subcolumn, another ALIAS,
 -- a default the part does not store, a MATERIALIZED column or TTL it computes, or a subquery or dictionary, also inside such
 -- an expression. A stored column that uses it is read as stored. A table-qualified name reads the column, a lambda argument
--- or a tuple element with its name does not.
+-- or a tuple element with its name does not, also when the tuple is an ALIAS column.
 -- Every `b_*` column below is read in one way by the pending mutations, and no pending mutation reads a `free*` column.
 
 SET mutations_sync = 2;
@@ -19,6 +19,7 @@ CREATE TABLE t_pending
     b Int32,
     b_alias Int32, c_alias Int32 ALIAS b_alias,
     b_tuple Tuple(x Int32),
+    b_field Int32, c_field Tuple(x Int32) ALIAS CAST(tuple(b_field), 'Tuple(x Int32)'),
     b_lambda Int32,
     b_ttl Int32, d Date, c_ttl Int32 DEFAULT b_ttl TTL d + INTERVAL 1 DAY,
     b_unstored Int32,
@@ -30,12 +31,12 @@ CREATE TABLE t_pending
     free_stored Int32, c_stored Int32 DEFAULT free_stored,
     free_kept Int32, c_kept Int32 DEFAULT free_kept,
     free_lambda Int32, c_lambda Array(Int32) MATERIALIZED arrayMap(free_lambda -> free_lambda + 1, [1, 2]),
-    free_field Int32, tup Tuple(free_field Int32),
+    free_field Int32, tup Tuple(free_field Int32), c_tup Tuple(free_field Int32) ALIAS CAST(tuple(a), 'Tuple(free_field Int32)'),
     free_index Int32, INDEX free_index y TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY a;
-INSERT INTO t_pending (a, b, b_alias, b_tuple, b_lambda, b_ttl, d, b_unstored, b_cleared, b_materialized, b_recalculated, b_assigned, b_qualified, free, free_stored, free_kept, free_lambda, free_field, tup, free_index)
-    SELECT number, v, v, tuple(v), v, v, '2100-01-01', v, v, v, v, v, v, v, v, v, v, v, tuple(v), v FROM (SELECT number, if(number = 1, 42, 101) AS v FROM numbers(1, 2));
+INSERT INTO t_pending (a, b, b_alias, b_tuple, b_field, b_lambda, b_ttl, d, b_unstored, b_cleared, b_materialized, b_recalculated, b_assigned, b_qualified, free, free_stored, free_kept, free_lambda, free_field, tup, free_index)
+    SELECT number, v, v, tuple(v), v, v, v, '2100-01-01', v, v, v, v, v, v, v, v, v, v, v, tuple(v), v FROM (SELECT number, if(number = 1, 42, 101) AS v FROM numbers(1, 2));
 ALTER TABLE t_pending ADD COLUMN c_unstored Int32 DEFAULT b_unstored;
 
 SYSTEM STOP MERGES t_pending;
@@ -43,15 +44,16 @@ ALTER TABLE t_pending CLEAR INDEX free_index SETTINGS mutations_sync = 0, alter_
 ALTER TABLE t_pending CLEAR COLUMN c_cleared IN PARTITION tuple() SETTINGS mutations_sync = 0, alter_sync = 0;
 ALTER TABLE t_pending MATERIALIZE COLUMN c_materialized, MATERIALIZE COLUMN c_kept, MATERIALIZE COLUMN c_lambda SETTINGS mutations_sync = 0;
 ALTER TABLE t_pending UPDATE x = 1, y = t_pending.b_assigned WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
-ALTER TABLE t_pending DELETE WHERE b = 101 OR c_alias = 101 OR b_tuple.x = 101 OR arrayExists(e -> e = b_lambda, [101]) OR t_pending.b_qualified = 101
+ALTER TABLE t_pending DELETE WHERE b = 101 OR c_alias = 101 OR b_tuple.x = 101 OR c_field.x = 101 OR arrayExists(e -> e = b_lambda, [101]) OR t_pending.b_qualified = 101
     OR c_ttl = 101 OR c_unstored = 101 OR c_cleared = 101
-    OR c_stored = 101 OR tup.free_field = 101 OR arrayExists(free_lambda -> free_lambda = a, [2])
+    OR c_stored = 101 OR tup.free_field = 101 OR t_pending.tup.free_field = 101 OR c_tup.free_field = 101 OR arrayExists(free_lambda -> free_lambda = a, [2])
     SETTINGS mutations_sync = 0;
 
 ALTER TABLE t_pending MODIFY COLUMN b Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b Int32 ALIAS a + 100, MODIFY COLUMN b Int32 FIRST; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_alias Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_tuple Tuple(x Int32) ALIAS CAST(tuple(a + 100), 'Tuple(x Int32)'); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_pending MODIFY COLUMN b_field Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_lambda Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_qualified Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_assigned Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
@@ -68,8 +70,8 @@ ALTER TABLE t_pending
 SYSTEM START MERGES t_pending;
 -- Waits for the pending mutations as well.
 ALTER TABLE t_pending DELETE WHERE a = -1;
-SELECT a, x, y, b, c_alias, b_tuple.x, c_ttl, c_unstored, c_cleared, c_materialized, c_recalculated FROM t_pending;
-SELECT a, free, free_stored, c_stored, free_kept, c_kept, free_lambda, c_lambda, free_field, tup.free_field, free_index FROM t_pending;
+SELECT a, x, y, b, c_alias, b_tuple.x, c_field.x, c_ttl, c_unstored, c_cleared, c_materialized, c_recalculated FROM t_pending;
+SELECT a, free, free_stored, c_stored, free_kept, c_kept, free_lambda, c_lambda, free_field, tup.free_field, c_tup.free_field, free_index FROM t_pending;
 ALTER TABLE t_pending MODIFY COLUMN b Int64 ALIAS a + 100;
 SELECT a, b, toTypeName(b) FROM t_pending;
 

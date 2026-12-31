@@ -7481,26 +7481,51 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
     checkAlterEligibility(commands, local_context, /*check_unfinished_mutation_reads=*/ true);
 }
 
-/// The identifiers of an expression that can name a column: neither a lambda argument nor a field of one.
-/// A name that is no column or subcolumn binds to a table qualifier, so `t.b` and `db.t.b` also name `b`.
-static void collectColumnNames(const ASTPtr & ast, const ColumnsDescription & columns, NameSet & names, const NameSet & lambda_arguments = {})
+/// The columns of the table that a name in an expression reads. The name can be qualified: `t.b` or `db.t.b`.
+static NameSet getStorageColumnsOfName(const String & name, const ColumnsDescription & columns, const StorageID & table_id)
+{
+    Names candidates{name};
+    for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
+        if (name.starts_with(qualifier))
+            candidates.push_back(name.substr(qualifier.size()));
+
+    for (const auto & candidate : candidates)
+    {
+        if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
+            return {column->getNameInStorage()};
+
+        /// A subcolumn of an `ALIAS` column is not in the description.
+        for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(candidate))
+            if (const auto * column = columns.tryGet(String(column_name)); column && column->type->hasSubcolumn(subcolumn_name))
+                return {column->name};
+    }
+
+    NameSet result{name};
+    for (const auto & candidate : candidates)
+    {
+        /// The name of a flattened `Nested` reads all its members.
+        const String nested_prefix = candidate + ".";
+        for (const auto & column : columns)
+            if (column.name.starts_with(nested_prefix))
+                result.insert(column.name);
+
+        /// The type of the column can have lost the subcolumn since the mutation was created.
+        for (auto dot = candidate.find('.'); dot != String::npos; dot = candidate.find('.', dot + 1))
+            if (columns.has(candidate.substr(0, dot)))
+                result.insert(candidate.substr(0, dot));
+    }
+    return result;
+}
+
+/// The columns that the identifiers of an expression read. A lambda argument or a field of one reads none.
+static void collectReadColumns(
+    const ASTPtr & ast, const ColumnsDescription & columns, const StorageID & table_id, NameSet & names, const NameSet & lambda_arguments = {})
 {
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         const auto & parts = identifier->name_parts;
-        if (lambda_arguments.contains(parts.empty() ? identifier->name() : parts.front()))
-            return;
-
-        names.insert(identifier->name());
-        if (parts.size() > 1 && !columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), identifier->name()))
-        {
-            String suffix;
-            for (size_t i = parts.size() - 1; i > 0; --i)
-            {
-                suffix = suffix.empty() ? parts[i] : parts[i] + "." + suffix;
-                names.insert(suffix);
-            }
-        }
+        if (!lambda_arguments.contains(parts.empty() ? identifier->name() : parts.front()))
+            names.merge(getStorageColumnsOfName(identifier->name(), columns, table_id));
         return;
     }
 
@@ -7509,21 +7534,18 @@ static void collectColumnNames(const ASTPtr & ast, const ColumnsDescription & co
         NameSet body_arguments = lambda_arguments;
         for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             body_arguments.insert(std::move(argument));
-        collectColumnNames(function->arguments->children[1], columns, names, body_arguments);
+        collectReadColumns(function->arguments->children[1], columns, table_id, names, body_arguments);
         return;
     }
 
-    /// A subquery resolves an identifier in its own tables first.
-    static const NameSet no_arguments;
-    const NameSet & child_arguments = ast->as<ASTSubquery>() ? no_arguments : lambda_arguments;
     for (const auto & child : ast->children)
-        collectColumnNames(child, columns, names, child_arguments);
+        collectReadColumns(child, columns, table_id, names, lambda_arguments);
 }
 
-static NameSet collectColumnNames(const ASTPtr & ast, const ColumnsDescription & columns)
+static NameSet collectReadColumns(const ASTPtr & ast, const ColumnsDescription & columns, const StorageID & table_id)
 {
     NameSet names;
-    collectColumnNames(ast, columns, names);
+    collectReadColumns(ast, columns, table_id, names);
     return names;
 }
 
@@ -8962,6 +8984,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     backQuoteIfNeed(command.column_name));
 
             /// Also the columns computed from it: a part that lacks a column fills it with its default.
+            const auto table_id = getStorageID();
             NameSet dependent_columns{command.column_name};
             auto reads_column = [&](const auto & names)
             {
@@ -8980,7 +9003,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         continue;
 
                     if (readsTable(column.default_desc.expression)
-                        || reads_column(collectColumnNames(column.default_desc.expression, old_columns)))
+                        || reads_column(collectReadColumns(column.default_desc.expression, old_columns, table_id)))
                     {
                         dependent_columns.insert(column.name);
                         added = true;
@@ -17933,26 +17956,12 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     const bool modify_to_alias = command.isModifyToAlias();
     StorageMetadataHandle metadata_snapshot;
     NameSet read_names{command.column_name};
-    auto reads = [&](const String & identifier)
+    auto reads = [&](const String & name) { return read_names.contains(name); };
+    auto reads_any = [&](const auto & names) { return std::ranges::any_of(names, reads); };
+    auto expression_reads = [&](const ASTPtr & expression)
     {
-        return std::ranges::any_of(read_names, [&](const String & name)
-        {
-            if (identifier == name)
-                return true;
-            if (!modify_to_alias || !identifier.starts_with(name + "."))
-                return false;
-
-            /// A subcolumn of `name`, not of an independent column with a longer dotted name.
-            for (size_t pos = identifier.find('.', name.size() + 1);; pos = identifier.find('.', pos + 1))
-            {
-                if (metadata_snapshot->getColumns().has(identifier.substr(0, pos)))
-                    return false;
-                if (pos == String::npos)
-                    return true;
-            }
-        });
+        return readsTable(expression) || reads_any(collectReadColumns(expression, metadata_snapshot->getColumns(), getStorageID()));
     };
-    auto reads_any = [&](const auto & identifiers) { return std::ranges::any_of(identifiers, reads); };
 
     NameSet stored_in_every_part;
     if (modify_to_alias)
@@ -18001,8 +18010,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                 if (!column.default_desc.expression || read_names.contains(column.name) || stored_in_every_part.contains(column.name))
                     continue;
 
-                if (readsTable(column.default_desc.expression)
-                    || reads_any(collectColumnNames(column.default_desc.expression, metadata_snapshot->getColumns())))
+                if (expression_reads(column.default_desc.expression))
                 {
                     read_names.insert(column.name);
                     added = true;
@@ -18050,9 +18058,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     normalizeSetOperations(predicate, local_context);
 
                     auto query_tree = buildQueryTree(predicate, build_context);
-                    if ((modify_to_alias && readsTable(predicate))
-                        || reads_any(modify_to_alias ? collectColumnNames(predicate, metadata_snapshot->getColumns())
-                                                     : collectIdentifiersFullNames(query_tree)))
+                    if (modify_to_alias ? expression_reads(predicate) : reads_any(collectIdentifiersFullNames(query_tree)))
                         throw_exception(mutation_name, action, "column", command.column_name);
                 }
 
@@ -18068,9 +18074,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         normalizeSetOperations(assignment_expression, local_context);
 
                         auto query_tree = buildQueryTree(assignment_expression, build_context);
-                        if ((modify_to_alias && readsTable(assignment_expression))
-                            || reads_any(modify_to_alias ? collectColumnNames(assignment_expression, metadata_snapshot->getColumns())
-                                                         : collectIdentifiersFullNames(query_tree)))
+                        if (modify_to_alias ? expression_reads(assignment_expression) : reads_any(collectIdentifiersFullNames(query_tree)))
                             throw_exception(mutation_name, action, "column", command.column_name);
                     }
                 }
@@ -18080,13 +18084,8 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     /// The mutation also evaluates the default of a MATERIALIZE COLUMN target, the TTL expressions and the defaults
                     /// an expired column TTL resets to, and the MATERIALIZED columns that use a column it writes.
                     const auto & columns = metadata_snapshot->getColumns();
-                    NameSet identifiers;
-                    bool evaluates_table_read = false;
-                    auto add_reads = [&](const ASTPtr & expression)
-                    {
-                        collectColumnNames(expression, columns, identifiers);
-                        evaluates_table_read = evaluates_table_read || readsTable(expression);
-                    };
+                    bool reads_column = false;
+                    auto add_reads = [&](const ASTPtr & expression) { reads_column = reads_column || expression_reads(expression); };
                     NameSet written_columns;
                     auto add_ttl_reads = [&]
                     {
@@ -18115,7 +18114,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                             const auto & recalculated_from = materialized_dependencies.findColumnsToRecalculate(column.name, written_columns);
                             if (recalculated_from.empty())
                                 continue;
-                            identifiers.insert(recalculated_from.begin(), recalculated_from.end());
+                            reads_column = reads_column || reads_any(recalculated_from);
                             add_reads(columns.get(column.name).default_desc.expression);
                             recalculated.insert(column.name);
                         }
@@ -18157,7 +18156,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         add_recalculated_reads();
                     }
 
-                    if (evaluates_table_read || reads_any(identifiers))
+                    if (reads_column)
                         throw_exception(mutation_name, action, "column", command.column_name);
                 }
             }
@@ -18179,33 +18178,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
 
-    auto to_storage_names = [&](const String & name) -> NameSet
-    {
-        Names candidates{name};
-        for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
-            if (name.starts_with(qualifier))
-                candidates.push_back(name.substr(qualifier.size()));
-
-        for (const auto & candidate : candidates)
-            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
-                return {column->getNameInStorage()};
-
-        NameSet result{name};
-        for (const auto & candidate : candidates)
-        {
-            /// The name of a flattened `Nested` reads all its members.
-            const String nested_prefix = candidate + ".";
-            for (const auto & column : columns)
-                if (column.name.starts_with(nested_prefix))
-                    result.insert(column.name);
-
-            /// A dynamic subcolumn, such as `json.a.b`, or a subcolumn of an `ALIAS` column is not in the description.
-            for (auto dot = candidate.find('.'); dot != String::npos; dot = candidate.find('.', dot + 1))
-                if (columns.has(candidate.substr(0, dot)))
-                    result.insert(candidate.substr(0, dot));
-        }
-        return result;
-    };
+    auto to_storage_names = [&](const String & name) { return getStorageColumnsOfName(name, columns, table_id); };
 
     auto default_sources_of = [&](const String & column_name, const ASTPtr & expression) -> const NameSet &
     {
