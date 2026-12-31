@@ -1,0 +1,55 @@
+-- Tags: shard
+
+-- A constant ALIAS column of a table that an outer JOIN fills must have the default value or NULL in the rows
+-- without a match, like the non-constant ALIAS column `d` next to it.
+
+-- `l` is a Memory table, so parallel replicas do not read it.
+CREATE TABLE l (k UInt32, x String) ENGINE = Memory;
+CREATE TABLE r (k UInt32, v String, c String ALIAS 'const', n UInt8 ALIAS 2 + 3, p String ALIAS '$.a', d String ALIAS concat(v, '!')) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE r_memory (k UInt32, v String, c String ALIAS 'const', d String ALIAS concat(v, '!')) ENGINE = Memory;
+CREATE TABLE r_join (k UInt32, v String, c String ALIAS 'const', d String ALIAS concat(v, '!')) ENGINE = Join(ALL, LEFT, k);
+CREATE TABLE s (y String, z UInt8) ENGINE = MergeTree ORDER BY y;
+
+INSERT INTO l VALUES (1, 'a'), (2, 'b');
+INSERT INTO r (k, v) VALUES (1, 'hi'), (3, 'lo');
+INSERT INTO r_memory (k, v) VALUES (1, 'hi');
+INSERT INTO r_join (k, v) VALUES (1, 'hi');
+INSERT INTO s VALUES ('const', 7);
+
+SELECT '-- LEFT';
+SELECT l.k, r.c, r.d, r.n FROM l LEFT JOIN r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT l.k, r.c, r.d, r.n, toTypeName(r.c) FROM l LEFT JOIN r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 1;
+SELECT '-- RIGHT';
+SELECT l.k, r.c, r.d, r.n FROM r RIGHT JOIN l ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT l.k, r.c, r.d, r.n, toTypeName(r.c) FROM r RIGHT JOIN l ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 1;
+SELECT '-- FULL';
+SELECT l.k, r.k, r.c, r.d FROM l FULL JOIN r ON l.k = r.k ORDER BY l.k, r.k SETTINGS join_use_nulls = 0;
+SELECT l.k, r.k, r.c, r.d FROM l FULL JOIN r ON l.k = r.k ORDER BY l.k, r.k SETTINGS join_use_nulls = 1;
+SELECT l.k, r.k, r.c, r.d FROM r FULL JOIN l ON l.k = r.k ORDER BY l.k, r.k SETTINGS join_use_nulls = 0;
+SELECT '-- LEFT ANTI';
+SELECT l.k, r.c, r.d FROM l LEFT ANTI JOIN r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT '-- Memory and Join engines';
+SELECT l.k, r.c, r.d FROM l LEFT JOIN r_memory AS r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT l.k, r.c, r.d FROM l LEFT JOIN r_join AS r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+
+SELECT '-- WHERE';
+SELECT count() FROM l LEFT JOIN r ON l.k = r.k WHERE r.c = '' SETTINGS join_use_nulls = 0;
+SELECT count() FROM l LEFT JOIN r ON l.k = r.k WHERE r.c IS NULL SETTINGS join_use_nulls = 1;
+SELECT '-- GROUP BY';
+SELECT r.c, count() FROM l LEFT JOIN r ON l.k = r.k GROUP BY r.c ORDER BY r.c SETTINGS join_use_nulls = 0;
+SELECT '-- window and lambda';
+SELECT l.k, count() OVER (PARTITION BY r.c) FROM l LEFT JOIN r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT l.k, arrayMap(e -> concat(e, r.c), [l.x]) FROM l LEFT JOIN r ON l.k = r.k ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT '-- key of the next JOIN';
+SELECT l.k, r.c, s.z FROM l LEFT JOIN r ON l.k = r.k LEFT JOIN s ON r.c = s.y ORDER BY l.k SETTINGS join_use_nulls = 0;
+SELECT '-- USING';
+SELECT c, t.c, r.c FROM (SELECT arrayJoin(['const', 'other']) AS c) AS t FULL JOIN r_memory AS r USING (c) ORDER BY c SETTINGS join_use_nulls = 0;
+
+SELECT '-- the column stays a constant where no rows are filled';
+SELECT l.k, r.c, JSON_VALUE('{"a":"1"}', r.p) FROM l INNER JOIN r ON l.k = r.k ORDER BY l.k;
+SELECT l.k, r.c, JSON_VALUE('{"a":"1"}', r.p) FROM l LEFT SEMI JOIN r ON l.k = r.k ORDER BY l.k;
+SELECT c, count() FROM r GROUP BY c WITH ROLLUP ORDER BY c;
+
+-- The query sent to a shard has the constant itself instead of the column, so the shard returns no columns here.
+-- Only check that the initiator expects the same.
+SELECT r.c, count() OVER () FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS l LEFT JOIN r ON l.k = r.k FORMAT Null;

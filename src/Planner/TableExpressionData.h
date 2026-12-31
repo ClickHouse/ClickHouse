@@ -259,6 +259,16 @@ public:
         is_merge_tree = is_merge_tree_value;
     }
 
+    [[nodiscard]] bool isPaddedByOuterJoin() const
+    {
+        return is_padded_by_outer_join;
+    }
+
+    void setIsPaddedByOuterJoin(bool is_padded_by_outer_join_value)
+    {
+        is_padded_by_outer_join = is_padded_by_outer_join_value;
+    }
+
     [[nodiscard]] bool producesMergeableState() const
     {
         return produces_mergeable_state;
@@ -381,6 +391,9 @@ private:
 
     /// Is storage merge tree
     bool is_merge_tree = false;
+
+    /// An outer join already in the plan fills the columns of this table expression for rows without a match
+    bool is_padded_by_outer_join = false;
 
     /// Does storage produce mergeable partial state (see `IStorage::producesMergeableState`)
     bool produces_mergeable_state = false;

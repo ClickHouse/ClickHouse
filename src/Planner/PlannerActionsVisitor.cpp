@@ -1080,22 +1080,27 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         return visitCorrelatedColumn(column_node_ptr);
 
     auto column_node_name = action_node_name_helper.calculateColumnNodeName(node);
+    auto column_source = column_node.getColumnSourceOrNull();
     if (column_node.hasExpression())
     {
+        const auto * table_expression_data = column_source ? planner_context->getTableExpressionDataOrNull(column_source) : nullptr;
+        bool is_padded_by_outer_join = table_expression_data && table_expression_data->isPaddedByOuterJoin();
+
         auto expression = column_node.getExpression();
         /// In case of constant expression, prefer constant value from QueryTree vs. re-calculating the expression.
         /// It is possible that during the execution of distributed queries
         /// source columns from constant expression are removed, so that the attempt to recalculate it fails.
         /// The constant is named after the column, so, as any other column, it is named differently
         /// in lambda scopes if a lambda argument shadows it.
-        if (expression->getNodeType() == QueryTreeNodeType::CONSTANT)
+        /// A row that an outer join filled has the default value or NULL, not the constant, so read it from the join.
+        if (expression->getNodeType() == QueryTreeNodeType::CONSTANT
+            && !(is_padded_by_outer_join && use_column_identifier_as_action_node_name))
             return visitConstant(expression, column_node_name,
                 action_node_name_helper.calculateColumnNodeNameInLambdas(node, column_node_name));
         else if (!use_column_identifier_as_action_node_name)
             return visitImpl(expression);
     }
 
-    auto column_source = column_node.getColumnSourceOrNull();
     Int64 actions_stack_size = static_cast<Int64>(actions_stack.size() - 1);
 
     /// A lambda argument is registered at every scope from the innermost one down to its own lambda.

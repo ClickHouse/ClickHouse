@@ -1,0 +1,49 @@
+-- LEFT
+1	const	hi!	5
+2			0
+1	const	hi!	5	Nullable(String)
+2	\N	\N	\N	Nullable(String)
+-- RIGHT
+1	const	hi!	5
+2			0
+1	const	hi!	5	Nullable(String)
+2	\N	\N	\N	Nullable(String)
+-- FULL
+0	3	const	lo!
+1	1	const	hi!
+2	0		
+1	1	const	hi!
+2	\N	\N	\N
+\N	3	const	lo!
+0	3	const	lo!
+1	1	const	hi!
+2	0		
+-- LEFT ANTI
+2		
+-- Memory and Join engines
+1	const	hi!
+2		
+1	const	hi!
+2		
+-- WHERE
+1
+1
+-- GROUP BY
+	1
+const	1
+-- window and lambda
+1	1
+2	1
+1	['aconst']
+2	['b']
+-- key of the next JOIN
+1	const	7
+2		0
+-- USING
+const	const	const
+other	other	
+-- the column stays a constant where no rows are filled
+1	const	1
+1	const	1
+const	2
+const	2
