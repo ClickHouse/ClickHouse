@@ -44,7 +44,6 @@
 #include <Storages/StorageSharedSetJoin.h>
 #endif
 
-#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -55,9 +54,7 @@
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Interpreters/ActionsVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -102,7 +99,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
     extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
-    extern const int FUNCTION_CANNOT_HAVE_PARAMETERS;
+    extern const int UNKNOWN_FUNCTION;
     extern const int SYNTAX_ERROR;
 }
 
@@ -296,11 +293,14 @@ size_t getInKeyColumnCount(const DataTypePtr & type, const ASTPtr & ast)
     return 1;
 }
 
-ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size)
+ASTPtr makeTupleHasNoNullElementsPredicate(const ASTPtr & tuple_value, size_t tuple_size, const DataTypes & key_types)
 {
     ASTPtr result;
     for (size_t i = 0; i != tuple_size; ++i)
     {
+        if (!key_types.empty() && inKeyKeepsNullAsValue(key_types[i]))
+            continue;
+
         auto element_is_not_null = makeASTFunction(
             "not",
             makeASTFunction(
@@ -337,7 +337,9 @@ ASTPtr makeArrayForNonConstantInRightOperand(
     {
         if (cast_elements_to.empty())
             return element;
-        return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(cast_elements_to.at(element_index++)->getName()));
+        auto cast_type_name = cast_elements_to.at(element_index)->getName();
+        ++element_index;
+        return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(std::move(cast_type_name)));
     };
 
     if (const auto * function = right_operand->as<ASTFunction>())
@@ -414,6 +416,7 @@ ASTPtr makeNonConstantInReplacement(
     const DataTypePtr & right_operand_type,
     bool left_operand_is_tuple,
     size_t left_operand_key_column_count,
+    const DataTypes & left_operand_key_types,
     bool left_operand_is_always_null,
     const DataTypes & cast_elements_to)
 {
@@ -495,15 +498,16 @@ ASTPtr makeNonConstantInReplacement(
         left_operand->clone());
 
     ASTPtr result = has_function;
-    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
-    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
-    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
-    /// values.
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
+    /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
+    /// `inKeyKeepsNullAsValue`), and a single key needs no guard, its NULL fields are values.
     if (!inFunctionComparesNulls(node.name) && left_operand_key_column_count > 1)
-        result = makeASTFunction(
-            "and",
-            makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count),
-            std::move(result));
+    {
+        if (auto elements_are_not_null
+            = makeTupleHasNoNullElementsPredicate(left_operand, left_operand_key_column_count, left_operand_key_types))
+            result = makeASTFunction("and", std::move(elements_are_not_null), std::move(result));
+    }
 
     if (!inFunctionComparesNulls(node.name))
     {
@@ -915,7 +919,8 @@ ASTs ActionsMatcher::doUntuple(const ASTFunction * function, ActionsMatcher::Dat
         if (tid != 0)
             tuple_ast = tuple_ast->clone();
 
-        auto literal = make_intrusive<ASTLiteral>(UInt64{++tid});
+        ++tid;
+        auto literal = make_intrusive<ASTLiteral>(UInt64{tid});
         visit(*literal, literal, data);
 
         auto func = makeASTOperator("tupleElement", tuple_ast, literal);
@@ -1299,6 +1304,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                         right_argument_type,
                         left_argument_is_tuple,
                         getInKeyColumnCount(left_argument_type, node.arguments->children.at(0)),
+                        left_argument_type ? getInKeyColumnTypes(left_argument_type) : DataTypes{},
                         left_argument_type && left_argument_type->onlyNull(),
                         cast_elements_to);
                 }
@@ -1415,57 +1421,34 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     auto current_context = data.getContext();
 
-    if (UserDefinedExecutableFunctionFactory::instance().has(node.name, current_context)) /// NOLINT(readability-static-accessed-through-instance)
+    Array parameters;
+    if (node.parameters)
     {
-        Array parameters;
-        if (node.parameters)
+        auto & node_parameters = node.parameters->children;
+        size_t parameters_size = node_parameters.size();
+        parameters.resize(parameters_size);
+
+        for (size_t i = 0; i < parameters_size; ++i)
         {
-            auto & node_parameters = node.parameters->children;
-            size_t parameters_size = node_parameters.size();
-            parameters.resize(parameters_size);
-
-            for (size_t i = 0; i < parameters_size; ++i)
-            {
-                ASTPtr literal = evaluateConstantExpressionAsLiteral(node_parameters[i], current_context);
-                parameters[i] = literal->as<ASTLiteral>()->value;
-            }
-        }
-
-        function_builder = UserDefinedExecutableFunctionFactory::instance().tryGet(node.name, current_context, parameters); /// NOLINT(readability-static-accessed-through-instance)
-    }
-
-    bool is_user_defined_wasm_function = false;
-    if (!function_builder)
-    {
-        auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(node.name);
-        if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
-        {
-            UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(current_context);
-            function_builder = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(node.name, current_context);
-            is_user_defined_wasm_function = function_builder != nullptr;
+            ASTPtr literal = evaluateConstantExpressionAsLiteral(node_parameters[i], current_context);
+            parameters[i] = literal->as<ASTLiteral>()->value;
         }
     }
 
-    if (!function_builder)
+    try
     {
-        try
-        {
-            function_builder = FunctionFactory::instance().get(node.name, current_context);
-        }
-        catch (Exception & e)
+        function_builder = getOrdinaryFunction(node.name, current_context, parameters);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::UNKNOWN_FUNCTION)
         {
             auto hints = AggregateFunctionFactory::instance().getHints(node.name);
             if (!hints.empty())
                 e.addMessage("Or unknown aggregate function " + node.name + ". Maybe you meant: " + toString(hints));
-            throw;
         }
-
-        /// Normal functions are not parametric for now.
-        if (node.parameters)
-            throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", node.name);
+        throw;
     }
-    else if (is_user_defined_wasm_function && node.parameters)
-        throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", node.name);
 
     checkFunctionHasEmptyNullsAction(node);
 

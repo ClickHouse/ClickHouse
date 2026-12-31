@@ -22,6 +22,8 @@
     <create_query>CREATE TABLE t_variadic (k UInt16, u UInt64, s String, s64 String) ENGINE = MergeTree ORDER BY tuple()</create_query>
 
     <fill_query>insert into t_{uniq_keys} select number % {uniq_keys} from numbers_mt(5e7)</fill_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+    <fill_query>OPTIMIZE TABLE t_{uniq_keys} FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
     <fill_query>
         INSERT INTO t_variadic SELECT
             number % 10000,
@@ -30,6 +32,7 @@
             rightPad(toString(number % 1000000), 16 + intHash32(number % 1000000) % 49, 'x')
         FROM numbers_mt(1e7)
     </fill_query>
+    <fill_query>OPTIMIZE TABLE t_variadic FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <query>SELECT count(distinct a) FROM t_{uniq_keys} GROUP BY a FORMAT Null</query>
     <query>SELECT uniqExact(a) FROM t_{uniq_keys} GROUP BY a FORMAT Null</query>

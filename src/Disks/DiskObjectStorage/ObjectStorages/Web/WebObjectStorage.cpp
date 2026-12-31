@@ -350,6 +350,7 @@ std::optional<ObjectMetadata> WebObjectStorage::tryGetObjectMetadata(const Relat
                 .withSkipNotFound(true)
                 .withDelayInit(false)
                 .withHeaders(headers)
+                .withHeaderFilter(&request_context->getHTTPHeaderFilter())
                 .create(credentials);
         };
 

@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
-
 -- Test vectors of the `ipcrypt` specification (draft-denis-ipcrypt) for `ipcrypt-deterministic` and `ipcrypt-pfx`.
 
 SET enable_ipcrypt = 1;

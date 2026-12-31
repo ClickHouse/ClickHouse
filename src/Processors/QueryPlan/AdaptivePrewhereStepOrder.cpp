@@ -104,16 +104,17 @@ size_t countRuntimeFilterLookups(const ActionsDAG & dag)
         std::ranges::count_if(dag.getNodes(), [](const ActionsDAG::Node & node) { return isFunctionNamed(&node, "__applyFilter"); }));
 }
 
-/// Splits `prewhere_info` into steps the way `Parquet::Reader::addSteps` does: with the default `ExpressionActionsSettings`. See
+/// Splits `prewhere_info` into steps the way `Parquet::Reader::addSteps` does: with the query's `ExpressionActionsSettings`. See
 /// `tryBuildPrewhereSteps` for `step_conditions` and `step_starts`.
 bool splitIntoSteps(
     const PrewhereInfoPtr & prewhere_info,
+    const ExpressionActionsSettings & actions_settings,
     PrewhereExprInfo & prewhere,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> & step_conditions,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
 {
     return tryBuildPrewhereSteps(
-        prewhere_info, ExpressionActionsSettings{}, prewhere, /*force_short_circuit_execution=*/ false, /*read_ahead_columns=*/ false,
+        prewhere_info, actions_settings, prewhere, /*force_short_circuit_execution=*/ false, /*read_ahead_columns=*/ false,
         /*index_read_tasks=*/ nullptr, &step_conditions, step_starts);
 }
 
@@ -150,7 +151,7 @@ std::optional<PrewhereExprInfo> AdaptivePrewhereStepOrder::splitInOrder(const Pr
 
     PrewhereExprInfo prewhere_in_order;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> split_steps;
-    if (!splitIntoSteps(prewhere_info_in_order, prewhere_in_order, split_steps, &starts) || split_steps != steps_in_order)
+    if (!splitIntoSteps(prewhere_info_in_order, actions_settings, prewhere_in_order, split_steps, &starts) || split_steps != steps_in_order)
         return {};
     return prewhere_in_order;
 }
@@ -196,19 +197,22 @@ AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const S
     auto split_prewhere_info
         = std::make_shared<PrewhereInfo>(prewhere_info->prewhere_actions.clone(), prewhere_info->prewhere_column_name);
     split_prewhere_info->need_filter = true;
+    const ExpressionActionsSettings actions_settings(settings);
     PrewhereExprInfo planned_prewhere;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> step_conditions;
-    if (!splitIntoSteps(split_prewhere_info, planned_prewhere, step_conditions))
+    if (!splitIntoSteps(split_prewhere_info, actions_settings, planned_prewhere, step_conditions))
         return nullptr;
-    return std::shared_ptr<AdaptivePrewhereStepOrder>(
-        new AdaptivePrewhereStepOrder(std::move(split_prewhere_info), std::move(planned_prewhere), std::move(step_conditions)));
+    return std::shared_ptr<AdaptivePrewhereStepOrder>(new AdaptivePrewhereStepOrder(
+        actions_settings, std::move(split_prewhere_info), std::move(planned_prewhere), std::move(step_conditions)));
 }
 
 AdaptivePrewhereStepOrder::AdaptivePrewhereStepOrder(
+    const ExpressionActionsSettings & actions_settings_,
     PrewhereInfoPtr split_prewhere_info_,
     PrewhereExprInfo planned_prewhere_,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_)
-    : split_prewhere_info(std::move(split_prewhere_info_))
+    : actions_settings(actions_settings_)
+    , split_prewhere_info(std::move(split_prewhere_info_))
     , planned_prewhere(std::move(planned_prewhere_))
     , planned_steps(std::move(planned_steps_))
 {
