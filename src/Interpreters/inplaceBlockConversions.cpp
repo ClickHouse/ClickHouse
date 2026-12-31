@@ -57,6 +57,11 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/HashUtils.h>
+#include <Analyzer/Utils.h>
 
 namespace DB
 {
@@ -64,6 +69,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_case_insensitive_syntax;
+    extern const SettingsBool optimize_syntax_fuse_functions;
 }
 
 namespace ErrorCodes
@@ -720,6 +726,56 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     return {std::move(expression), std::move(execution_context), std::move(fake_table_expression)};
 }
 
+/// Defaults are planned as a list of casts, outside the `SELECT` optimizer.
+/// Only combine direct extractions, never expressions inside `ifNull` or other
+/// functions that may evaluate their arguments for a subset of the rows.
+void fuseJSONDefaults(QueryTreeNodePtr & expression, const ContextPtr & context)
+{
+    QueryTreeNodePtrWithLocalHashMap<std::vector<QueryTreeNodePtr *>> groups;
+    for (auto & output : expression->getChildren())
+    {
+        auto * cast = output->as<FunctionNode>();
+        if (!cast || cast->getFunctionName() != "_CAST")
+            continue;
+
+        auto & value = cast->getArguments().getNodes().front();
+        const auto * function = value->as<FunctionNode>();
+        if (!function || function->getFunctionName() != "JSONExtractString")
+            continue;
+
+        const auto & args = function->getArguments().getNodes();
+        if (args.size() == 2 && args[0]->as<ColumnNode>() && isString(args[0]->getResultType())
+            && args[1]->as<ConstantNode>() && isString(args[1]->getResultType()))
+            groups[args[0]].push_back(&value);
+    }
+
+    for (auto & [source, values] : groups)
+    {
+        if (values.size() < 2)
+            continue;
+
+        QueryTreeNodes arguments{source.node};
+        std::unordered_map<String, size_t> positions;
+        std::vector<size_t> indices;
+        for (const auto * value : values)
+        {
+            const auto & key = (*value)->as<FunctionNode &>().getArguments().getNodes()[1];
+            auto [it, inserted] = positions.emplace(key->as<ConstantNode &>().getValue().safeGet<String>(), arguments.size());
+            if (inserted)
+                arguments.push_back(key);
+            indices.push_back(it->second);
+        }
+
+        /// Each tupleElement references the full argument list during planning.
+        if (positions.size() < 2 || positions.size() > 16)
+            continue;
+
+        auto fused = createResolvedFunction(context, "__jsonExtractStrings", std::move(arguments));
+        for (size_t i = 0; i < values.size(); ++i)
+            *values[i] = createTupleElementFunction(context, fused, indices[i]);
+    }
+}
+
 std::optional<ActionsDAG> createExpressionsAnalyzer(
     const Block & header,
     ASTPtr expr_list,
@@ -733,6 +789,8 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     auto resolved = resolveExpressionList(header, expr_list, context, columns);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
+    if (execution_context->getSettingsRef()[Setting::optimize_syntax_fuse_functions] && expression->getChildren().size() > 1)
+        fuseJSONDefaults(expression, execution_context);
 
     GlobalPlannerContextPtr global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
     auto planner_context = std::make_shared<PlannerContext>(execution_context, global_planner_context, SelectQueryOptions{});

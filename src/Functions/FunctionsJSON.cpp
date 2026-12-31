@@ -999,6 +999,7 @@ struct NameJSONExtractInt { static constexpr auto name{"JSONExtractInt"}; };
 struct NameJSONExtractUInt { static constexpr auto name{"JSONExtractUInt"}; };
 struct NameJSONExtractFloat { static constexpr auto name{"JSONExtractFloat"}; };
 struct NameJSONExtractBool { static constexpr auto name{"JSONExtractBool"}; };
+struct NameJSONExtractStrings { static constexpr auto name{"__jsonExtractStrings"}; };
 struct NameJSONExtractString { static constexpr auto name{"JSONExtractString"}; };
 struct NameJSONExtract { static constexpr auto name{"JSONExtract"}; };
 struct NameJSONExtractKeysAndValues { static constexpr auto name{"JSONExtractKeysAndValues"}; };
@@ -1304,6 +1305,57 @@ public:
         col_str.insertData(str.data(), str.size());
         return true;
     }
+};
+
+/// A named tuple in `JSONExtract` also accepts positional arrays. Here each lookup
+/// must behave exactly like `JSONExtractString`, including for duplicate keys.
+template <typename JSONParser>
+class JSONExtractStringsImpl
+{
+public:
+    using Element = typename JSONParser::Element;
+
+    static DataTypePtr getReturnType(const char * name, const ColumnsWithTypeAndName & arguments)
+    {
+        if (arguments.size() < 3)
+            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} requires JSON and at least two keys", name);
+        if (!isString(arguments.front().type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Expected a String as the first argument of {}", name);
+        return make_intrusive<DataTypeTuple>(DataTypes(arguments.size() - 1, make_intrusive<DataTypeString>()));
+    }
+
+    static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName &) { return 0; }
+
+    void prepare(const char * name, const ColumnsWithTypeAndName & arguments, const DataTypePtr &)
+    {
+        for (size_t i = 1; i < arguments.size(); ++i)
+        {
+            const auto & arg = arguments[i];
+            if (!isString(arg.type) || !arg.column || !isColumnConst(*arg.column))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Argument {} of {} must be a constant String", i + 1, name);
+            keys.push_back(assert_cast<const ColumnConst &>(*arg.column).getValue<String>());
+        }
+    }
+
+    bool insertResultToColumn(IColumn & dest, const Element & element, std::string_view, const FormatSettings & settings, String & error) const
+    {
+        if (!element.isObject())
+            return false;
+
+        auto object = element.getObject();
+        auto & tuple = assert_cast<ColumnTuple &>(dest);
+        for (size_t i = 0; i < keys.size(); ++i)
+        {
+            Element value;
+            auto & column = tuple.getColumn(i);
+            if (!object.find(keys[i], value) || !JSONExtractStringImpl<JSONParser>::insertResultToColumn(column, value, {}, settings, error))
+                column.insertDefault();
+        }
+        return true;
+    }
+
+private:
+    Strings keys;
 };
 
 template <typename JSONParser>
@@ -2119,6 +2171,8 @@ SELECT JSONExtractBool('{"passed": true}', 'passed') AS res;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
         factory.registerFunction<JSONOverloadResolver<NameJSONExtractBool, JSONExtractBoolImpl>>(documentation);
     }
+
+    factory.registerFunction<JSONOverloadResolver<NameJSONExtractStrings, JSONExtractStringsImpl>>({});
 
     /// JSONExtractString
     {
