@@ -658,6 +658,9 @@ public:
         query_info.parallel_replicas_coordinated_under_storage_name = true;
     }
 
+    /// Coordinate the read as its own stream: the name of the table with `#read_<read_number>`.
+    void setParallelReplicasReadSuffix(size_t read_number);
+
     bool supportsDataflowStatisticsCollection() const override { return !isQueryWithFinal(); }
 
     /// Sets the read tasks for text indexes and adds their virtual columns for reading.
