@@ -40,6 +40,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -538,9 +539,15 @@ static void keepReaderSettingsConstraints(Settings & default_expressions_setting
 }
 
 /// Whether the expression may read a table: `x IN table`, a subquery, or a SQL UDF that may contain one of them.
+/// A SQL UDF is either called, `f(x)`, or passed by its bare name to a higher-order function, `arrayExists(f, arr)`.
+/// Any bare identifier that names a SQL UDF counts, even a column with the same name: a false positive only costs
+/// a context for the reading query, while a miss makes the default fail to read the table.
 static bool defaultExpressionMayReadTables(const IAST & ast)
 {
     if (const auto * function = ast.as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().has(function->name))
+        return true;
+    if (const auto * identifier = ast.as<ASTIdentifier>();
+        identifier && !identifier->compound() && UserDefinedSQLFunctionFactory::instance().has(identifier->name()))
         return true;
 
     for (const auto & child : ast.children)
