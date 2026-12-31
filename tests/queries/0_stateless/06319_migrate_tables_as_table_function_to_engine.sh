@@ -50,6 +50,9 @@ ${CLICKHOUSE_LOCAL} --path "$dir" -q "
     CREATE DICTIONARY d.dict (id UInt64, value String) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
     CREATE TABLE d.t_dict (id UInt64, value String) AS dictionary('d.dict');
 
+    CREATE DICTIONARY d.ttl_dict (id UInt64, days UInt8) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE TABLE d.t_null_ttl (a DateTime TTL a + toIntervalDay(dictGet('d.ttl_dict', 'days', 1))) AS null();
+
     CREATE TABLE d.t_numbers AS numbers(3);
     CREATE TABLE d.t_view AS view(SELECT number AS x FROM numbers(2));
 
@@ -68,6 +71,9 @@ ${CLICKHOUSE_LOCAL} --path "$dir" -q "
     DETACH TABLE d.t_merge;
     ATTACH TABLE d.t_merge;
     SHOW CREATE TABLE d.t_merge FORMAT TSVRaw;
+
+    -- The rewritten definition has no TTL, so the table does not depend on the dictionary.
+    DROP DICTIONARY d.ttl_dict;
 
     $read_tables
 " -- --migrate_tables_as_table_function_to_engine=1

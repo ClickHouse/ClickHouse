@@ -698,7 +698,7 @@ If false, the query is stored as written.
 Tables created before keep loading; they are rewritten only with `migrate_tables_as_table_function_to_engine`. Available since version 27.1.
 )", 0) \
     DECLARE(Bool, migrate_tables_as_table_function_to_engine, false, R"(
-If true, the server rewrites the stored definition of a table that was created as `CREATE TABLE t AS f(...)`. It does so when it loads the table at startup or with `ATTACH DATABASE`. The table becomes `CREATE TABLE t (columns) ENGINE = E(...)`, the form that a new query gets with `create_table_as_table_function_with_engine`.
+If true, the server rewrites the stored definition of a table that was created as `CREATE TABLE t AS f(...)`. It does so when it loads the table at startup or with `ATTACH DATABASE`. The table becomes `CREATE TABLE t (columns) ENGINE = E(...)`, as a new query without a column list does with `create_table_as_table_function_with_engine`.
 
 A column `TTL` and the codecs of subcolumns, which these table engines do not support, are removed from the column list, as in a copy `CREATE TABLE c AS t` of such a table.
 

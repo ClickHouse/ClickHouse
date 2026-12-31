@@ -697,6 +697,8 @@ bool DatabaseOrdinary::tryLoadTableWithMigratedDefinition(
     ASTPtr migrated;
     String table_name;
     StoragePtr table;
+    TableNamesSet referential_dependencies;
+    TableNamesSet loading_dependencies;
     try
     {
         migrated = InterpreterCreateQuery::tryRewriteStoredTableFunctionDefinition(query, local_context);
@@ -731,6 +733,12 @@ bool DatabaseOrdinary::tryLoadTableWithMigratedDefinition(
         table_name = std::move(created.first);
         table = std::move(created.second);
 
+        const auto global_context = local_context->getGlobalContext();
+        referential_dependencies = getDependenciesFromCreateQuery(
+            global_context, name, parsed_ast, global_context->getCurrentDatabase(),
+            /*can_throw=*/ false, /*validate_current_database=*/ false).dependencies;
+        loading_dependencies = getLoadingDependenciesFromCreateQuery(global_context, name, parsed_ast);
+
         const String tmp_file_path = file_path + ".tmp";
         writeMetadataFile(
             db_disk,
@@ -751,6 +759,10 @@ bool DatabaseOrdinary::tryLoadTableWithMigratedDefinition(
             LogsLevel::warning);
         return false;
     }
+
+    /// `TablesLoader` has registered the dependencies of the definition as it was written, e.g. those of a removed `TTL`.
+    DatabaseCatalog::instance().updateDependencies(
+        table->getStorageID(), referential_dependencies, loading_dependencies, /*new_view_dependencies=*/ {});
 
     attachTable(local_context, table_name, table, getTableDataPath(query));
 
