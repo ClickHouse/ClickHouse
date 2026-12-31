@@ -70,7 +70,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
                 ParserAlias alias_parser(allow_alias_without_as_keyword);
                 ASTPtr alias_node;
                 if (alias_parser.parse(pos, alias_node, expected))
-                    res->subquery->setAlias(getIdentifierName(alias_node));
+                    setParsedAlias(res->subquery->as<ASTSubquery &>(), alias_node);
             }
             else
             {
@@ -1293,11 +1293,11 @@ This function is normally used with `ARRAY JOIN`. It allows counting something j
 SELECT
     count() AS Reaches,
     countIf(num = 1) AS Hits
-FROM test.hits
+FROM datasets.metrica_hits
 ARRAY JOIN
     GoalsReached,
     arrayEnumerate(GoalsReached) AS num
-WHERE CounterID = 160656
+WHERE CounterID = 170282
 LIMIT 10
 ```
 
@@ -1313,8 +1313,8 @@ In this example, Reaches is the number of conversions (the strings received afte
 SELECT
     sum(length(GoalsReached)) AS Reaches,
     count() AS Hits
-FROM test.hits
-WHERE (CounterID = 160656) AND notEmpty(GoalsReached)
+FROM datasets.metrica_hits
+WHERE (CounterID = 170282) AND notEmpty(GoalsReached)
 ```
 
 ```text
@@ -1334,28 +1334,28 @@ SELECT
     Goals.ID AS GoalID,
     sum(Sign) AS Reaches,
     sumIf(Sign, num = 1) AS Visits
-FROM test.visits
+FROM datasets.metrica_visits
 ARRAY JOIN
     Goals,
     arrayEnumerateUniq(Goals.ID) AS num
-WHERE CounterID = 160656
+WHERE CounterID = 235712
 GROUP BY GoalID
-ORDER BY Reaches DESC
+ORDER BY Reaches DESC, Visits DESC
 LIMIT 10
 ```
 
 ```text
 ┌──GoalID─┬─Reaches─┬─Visits─┐
-│   53225 │    3214 │   1097 │
-│ 2825062 │    3188 │   1097 │
-│   56600 │    2803 │    488 │
-│ 1989037 │    2401 │    365 │
-│ 2830064 │    2396 │    910 │
-│ 1113562 │    2372 │    373 │
-│ 3270895 │    2262 │    812 │
-│ 1084657 │    2262 │    345 │
-│   56599 │    2260 │    799 │
-│ 3271094 │    2256 │    812 │
+│   41937 │    3214 │   1097 │
+│ 3302195 │    3188 │   1097 │
+│   52272 │    2803 │    488 │
+│ 2067254 │    2401 │    365 │
+│ 3718198 │    2396 │    910 │
+│ 1682752 │    2372 │    373 │
+│ 3356218 │    2262 │    812 │
+│ 1808465 │    2262 │    345 │
+│   64754 │    2260 │    799 │
+│ 3275897 │    2256 │    812 │
 └─────────┴─────────┴────────┘
 ```
 
@@ -1680,10 +1680,10 @@ In a `SAMPLE k` clause, the sample is taken from the `k` fraction of data. The e
 SELECT
     Title,
     count() * 10 AS PageViews
-FROM hits_distributed
+FROM datasets.metrica_hits
 SAMPLE 0.1
 WHERE
-    CounterID = 34
+    CounterID = 170282
 GROUP BY Title
 ORDER BY PageViews DESC LIMIT 1000
 ```
@@ -1702,28 +1702,28 @@ When using the `SAMPLE n` clause, you do not know which relative percent of data
 
 The `_sample_factor` column contains relative coefficients that are calculated dynamically. This column is created automatically when you [create](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table) a table with the specified sampling key. The usage examples of the `_sample_factor` column are shown below.
 
-Let's consider the table `visits`, which contains the statistics about site visits. The first example shows how to calculate the number of page views:
+Let's consider the table `datasets.metrica_visits`, which contains the statistics about site visits. The first example shows how to calculate the number of page views:
 
 ```sql
 SELECT sum(PageViews * _sample_factor)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 The next example shows how to calculate the total number of visits:
 
 ```sql
 SELECT sum(_sample_factor)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 The example below shows how to calculate the average session duration. Note that you do not need to use the relative coefficient to calculate the average values.
 
 ```sql
 SELECT avg(Duration)
-FROM visits
-SAMPLE 10000000
+FROM datasets.metrica_visits
+SAMPLE 100000
 ```
 
 ## SAMPLE K OFFSET M {#sample-k-offset-m}

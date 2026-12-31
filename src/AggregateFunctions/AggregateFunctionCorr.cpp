@@ -25,8 +25,8 @@ This function uses a numerically unstable algorithm. If you need [numerical stab
     )";
     FunctionDocumentation::Syntax syntax = "corr(x, y)";
     FunctionDocumentation::Arguments arguments = {
-        {"x", "First variable.", {"(U)Int*", "Float*"}},
-        {"y", "Second variable.", {"(U)Int*", "Float*"}}
+        {"x", "First variable.", {"(U)Int*", "Float*", "Decimal"}},
+        {"y", "Second variable.", {"(U)Int*", "Float*", "Decimal"}}
     };
     FunctionDocumentation::Parameters parameters = {};
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the Pearson correlation coefficient.", {"Float64"}};

@@ -443,6 +443,22 @@ StorageID IStorage::getStorageID() const
     return storage_id;
 }
 
+NamesAndTypesList IStorage::removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const
+{
+    const auto unreadable = getUnreadableColumns(query_context);
+    if (unreadable.empty())
+        return columns;
+
+    NamesAndTypesList readable;
+    for (const auto & column : columns)
+        if (!unreadable.contains(column.getNameInStorage()))
+            readable.push_back(column);
+
+    if (readable.empty())
+        return columns;
+    return readable;
+}
+
 bool IStorage::supportsSampling() const
 {
     auto storage_metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);

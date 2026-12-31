@@ -24,16 +24,21 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${db}.mt_06138 (x UInt8) ENGINE = Mer
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${db}.rmt_06138 (x UInt8) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_06138', 'r1') ORDER BY x"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user} IDENTIFIED WITH no_password"
 
-# Prints the error code and which of the database and its tables the log lines name.
+# Prints the result of the query and which of the database and its tables the log lines name.
+# The exit code decides the result: the log lines can carry the error codes that other databases log.
 function check()
 {
-    local output
-    output=$(${CLICKHOUSE_CLIENT_WITH_LOGS} --user "${user}" --query "$1" 2>&1)
+    local output status
+    if output=$(${CLICKHOUSE_CLIENT_WITH_LOGS} --user "${user}" --query "$1" 2>&1); then
+        status="ok"
+    else
+        status=$(grep -o -m1 -E '^Code: [0-9]+' <<< "${output}" || echo "error")
+    fi
     local named=""
     grep -q -E "skipping ${db}\$" <<< "${output}" && named+=" db"
     grep -q -F "skipping ${db}.mt_06138" <<< "${output}" && named+=" mt"
     grep -q -F "skipping ${db}.rmt_06138" <<< "${output}" && named+=" rmt"
-    echo "$(grep -o -m1 -E 'Code: [0-9]+' <<< "${output}" || echo "ok"), named:${named}"
+    echo "${status}, named:${named}"
 }
 
 echo "-- no privileges: the database and the tables are hidden and not named"

@@ -81,7 +81,10 @@ disable_heavy_build_check_if_needed()
 disable_dummy_launchers_if_needed()
 
 # We need to add OpenSSL first so that all our projects use our own version instead of the system one.
-add_contrib (openssl-cmake openssl)  # Needed for delta-lake
+add_contrib (openssl-cmake openssl)
+if (NOT TARGET OpenSSL::SSL)
+    message (FATAL_ERROR "OpenSSL is required, check out the contrib/openssl submodule")
+endif ()
 
 if (USE_MUSL)
     add_contrib (musl-cmake musl)
@@ -113,6 +116,9 @@ add_contrib (compiler-rt-cmake llvm-project)
 add_contrib (libllvmlibc-cmake llvm-project)
 add_contrib (optimized-routines-cmake optimized-routines)
 add_contrib (llvm-project-cmake llvm-project)
+add_contrib (liburing-cmake liburing)
+add_contrib (librseq-cmake librseq)
+add_contrib (silk-cmake silk)
 
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
@@ -121,7 +127,6 @@ add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
 add_contrib (pocketfft-cmake pocketfft)
-add_contrib (crc32-vpmsum-cmake crc32-vpmsum)
 add_contrib (sparsehash-c11-cmake sparsehash-c11)
 add_contrib (magic-enum-cmake magic_enum)
 add_contrib (boost-cmake boost)
@@ -143,7 +148,6 @@ add_contrib (croaring-cmake croaring)
 add_contrib (zstd-cmake zstd)
 add_contrib (zxc-cmake zxc)
 add_contrib (misa77-cmake misa77)
-add_contrib (bzip2-cmake bzip2)
 add_contrib (snappy-cmake snappy)
 add_contrib (thrift-cmake thrift)
 add_contrib (StringZilla-cmake StringZilla)
@@ -171,11 +175,8 @@ if (ENABLE_RUST AND OS_FREEBSD)
     # You can take a look at the details in the following issue [1].
     #
     #   [1]: https://github.com/rust-lang/cargo/issues/5640
-    #
-    # Update 2024-04: Now prql also requires getrandom() via std::sys::pal::unix::rand::imp::getrandom_fill_bytes
     message(STATUS "Rust build is disabled for FreeBSD because we use old sysroot files")
 elseif (ENABLE_RUST)
-    add_contrib (prql-cmake)
     add_contrib (polyglot-cmake)
     add_contrib (pcodec-cmake)
     add_contrib (vortex-cmake)
@@ -198,7 +199,6 @@ if (ENABLE_TESTS)
 endif()
 
 add_contrib (libfuzzer-cmake llvm-project)
-add_contrib (libxml2-cmake libxml2)
 
 add_contrib (aws-cmake
     aws
@@ -220,7 +220,6 @@ add_contrib (aws-cmake
 add_contrib (simdjson-cmake simdjson)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
-add_contrib (liburing-cmake liburing)
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
@@ -266,9 +265,6 @@ add_contrib (s2geometry-cmake s2geometry)
 add_contrib (c-ares-cmake c-ares)
 
 add_contrib (morton-nd-cmake morton-nd)
-if (ARCH_S390X)
-    add_contrib(crc32-s390x-cmake crc32-s390x)
-endif()
 
 option(ENABLE_SIMSIMD "Enable SimSIMD" ${ENABLE_LIBRARIES})
 if (ENABLE_SIMSIMD)
@@ -309,16 +305,13 @@ else()
     set(ENABLE_GOOGLE_CLOUD_CPP_DEFAULT OFF)
 endif()
 option(ENABLE_GOOGLE_CLOUD_CPP "Enable Google Cloud Cpp" ${ENABLE_GOOGLE_CLOUD_CPP_DEFAULT})
-# `crc32c` is a small portable library used by both `google-cloud-cpp` and the snappy framing format
-# in `SnappyWriteBuffer`/`SnappyFramedReadBuffer`, so it is always built when libraries are enabled.
-add_contrib (crc32c-cmake crc32c)
 # `nlohmann::json` is header-only and is used by both `google-cloud-cpp` and `ai-sdk-cpp`, which are
 # enabled independently of each other. It is added for everyone so that there is one copy of it in
 # the build: two copies of the same version define the same symbols with different layouts, which
 # the linker resolves silently - see `contrib/ai-sdk-cpp-cmake/CMakeLists.txt`.
 add_contrib (nlohmann-json-cmake nlohmann-json)
 if(ENABLE_GOOGLE_CLOUD_CPP)
-    add_contrib (google-cloud-cpp-cmake google-cloud-cpp) # requires grpc, protobuf, absl, nlohmann's json, crc32c
+    add_contrib (google-cloud-cpp-cmake google-cloud-cpp) # requires grpc, protobuf, absl, nlohmann's json
 else()
     message(STATUS "Not using Google Cloud Cpp")
 endif()
@@ -333,9 +326,6 @@ add_contrib (bech32)
 
 add_contrib (sql-console-cmake sql-console)
 add_contrib (clickstack-cmake clickstack)
-
-add_contrib (librseq-cmake librseq)
-add_contrib (silk-cmake silk)
 
 add_contrib (sz3-cmake sz3)
 

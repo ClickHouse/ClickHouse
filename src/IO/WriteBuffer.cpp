@@ -50,7 +50,7 @@ NO_INLINE void WriteBufferFastPath::nextOutOfLine()
     static_cast<WriteBuffer &>(*this).next();
 }
 
-void WriteBufferFastPath::writeSlow(const char * from, size_t n)
+WriteBufferFastPath::Position WriteBufferFastPath::writeSlow(const char * from, size_t n)
 {
     if (static_cast<const WriteBuffer &>(*this).finalized)
         throwWriteToFinalizedBuffer();
@@ -71,9 +71,10 @@ void WriteBufferFastPath::writeSlow(const char * from, size_t n)
         pos += bytes_to_copy;
         bytes_copied += bytes_to_copy;
     }
+    return pos;
 }
 
-void WriteBufferFastPath::writeSlow(char x)
+WriteBufferFastPath::Position WriteBufferFastPath::writeSlow(char x)
 {
     if (static_cast<const WriteBuffer &>(*this).finalized)
         throwWriteToFinalizedBuffer();
@@ -85,6 +86,7 @@ void WriteBufferFastPath::writeSlow(char x)
     nextIfAtEnd();
     *pos = x;
     ++pos;
+    return pos;
 }
 
 void WriteBuffer::cancel() noexcept

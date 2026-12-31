@@ -3,7 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <vector>
 #include <Interpreters/JoinOperator.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 
 #include <Columns/IColumn.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -88,6 +88,7 @@ namespace Setting
     extern const SettingsBool enable_robin_hood_hash_for_joins;
     extern const SettingsBool enable_robin_hood_hash_under_memory_pressure;
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
+    extern const SettingsJoinRuntimeBloomFilterBuiltByJoin join_runtime_bloom_filter_built_by_join;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
     extern const SettingsUInt64 min_rows_for_packed_string_keys_in_hash_join;
     extern const SettingsBool enable_hash_join_row_store;
@@ -227,6 +228,7 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     enable_robin_hood_hash_for_joins = query_settings[Setting::enable_robin_hood_hash_for_joins];
     enable_robin_hood_hash_under_memory_pressure = query_settings[Setting::enable_robin_hood_hash_under_memory_pressure];
     join_runtime_filter_from_fixed_hash_table = query_settings[Setting::join_runtime_filter_from_fixed_hash_table];
+    join_runtime_bloom_filter_built_by_join = query_settings[Setting::join_runtime_bloom_filter_built_by_join];
     enable_packed_string_keys_in_hash_join = query_settings[Setting::enable_packed_string_keys_in_hash_join];
     min_rows_for_packed_string_keys_in_hash_join = query_settings[Setting::min_rows_for_packed_string_keys_in_hash_join];
     enable_hash_join_row_store = query_settings[Setting::enable_hash_join_row_store];
@@ -376,6 +378,20 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
         settings[QueryPlanSerializationSetting::min_string_column_bytes_for_hash_join_row_store] = min_string_column_bytes_for_hash_join_row_store;
 }
 
+bool isJoinAlgorithmEnabled(const std::vector<JoinAlgorithm> & join_algorithms, JoinAlgorithm algorithm)
+{
+    if (std::ranges::contains(join_algorithms, algorithm))
+        return true;
+    /// `default` means `direct,hash`.
+    return (algorithm == JoinAlgorithm::HASH || algorithm == JoinAlgorithm::DIRECT)
+        && std::ranges::contains(join_algorithms, JoinAlgorithm::DEFAULT);
+}
+
+bool JoinSettings::isAlgorithmEnabled(JoinAlgorithm algorithm) const
+{
+    return isJoinAlgorithmEnabled(join_algorithms, algorithm);
+}
+
 bool JoinSettings::canRunGraceHash() const
 {
     const auto global_context = Context::getGlobalContextInstance();
@@ -444,9 +460,8 @@ static VectorWithMemoryTracking<JoinActionRef> deserializeNodeList(ReadBuffer & 
 
     size_t max_node_id = id_to_node.size();
 
+    /// The count is not checked, so the list grows with the data that was read.
     VectorWithMemoryTracking<JoinActionRef> result;
-    result.reserve(num_nodes);
-
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;
@@ -467,6 +482,11 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
 
     auto kind = deserializeJoinKind(in);
     auto strictness = deserializeJoinStrictness(in);
+    /// `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join.
+    const bool has_condition = !isCrossOrComma(kind) && !isPaste(kind);
+    if (strictness == (has_condition ? JoinStrictness::Unspecified : JoinStrictness::Asof)
+        || (isFull(kind) && strictness == JoinStrictness::Anti))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} join with {} strictness", toString(kind), toString(strictness));
     auto locality = deserializeJoinLocality(in);
 
     JoinOperator result(kind, strictness, locality);
