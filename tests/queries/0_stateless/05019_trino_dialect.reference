@@ -72,6 +72,7 @@ a	1
 2020-02-01
 1970-01-01 00:00:00.000
 998456645
+90.5	-0.5	-9e-9	Float64
 2020/01/02
 2020/01/02
 2020-01-02 00:00:00
@@ -151,5 +152,7 @@ Palhoca
 [[1,2]]	1	0
 -- ClickHouse functions remain accessible
 UInt8	x/y
+-- to_unixtime of a date is the session-zone midnight
+1704034800	-631184400	10098226800
 -- switching back
 6

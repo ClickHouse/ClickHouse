@@ -271,6 +271,8 @@ void StorageMemory::readImpl(
     size_t /*max_block_size*/,
     size_t num_streams)
 {
+    storage_snapshot->check(column_names);
+
     query_plan.addStep(std::make_unique<ReadFromMemoryStorageStep>(
         column_names, query_info, storage_snapshot, context, shared_from_this(), num_streams, delay_read_for_global_subqueries));
 }
@@ -307,7 +309,12 @@ static inline void updateBlockData(Block & old_block, const Block & new_block)
 {
     /// A stored block keeps the column types of its INSERT, so the type is replaced together with the data.
     for (const auto & column : new_block)
-        old_block.getByName(column.name) = column;
+    {
+        if (auto * old_column = old_block.findByName(column.name))
+            *old_column = column;
+        else
+            old_block.insert(column);
+    }
 }
 
 void StorageMemory::checkMutationIsPossible(const MutationCommands & /*commands*/, const Settings & /*settings*/) const
@@ -553,7 +560,7 @@ namespace
         MemoryBackup(
             ContextPtr context_,
             const StorageMetadataPtr & metadata_snapshot_,
-            const std::shared_ptr<const Blocks> blocks_,
+            const std::shared_ptr<const Blocks> & blocks_,
             const String & data_path_in_backup,
             const TemporaryDataOnDiskScopePtr & tmp_data_,
             const ReadSettings & read_settings_)
@@ -898,7 +905,9 @@ void registerStorageMemory(StorageFactory & factory)
         .supports_settings = true,
         .supports_parallel_insert = true,
         .has_builtin_setting_fn = MemorySettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_temporary = true,
+        .supports_drop_without_loading = true,
     },
     Documentation{
         .description = R"DOCS_MD(

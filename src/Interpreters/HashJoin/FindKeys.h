@@ -2,6 +2,7 @@
 
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+#include <Interpreters/joinDispatch.h>
 
 #include <type_traits>
 #include <utility>
@@ -27,7 +28,14 @@ struct PrefetchingLookup
 
         chassert(row_list == (args.rows.rows != nullptr));
         const Map & map = args.table.mapOf<TYPE, Maps>();
-        decltype(auto) key_getter = keyGetterOf<KeyGetter, is_asof_join>(args);
+
+        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
+
+        bool use_prefetch = false;
+        if constexpr (can_prefetch)
+            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+
+        decltype(auto) key_getter = keyGetterOf<KeyGetter, is_asof_join>(args, use_prefetch);
 
         /// Locals, so that the stores in `on_row` do not make the loop reload them.
         const size_t size = args.rows.size;
@@ -49,12 +57,6 @@ struct PrefetchingLookup
         }
 
         Arena pool;
-
-        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
-
-        bool use_prefetch = false;
-        if constexpr (can_prefetch)
-            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
 
         /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
         constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
@@ -146,7 +148,7 @@ NO_INLINE size_t findKeys(const FindKeysArgs & args)
 
     return Lookup::template run<TYPE, Maps, fast_path, row_list>(
         args,
-        [&](size_t i, size_t ind [[maybe_unused]], const auto & result) ALWAYS_INLINE
+        [&](size_t i, size_t ind, const auto & result) ALWAYS_INLINE
         {
             /// A range starts at block row `base`, so the position `i` of a row is its slot.
             const size_t slot = row_list ? ind - base : i;

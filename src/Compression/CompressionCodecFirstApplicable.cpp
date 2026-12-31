@@ -140,7 +140,7 @@ CompressionCodecFirstApplicable::CompressionCodecFirstApplicable(ASTPtr descript
 CompressionCodecPtr CompressionCodecFirstApplicable::create(
     const ASTPtr & element, const IDataType * column_type, const CompressionCodecPtr & current_default, bool only_generic)
 {
-    if (only_generic && !column_type && !isApplicable(element, nullptr))
+    if (only_generic && !column_type && !isApplicableToAllTypes(element))
         return nullptr;
 
     ASTs selected_codecs;
@@ -163,6 +163,11 @@ bool CompressionCodecFirstApplicable::isFirstApplicable(const ASTPtr & element)
     if (const auto * function = element->as<ASTFunction>())
         return isFirstApplicableName(function->name);
     return false;
+}
+
+bool CompressionCodecFirstApplicable::isApplicableToAllTypes(const ASTPtr & element)
+{
+    return isApplicable(element, nullptr);
 }
 
 bool CompressionCodecFirstApplicable::isInChain(const ASTPtr & codec)
