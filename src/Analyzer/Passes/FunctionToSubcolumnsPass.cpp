@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeFunction.h>
@@ -631,6 +632,61 @@ void optimizeArrayTupleElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode 
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
 
+/// Replaces `arraySlice(arr, 1, 100)` of `arr FixedArray(1024, Float32, 64)`, which has groups of 64 elements in separate streams,
+/// with `arraySlice(arrayConcat(arr.stride1, arr.stride2), 1, 100)`.
+void optimizeArraySliceOfFixedArray(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    const auto & type = assert_cast<const DataTypeFixedArray &>(*ctx.column.type);
+    auto & arguments = function_node.getArguments().getNodes();
+    if (!type.getStride() || arguments.size() != 3)
+        return;
+
+    auto get_positive_constant = [&](size_t argument) -> UInt64
+    {
+        const auto * constant = arguments[argument]->as<ConstantNode>();
+        if (!constant)
+            return 0;
+        const Field value = constant->getValue();
+        if (value.getType() == Field::Types::UInt64)
+            return value.safeGet<UInt64>();
+        return value.getType() == Field::Types::Int64 && value.safeGet<Int64>() > 0 ? static_cast<UInt64>(value.safeGet<Int64>()) : 0;
+    };
+    const UInt64 begin = get_positive_constant(1);
+    const UInt64 length = get_positive_constant(2);
+    if (begin == 0 || length == 0 || begin > type.getArraySize() || length > type.getArraySize())
+        return;
+    const size_t num_groups = (begin + length - 1 + type.getStride() - 1) / type.getStride();
+    if (num_groups >= type.getArraySize() / type.getStride())
+        return;
+
+    const DataTypePtr group_type = make_intrusive<DataTypeFixedArray>(type.getStride(), type.getNestedType());
+    QueryTreeNodes groups;
+    for (size_t group = 0; group < num_groups; ++group)
+    {
+        const String name = DataTypeFixedArray::getGroupName(group);
+        NameAndTypePair column{ctx.column.name + "." + name, group_type};
+        if (sourceHasColumn(ctx.column_source, column.name)
+            || !canOptimizeToExpectedSubcolumn(
+                ctx, column.name, [&](const auto & path) { return SerializationTuple::isElementSubcolumn(path, name); }, column.type))
+            return;
+        groups.push_back(std::make_shared<ColumnNode>(column, ctx.column_source));
+    }
+
+    QueryTreeNodePtr elements = groups.front();
+    if (num_groups > 1)
+    {
+        auto concat = std::make_shared<FunctionNode>("arrayConcat");
+        concat->getArguments().getNodes() = std::move(groups);
+        resolveOrdinaryFunctionNodeByName(*concat, "arrayConcat", ctx.context);
+        elements = std::move(concat);
+    }
+    auto slice = std::make_shared<FunctionNode>("arraySlice");
+    slice->getArguments().getNodes() = {std::move(elements), arguments[1], arguments[2]};
+    resolveOrdinaryFunctionNodeByName(*slice, "arraySlice", ctx.context);
+    slice->setAlias(node->getAlias());
+    node = std::move(slice);
+}
+
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupUniqArrayArray(json.__special_subcolumn_name_for_distinct_paths_calculation))
@@ -966,6 +1022,9 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     },
     {
         {TypeIndex::QBit, "tupleElement"}, optimizeElementToSubcolumn<DataTypeQBit>, /// QBit uses tupleElement for subcolumns
+    },
+    {
+        {TypeIndex::FixedArray, "arraySlice"}, optimizeArraySliceOfFixedArray,
     },
     {
         {TypeIndex::Object, "distinctJSONPaths"}, optimizeDistinctJSONPaths,
@@ -1392,7 +1451,8 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
         return {};
 
     auto & function_arguments_nodes = function_node->getArguments().getNodes();
-    if (function_arguments_nodes.empty() || function_arguments_nodes.size() > 2)
+    const size_t max_arguments = function_node->getFunctionName() == "arraySlice" ? 3 : 2;
+    if (function_arguments_nodes.empty() || function_arguments_nodes.size() > max_arguments)
         return {};
 
     auto * first_argument_column_node = function_arguments_nodes.front()->as<ColumnNode>();

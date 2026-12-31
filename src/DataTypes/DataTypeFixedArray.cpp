@@ -4,8 +4,11 @@
 #include <DataTypes/Serializations/SerializationFixedArray.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Common/assert_cast.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -17,6 +20,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int UNEXPECTED_AST_STRUCTURE;
 }
@@ -37,8 +41,16 @@ static size_t getRank(const IDataType & type)
     return rank;
 }
 
-DataTypeFixedArray::DataTypeFixedArray(size_t n_, const DataTypePtr & nested_)
-    : n(n_), nested(nested_)
+static DataTypePtr removeStride(const DataTypePtr & type)
+{
+    const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(type.get());
+    if (!fixed_array || !fixed_array->getStride())
+        return type;
+    return make_intrusive<DataTypeFixedArray>(fixed_array->getArraySize(), fixed_array->getNestedType(), fixed_array->getDimensionName());
+}
+
+DataTypeFixedArray::DataTypeFixedArray(size_t n_, const DataTypePtr & nested_, String dimension_name_, size_t stride_)
+    : n(n_), nested(removeStride(nested_)), dimension_name(std::move(dimension_name_)), stride(stride_ == n_ ? 0 : stride_)
 {
     if (n == 0)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The size of FixedArray cannot be zero");
@@ -52,34 +64,66 @@ DataTypeFixedArray::DataTypeFixedArray(size_t n_, const DataTypePtr & nested_)
     if (n > MAX_ELEMENTS / nested_elements)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "FixedArray is too large: it would contain {} * {} elements, the maximum is {}", n, nested_elements, MAX_ELEMENTS);
+
+    if (!stride)
+        return;
+    if (stride > n || n % stride != 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The stride of FixedArray must be a divisor of its size {}, got {}", n, stride);
+    if (n / stride > MAX_GROUPS)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "The stride {} splits FixedArray of the size {} into {} parts, the maximum is {}", stride, n, n / stride, MAX_GROUPS);
+    const IDataType * element = nested.get();
+    while (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(element))
+        element = fixed_array->nested.get();
+    if (!element->isValueRepresentedByNumber())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "FixedArray with a stride must have numbers as elements, got {}", element->getName());
+}
+
+std::pair<String, const IDataType *> DataTypeFixedArray::getDimensionsAndElement() const
+{
+    WriteBufferFromOwnString s;
+    const IDataType * element = this;
+    while (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(element))
+    {
+        if (fixed_array != this)
+            s << ", ";
+        if (!fixed_array->dimension_name.empty())
+            s << quote << fixed_array->dimension_name << " = ";
+        s << fixed_array->n;
+        element = fixed_array->nested.get();
+    }
+    return {s.str(), element};
+}
+
+VectorWithMemoryTracking<String> getDimensionNames(const DataTypePtr & type)
+{
+    VectorWithMemoryTracking<String> names;
+    for (const IDataType * element = type.get(); const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(element);
+         element = fixed_array->getNestedType().get())
+        names.push_back(fixed_array->getDimensionName());
+    return names;
 }
 
 /// The dimensions are listed together: `FixedArray(N, M, T)` instead of `FixedArray(N, FixedArray(M, T))`.
 std::string DataTypeFixedArray::doGetName() const
 {
+    const auto [dimensions, element] = getDimensionsAndElement();
     WriteBufferFromOwnString s;
-    s << "FixedArray(" << n;
-    const IDataType * element = nested.get();
-    while (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(element))
-    {
-        s << ", " << fixed_array->n;
-        element = fixed_array->nested.get();
-    }
-    s << ", " << element->getName() << ")";
+    s << "FixedArray(" << dimensions << ", " << element->getName();
+    if (stride)
+        s << ", " << stride;
+    s << ")";
     return s.str();
 }
 
 std::string DataTypeFixedArray::doGetPrettyName(size_t indent) const
 {
+    const auto [dimensions, element] = getDimensionsAndElement();
     WriteBufferFromOwnString s;
-    s << "FixedArray(" << n;
-    const IDataType * element = nested.get();
-    while (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(element))
-    {
-        s << ", " << fixed_array->n;
-        element = fixed_array->nested.get();
-    }
-    s << ", " << element->getPrettyName(indent) << ")";
+    s << "FixedArray(" << dimensions << ", " << element->getPrettyName(indent);
+    if (stride)
+        s << ", " << stride;
+    s << ")";
     return s.str();
 }
 
@@ -121,25 +165,28 @@ bool DataTypeFixedArray::equals(const IDataType & rhs) const
     if (typeid(rhs) != typeid(*this))
         return false;
     const auto & rhs_fixed_array = static_cast<const DataTypeFixedArray &>(rhs);
-    return n == rhs_fixed_array.n && nested->equals(*rhs_fixed_array.nested);
+    return n == rhs_fixed_array.n && dimension_name == rhs_fixed_array.dimension_name && stride == rhs_fixed_array.stride
+        && nested->equals(*rhs_fixed_array.nested);
 }
 
 void DataTypeFixedArray::updateHashImpl(SipHash & hash) const
 {
     hash.update(n);
+    hash.update(dimension_name);
+    hash.update(stride);
     nested->updateHash(hash);
 }
 
 SerializationPtr DataTypeFixedArray::doGetSerialization(const SerializationInfoSettings & settings) const
 {
     if (settings.propagate_types_serialization_versions_to_nested_types)
-        return SerializationFixedArray::create(nested->getSerialization(settings), nested, n);
-    return SerializationFixedArray::create(nested->getDefaultSerialization(), nested, n);
+        return SerializationFixedArray::create(nested->getSerialization(settings), nested, n, stride);
+    return SerializationFixedArray::create(nested->getDefaultSerialization(), nested, n, stride);
 }
 
 DataTypePtr DataTypeFixedArray::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return make_intrusive<DataTypeFixedArray>(n, new_children[0]);
+    return make_intrusive<DataTypeFixedArray>(n, new_children[0], dimension_name, stride);
 }
 
 /// The data of the elements of a `FixedArray`, to resolve their dynamic subcolumns.
@@ -216,7 +263,17 @@ static DataTypePtr create(const ASTPtr & arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "FixedArray data type family must have at least two arguments: the size (or several sizes) and the type of elements");
 
-    const auto & children = arguments->children;
+    auto children = arguments->children;
+
+    /// The type of the elements is the last argument, or the one before the stride.
+    UInt64 stride = 0;
+    if (const auto * literal = children.back()->as<ASTLiteral>(); literal && children.size() > 2 && literal->value.getType() == Field::Types::UInt64)
+    {
+        stride = literal->value.safeGet<UInt64>();
+        if (stride == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The stride of FixedArray cannot be zero");
+        children.pop_back();
+    }
 
     /// Checked before the types are created, so that a long list of dimensions is rejected immediately.
     if (children.size() - 1 > DataTypeFixedArray::MAX_RANK)
@@ -224,16 +281,35 @@ static DataTypePtr create(const ASTPtr & arguments)
             "FixedArray has too many dimensions: {}, the maximum is {}", children.size() - 1, DataTypeFixedArray::MAX_RANK);
 
     DataTypePtr result = DataTypeFactory::instance().get(children.back());
+    if (const auto * fixed_array = typeid_cast<const DataTypeFixedArray *>(result.get()); fixed_array && fixed_array->getStride())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Only the first dimension of FixedArray can have a stride");
+
+    const auto inner_names = getDimensionNames(result);
+    UnorderedSetWithMemoryTracking<String> names(inner_names.begin(), inner_names.end());
 
     /// FixedArray(N, M, T) is FixedArray(N, FixedArray(M, T)), so the type is built from the innermost dimension.
     for (size_t i = children.size() - 1; i > 0; --i)
     {
+        /// `'name' = size` or `size`.
         const auto * argument = children[i - 1]->as<ASTLiteral>();
+        String name;
+        if (const auto * function = children[i - 1]->as<ASTFunction>();
+            function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+        {
+            const auto * name_literal = function->arguments->children[0]->as<ASTLiteral>();
+            if (!name_literal || name_literal->value.getType() != Field::Types::String || name_literal->value.safeGet<String>().empty())
+                throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
+                    "The name of a dimension of FixedArray must be a non-empty string literal, got {}", children[i - 1]->formatForErrorMessage());
+            name = name_literal->value.safeGet<String>();
+            if (!names.insert(name).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "FixedArray has several dimensions with the name {}", quoteString(name));
+            argument = function->arguments->children[1]->as<ASTLiteral>();
+        }
         if (!argument || argument->value.getType() != Field::Types::UInt64)
             throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
                 "The sizes of FixedArray must be positive integer literals, got {}", children[i - 1]->formatForErrorMessage());
 
-        result = make_intrusive<DataTypeFixedArray>(argument->value.safeGet<UInt64>(), result);
+        result = make_intrusive<DataTypeFixedArray>(argument->value.safeGet<UInt64>(), result, std::move(name), i == 1 ? stride : 0);
     }
 
     return result;
@@ -303,9 +379,48 @@ and returns the same result as for `Array`. A few functions keep the fixed size:
 - [arrayMap](/reference/functions/regular-functions/array-functions#arrayMap) returns a `FixedArray` of the same size, so `arr[][1]`, which is a shorthand for `arrayMap(x -> x[1], arr)`, returns a `FixedArray` as well;
 - [einsum](/reference/functions/regular-functions/array-functions#einsum) returns a `FixedArray` when the sizes of all dimensions of the result are known from the types of its arguments.
 
+## Names of dimensions {#names-of-dimensions}
+
+The dimensions can have names, which are a part of the type. In a subscript, a name selects the dimension, so the others can be omitted:
+
+```sql
+WITH [[[1, 2], [3, 4], [5, 6]]]::FixedArray('y' = 1, 'x' = 3, 'color' = 2, UInt8) AS image
+SELECT image['y' = 1, 'x' = 3] AS pixel, image['color' = 1] AS red, toTypeName(red);
+```
+
+```text
+┌─pixel─┬─red───────┬─toTypeName(red)────────────────────┐
+│ [5,6] │ [[1,3,5]] │ FixedArray('y' = 1, 'x' = 3, UInt8) │
+└───────┴───────────┴────────────────────────────────────┘
+```
+
+`dotProduct` and `arrayDotProduct` of arrays whose dimensions all have names sum over the dimensions with the same names. The other
+dimensions remain in the result, first the ones of the first argument:
+
+```sql
+WITH [[1, 2], [3, 4]]::FixedArray('row' = 2, 'k' = 2, Float32) AS a, [[1, 0], [1, 1]]::FixedArray('k' = 2, 'column' = 2, Float32) AS b
+SELECT dotProduct(a, b) AS product, toTypeName(product);
+```
+
+```text
+┌─product───────┬─toTypeName(product)──────────────────────────┐
+│ [[3,2],[7,4]] │ FixedArray('row' = 2, 'column' = 2, Float32) │
+└───────────────┴──────────────────────────────────────────────┘
+```
+
+Arrays with different names of dimensions can be converted to each other if their sizes are the same.
+
+## Reading a part of the elements {#reading-a-part-of-the-elements}
+
+`FixedArray(N, T, S)` is stored in a table as `N / S` groups of `S` elements, each in a separate file. A query that needs only the first
+elements, for example, `arraySlice(embedding, 1, 512)` of a column of `FixedArray(1536, Float32, 128)`, reads only the groups with them.
+This is useful for embeddings of the Matryoshka representation learning. `S` must be a divisor of `N`, and `T` must be a number.
+The groups are also available as the subcolumns `stride1`, `stride2`, and so on. If `T` is a `FixedArray` of numbers, or if there are several
+sizes, the first dimension is split.
+
 A `FixedArray` cannot be inside [Nullable](/reference/data-types/nullable), like an `Array`.
 )DOCS_MD",
-        .syntax = "FixedArray(N, T), FixedArray(N1, N2, ..., T)",
+        .syntax = "FixedArray(N, T), FixedArray(N1, N2, ..., T), FixedArray('name1' = N1, 'name2' = N2, ..., T), FixedArray(N, T, stride)",
         .examples = {},
         .related = {"Array"},
     });

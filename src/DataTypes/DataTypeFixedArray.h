@@ -2,6 +2,7 @@
 
 #include <DataTypes/IDataType.h>
 #include <Columns/ColumnFixedArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -15,12 +16,21 @@ namespace DB
   * The values are the same as of `Array(T)`, and the functions that are not specialized for `FixedArray` process it as `Array`.
   * But the size is a part of the type, so the sizes are not stored, and the elements of a multidimensional array are stored
   * contiguously, like a tensor.
+  *
+  * The dimensions can have names: `FixedArray('y' = 720, 'x' = 1280, UInt8)`.
+  *
+  * `FixedArray(N, T, S)` is stored in a table as `N / S` groups of `S` elements, every group in its own streams, so that
+  * the first elements can be read without the others. It is only about the storage: in memory, the elements are together.
   */
 class DataTypeFixedArray final : public IDataType
 {
 private:
     size_t n;
     DataTypePtr nested;
+    /// Empty if the dimension has no name.
+    String dimension_name;
+    /// The number of elements in a group. Zero if the array is not split.
+    size_t stride;
 
 public:
     using FieldType = Array;
@@ -34,7 +44,11 @@ public:
     /// Without it, `FixedArray(1, 1, ..., T)` with many dimensions of size 1 is expensive to analyze.
     static constexpr size_t MAX_RANK = 64;
 
-    DataTypeFixedArray(size_t n_, const DataTypePtr & nested_);
+    /// The limit for the number of groups with their own streams.
+    static constexpr size_t MAX_GROUPS = 1024;
+
+    /// Only the outermost dimension can be split, so the nested type loses its `stride`.
+    DataTypeFixedArray(size_t n_, const DataTypePtr & nested_, String dimension_name_ = {}, size_t stride_ = 0);
 
     TypeIndex getTypeId() const override { return TypeIndex::FixedArray; }
     std::string doGetName() const override;
@@ -97,13 +111,23 @@ public:
 
     size_t getArraySize() const { return n; }
     const DataTypePtr & getNestedType() const { return nested; }
+    const String & getDimensionName() const { return dimension_name; }
+    size_t getStride() const { return stride; }
+
+    /// The name of the subcolumn with a group, whose number starts from zero: `stride1`, `stride2`, ...
+    static String getGroupName(size_t group) { return "stride" + std::to_string(group + 1); }
 
 private:
+    /// `'y' = 720, 'x' = 1280`, and the type of the elements.
+    std::pair<String, const IDataType *> getDimensionsAndElement() const;
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
 };
 
 /// Replaces `FixedArray` with `Array` of the same elements in the type and in its nested types (inside `Array`, `Tuple`,
 /// `Map` and `Nullable`). Returns the same pointer if the type does not contain `FixedArray`.
 DataTypePtr recursiveRemoveFixedArray(const DataTypePtr & type);
+
+/// The names of the directly nested dimensions, empty for the ones without a name.
+VectorWithMemoryTracking<String> getDimensionNames(const DataTypePtr & type);
 
 }

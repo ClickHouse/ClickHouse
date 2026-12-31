@@ -1,10 +1,12 @@
 #pragma once
 
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
+class ColumnFixedArray;
 class SerializationArray;
 
 /** Serialization of `FixedArray(N, T)`.
@@ -12,6 +14,8 @@ class SerializationArray;
   * The binary formats contain only the elements, because their number is known from the type:
   * a row is `N` consecutive values of `T`, and the bulk serialization is the bulk serialization of the
   * elements, without the stream of sizes.
+  *
+  * With a `stride`, the bulk serialization consists of `N / stride` groups, each as a `FixedArray(stride, T)` with its own streams.
   *
   * The text formats are the same as for `Array`, with a check that the number of elements is `N`.
   */
@@ -23,12 +27,19 @@ private:
     std::shared_ptr<const SerializationArray> array_serialization;
     size_t n;
     bool nested_supports_pooling;
+    /// Zero if there are no groups.
+    size_t stride;
+    /// The groups, with the names of their subcolumns.
+    VectorWithMemoryTracking<SerializationPtr> groups;
 
-    SerializationFixedArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_);
+    SerializationFixedArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_, size_t stride_);
+
+    /// The elements of a group in the rows as a column of `FixedArray(stride, T)`.
+    ColumnPtr getGroup(const ColumnFixedArray & column, size_t group, size_t offset, size_t limit) const;
 
 public:
-    static UInt128 getHash(const SerializationPtr & nested_, size_t n_);
-    static SerializationPtr create(const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_);
+    static UInt128 getHash(const SerializationPtr & nested_, size_t n_, size_t stride_);
+    static SerializationPtr create(const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_, size_t stride_ = 0);
     bool supportsPooling() const override { return nested_supports_pooling; }
 
     const SerializationPtr & getNestedSerialization() const { return nested; }

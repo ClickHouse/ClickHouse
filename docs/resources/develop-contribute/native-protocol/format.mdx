@@ -967,6 +967,10 @@ That comes to 24 (outer offsets) + 24 (middle offsets) + 20 (values) = 68 bytes.
 Type string: `FixedArray(N, InnerType)` or, for a multidimensional array, `FixedArray(N1, N2, ..., InnerType)`. Examples: `FixedArray(3, UInt8)`, `FixedArray(4, Float32)`, `FixedArray(2, 3, UInt8)`, `FixedArray(2, String)`.
 `N` is a positive integer, and every row has exactly `N` elements. The server always writes the type string of a multidimensional array in the second form; `FixedArray(N, M, T)` and `FixedArray(N, FixedArray(M, T))` are the same type with the same wire layout.
 
+The dimensions can have names, which do not change the layout: `FixedArray('y' = 2, 'x' = 3, UInt8)`.
+
+The type string can end with a stride `S`, which is a divisor of the first size: `FixedArray(N, InnerType, S)`, for example, `FixedArray(1536, Float32, 128)`. `InnerType` is then a number. The values stream consists of `N / S` parts, one after another: the part `G`, from zero, is the encoding of `FixedArray(S, InnerType)` for `num_rows` rows with the elements `[G × S, (G + 1) × S)` of every row. For example, `FixedArray(4, UInt8, 2)` with rows `[[1, 2, 3, 4], [5, 6, 7, 8]]` is `01 02 05 06 03 04 07 08`. With several sizes, `FixedArray(N, M, InnerType, S)`, the first dimension is split.
+
 Unlike [Array](#array), there is **no offsets stream**: the size of every row is known from the type. The wire layout is the inner [prefix phase](#composite-types) (empty unless the inner type is versioned) followed by a single values stream:
 
 ```text

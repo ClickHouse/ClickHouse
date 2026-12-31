@@ -172,7 +172,12 @@ BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
         case TypeIndex::Array:
             return BinaryTypeIndex::Array;
         case TypeIndex::FixedArray:
+        {
+            const auto & fixed_array_type = assert_cast<const DataTypeFixedArray &>(*type);
+            if (fixed_array_type.getStride() || !fixed_array_type.getDimensionName().empty())
+                return BinaryTypeIndex::FixedArrayWithNameAndStride;
             return BinaryTypeIndex::FixedArray;
+        }
         case TypeIndex::Tuple:
         {
             const auto & tuple_type = assert_cast<const DataTypeTuple &>(*type);
@@ -404,6 +409,15 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 vers
         {
             const auto & array_type = assert_cast<const DataTypeArray &>(*type);
             encodeDataTypeImpl<encode_for_hash_calculation>(array_type.getNestedType(), buf, version);
+            break;
+        }
+        case BinaryTypeIndex::FixedArrayWithNameAndStride:
+        {
+            const auto & fixed_array_type = assert_cast<const DataTypeFixedArray &>(*type);
+            writeVarUInt(fixed_array_type.getArraySize(), buf);
+            writeStringBinary(fixed_array_type.getDimensionName(), buf);
+            writeVarUInt(fixed_array_type.getStride(), buf);
+            encodeDataTypeImpl<encode_for_hash_calculation>(fixed_array_type.getNestedType(), buf, version);
             break;
         }
         case BinaryTypeIndex::FixedArray:
@@ -695,6 +709,17 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             return decodeDecimal<Decimal512>(buf);
         case BinaryTypeIndex::Array:
             return make_intrusive<DataTypeArray>(decodeDataTypeImpl(buf, complexity, max_complexity, stored_definition));
+        case BinaryTypeIndex::FixedArrayWithNameAndStride:
+        {
+            size_t size = 0;
+            readVarUInt(size, buf);
+            String name;
+            readStringBinaryGrowing(name, buf);
+            size_t stride = 0;
+            readVarUInt(stride, buf);
+            auto nested = decodeDataTypeImpl(buf, complexity, max_complexity, stored_definition);
+            return make_intrusive<DataTypeFixedArray>(size, nested, std::move(name), stride);
+        }
         case BinaryTypeIndex::FixedArray:
         {
             size_t size = 0;

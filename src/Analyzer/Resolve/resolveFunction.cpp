@@ -37,6 +37,7 @@
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Core/Settings.h>
+#include <Common/quoteString.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -1063,6 +1064,62 @@ static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodeP
     return result;
 }
 
+/// The name and the subscript of `'name' = subscript`.
+static std::optional<std::pair<String, QueryTreeNodePtr>> tryGetNamedSubscript(const QueryTreeNodePtr & node)
+{
+    const auto * function = node->as<FunctionNode>();
+    if (!function || !function->isOperator() || function->getFunctionName() != "equals" || function->getArguments().getNodes().size() != 2)
+        return {};
+    const auto & arguments = function->getArguments().getNodes();
+    const auto * name = arguments[0]->as<ConstantNode>();
+    if (!name || !isString(name->getResultType()))
+        return {};
+    return std::pair{name->getValue().safeGet<String>(), arguments[1]};
+}
+
+/// The first argument of `einsum` for the sum of products over the dimensions with the same names. Empty if a dimension has no name.
+static String getEinsumForDotProduct(const DataTypePtr & left, const DataTypePtr & right, const IdentifierResolveScope & scope)
+{
+    static constexpr std::string_view letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+    const auto left_names = getDimensionNames(left);
+    const auto right_names = getDimensionNames(right);
+    if (left_names.empty() || right_names.empty() || std::ranges::contains(left_names, "") || std::ranges::contains(right_names, ""))
+        return {};
+
+    VectorWithMemoryTracking<String> names;
+    auto get_letters = [&](const auto & names_of_argument)
+    {
+        String result;
+        for (const auto & name : names_of_argument)
+        {
+            const size_t index = std::ranges::find(names, name) - names.begin();
+            if (index == letters.size())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many dimensions in {} and {}", left->getName(), right->getName());
+            if (index == names.size())
+                names.push_back(name);
+            if (result.contains(letters[index]))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are several dimensions with the name {} in {} or {}. In scope {}",
+                    quoteString(name), left->getName(), right->getName(), scope.scope_node->formatASTForErrorMessage());
+            result += letters[index];
+        }
+        return result;
+    };
+    const String left_letters = get_letters(left_names);
+    const String right_letters = get_letters(right_names);
+    String output;
+    for (char letter : left_letters)
+        if (!right_letters.contains(letter))
+            output += letter;
+    for (char letter : right_letters)
+        if (!left_letters.contains(letter))
+            output += letter;
+    if (output.size() == left_letters.size() + right_letters.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are no dimensions with the same name in {} and {}. In scope {}",
+            left->getName(), right->getName(), scope.scope_node->formatASTForErrorMessage());
+    return fmt::format("{},{}->{}", left_letters, right_letters, output);
+}
+
 /// The number of dimensions of an `Array` or a `FixedArray`, which are both collections of elements on the right of IN,
 /// counting the nested `Array` and `FixedArray` alike. Zero for other types.
 static size_t getArrayOrFixedArrayDepth(const DataTypePtr & type)
@@ -1694,6 +1751,52 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             array_function_node->setOriginalAST(node->getOriginalAST());
             node = std::move(array_function_node);
             return resolveFunction(node, scope, allow_niladic_functions);
+        }
+    }
+
+    /// `image['x' = 10]` selects the dimension of a `FixedArray` by its name. For another dimension than the first, it is
+    /// `arrayMap(element -> element['x' = 10], image)`.
+    if (function_name == "arrayElement"
+        && function_node_ptr->isOperator()
+        && function_node_ptr->getArguments().getNodes().size() == 2)
+    {
+        auto & arguments = function_node_ptr->getArguments().getNodes();
+        if (const auto named_subscript = tryGetNamedSubscript(arguments[1]))
+        {
+            resolveExpressionNode(arguments[0], scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+            const auto names = getDimensionNames(arguments[0]->getResultType());
+            if (std::ranges::any_of(names, [](const auto & name) { return !name.empty(); }))
+            {
+                const auto & [name, subscript] = *named_subscript;
+                const auto dimension = std::ranges::find(names, name);
+                if (std::ranges::count(names, name) != 1)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} with the name {} in {}. In scope {}",
+                        dimension == names.end() ? "There is no dimension" : "There are several dimensions", quoteString(name),
+                        arguments[0]->getResultType()->getName(), scope.scope_node->formatASTForErrorMessage());
+
+                std::shared_ptr<FunctionNode> result;
+                if (dimension == names.begin())
+                {
+                    result = std::make_shared<FunctionNode>("arrayElement");
+                    result->getArguments().getNodes() = {arguments[0], subscript};
+                }
+                else
+                {
+                    /// Nested lambda functions have different names, otherwise they look like a recursion.
+                    const String element_name = fmt::format("__element_of_{}_dimensions", names.size());
+                    auto element = std::make_shared<FunctionNode>("arrayElement");
+                    element->markAsOperator();
+                    element->getArguments().getNodes() = {std::make_shared<IdentifierNode>(Identifier{element_name}), arguments[1]};
+                    auto lambda = std::make_shared<LambdaNode>(
+                        std::make_shared<LambdaArgumentsNode>(Names{element_name}), std::move(element), /*is_operator=*/ true);
+                    result = std::make_shared<FunctionNode>("arrayMap");
+                    result->getArguments().getNodes() = {std::move(lambda), arguments[0]};
+                }
+                result->setAlias(node->getAlias());
+                result->setOriginalAST(node->getOriginalAST());
+                node = std::move(result);
+                return resolveFunction(node, scope, allow_niladic_functions);
+            }
         }
     }
 
@@ -3533,6 +3636,22 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         function_node.resolveAsAggregateFunction(std::move(aggregate_function));
 
         return result_projection_names;
+    }
+
+    /// With names of all dimensions, the dot product is a sum over the dimensions with the same names.
+    if ((function_name == "dotProduct" || function_name == "arrayDotProduct") && argument_types.size() == 2)
+    {
+        if (String subscripts = getEinsumForDotProduct(argument_types[0], argument_types[1], scope); !subscripts.empty())
+        {
+            auto einsum = std::make_shared<FunctionNode>("einsum");
+            einsum->getArguments().getNodes()
+                = {std::make_shared<ConstantNode>(std::move(subscripts)), function_arguments[0], function_arguments[1]};
+            einsum->setAlias(node->getAlias());
+            einsum->setOriginalAST(node->getOriginalAST());
+            node = std::move(einsum);
+            resolveFunction(node, scope, allow_niladic_functions);
+            return result_projection_names;
+        }
     }
 
     /** For lambda arguments we need to initialize lambda argument types DataTypeFunction using `getLambdaArgumentTypes` function.

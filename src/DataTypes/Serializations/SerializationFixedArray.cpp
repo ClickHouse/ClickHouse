@@ -1,5 +1,6 @@
 #include <DataTypes/Serializations/SerializationFixedArray.h>
 #include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/DataTypeFixedArray.h>
 #include <Columns/ColumnFixedArray.h>
 #include <Common/SipHash.h>
@@ -18,28 +19,47 @@ namespace ErrorCodes
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
-SerializationFixedArray::SerializationFixedArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_)
+SerializationFixedArray::SerializationFixedArray(
+    const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_, size_t stride_)
     : nested(nested_)
     , array_serialization(std::static_pointer_cast<const SerializationArray>(SerializationArray::create(nested_, nested_type_)))
     , n(n_)
     , nested_supports_pooling(nested_->supportsPooling())
+    , stride(stride_)
 {
+    if (!stride)
+        return;
+    for (size_t group = 0; group < n / stride; ++group)
+        groups.push_back(SerializationNamed::create(
+            SerializationFixedArray::create(nested, nested_type_, stride), DataTypeFixedArray::getGroupName(group), Substream::TupleElement));
 }
 
-UInt128 SerializationFixedArray::getHash(const SerializationPtr & nested_, size_t n_)
+ColumnPtr SerializationFixedArray::getGroup(const ColumnFixedArray & column, size_t group, size_t offset, size_t limit) const
+{
+    const IColumn & data = column.getData();
+    auto result = data.cloneEmpty();
+    result->reserve(limit * stride);
+    for (size_t row = offset; row < offset + limit; ++row)
+        result->insertRangeFrom(data, row * n + group * stride, stride);
+    return ColumnFixedArray::create(std::move(result), stride);
+}
+
+UInt128 SerializationFixedArray::getHash(const SerializationPtr & nested_, size_t n_, size_t stride_)
 {
     SipHash hash;
     hash.update("FixedArray");
     hash.update(n_);
+    hash.update(stride_);
     hash.update(nested_->getHash());
     return hash.get128();
 }
 
-SerializationPtr SerializationFixedArray::create(const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_)
+SerializationPtr SerializationFixedArray::create(
+    const SerializationPtr & nested_, const DataTypePtr & nested_type_, size_t n_, size_t stride_)
 {
     if (!nested_->supportsPooling())
-        return std::shared_ptr<ISerialization>(new SerializationFixedArray(nested_, nested_type_, n_));
-    return ISerialization::pooled(getHash(nested_, n_), [&] { return new SerializationFixedArray(nested_, nested_type_, n_); });
+        return std::shared_ptr<ISerialization>(new SerializationFixedArray(nested_, nested_type_, n_, stride_));
+    return ISerialization::pooled(getHash(nested_, n_, stride_), [&] { return new SerializationFixedArray(nested_, nested_type_, n_, stride_); });
 }
 
 
@@ -180,6 +200,19 @@ void SerializationFixedArray::enumerateStreams(
     const auto * type_fixed_array = data.type ? &assert_cast<const DataTypeFixedArray &>(*data.type) : nullptr;
     const auto * column_fixed_array = data.column ? &assert_cast<const ColumnFixedArray &>(*data.column) : nullptr;
 
+    if (stride)
+    {
+        const auto group_type = type_fixed_array ? make_intrusive<DataTypeFixedArray>(stride, type_fixed_array->getNestedType()) : nullptr;
+        for (size_t group = 0; group < groups.size(); ++group)
+            groups[group]->enumerateStreams(
+                settings, callback,
+                SubstreamData(groups[group])
+                    .withType(group_type)
+                    .withColumn(column_fixed_array ? getGroup(*column_fixed_array, group, 0, column_fixed_array->size()) : nullptr)
+                    .withSerializationInfo(data.serialization_info));
+        return;
+    }
+
     /// There is no stream of sizes, only the elements.
     settings.path.push_back(Substream::ArrayElements);
     settings.path.back().data = data;
@@ -200,6 +233,8 @@ void SerializationFixedArray::serializeBinaryBulkStatePrefix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    if (stride)
+        return;
     settings.path.push_back(Substream::ArrayElements);
     nested->serializeBinaryBulkStatePrefix(assert_cast<const ColumnFixedArray &>(column).getData(), settings, state);
     settings.path.pop_back();
@@ -209,6 +244,8 @@ void SerializationFixedArray::serializeBinaryBulkStateSuffix(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    if (stride)
+        return;
     settings.path.push_back(Substream::ArrayElements);
     nested->serializeBinaryBulkStateSuffix(settings, state);
     settings.path.pop_back();
@@ -219,6 +256,8 @@ void SerializationFixedArray::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsDeserializeStatesCache * cache) const
 {
+    if (stride)
+        return;
     settings.path.push_back(Substream::ArrayElements);
     nested->deserializeBinaryBulkStatePrefix(settings, state, cache);
     settings.path.pop_back();
@@ -237,6 +276,14 @@ void SerializationFixedArray::serializeBinaryBulkWithMultipleStreams(
     if (limit == 0 || offset + limit > rows)
         limit = rows - offset;
 
+    /// The elements are numbers, so the groups have no state.
+    if (stride)
+    {
+        for (size_t group = 0; group < groups.size(); ++group)
+            groups[group]->serializeBinaryBulkWithMultipleStreams(*getGroup(column_fixed_array, group, offset, limit), 0, limit, settings, state);
+        return;
+    }
+
     settings.path.push_back(Substream::ArrayElements);
     /// Called even if there is nothing to write, see the comment in `SerializationArray`.
     nested->serializeBinaryBulkWithMultipleStreams(column_fixed_array.getData(), offset * n, limit * n, settings, state);
@@ -252,6 +299,26 @@ void SerializationFixedArray::deserializeBinaryBulkWithMultipleStreams(
 {
     auto & column_fixed_array = assert_cast<ColumnFixedArray &>(column);
     IColumn & nested_column = column_fixed_array.getData();
+
+    if (stride)
+    {
+        VectorWithMemoryTracking<MutableColumnPtr> columns;
+        for (const auto & group : groups)
+        {
+            auto & group_column = columns.emplace_back(ColumnFixedArray::create(nested_column.cloneEmpty(), stride));
+            group->deserializeBinaryBulkWithMultipleStreams(*group_column, limit, settings, state, cache);
+            if (group_column->size() != columns.front()->size())
+                throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
+                    "Cannot read all elements of FixedArray({}, ...) with the stride {}: {} rows of one part of the elements and {} of another",
+                    n, stride, columns.front()->size(), group_column->size());
+        }
+        const size_t rows = columns.front()->size();
+        nested_column.reserve(nested_column.size() + rows * n);
+        for (size_t row = 0; row < rows; ++row)
+            for (const auto & group_column : columns)
+                nested_column.insertRangeFrom(assert_cast<const ColumnFixedArray &>(*group_column).getData(), row * stride, stride);
+        return;
+    }
 
     settings.path.push_back(Substream::ArrayElements);
     nested->deserializeBinaryBulkWithMultipleStreams(nested_column, limit * n, settings, state, cache);
