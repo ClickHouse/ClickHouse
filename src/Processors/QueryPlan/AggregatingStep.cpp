@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <IO/Operators.h>
@@ -34,6 +35,7 @@
 #include <Processors/ResizeProcessor.h>
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
+#include <Processors/Transforms/RadixUniqExactGroupTransform.h>
 #include <Processors/Transforms/RadixUniqExactTransform.h>
 #include <Processors/Transforms/CopyTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -385,6 +387,7 @@ static StepAnalysisReport aggregationAnalysisReport(StepProcessors step_processo
     UnorderedSetWithMemoryTracking<const Aggregator *> aggregators;
     UInt64 peak_memory = 0;
     bool tracked = false;
+    bool counted_group_radix = false;
     for (const auto * processor : step_processors)
     {
         /// The radix partitioned `uniqExact` has one state for all its transforms.
@@ -396,6 +399,19 @@ static StepAnalysisReport aggregationAnalysisReport(StepProcessors step_processo
                 tracked = true;
             }
             break;
+        }
+
+        /// The ordinary aggregation follows it, and may do the work instead.
+        if (const auto * route_transform = typeid_cast<const RadixUniqExactGroupRouteTransform *>(processor);
+            route_transform && !counted_group_radix)
+        {
+            counted_group_radix = true;
+            if (auto peak = route_transform->getState().getPeakMemoryUsage())
+            {
+                peak_memory += *peak;
+                tracked = true;
+            }
+            continue;
         }
 
         const auto * aggregating_transform = typeid_cast<const AggregatingTransform *>(processor);
@@ -587,6 +603,126 @@ bool AggregatingStep::canUseRadixUniqExact() const
         && WhichDataType(aggregate.function->getResultType()).isUInt64();
 }
 
+bool AggregatingStep::canUseRadixUniqExactWithKey() const
+{
+    if (!description.final || !description.grouping_sets.empty() || inOrder() || hints.skip_merging
+        || should_produce_results_in_order_of_bucket_number || description.only_merge || description.overflow_row
+        || description.keys.size() != 1 || description.aggregates.size() != 1
+        || aggregation_settings.max_rows_to_group_by != 0)
+        return false;
+
+    /// With `ORDER BY` the key and `LIMIT`, the ordinary aggregation keeps only the groups of the result.
+    if (description.top_k)
+        return false;
+
+    const auto & aggregate = description.aggregates[0];
+    if (aggregate.function->getName() != "uniqExact" || !aggregate.parameters.empty() || aggregate.arguments.size() != 1
+        || !WhichDataType(aggregate.function->getResultType()).isUInt64())
+        return false;
+
+    const auto & header = *input_headers.front();
+    const auto & group_type = *header.getByPosition(description.keys[0]).type;
+    /// The pairs are compared by their bytes, but `GROUP BY` puts `0.0` and `-0.0` into one group.
+    return !isFloat(group_type)
+        && tryGetRadixUniqExactPairLayout(group_type, *header.getByPosition(aggregate.arguments[0]).type).has_value();
+}
+
+namespace
+{
+
+struct RadixUniqExactSetup
+{
+    RadixUniqExactStatePtr state;
+    size_t num_builders = 0;
+};
+
+/// The keys spill with the same settings as the ordinary aggregation, for consistency.
+RadixUniqExactSetup setUpRadixUniqExact(
+    const IDataType & key_type,
+    size_t num_streams,
+    const Aggregator::Params & aggregator_params,
+    size_t max_threads,
+    size_t new_temporary_data_merge_threads,
+    const StatsCollectingParams & stats_collecting_params,
+    bool spill_on_request)
+{
+    auto state = createRadixUniqExactState(
+        key_type,
+        num_streams,
+        stats_collecting_params,
+        {.max_bytes = aggregator_params.max_bytes_before_external_group_by,
+         .min_bytes = aggregator_params.min_bytes_before_external_group_by,
+         .min_free_disk_space = aggregator_params.min_free_disk_space,
+         .tmp_data_scope = aggregator_params.tmp_data_scope,
+         .spill_on_request = spill_on_request});
+
+    /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
+    /// aggregation merges its temporary data with.
+    size_t num_builders = std::min(max_threads, state->numBuckets());
+    if ((aggregator_params.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.tmp_data_scope)
+        num_builders = std::min(num_builders, std::max<size_t>(new_temporary_data_merge_threads, 1));
+
+    return {std::move(state), num_builders};
+}
+
+}
+
+RadixUniqExactGroupStatePtr AggregatingStep::addRadixUniqExactGroupRouting(
+    QueryPipelineBuilder & pipeline,
+    const Aggregator::Params & aggregator_params,
+    size_t max_threads,
+    size_t new_temporary_data_merge_threads,
+    const StatsCollectingParams & stats_collecting_params,
+    bool spill_on_request) const
+{
+    const auto header = pipeline.getSharedHeader();
+    const size_t group_position = description.keys[0];
+    const size_t argument_position = description.aggregates[0].arguments[0];
+    const auto & group_type = header->getByPosition(group_position).type;
+    const auto & argument_type = header->getByPosition(argument_position).type;
+    const size_t num_streams = pipeline.getNumStreams();
+
+    const DataTypePtr pair_type = make_intrusive<DataTypeTuple>(DataTypes{group_type, argument_type});
+    auto [radix, num_builders] = setUpRadixUniqExact(
+        *pair_type, num_streams, aggregator_params, max_threads, new_temporary_data_merge_threads, stats_collecting_params, spill_on_request);
+
+    auto state = std::make_shared<RadixUniqExactGroupState>(
+        radix, *tryGetRadixUniqExactPairLayout(*group_type, *argument_type), group_position, argument_position, num_builders);
+
+    pipeline.transform([&](OutputPortRawPtrs ports)
+    {
+        const auto empty_header = std::make_shared<const Block>();
+        auto routed = std::make_shared<RadixUniqExactBarrierTransform>(empty_header, num_streams, num_builders);
+        auto built = std::make_shared<RadixUniqExactBarrierTransform>(empty_header, num_builders, num_streams);
+        Processors processors{routed, built};
+
+        auto routed_input = routed->getInputs().begin();
+        auto built_output = built->getOutputs().begin();
+        for (size_t stream = 0; stream < ports.size(); ++stream)
+        {
+            auto route = std::make_shared<RadixUniqExactGroupRouteTransform>(header, state, stream);
+            auto relay = std::make_shared<RadixUniqExactGroupRelayTransform>(header);
+            connect(*ports[stream], route->getInputs().front());
+            connect(route->getOutputs().front(), relay->getInputs().front());
+            connect(route->getOutputs().back(), *routed_input++);
+            connect(*built_output++, relay->getInputs().back());
+            processors.push_back(std::move(route));
+            processors.push_back(std::move(relay));
+        }
+
+        auto built_input = built->getInputs().begin();
+        for (auto & output : routed->getOutputs())
+        {
+            auto builder = std::make_shared<RadixUniqExactGroupBuildTransform>(state);
+            connect(output, builder->getInputs().front());
+            connect(builder->getOutputs().front(), *built_input++);
+            processors.push_back(std::move(builder));
+        }
+        return processors;
+    });
+    return state;
+}
+
 void AggregatingStep::buildRadixUniqExact(
     QueryPipelineBuilder & pipeline,
     const AggregatingTransformParamsPtr & transform_params,
@@ -602,18 +738,10 @@ void AggregatingStep::buildRadixUniqExact(
     const size_t key_position = description.aggregates[0].arguments[0];
     const auto & argument = input_header.getByPosition(key_position);
     const size_t num_streams = pipeline.getNumStreams();
-    /// The keys spill with the same settings as the ordinary aggregation, for consistency. Currently the ordinary
-    /// aggregation never spills this query: without `GROUP BY` it has no two-level form, which spilling needs. Keep it in
-    /// mind if its spilling evolves.
-    auto state = createRadixUniqExactState(
-        *argument.type,
-        num_streams,
-        stats_collecting_params,
-        {.max_bytes = aggregator_params.max_bytes_before_external_group_by,
-         .min_bytes = aggregator_params.min_bytes_before_external_group_by,
-         .min_free_disk_space = aggregator_params.min_free_disk_space,
-         .tmp_data_scope = aggregator_params.tmp_data_scope,
-         .spill_on_request = spill_on_request});
+    /// Currently the ordinary aggregation never spills this query: without `GROUP BY` it has no two-level form, which spilling
+    /// needs. Keep it in mind if its spilling evolves.
+    auto [state, num_builders] = setUpRadixUniqExact(
+        *argument.type, num_streams, aggregator_params, max_threads, new_temporary_data_merge_threads, stats_collecting_params, spill_on_request);
 
     auto result_header = std::make_shared<const Block>(output_header);
 
@@ -625,11 +753,6 @@ void AggregatingStep::buildRadixUniqExact(
         return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, current_stream, key_position);
     });
 
-    /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
-    /// aggregation merges its temporary data with.
-    size_t num_builders = std::min(max_threads, state->numBuckets());
-    if ((aggregator_params.max_bytes_before_external_group_by || spill_on_request) && aggregator_params.tmp_data_scope)
-        num_builders = std::min(num_builders, std::max<size_t>(new_temporary_data_merge_threads, 1));
     pipeline.transform([&](OutputPortRawPtrs ports)
     {
         auto barrier = std::make_shared<RadixUniqExactBarrierTransform>(result_header, ports.size(), num_builders);
@@ -872,6 +995,12 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
         return;
     }
+
+    RadixUniqExactGroupStatePtr radix_uniq_exact_group_state;
+    if (settings.optimize_uniq_exact_radix_partitioning_with_keys && canUseRadixUniqExactWithKey())
+        radix_uniq_exact_group_state = addRadixUniqExactGroupRouting(
+            pipeline, transform_params->params, max_threads, new_temporary_data_merge_threads, radix_uniq_exact_stats_params,
+            settings.isSchedulerSpillingEnabled());
 
     if (!grouping_sets_params.empty())
     {
@@ -1173,6 +1302,14 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.resize(streams_after_aggregation);
 
         aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
+    }
+
+    if (radix_uniq_exact_group_state)
+    {
+        pipeline.addSimpleTransform([&](const SharedHeader & header)
+                                    { return std::make_shared<RadixUniqExactGroupMergeTransform>(header, radix_uniq_exact_group_state); });
+        auto merging = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
+        aggregating.insert(aggregating.end(), merging.begin(), merging.end());
     }
 }
 

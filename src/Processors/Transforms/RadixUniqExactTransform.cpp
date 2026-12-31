@@ -14,7 +14,6 @@
 #include <Common/Arena.h>
 #include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/CurrentThread.h>
-#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/PODArray.h>
@@ -45,14 +44,6 @@
 #include <limits>
 #include <optional>
 
-
-/// Accounts the allocations of the state to its tracker (see `IRadixUniqExactState::getMemoryTracker`). Only the calls
-/// into the state are wrapped: the input chunk was allocated under the tracker of the query, so freeing it here would
-/// be charged to the state.
-#define RADIX_UNIQ_EXACT_TRACK_MEMORY(state_) \
-    std::optional<MemoryTrackerSwitcher> memory_tracker_switcher; \
-    if ((state_)->useOwnTracker()) \
-        memory_tracker_switcher.emplace((state_)->getMemoryTracker())
 
 namespace ProfileEvents
 {
@@ -153,6 +144,35 @@ ALWAYS_INLINE inline UInt128 mixKey(UInt128 x)
     UInt64 high = static_cast<UInt64>(x >> 64) ^ (bucketHash(low) & (~0ULL >> 1));
     low ^= bucketHash(high);
     return (UInt128(high) << 64) | low;
+}
+
+/// The value whose key is `mixKey(value)`: the rounds are undone in the reverse order.
+ALWAYS_INLINE inline UInt128 unmixKey(UInt128 key)
+{
+    UInt64 low = static_cast<UInt64>(key);
+    UInt64 high = static_cast<UInt64>(key >> 64);
+    low ^= bucketHash(high);
+    high ^= bucketHash(low) & (~0ULL >> 1);
+    return (UInt128(high) << 64) | low;
+}
+
+/// Extracts `size` bytes at `offset` from the packed pair whose key is `key`.
+template <typename Key>
+ALWAYS_INLINE inline UInt64 unpackPairElement(Key key, size_t offset, size_t size)
+{
+    if constexpr (std::is_same_v<Key, UInt128>)
+        return static_cast<UInt64>(key >> (offset * 8)) & (~0ULL >> (64 - size * 8));
+    else
+        return (UInt64{key} >> (offset * 8)) & (~0ULL >> (64 - size * 8));
+}
+
+template <typename Key>
+ALWAYS_INLINE inline Key packedPair(Key key)
+{
+    if constexpr (std::is_same_v<Key, UInt128>)
+        return unmixKey(key);
+    else
+        return key;
 }
 
 /// A string of up to 15 bytes as its bytes in the low bytes and its size in the high byte, so that distinct strings
@@ -837,6 +857,84 @@ public:
 
     size_t buildBucket(size_t bucket) override
     {
+        return buildBucketSets(bucket, [](const RadixSet<Key> &) {});
+    }
+
+    size_t buildBucketGroups(size_t bucket, const RadixUniqExactPairLayout & layout, RadixUniqExactGroupCounts & groups) override
+    {
+        if constexpr (sizeof(Key) > sizeof(UInt128))
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of a pair for the radix partitioned uniqExact: {}", sizeof(Key));
+        }
+        else
+        {
+            return buildBucketSets(bucket, [&](const RadixSet<Key> & set)
+            {
+                set.forEach([&](Key key) { groups.increment(unpackPairElement(packedPair(key), layout.group_offset, layout.group_size)); });
+            });
+        }
+    }
+
+    void drainPairs(size_t stream_index, const RadixUniqExactPairLayout & layout, IColumn & group_column, IColumn & argument_column) override
+    {
+        if constexpr (sizeof(Key) > sizeof(UInt128))
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of a pair for the radix partitioned uniqExact: {}", sizeof(Key));
+        }
+        else
+        {
+            auto & stream = streams[stream_index];
+            auto append = [&](Key key)
+            {
+                const Key pair = packedPair(key);
+                const UInt64 group = unpackPairElement(pair, layout.group_offset, layout.group_size);
+                const UInt64 argument = unpackPairElement(pair, layout.argument_offset, layout.argument_size);
+                group_column.insertData(reinterpret_cast<const char *>(&group), layout.group_size);
+                argument_column.insertData(reinterpret_cast<const char *>(&argument), layout.argument_size);
+            };
+
+            if (stream.mode != Mode::Routing)
+            {
+                stream.local_set.forEach(append);
+            }
+            else
+            {
+                syncBuffers(stream);
+                if (stream.spill_file && !stream.spill_shared_file)
+                {
+                    stream.spill_file->finishWriting();
+                    stream.spill_shared_file.emplace(*stream.spill_file);
+                }
+                for (size_t bucket = 0; bucket < num_buckets; ++bucket)
+                {
+                    forEachStreamKeys(stream, bucket, [&](const Key * keys, size_t num_keys)
+                    {
+                        for (size_t i = 0; i < num_keys; ++i)
+                            append(keys[i]);
+                    });
+                }
+            }
+            RADIX_UNIQ_EXACT_TRACK_MEMORY(this);
+            stream.mode = Mode::BoundedSet;
+            stream.local_set = {};
+            stream.local_buffers = {};
+            stream.local_cursors = {};
+            stream.hot_buckets = {};
+            stream.free_blocks = {};
+            stream.arena = std::make_unique<Arena>(4096, 2, ARENA_LINEAR_GROWTH_THRESHOLD);
+            stream.num_buffered = 0;
+            stream.spilled_frames = {};
+            stream.spilled_keys = {};
+            stream.spill_shared_file.reset();
+            stream.spill_file.reset();
+            stream.finished = true;
+        }
+    }
+
+    /// Calls `on_set` for the sets of the distinct keys of the bucket, which are disjoint, and returns the number of keys.
+    template <typename OnSet>
+    size_t buildBucketSets(size_t bucket, OnSet && on_set)
+    {
         size_t buffered = 0;
         size_t total = 0;
         for (const auto & stream : streams)
@@ -868,7 +966,7 @@ public:
         size_t count = 0;
         if (set_bytes > MAX_BUCKET_SET_BYTES)
         {
-            count = buildSplitBucket(bucket, total, expected, std::countr_zero(set_bytes / MAX_BUCKET_SET_BYTES), total != buffered);
+            count = buildSplitBucket(bucket, total, expected, std::countr_zero(set_bytes / MAX_BUCKET_SET_BYTES), total != buffered, on_set);
         }
         else
         {
@@ -881,6 +979,7 @@ public:
                 bucket_set.insertMany(keys, num_keys);
             });
             count = bucket_set.size();
+            on_set(bucket_set);
         }
         return count;
     }
@@ -891,31 +990,45 @@ public:
     void forEachKeys(size_t bucket, F && f)
     {
         for (const auto & stream : streams)
-        {
-            for (const Block * block = stream.local_buffers[bucket].head; block; block = block->next)
-                f(block->keys(), block->size);
-        }
+            forEachBufferedKeys(stream, bucket, f);
+        for (const auto & stream : streams)
+            forEachSpilledKeys(stream, bucket, f);
+    }
+
+    template <typename F>
+    void forEachStreamKeys(const auto & stream, size_t bucket, F && f)
+    {
+        forEachBufferedKeys(stream, bucket, f);
+        forEachSpilledKeys(stream, bucket, f);
+    }
+
+    template <typename F>
+    void forEachBufferedKeys(const auto & stream, size_t bucket, F && f)
+    {
+        for (const Block * block = stream.local_buffers[bucket].head; block; block = block->next)
+            f(block->keys(), block->size);
+    }
+
+    template <typename F>
+    void forEachSpilledKeys(const auto & stream, size_t bucket, F && f)
+    {
+        if (stream.spilled_frames.empty() || stream.spilled_frames[bucket].empty())
+            return;
 
         /// Copied, because the data of a frame is not aligned for the keys.
         std::array<Key, SPLIT_INSERT_CHUNK> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the first num_keys entries are read
-        for (const auto & stream : streams)
+        const auto & frames = stream.spilled_frames[bucket];
+        TemporaryFileFrameReader reader(*stream.spill_shared_file, {frames.begin(), frames.end()});
+        for (const auto & frame : frames)
         {
-            if (stream.spilled_frames.empty() || stream.spilled_frames[bucket].empty())
-                continue;
-
-            const auto & frames = stream.spilled_frames[bucket];
-            TemporaryFileFrameReader reader(*stream.spill_shared_file, {frames.begin(), frames.end()});
-            for (const auto & frame : frames)
+            const std::string_view data = reader.read(frame.offset);
+            chassert(data.size() % sizeof(Key) == 0);
+            const size_t frame_keys = data.size() / sizeof(Key);
+            for (size_t begin = 0; begin < frame_keys; begin += keys.size())
             {
-                const std::string_view data = reader.read(frame.offset);
-                chassert(data.size() % sizeof(Key) == 0);
-                const size_t frame_keys = data.size() / sizeof(Key);
-                for (size_t begin = 0; begin < frame_keys; begin += keys.size())
-                {
-                    const size_t num_keys = std::min(keys.size(), frame_keys - begin);
-                    memcpy(keys.data(), data.data() + begin * sizeof(Key), num_keys * sizeof(Key));
-                    f(keys.data(), num_keys);
-                }
+                const size_t num_keys = std::min(keys.size(), frame_keys - begin);
+                memcpy(keys.data(), data.data() + begin * sizeof(Key), num_keys * sizeof(Key));
+                f(keys.data(), num_keys);
             }
         }
     }
@@ -923,7 +1036,8 @@ public:
     /// Builds a bucket whose set would not fit into the caches: its keys are partitioned again by the next bits of
     /// `bucketHash`, and a small set is built for each part. This is the multi-pass radix partitioning of Boncz, Manegold,
     /// Kersten, "Database Architecture Optimized for the New Bottleneck: Memory Access" (VLDB 1999).
-    size_t buildSplitBucket(size_t bucket, size_t total, size_t expected, size_t split_bits, bool spilled)
+    template <typename OnSet>
+    size_t buildSplitBucket(size_t bucket, size_t total, size_t expected, size_t split_bits, bool spilled, OnSet && on_set)
     {
         const size_t num_parts = size_t{1} << split_bits;
 
@@ -975,6 +1089,7 @@ public:
                 part_set.insertMany(part.data() + begin, num_keys);
             }
             count += part_set.size();
+            on_set(part_set);
         }
         return count;
     }
@@ -2118,6 +2233,33 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     }
 }
 
+std::optional<RadixUniqExactPairLayout> tryGetRadixUniqExactPairLayout(const IDataType & group_type, const IDataType & argument_type)
+{
+    /// The elements are extracted from the pair by shifts.
+    if constexpr (std::endian::native != std::endian::little)
+        return {};
+
+    auto element_size = [](const IDataType & type) -> size_t
+    {
+        if (type.isNullable() || type.lowCardinality() || !type.isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion())
+            return 0;
+        const size_t size = type.getSizeOfValueInMemory();
+        return std::has_single_bit(size) && size <= sizeof(UInt64) ? size : 0;
+    };
+    const size_t group_size = element_size(group_type);
+    const size_t argument_size = element_size(argument_type);
+    if (!group_size || !argument_size)
+        return {};
+
+    /// `packFixedBatch` places the longer elements first, and those of the same size in their order.
+    const bool group_first = group_size >= argument_size;
+    return RadixUniqExactPairLayout{
+        .group_offset = group_first ? 0 : argument_size,
+        .group_size = group_size,
+        .argument_offset = group_first ? group_size : 0,
+        .argument_size = argument_size};
+}
+
 
 bool IRadixUniqExactState::useOwnTracker() const
 {
@@ -2327,20 +2469,16 @@ void RadixUniqExactBuildTransform::work()
 {
     built = true;
 
-    UInt64 count = 0;
+    std::optional<size_t> count;
     {
         RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
-        for (size_t bucket = state->claimBucket(); bucket < state->numBuckets(); bucket = state->claimBucket())
-        {
-            /// A partial count must not reach the result.
-            if (isCancelled())
-                return;
-            count += state->buildBucket(bucket);
-        }
+        count = state->buildRemainingBuckets(*this, [&](size_t bucket) { return state->buildBucket(bucket); });
     }
+    if (!count)
+        return;
 
     auto column = ColumnUInt64::create();
-    column->insertValue(count);
+    column->insertValue(*count);
     result = Chunk(Columns{std::move(column)}, 1);
 }
 

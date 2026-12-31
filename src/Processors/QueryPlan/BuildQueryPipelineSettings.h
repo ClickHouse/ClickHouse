@@ -65,6 +65,7 @@ struct BuildQueryPipelineSettings
     bool enable_multiple_filters_transforms_for_and_chain;
     bool allow_preliminary_distinct_abandoning;
     bool optimize_uniq_exact_radix_partitioning;
+    bool optimize_uniq_exact_radix_partitioning_with_keys;
 
     ExpressionActionsSettings actions_settings;
     QueryStatusPtr process_list_element;

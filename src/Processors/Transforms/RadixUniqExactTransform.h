@@ -1,6 +1,8 @@
 #pragma once
 
+#include <Common/HashTable/HashMap.h>
 #include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -8,14 +10,56 @@
 #include <Processors/IProcessor.h>
 #include <Processors/SpillableAdapter.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 
+
+/// Accounts the allocations of the state to its tracker (see `IRadixUniqExactState::getMemoryTracker`). Only the calls
+/// into the state are wrapped: the input chunk was allocated under the tracker of the query, so freeing it here would
+/// be charged to the state.
+#define RADIX_UNIQ_EXACT_TRACK_MEMORY(state_) \
+    std::optional<MemoryTrackerSwitcher> memory_tracker_switcher; \
+    if ((state_)->useOwnTracker()) \
+        memory_tracker_switcher.emplace((state_)->getMemoryTracker())
 
 namespace DB
 {
 
 class IDataType;
+
+/// Where the `GROUP BY` key and the argument of `uniqExact` are in their packed pair, in bytes (see `packFixedBatch`).
+struct RadixUniqExactPairLayout
+{
+    size_t group_offset = 0;
+    size_t group_size = 0;
+    size_t argument_offset = 0;
+    size_t argument_size = 0;
+};
+
+/// The number of distinct values of each group, by the bytes of the `GROUP BY` key. The groups are split by their hash, so
+/// that the counts of different threads are summed in parallel.
+struct RadixUniqExactGroupCounts
+{
+    static constexpr size_t PARTITION_BITS = 5;
+    static constexpr size_t NUM_PARTITIONS = 1ULL << PARTITION_BITS;
+    using Map = HashMap<UInt64, UInt64, HashCRC32<UInt64>>;
+
+    std::array<Map, NUM_PARTITIONS> partitions;
+
+    ALWAYS_INLINE void increment(UInt64 group)
+    {
+        /// The map uses the low bits of the 32-bit hash.
+        const size_t hash = HashCRC32<UInt64>()(group);
+        Map & map = partitions[(hash >> (32 - PARTITION_BITS)) % NUM_PARTITIONS];
+        Map::LookupResult it;
+        bool inserted = false;
+        map.emplace(group, it, inserted, hash);
+        if (inserted)
+            it->getMapped() = 0;
+        ++it->getMapped();
+    }
+};
 
 /// Computes a single keyless `uniqExact` (and so `count(DISTINCT x)`) without merging per-thread hash sets.
 ///
@@ -109,6 +153,12 @@ public:
     /// Builds the set of the bucket `bucket` and returns the number of distinct keys in it. Called after all the
     /// streams are finished, concurrently for different buckets.
     virtual size_t buildBucket(size_t bucket) = 0;
+    /// The same when the keys are packed pairs of a `GROUP BY` key and an argument: also adds the distinct pairs of the bucket
+    /// to the counts of their groups.
+    virtual size_t buildBucketGroups(size_t bucket, const RadixUniqExactPairLayout & layout, RadixUniqExactGroupCounts & groups) = 0;
+    /// Appends the buffered pairs of the stream, including the spilled ones, to the columns, and frees them. They may repeat.
+    /// The stream must not be used after it.
+    virtual void drainPairs(size_t stream, const RadixUniqExactPairLayout & layout, IColumn & group_column, IColumn & argument_column) = 0;
     /// Called once with the result, after all the buckets are built.
     virtual void recordStatistics(size_t num_distinct) = 0;
 
@@ -125,8 +175,21 @@ public:
     /// Total number of rows that were passed to `route`, including NULLs.
     size_t numRows() const { return rows.load(std::memory_order_relaxed); }
 
-    /// Buckets are claimed by the build transforms one at a time.
-    size_t claimBucket() { return next_bucket.fetch_add(1, std::memory_order_relaxed); }
+    /// The work of a build transform: takes the buckets that nobody has taken yet one at a time, and returns the sum of the numbers
+    /// of keys that `build_bucket` returns for them. Returns nothing if the query is cancelled, because a partial count must not
+    /// reach the result.
+    template <typename BuildBucket>
+    std::optional<size_t> buildRemainingBuckets(const IProcessor & processor, BuildBucket && build_bucket)
+    {
+        size_t num_keys = 0;
+        for (size_t bucket = claimBucket(); bucket < numBuckets(); bucket = claimBucket())
+        {
+            if (processor.isCancelled())
+                return {};
+            num_keys += build_bucket(bucket);
+        }
+        return num_keys;
+    }
 
     /// The memory of the buffers and sets across all threads is accounted to a tracker of the state, as `Aggregator`
     /// does, so that `EXPLAIN ANALYZE` reports it. The transforms switch to it while they work (see `useOwnTracker`).
@@ -138,6 +201,8 @@ protected:
     std::atomic<size_t> rows{0};
 
 private:
+    size_t claimBucket() { return next_bucket.fetch_add(1, std::memory_order_relaxed); }
+
     std::atomic<size_t> next_bucket{0};
     std::unique_ptr<MemoryTracker> memory_tracker = tryCreateMemoryTrackerUnderCurrentQuery();
 };
@@ -163,6 +228,11 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     size_t num_streams,
     const StatsCollectingParams & stats_collecting_params,
     const RadixUniqExactSpillParams & spill_params);
+
+
+/// Whether the pair of a `GROUP BY` key and an argument of these types is packed into one key without losing anything. Both have
+/// 1, 2, 4 or 8 bytes. `RadixUniqExactPairLayout` describes it.
+std::optional<RadixUniqExactPairLayout> tryGetRadixUniqExactPairLayout(const IDataType & group_type, const IDataType & argument_type);
 
 
 class RadixUniqExactRouteTransform final : public IProcessor

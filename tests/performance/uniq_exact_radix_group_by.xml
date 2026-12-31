@@ -1,0 +1,24 @@
+<test>
+    <!-- `uniqExact` with one fixed-size GROUP BY key: the pairs of the key and the argument are radix partitioned, unless there are
+         too many groups (see `RadixUniqExactGroupTransform.h`). -->
+    <create_query>CREATE TABLE uniq_exact_radix_group_by (id UInt64, few UInt32, many UInt32, late UInt32, user UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <fill_query>
+        INSERT INTO uniq_exact_radix_group_by
+        SELECT number, intHash32(number) % 10000, intHash32(number) % 100000, if(number % 100 = 99, intHash32(number), number % 1000), intHash64(number) % 10000000
+        FROM numbers_mt(50000000)
+    </fill_query>
+
+    <!-- Few groups. -->
+    <query>SELECT few, uniqExact(user) AS u FROM uniq_exact_radix_group_by GROUP BY few ORDER BY u DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT few, uniqExact(id) AS u FROM uniq_exact_radix_group_by GROUP BY few ORDER BY u DESC LIMIT 10 FORMAT Null</query>
+
+    <!-- A little more groups than the limit, and many of them: the ordinary aggregation takes over. -->
+    <query>SELECT many, uniqExact(id) AS u FROM uniq_exact_radix_group_by GROUP BY many ORDER BY u DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT many, uniqExact(user) FROM uniq_exact_radix_group_by GROUP BY many FORMAT Null</query>
+    <query>SELECT user, uniqExact(few) FROM uniq_exact_radix_group_by GROUP BY user FORMAT Null</query>
+
+    <!-- Rare groups that accumulate slowly. -->
+    <query>SELECT late, uniqExact(user) FROM uniq_exact_radix_group_by GROUP BY late FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS uniq_exact_radix_group_by</drop_query>
+</test>

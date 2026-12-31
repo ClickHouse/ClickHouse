@@ -1,0 +1,33 @@
+used for fixed-size types only, except floating-point keys
+1
+0
+0
+0
+types and special cases
+-1	10
+0	10
+1	10
+2020-01-01	7
+2020-01-02	7
+0	5
+0	334
+1	0
+2	333
+0	334
+1	333
+2	333
+
+0	1000
+few groups with many values
+1
+many groups from the start, the ordinary aggregation takes over
+500000	1000000	2
+many groups after buffering pairs, in memory and on disk
+500010	1500000	100000
+500010	1500000	100000
+a stream finishes before another one sees many groups
+1000000	1000995	200
+every stream sees few groups, but there are many groups together
+120000	2400000	20
+a little more than 65536 groups after many rows, the pairs stay in the buckets
+100010	101000	100

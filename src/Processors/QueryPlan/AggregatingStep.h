@@ -12,6 +12,9 @@
 namespace DB
 {
 
+class RadixUniqExactGroupState;
+using RadixUniqExactGroupStatePtr = std::shared_ptr<RadixUniqExactGroupState>;
+
 struct AggregatingTransformParams;
 using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
 
@@ -104,6 +107,8 @@ public:
     /// Whether the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`) may compute this aggregation.
     /// Shared by the plan optimization that stamps the statistics key and by `transformPipeline`.
     [[nodiscard]] bool canUseRadixUniqExact() const;
+    /// The same with one fixed-size key of `GROUP BY`: the pairs of the key and the argument are partitioned.
+    [[nodiscard]] bool canUseRadixUniqExactWithKey() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
     void enableBucketTopK(const BucketTopK & selection) { hints.bucket_top_k = selection; }
@@ -262,6 +267,17 @@ private:
     void buildRadixUniqExact(
         QueryPipelineBuilder & pipeline,
         const AggregatingTransformParamsPtr & transform_params,
+        size_t max_threads,
+        size_t new_temporary_data_merge_threads,
+        const StatsCollectingParams & stats_collecting_params,
+        bool spill_on_request) const;
+
+    /// Adds the transforms before the ordinary aggregation that compute it by the radix partitioning of the pairs, unless there
+    /// are too many groups (see `RadixUniqExactGroupTransform.h`), if `canUseRadixUniqExactWithKey`. The transforms that return
+    /// the result have to be added after the ordinary aggregation.
+    RadixUniqExactGroupStatePtr addRadixUniqExactGroupRouting(
+        QueryPipelineBuilder & pipeline,
+        const Aggregator::Params & aggregator_params,
         size_t max_threads,
         size_t new_temporary_data_merge_threads,
         const StatsCollectingParams & stats_collecting_params,
