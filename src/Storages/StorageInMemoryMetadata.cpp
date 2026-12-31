@@ -55,6 +55,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_IDENTIFIER;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int ILLEGAL_SYNTAX_FOR_CODEC_TYPE;
 }
 
 StorageInMemoryMetadata::StorageInMemoryMetadata(const StorageInMemoryMetadata & other)
@@ -1194,6 +1195,9 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
                 static const MergeTreeSettings default_settings;
                 MergeTreeIndexFactory::instance().validate(index, false, default_settings);
                 /// The index would hold the values before compression, which a lossy codec does not preserve.
+                /// The codec of a column may not apply to its type in an intermediate state of an ALTER, e.g. after
+                /// `ADD COLUMN e UInt64 CODEC(T64), MODIFY COLUMN e String, MODIFY COLUMN e UInt64`, where the codec is checked
+                /// on the final state. Such a column throws `ILLEGAL_SYNTAX_FOR_CODEC_TYPE` here and gets no index in that state.
                 if (!readsLossyColumn(index, columns))
                     secondary_indices.push_back(std::move(index));
             }
@@ -1206,7 +1210,8 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
                     && e.code() != ErrorCodes::UNKNOWN_FUNCTION && e.code() != ErrorCodes::UNKNOWN_IDENTIFIER
                     && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
                     && e.code() != ErrorCodes::NO_SUCH_COLUMN_IN_TABLE && e.code() != ErrorCodes::TYPE_MISMATCH
-                    && e.code() != ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH)
+                    && e.code() != ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH
+                    && e.code() != ErrorCodes::ILLEGAL_SYNTAX_FOR_CODEC_TYPE)
                     throw;
             }
         }
