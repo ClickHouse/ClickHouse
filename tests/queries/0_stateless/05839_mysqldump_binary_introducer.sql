@@ -301,6 +301,61 @@ INSERT INTO `other` VALUES ('C:\');
 INSERT INTO `t` VALUES (5,'A\ZB');
 $$) ORDER BY id;
 
+-- MySQL compares the names of user variables by a collation, so another spelling can assign the same variable.
+SELECT hex(s) FROM format(MySQLDump, 's String', $$SET @mode='';
+SET @'m\ode'='NO_BACKSLASH_ESCAPES';
+SET sql_mode=@mode;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET @mode='';
+SELECT 'NO_BACKSLASH_ESCAPES' INTO @'m\ode';
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='', @mode='';
+SET @'mode '='NO_BACKSLASH_ESCAPES';
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET NAMES utf8mb4;
+SET sql_mode='', @mode='';
+SET @möde='NO_BACKSLASH_ESCAPES';
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode='', @`a.b`='';
+SET @a.b='NO_BACKSLASH_ESCAPES';
+SET sql_mode=@`a.b`;
+INSERT INTO `t` VALUES (4,'A\ZB');
+SET sql_mode='', @mode='';
+/*!50001 CREATE DEFINER=`root`@`%` VIEW v AS SELECT 1 */;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (5,'A\ZB');
+$$) ORDER BY id;
+
+-- With another delimiter of the `mysql` client, a `SET` before a `;` can be a part of a stored program, which does not run.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+DELIMITER ;;
+CREATE PROCEDURE p1() BEGIN DECLARE i INT; SET sql_mode=''; END ;;
+DELIMITER ;
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='';
+DELIMITER //
+SET sql_mode='NO_BACKSLASH_ESCAPES' //
+DELIMITER ;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET sql_mode='';
+SET @mode=@@sql_mode;
+DELIMITER ;;
+CREATE PROCEDURE p2() BEGIN DECLARE i INT; SET sql_mode='NO_BACKSLASH_ESCAPES'; END ;;
+DELIMITER ;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (3,'A\ZB');
+$$) ORDER BY id;
+
+-- A `CREATE` of something else than a table does not end the search for the first table.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$/* comment */ CREATE VIEW v AS SELECT 1;
+CREATE DATABASE d;
+INSERT INTO `t` VALUES (1,'A\ZB');
+$$);
+
 -- Schema inference reads the statements with the same sql_mode.
 SELECT hex(c1) FROM format(MySQLDump, $$SET sql_mode='NO_BACKSLASH_ESCAPES';
 SET @p='C:\';

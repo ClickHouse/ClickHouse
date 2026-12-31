@@ -505,13 +505,23 @@ std::optional<MySQLDumpSessionState> evaluateSetValue(std::span<const SetToken> 
     return {};
 }
 
+/// MySQL compares the names of user variables by `utf8mb3_general_ci`, so a name with an escape, a non-ASCII character or a space
+/// at its end can be another spelling of any name, e.g. `@'m\ode'` and `@'mode '` are `@mode`.
+void forgetVariable(const String & name, MySQLDumpSession & session)
+{
+    if (name.ends_with(' ') || std::ranges::any_of(name, [](char c) { return c == '\\' || !isASCII(c); }))
+        session.variables.clear();
+    else
+        session.variables.erase(name);
+}
+
 /// Forget the user variables that a statement names, e.g. `@mode` in `SET @unused = (@mode := '')` or `SELECT '' INTO @mode`.
 void forgetNamedVariables(const SetTokens & tokens, MySQLDumpSession & session)
 {
     for (size_t i = 0; i + 1 < tokens.size(); ++i)
     {
         if (tokens[i].isSymbol('@') && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
-            session.variables.erase(tokens[i + 1].text);
+            forgetVariable(tokens[i + 1].text, session);
     }
 }
 
@@ -519,6 +529,17 @@ void forgetSession(MySQLDumpSession & session)
 {
     session.state = MySQLDumpSessionState{std::nullopt, std::nullopt};
     session.variables.clear();
+}
+
+/// Forget the variables that a statement names, if the reader cannot tell which of them it assigns.
+void forgetNamedSettings(std::string_view text, const SetTokens & tokens, MySQLDumpSession & session)
+{
+    const String lower = Poco::toLower(String(text));
+    if (lower.contains("names") || lower.contains("charset") || lower.contains("character"))
+        session.state.charset.reset();
+    if (lower.contains("sql_mode"))
+        session.state.backslash_escapes.reset();
+    forgetNamedVariables(tokens, session);
 }
 
 /// Apply a statement other than `SET`, whose first word is `first_word`. A prepared statement or a procedure can change any setting.
@@ -675,13 +696,7 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
 
     if (!parsed || !statement.certain)
     {
-        /// The reader cannot tell which variables the statement assigns, so every variable that it names becomes unknown.
-        const String lower = Poco::toLower(String(text));
-        if (lower.contains("names") || lower.contains("charset") || lower.contains("character"))
-            session.state.charset.reset();
-        if (lower.contains("sql_mode"))
-            session.state.backslash_escapes.reset();
-        forgetNamedVariables(tokens, session);
+        forgetNamedSettings(text, tokens, session);
         return;
     }
 
@@ -698,9 +713,10 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
         else if (assignment.target == Target::Variable)
         {
             static constexpr size_t max_variables = 1024;
-            if (!certain || (!assignment.value.charset && !assignment.value.backslash_escapes))
-                session.variables.erase(assignment.variable);
-            else if (session.variables.size() < max_variables || session.variables.contains(assignment.variable))
+            forgetVariable(assignment.variable, session);
+            /// The tokenizer splits an unquoted name with a dot, e.g. `@a.b`, so an assignment to such a variable can be missed.
+            if (certain && (assignment.value.charset || assignment.value.backslash_escapes) && session.variables.size() < max_variables
+                && std::ranges::all_of(assignment.variable, isWordCharASCII))
                 session.variables[assignment.variable] = assignment.value;
         }
     }
@@ -789,10 +805,23 @@ static bool skipUntilRowStartedWithOneOfKeywords(
             const std::optional<bool> backslash_escapes = session.state.backslash_escapes;
             copyStatement(in, &text, /*until_end_of_comment=*/ false, backslash_escapes != false);
             const SetStatement statement = tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes);
-            if (keyword == "set")
+            const SetTokens & tokens = statement.tokens;
+
+            /// After `DELIMITER $$` of the `mysql` client, a `;` can end a part of a stored program, which does not run, and the text
+            /// before it can have several statements. The text of `DELIMITER ;` can end with the one before it.
+            const bool may_be_part_of_statement = session.has_custom_delimiter || keyword == "delimiter";
+            if (tokens.empty() ? keyword == "delimiter" : tokens.back().isWord("delimiter"))
+                session.has_custom_delimiter = !in.eof() && *in.position() == ';';
+            else if (keyword == "delimiter")
+                session.has_custom_delimiter = true;
+
+            if (may_be_part_of_statement)
+                forgetNamedSettings(text, tokens, session);
+
+            if (keyword != "set")
+                applyOtherStatement(keyword, tokens, session);
+            else if (!may_be_part_of_statement)
                 applySetStatement(text, statement, 0, session);
-            else
-                applyOtherStatement(keyword, statement.tokens, session);
         }
     }
 }
@@ -981,7 +1010,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(
     if (!skip_create_query)
         keywords.insert("create");
 
-    do
+    while (true)
     {
         if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, keyword, session))
             return MySQLQueryType::NONE;
@@ -1003,19 +1032,18 @@ static MySQLQueryType skipToInsertOrCreateQuery(
         current_table_name = readTableName(in);
         if (table_name.empty())
             table_name = current_table_name;
-        else if (current_table_name != table_name)
-        {
-            /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one. It is not copied,
-            /// because it can be large, so a user variable that it names makes every saved variable unknown.
-            bool names_variable = false;
-            copyStatement(in, nullptr, /*until_end_of_comment=*/ false, session.state.backslash_escapes != false, &names_variable);
-            if (names_variable)
-                session.variables.clear();
-        }
-    } while (current_table_name != table_name);
 
-    /// Note that now position in the buffer is located in CREATE/INSERT query after table name.
-    return type;
+        /// Note that now position in the buffer is located in CREATE/INSERT query after table name.
+        if (current_table_name == table_name)
+            return type;
+
+        /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one. It is not copied,
+        /// because it can be large, so a user variable that it names makes every saved variable unknown.
+        bool names_variable = false;
+        copyStatement(in, nullptr, /*until_end_of_comment=*/ false, session.state.backslash_escapes != false, &names_variable);
+        if (names_variable)
+            session.variables.clear();
+    }
 }
 
 static bool skipToInsertQuery(String & table_name, ReadBuffer & in, MySQLDumpSession & session)
