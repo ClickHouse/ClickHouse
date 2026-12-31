@@ -81,7 +81,7 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     char * const base = values_memory.grow(padding + host_values.expandedBytes());
     values = base + padding + host_values.skippedBytes();
     values_bytes = host_values.keptBytes();
-    decompression.add(host_values, base + padding);
+    decompression.add(host_values, type, base + padding);
 
     if (!isVariable())
         return;
@@ -93,7 +93,7 @@ GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch 
     char * const sizes_base = offsets_memory.grow(before + host_sizes.expandedBytes());
     offsets = reinterpret_cast<uint64_t *>(sizes_base + before + host_sizes.skippedBytes()) - 1;
     sizes_bytes = host_sizes.keptBytes();
-    decompression.add(host_sizes, sizes_base + before);
+    decompression.add(host_sizes, GPUElementType::UInt64, sizes_base + before);
 }
 
 void GPUDeviceColumn::finish(size_t rows, uint64_t * end, cuda::stream_ref stream)

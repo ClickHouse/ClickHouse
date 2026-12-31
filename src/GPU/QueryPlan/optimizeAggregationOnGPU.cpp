@@ -148,7 +148,7 @@ const ActionsDAG::Node * withoutAliases(const ActionsDAG::Node * node)
 }
 
 /// Whether the device can read a column as the compressed blocks of a codec it expands: those of the part's default codec,
-/// or a codec of the column's own that is one such codec alone, or `BitPacking` and then one, which a pipeline such as
+/// or a codec of the column's own that is one such codec alone, or `ALP` or `T64`, or one of these two and then one, which a pipeline such as
 /// `CODEC(Delta, ZSTD)` is not.
 bool deviceExpandsColumnCodec(const ColumnsDescription & columns, const String & name)
 {
@@ -158,7 +158,7 @@ bool deviceExpandsColumnCodec(const ColumnsDescription & columns, const String &
         return false;
     const ColumnDescription & column = columns.get(name);
     const CompressionCodecPtr codec = CompressionCodecFactory::instance().get(column.codec, column.type);
-    return GPU::deviceCodecOf(*codec).has_value();
+    return GPU::deviceExpands(*codec);
 }
 
 /// A stored column of the table, of the table's type, that the device reads as the compressed blocks of a codec it

@@ -1,0 +1,67 @@
+-- Blocks of the codec `ALP`, which `enable_adaptive_codec_selection` chooses for floats, are expanded on the GPU: of both its
+-- variants, alone and followed by a general-purpose codec, and of vectors that are raw, constant, and with exceptions.
+-- Each group is one row, so that its sum is the value as it was stored, but of a zero, whose sum may be of either sign. The sum of `1 / x` tells the sign of a zero.
+-- A row of the result is a query on the GPU and on the CPU, which have the same values.
+
+SET max_bytes_ratio_before_external_group_by = 0;
+SET allow_suspicious_codecs = 1, enable_gdeflate_codec = 1, enable_alp_codec = 1;
+SET log_queries = 1;
+-- The GPU does not take a read distributed across replicas.
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
+{% set codecs = ["ALP", "ALP(STD)", "ALP(RD)", "ALP(STD), LZ4", "ALP(RD), LZ4", "ALP, ZSTD", "ALP(STD), GDeflate"] -%}
+{% set values = {
+    "decimal": "number % 1000 / 100",
+    "exceptions": "if(number % 37 = 0, sipHash64(number) / 1e13, number % 1000 / 100)",
+    "random": "sipHash64(number) / 18446744073709551616 - 0.5",
+    "special": "multiIf(number % 5 = 0, nan, number % 7 = 0, -0.0, number % 11 = 0, inf, number / 8)",
+    "constant": "1.5",
+} -%}
+
+{% for type in ["Float64", "Float32"] -%}
+DROP TABLE IF EXISTS gpu_alp;
+CREATE TABLE gpu_alp
+(
+    id UInt32 CODEC(LZ4),
+{% for codec in codecs -%}
+{% set number = loop.index -%}
+{% for name in values -%}
+    {{ name }}_{{ number }} {{ type }} CODEC({{ codec }}),
+{% endfor -%}
+{% endfor -%}
+{% for name in values -%}
+    {{ name }}_0 {{ type }}{{ "," if not loop.last }}
+{% endfor -%}
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1, index_granularity = 8192,
+    enable_adaptive_codec_selection = 1, default_compression_codec = 'LZ4';
+INSERT INTO gpu_alp (id{% for name in values %}, {{ name }}_0{% for codec in codecs %}, {{ name }}_{{ loop.index }}{% endfor %}{% endfor %})
+SELECT number{% for name in values %}, {{ name }}{% for codec in codecs %}, {{ name }}{% endfor %}{% endfor %}
+
+FROM (SELECT number{% for name, value in values.items() %}, ({{ value }})::{{ type }} AS {{ name }}{% endfor %} FROM numbers(50001));
+OPTIMIZE TABLE gpu_alp FINAL;
+
+{% for name in values -%}
+{% for number in range(codecs | length + 1) -%}
+{% for is_gpu in [1, 0] -%}
+{# Batches of a few granules, which start and end within blocks. #}
+SELECT '{{ type }}, {{ name }}, {{ codecs[number - 1] if number else "adaptive" }}', count(), groupBitXor(sipHash64(id, if(isNaN(x), 'nan', hex(x + 0)), if(isNaN(y), 'nan', hex(y))))
+FROM (SELECT id, sum({{ name }}_{{ number }}::Float64) AS x, sum(1 / {{ name }}_{{ number }}::Float64) AS y FROM gpu_alp GROUP BY id)
+SETTINGS allow_experimental_gpu_aggregation = {{ is_gpu }}, gpu_aggregation_readers = 2, gpu_aggregation_batch_bytes = 200000{% if is_gpu %}, log_comment = '06537_alp'{% endif %};
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+DROP TABLE gpu_alp;
+
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'on the GPU, which expands all blocks, if there is one';
+SELECT
+    count(),
+    countIf(ProfileEvents['GPUAggregationRows'] = 50001 AND ProfileEvents['GPUDecompressionHostBytes'] = 0) = count()
+        OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06537_alp' AND event_date >= yesterday();

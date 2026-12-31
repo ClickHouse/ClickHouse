@@ -13,13 +13,19 @@
 #include <nvcomp/lz4.h>
 #include <nvcomp/zstd.h>
 
+#if USE_TENSOR_ENGINE
+#    include <tensor_engine.h>
+#endif
+
 #include <algorithm>
 #include <cstring>
 #include <utility>
 
 namespace DB::ErrorCodes
 {
+    extern const int CANNOT_DECOMPRESS;
     extern const int GPU_ERROR;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DB::GPU
@@ -115,11 +121,26 @@ struct DecompressionBatch::State
     /// `codec.results`.
     void launch(const NvcompBatch & batch, DecompressionStatuses::Codec & codec);
 
+    /// Queues the expansion of `encoded_blocks`, after that of the chunks they are in.
+    void launchTensorEngine(DecompressionStatuses & statuses);
+
+    void clear()
+    {
+        batches.clear();
+#if USE_TENSOR_ENGINE
+        encoded_blocks.clear();
+#endif
+        uploaded.clear();
+    }
+
     const cuda::stream_ref stream;
 
-    /// The compressed bytes of each column on the device.
+    /// The compressed bytes of each column on the device, and the blocks for Tensor Engine that nvcomp expands.
     std::vector<DeviceBuffer> uploaded;
     std::vector<NvcompBatch> batches;
+#if USE_TENSOR_ENGINE
+    std::vector<te_encoded_block> encoded_blocks;
+#endif
 
     /// Reused by each codec in the order of the stream.
     DeviceBuffer device_arguments{stream};
@@ -134,37 +155,78 @@ DecompressionBatch::DecompressionBatch(cuda::stream_ref stream)
 
 DecompressionBatch::~DecompressionBatch() = default;
 
-void DecompressionBatch::add(const CompressedHostColumn & column, char * destination)
+#if USE_TENSOR_ENGINE
+namespace
+{
+
+uint32_t tensorEngineTypeOf(GPUElementType element_type)
+{
+    switch (element_type)
+    {
+        case GPUElementType::UInt8: return TE_UINT8;
+        case GPUElementType::UInt16: return TE_UINT16;
+        case GPUElementType::UInt32: return TE_UINT32;
+        case GPUElementType::UInt64: return TE_UINT64;
+        case GPUElementType::Int8: return TE_INT8;
+        case GPUElementType::Int16: return TE_INT16;
+        case GPUElementType::Int32: return TE_INT32;
+        case GPUElementType::Int64: return TE_INT64;
+        case GPUElementType::Float32: return TE_FLOAT32;
+        case GPUElementType::Float64: return TE_FLOAT64;
+        case GPUElementType::String: break;
+    }
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "A block of the codec `ALP` or `T64` in a column of strings");
+}
+
+}
+#endif
+
+void DecompressionBatch::add(const CompressedHostColumn & column, [[maybe_unused]] GPUElementType element_type, char * destination)
 {
     if (column.empty())
         return;
 
     const cuda::stream_ref stream = state->stream;
-    DeviceBuffer & device_column = state->uploaded.emplace_back(stream);
-    device_column.append(bytesOf(column.bytes));
-    const char * const uploaded = device_column.data();
+    std::vector<const char *> segments;
+    segments.reserve(column.used_segments);
+    for (size_t i = 0; i < column.used_segments; ++i)
+    {
+        DeviceBuffer & segment = state->uploaded.emplace_back(stream);
+        segment.append(bytesOf(column.segments[i]));
+        segments.push_back(segment.data());
+    }
+    char * const intermediate = state->uploaded.emplace_back(stream).grow(column.intermediate_bytes);
 
     /// The chunks expand one after another: nvcomp takes destinations of any alignment, see
     /// `nvcompBatchedZstdDecompressGetRequiredAlignments`.
     for (const auto & chunk : column.chunks)
     {
+        const char * const from = segments[chunk.from.segment] + chunk.from.offset;
+        char * const to = (chunk.is_intermediate ? intermediate : destination) + chunk.destination;
         if (chunk.codec == GPUCodec::NONE)
             checkCuda(
-                cudaMemcpyAsync(destination, uploaded + chunk.offset, chunk.decompressed_bytes, cudaMemcpyDeviceToDevice, stream.get()),
-                "Cannot copy a block the host expanded within the device");
+                cudaMemcpyAsync(to, from, chunk.decompressed_bytes, cudaMemcpyDeviceToDevice, stream.get()),
+                "Cannot copy a block that is not compressed within the device");
         else
-            state->batchOf(chunk.codec).add(uploaded + chunk.offset, chunk.compressed_bytes, destination, chunk.decompressed_bytes);
-        destination += chunk.decompressed_bytes;
+            state->batchOf(chunk.codec).add(from, chunk.compressed_bytes, to, chunk.decompressed_bytes);
     }
+
+#if USE_TENSOR_ENGINE
+    for (const auto & block : column.encoded_blocks)
+        state->encoded_blocks.push_back({
+            .data = block.stored ? segments[block.stored->segment] + block.stored->offset : intermediate + block.intermediate,
+            .byte_len = block.bytes,
+            .output = destination + block.destination,
+            .output_len = block.decompressed_bytes,
+            .dtype = tensorEngineTypeOf(element_type),
+        });
+#endif
 }
 
 DecompressionStatuses DecompressionBatch::expand()
 {
     /// The buffers are freed in the order of the stream, after what is queued on it.
-    SCOPE_EXIT({
-        state->batches.clear();
-        state->uploaded.clear();
-    });
+    SCOPE_EXIT({ state->clear(); });
 
     /// The pinned memory of each codec of its own, as the device reads and fills it after this returns. If a codec fails
     /// to be queued, what the others queued is waited for before their memory is freed.
@@ -177,6 +239,7 @@ DecompressionStatuses DecompressionBatch::expand()
             statuses.codecs[i].decompressed_bytes = state->batches[i].decompressed_bytes;
             state->launch(state->batches[i], statuses.codecs[i]);
         }
+        state->launchTensorEngine(statuses);
     });
     return statuses;
 }
@@ -243,6 +306,40 @@ void DecompressionBatch::State::launch(const NvcompBatch & batch, DecompressionS
     });
 }
 
+void DecompressionBatch::State::launchTensorEngine([[maybe_unused]] DecompressionStatuses & statuses)
+{
+#if USE_TENSOR_ENGINE
+    if (encoded_blocks.empty())
+        return;
+
+    waitOnFailure(stream, [&]
+    {
+        const size_t failures_bytes = encoded_blocks.size() * sizeof(uint32_t);
+        device_results.clear();
+        char * const failures = device_results.grow(failures_bytes);
+        const size_t scratch_bytes = te_decode_scratch_bytes(encoded_blocks.data(), encoded_blocks.size());
+        device_temp.clear();
+        char * const scratch = device_temp.grow(scratch_bytes);
+
+        int device = 0;
+        checkCuda(cudaGetDevice(&device), "Cannot tell the current CUDA device");
+        te_error error;
+        if (te_decode_on_device(
+                device,
+                encoded_blocks.data(),
+                encoded_blocks.size(),
+                scratch,
+                scratch_bytes,
+                reinterpret_cast<uint32_t *>(failures),
+                stream.get(),
+                &error)
+            != TE_OK)
+            throw Exception(ErrorCodes::GPU_ERROR, "Tensor Engine cannot expand blocks: {}", error.message);
+        appendFromDevice(statuses.tensor_engine_failures, failures, failures_bytes, stream);
+    });
+#endif
+}
+
 void DecompressionStatuses::check() const
 {
     for (const Codec & codec : codecs)
@@ -262,6 +359,11 @@ void DecompressionStatuses::check() const
                     ErrorCodes::GPU_ERROR, "Block {} expanded to {} bytes, expected {}", i, actual_bytes[i], codec.decompressed_bytes[i]);
         }
     }
+
+    const auto * const failures = reinterpret_cast<const uint32_t *>(tensor_engine_failures.data());
+    for (size_t i = 0; i < tensor_engine_failures.size() / sizeof(uint32_t); ++i)
+        if (failures[i] != 0)
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Block {} of the codec `ALP` or `T64` is corrupted", i);
 }
 
 }
