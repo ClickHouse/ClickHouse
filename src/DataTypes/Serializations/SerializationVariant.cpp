@@ -1571,6 +1571,9 @@ static const FormatSettings & getVariantJSONLiteralSettings()
     static const FormatSettings variant_settings = []
     {
         auto result = getJSONLiteralSettings(/*inferred=*/false);
+        /// The JSON type reads named tuples positionally. An object could select a Map
+        /// alternative first, including when both alternatives are nested in arrays.
+        result.json.write_named_tuples_as_objects = false;
         result.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
         return result;
     }();

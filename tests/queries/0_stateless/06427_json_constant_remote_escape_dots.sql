@@ -70,6 +70,19 @@ SELECT getSubcolumn(obj, 'a') AS v, getSubcolumn(obj, 'a.b')
 FROM remote('127.0.0.1', system.one) ORDER BY v
 SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0;
 
+-- Keep named tuples distinct from maps with the same keys and values.
+WITH materialize('{"x":[7],"y":{"a":7}}'::JSON(
+    x Variant(Tuple(a UInt64), Map(String, UInt64)),
+    y Variant(Tuple(a UInt64), Map(String, UInt64)))) AS j
+SELECT variantType(j.x) AS t, toString(j.x), variantType(j.y), toString(j.y)
+FROM remote('127.0.0.1', system.one) ORDER BY t;
+
+WITH materialize('{"x":[[7]],"y":[{"a":7}]}'::JSON(
+    x Variant(Array(Tuple(a UInt64)), Array(Map(String, UInt64))),
+    y Variant(Array(Tuple(a UInt64)), Array(Map(String, UInt64))))) AS j
+SELECT variantType(j.x) AS t, toString(j.x), variantType(j.y), toString(j.y)
+FROM remote('127.0.0.1', system.one) ORDER BY t;
+
 -- Unix seconds would select the UInt64 alternative before DateTime.
 WITH materialize('{"t":"2024-01-15 12:30:45"}'::JSON(t Variant(DateTime('UTC'), UInt64))) AS j
 SELECT toString(j.t) AS v, startsWith(toString(variantType(j.t)), 'DateTime')
