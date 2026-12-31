@@ -28,6 +28,7 @@ class QueryExpressionsAliasVisitor ;
 class QueryNode;
 class JoinNode;
 class ColumnNode;
+class IdentifierNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -198,6 +199,10 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
+    /// Returns the `cte_name_to_query_node` definition of `cte_name` that `tryResolveIdentifierFromCTE` picks from
+    /// `scope` and its parents: the nearest one not being resolved. Only this node works as a self-reference guard.
+    QueryTreeNodePtr findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const;
+
     /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
     /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
     struct MaxOrdinaryExpressionsResult
@@ -262,6 +267,10 @@ private:
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context = {});
 
+    /// Resolve a function written without parentheses (`NOW`, `CURRENT_DATABASE`) as `resolveFunction` resolves its call.
+    QueryTreeNodePtr resolveNiladicFunction(
+        const std::string & function_name, const FunctionOverloadResolverPtr & function_resolver, const IdentifierResolveScope & scope);
+
     /// Resolve query tree nodes functions
 
     void qualifyColumnNodesWithProjectionNames(const QueryTreeNodes & column_nodes,
@@ -307,6 +316,10 @@ private:
         const QueryTreeNodePtr & lambda_node_to_resolve,
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
+
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
 
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 

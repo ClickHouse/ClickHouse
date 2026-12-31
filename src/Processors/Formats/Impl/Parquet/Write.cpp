@@ -15,6 +15,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnObject.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Deflate/Checksums.h>
 #include <IO/DeflateOneShot.h>
@@ -91,9 +92,20 @@ struct StatisticsNumeric
         ? std::numeric_limits<T>::infinity() : std::numeric_limits<T>::max();
     T max = std::numeric_limits<T>::has_infinity
         ? -std::numeric_limits<T>::infinity() : std::numeric_limits<T>::lowest();
+    /// NaN is excluded from float min/max, so the bounds alone cannot tell a NaN-free column from one
+    /// whose NaNs were skipped; parquet.thrift requires this count for float types even when it is zero.
+    Int64 nan_count = 0;
 
     void add(SourceType x)
     {
+        if constexpr (is_floating_point<T>)
+        {
+            if (std::isnan(static_cast<T>(x)))
+            {
+                ++nan_count;
+                return;
+            }
+        }
         min = std::min(min, static_cast<T>(x));
         max = std::max(max, static_cast<T>(x));
     }
@@ -102,6 +114,7 @@ struct StatisticsNumeric
     {
         min = std::min(min, s.min);
         max = std::max(max, s.max);
+        nan_count += s.nan_count;
     }
 
     void clear() { *this = {}; }
@@ -109,6 +122,9 @@ struct StatisticsNumeric
     parq::Statistics get(const WriteOptions &)
     {
         parq::Statistics s;
+        /// Set before the empty check: an all-NaN column has no min/max but still has a count.
+        if constexpr (is_floating_point<T>)
+            s.__set_nan_count(nan_count);
         if (min > max) // empty
             return s;
         s.__isset.min_value = s.__isset.max_value = true;
@@ -807,16 +823,30 @@ struct ConverterNumberAsFixedString
     using Statistics = StatisticsFixedStringCopy<sizeof(T), /*SIGNED=*/ false>;
 
     const ColumnVector<T> & column;
-    PODArray<FixedLenByteArray> buf;
+    PODArray<uint8_t> data_buf;
+    PODArray<FixedLenByteArray> ptr_buf;
 
     explicit ConverterNumberAsFixedString(const ColumnPtr & c) : column(assert_cast<const ColumnVector<T> &>(*c)) {}
 
     const FixedLenByteArray * getBatch(size_t offset, size_t count)
     {
-        buf.resize(count);
-        for (size_t i = 0; i < count; ++i)
-            buf[i].ptr = reinterpret_cast<const uint8_t *>(column.getData().data() + offset + i);
-        return buf.data();
+        ptr_buf.resize(count);
+        /// `IPv6` is an array of bytes.
+        if constexpr (std::endian::native == std::endian::little || std::is_same_v<T, IPv6>)
+        {
+            for (size_t i = 0; i < count; ++i)
+                ptr_buf[i].ptr = reinterpret_cast<const uint8_t *>(column.getData().data() + offset + i);
+        }
+        else
+        {
+            data_buf.resize(count * sizeof(T));
+            for (size_t i = 0; i < count; ++i)
+            {
+                unalignedStoreLittleEndian<T>(data_buf.data() + i * sizeof(T), column.getData()[offset + i]);
+                ptr_buf[i].ptr = data_buf.data() + i * sizeof(T);
+            }
+        }
+        return ptr_buf.data();
     }
 
     size_t fixedStringSize() { return sizeof(T); }
@@ -2052,6 +2082,12 @@ void writeColumnImpl(
                 s.indexes.column_index.__isset.null_counts = true;
                 s.indexes.column_index.null_counts.emplace_back(page_stats.null_count);
             }
+            if (page_stats.__isset.nan_count)
+            {
+                /// Note: set for a float column and for no other, so also equal across pages.
+                s.indexes.column_index.__isset.nan_counts = true;
+                s.indexes.column_index.nan_counts.emplace_back(page_stats.nan_count);
+            }
             s.indexes.column_index.null_pages.push_back(all_null_page);
         }
 
@@ -2733,7 +2769,7 @@ static void flushBloomFilters(FileWriteState & file, WriteBuffer & out)
 
             size_t header_size = serializeThriftStruct(indexes.bloom_filter_header, out);
             size_t data_size = indexes.bloom_filter_data.size() * sizeof(indexes.bloom_filter_data[0]);
-            out.write(indexes.bloom_filter_data.raw_data(), data_size);
+            writeArrayLittleEndian(indexes.bloom_filter_data.data(), indexes.bloom_filter_data.size(), out);
 
             column.meta_data.__set_bloom_filter_length(Int32(header_size + data_size));
             file.offset += column.meta_data.bloom_filter_length;
@@ -2865,7 +2901,8 @@ void writeFileFooter(FileWriteState & file,
                 type->getCustomName()->getName() == WKBLineStringTransform::name ||
                 type->getCustomName()->getName() == WKBPolygonTransform::name ||
                 type->getCustomName()->getName() == WKBMultiLineStringTransform::name ||
-                type->getCustomName()->getName() == WKBMultiPolygonTransform::name))
+                type->getCustomName()->getName() == WKBMultiPolygonTransform::name ||
+                type->getCustomName()->getName() == WKBGeometryCollectionTransform::name))
             {
                 Poco::JSON::Object::Ptr geom_meta = new Poco::JSON::Object;
                 geom_meta->set("encoding", "WKB");
@@ -2925,7 +2962,7 @@ void writeFileFooter(FileWriteState & file,
     if (footer_size > INT32_MAX)
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Parquet file metadata too big: {}", footer_size);
 
-    writeIntBinary(static_cast<int>(footer_size), out);
+    writeBinaryLittleEndian(static_cast<Int32>(footer_size), out);
     out.write("PAR1", 4);
     file.offset += footer_size + 8;
 }

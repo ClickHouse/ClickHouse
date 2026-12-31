@@ -1,7 +1,5 @@
 #include <Core/Oracle/Authentication.h>
 
-#if USE_SSL
-
 #include <Core/Oracle/Protocol.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
@@ -268,5 +266,3 @@ bool verifyServerResponse(std::string_view session_key, std::string_view server_
 }
 
 }
-
-#endif

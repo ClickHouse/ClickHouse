@@ -288,7 +288,8 @@ TEST(KafkaClientRecords, TheBytesOfARecordThatDoNotFitIntoTheMemoryLimitAreRefus
     size_t index = 0;
     for (const auto & record : {with_key, with_value, with_header_key, with_header_value})
     {
-        SCOPED_TRACE(index++);
+        SCOPED_TRACE(index);
+        ++index;
         Writer w;
         RecordBatch::make(0, {record}).encode(w);
         const String bytes = w.take();
