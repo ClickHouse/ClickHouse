@@ -84,7 +84,10 @@ DiskSetBlockCache::CallBlocks DiskSetBlockCache::getMany(const std::vector<size_
     size_t missing_blocks = 0;
     for (size_t i = 0; i < blocks.size(); ++i)
         if (!result.cached[i])
-            result.admitted[i] = missing_blocks++ % admission_period == 0; /// Every missing block, or one in 8 once the cache is full
+        {
+            result.admitted[i] = missing_blocks % admission_period == 0; /// Every missing block, or one in 8 once the cache is full
+            ++missing_blocks;
+        }
     return result;
 }
 
