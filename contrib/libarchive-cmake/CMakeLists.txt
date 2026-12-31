@@ -116,13 +116,9 @@ if (TARGET ch_contrib::zstd)
     target_link_libraries(_libarchive PRIVATE ch_contrib::zstd)
 endif()
 
-if (TARGET ch_contrib::bzip2)
-    target_compile_definitions(_libarchive PRIVATE HAVE_BZLIB_H=1)
-    target_link_libraries(_libarchive PRIVATE ch_contrib::bzip2)
-else ()
-    # Without the library, the bzip2 filter calls an external program.
-    target_sources(_libarchive PRIVATE "${LIBRARY_DIR}/libarchive/archive_write_add_filter_program.c")
-endif()
+# bzip2 is implemented in ClickHouse itself (see `src/IO/Bzip2`), with the API of libbzip2 for the libraries like this one.
+target_compile_definitions(_libarchive PRIVATE HAVE_BZLIB_H=1)
+target_link_libraries(_libarchive PRIVATE clickhouse_bzip2_compat)
 
 if (OS_LINUX)
     target_compile_definitions(

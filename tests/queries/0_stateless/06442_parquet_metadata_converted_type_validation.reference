@@ -1,0 +1,18 @@
+--- accepted annotations
+bl	BOOLEAN	None
+f12	FIXED_LEN_BYTE_ARRAY	Decimal(precision=5, scale=2)
+f12b	FIXED_LEN_BYTE_ARRAY	Interval
+f8	FIXED_LEN_BYTE_ARRAY	None
+i32	INT32	Date
+i64	INT64	Time(isAdjustedToUTC=true, timeUnit=microseconds)
+s	BYTE_ARRAY	Null
+--- rejected annotations
+utf8_on_int32 INCORRECT_DATA
+decimal_on_boolean INCORRECT_DATA
+decimal_without_precision INCORRECT_DATA
+decimal_negative_scale INCORRECT_DATA
+decimal_scale_above_precision INCORRECT_DATA
+date_on_int64 INCORRECT_DATA
+time_micros_on_int32 INCORRECT_DATA
+interval_on_fixed8 INCORRECT_DATA
+unknown_converted_type INCORRECT_DATA

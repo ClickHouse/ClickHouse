@@ -27,7 +27,8 @@ std::vector<std::string> intersect(const DFA & automaton, const std::vector<std:
         switch (cursor.next(*it, target))
         {
             case DFA::Cursor::Result::Match:
-                result.push_back(*it++);
+                result.push_back(*it);
+                ++it;
                 break;
             case DFA::Cursor::Result::Seek:
                 EXPECT_GT(target, *it);

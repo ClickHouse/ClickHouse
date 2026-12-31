@@ -283,13 +283,23 @@ expect {
     eof { puts "${label}: no prompt"; exit 0 }
 }
 send -- "help zzz\r"
+set wait_for_prompt 0
 expect {
-    "Unexpected structure of a block of data from the server" { puts "${label}: UNEXPECTED_PACKET_FROM_SERVER" }
+    "Unexpected structure of a block of data from the server" { puts "${label}: UNEXPECTED_PACKET_FROM_SERVER"; set wait_for_prompt 1 }
     "Received signal" { puts "${label}: crash" }
-    -re {The help command failed:[^\n]*\n} { puts "${label}: another error" }
+    -re {The help command failed:[^\n]*\n} { puts "${label}: another error"; set wait_for_prompt 1 }
     ":) " { puts "${label}: no error" }
     eof { puts "${label}: crash" }
     timeout { puts "${label}: timeout" }
+}
+# After an error the client is still printing it. Ctrl-D sent before the client is back at the prompt is lost,
+# and the client then waits for input until the timeout: wait for the prompt first.
+if { $wait_for_prompt } {
+    expect {
+        ":) " {}
+        eof { puts "${label}: no prompt after the error"; exit 0 }
+        timeout { puts "${label}: no prompt after the error"; exit 0 }
+    }
 }
 send -- "\4"
 expect eof

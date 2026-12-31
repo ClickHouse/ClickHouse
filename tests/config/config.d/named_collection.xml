@@ -2,7 +2,7 @@
     <macros>
         <empty></empty>
     </macros>
-    <!-- Global NATS credentials are a legacy fallback for tables whose destination is defined in SQL. -->
+    <!-- Global NATS credentials, used only by the collections defined here that set no credentials of their own. -->
     <nats>
         <user>global_user</user>
         <password>global_password</password>
