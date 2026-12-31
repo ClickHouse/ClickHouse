@@ -221,6 +221,10 @@ public:
     /// `memory_only`: no Keeper read, so `UnknownCSN` may mean "not loaded yet".
     static CSN getCSN(const TransactionID & tid, bool memory_only = false);
 
+    /// With a `snapshot_version` at or below `getLatestSnapshot`, Keeper is not read and UnknownCSN means only
+    /// "no CSN at or below `snapshot_version`". Otherwise same as `getCSN`.
+    static CSN getCSNWithSnapshot(const TransactionID & tid, CSN snapshot_version);
+
     /// Ensures that getCSN returned UnknownCSN because transaction is not committed and not because entry was removed from the log.
     static void assertTIDIsNotOutdated(const TransactionID & tid);
 

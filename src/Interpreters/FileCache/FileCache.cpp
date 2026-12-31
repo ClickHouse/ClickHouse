@@ -2124,11 +2124,6 @@ void FileCache::removeFileSegmentIfExists(const Key & key, size_t offset, const 
         locked_key->removeFileSegmentIfExists(offset);
 }
 
-void FileCache::removePathIfExists(const String & path, const UserID & user_id)
-{
-    removeKeyIfExists(Key::fromPath(path), user_id);
-}
-
 void FileCache::removeAllReleasable(const UserID & user_id)
 {
     assertInitialized();

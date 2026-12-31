@@ -1,6 +1,7 @@
 #include <Storages/Kafka/StorageKafkaUtils.h>
 
 
+#include <Columns/ColumnReplicated.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -25,6 +26,7 @@
 #include <Parsers/ASTSQLSecurity.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
+#include <Storages/Kafka/Clients/Types.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaSettings.h>
 #include <Storages/Kafka/StorageKafka.h>
@@ -1244,6 +1246,45 @@ VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_m
     }
 
     return desc;
+}
+
+/// The positions of `_headers.name` and `_headers.value` in `createVirtuals`.
+static constexpr size_t HEADERS_NAME_POSITION = 6;
+static constexpr size_t HEADERS_VALUE_POSITION = 7;
+
+void insertHeaders(
+    const VectorWithMemoryTracking<Kafka::RecordHeader> & headers, size_t rows, MutableColumns & virtual_columns, ColumnIndex & headers_indexes)
+{
+    Array names;
+    Array values;
+    names.reserve(headers.size());
+    values.reserve(headers.size());
+    for (const auto & header : headers)
+    {
+        names.emplace_back(std::string_view(header.key));
+        values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
+    }
+
+    headers_indexes.insertManyIndexes(virtual_columns[HEADERS_NAME_POSITION]->size(), rows);
+    virtual_columns[HEADERS_NAME_POSITION]->insert(names);
+    virtual_columns[HEADERS_VALUE_POSITION]->insert(values);
+}
+
+Block makeVirtualBlock(const Block & virtual_header, MutableColumns && virtual_columns, ColumnIndex && headers_indexes)
+{
+    auto block = virtual_header.cloneWithColumns(std::move(virtual_columns));
+    auto & names = block.getByPosition(HEADERS_NAME_POSITION).column;
+    auto & values = block.getByPosition(HEADERS_VALUE_POSITION).column;
+
+    const bool has_one_row_per_message = headers_indexes.size() == names->size();
+    if (has_one_row_per_message)
+        return block;
+
+    /// A function of both columns keeps them replicated only if they have the same index column object.
+    const ColumnPtr indexes = headers_indexes.detachIndexes();
+    names = ColumnReplicated::create(names, indexes);
+    values = ColumnReplicated::create(values, indexes);
+    return block;
 }
 
 PayloadSplit splitPayloadColumns(const Block & header, bool map_virtual_columns_on_write)

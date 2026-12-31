@@ -137,7 +137,7 @@ public:
     bool isVisible(CSN snapshot_version, TransactionID current_tid = Tx::EmptyTID);
 
     /// Same as the instance method but operates on a free-standing `VersionInfo`.
-    /// Resolves `VersionInfo::isVisible`'s `nullopt` (unknown CSN) via `TransactionManager::getCSN`.
+    /// Resolves `VersionInfo::isVisible`'s `nullopt` (unknown CSN) via `TransactionManager::getCSNWithSnapshot`.
     static bool isVisible(const VersionInfo & current_info, CSN snapshot_version, TransactionID current_tid = Tx::EmptyTID);
 
     /// Whether a transaction started now sees the object. Active is not enough: a part can be Active before

@@ -96,6 +96,10 @@ public:
     /// Makes this storage to reload and update access entities right now.
     virtual void reload(ReloadMode /* reload_mode */) {}
 
+    /// Estimate the number of users and roles without enumerating them. Return zero if unavailable.
+    /// Used to decide when to look up names directly or prefilter grants by name.
+    [[nodiscard]] virtual size_t getGranteeCountHint() const { return 0; }
+
     /// Returns the identifiers of all the entities of a specified type contained in the storage.
     std::vector<UUID> findAll(AccessEntityType type) const;
 

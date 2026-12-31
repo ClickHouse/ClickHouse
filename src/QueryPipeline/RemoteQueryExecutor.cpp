@@ -49,6 +49,7 @@
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <Access/User.h>
 #include <Access/Role.h>
 
@@ -79,6 +80,7 @@ namespace Setting
     extern const SettingsMilliseconds parallel_replicas_connect_timeout_ms;
     extern const SettingsUInt64 max_network_bandwidth;
     extern const SettingsUInt64 max_network_bytes;
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -439,8 +441,10 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
 /** If we receive a block with slightly different column types, or with excessive columns,
   *  we will adapt it to expected structure.
   */
-static Block adaptBlockStructure(Block block, const Block & header)
+static Block adaptBlockStructure(Block block, const Block & header, const ContextPtr & context)
 {
+    const bool accept_lower_cased_names = context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
     /// The block can have rows and no columns: the columns synthesized below are sized from that number.
     const size_t num_rows = block.rows();
@@ -460,15 +464,23 @@ static Block adaptBlockStructure(Block block, const Block & header)
         UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
         for (const auto & elem : header)
         {
-            size_t & num_occurrences = occurrences[elem.name];
-            const size_t occurrence = num_occurrences;
-            ++num_occurrences;
             auto it = block_positions_by_name.find(elem.name);
+            /// A shard applying `enable_case_insensitive_syntax` lower-cases its result names, so a name of
+            /// `header` missing from `block` is taken from the column named by its lower-cased spelling.
+            String lower_cased_name;
+            if (it == block_positions_by_name.end() && accept_lower_cased_names)
+            {
+                lower_cased_name = toLowerCopyASCII(elem.name);
+                it = block_positions_by_name.find(lower_cased_name);
+            }
             if (it == block_positions_by_name.end())
             {
                 source_positions.emplace_back();
                 continue;
             }
+            size_t & num_occurrences = occurrences[it->first];
+            const size_t occurrence = num_occurrences;
+            ++num_occurrences;
             const size_t position = it->second[std::min(occurrence, it->second.size() - 1)];
             source_positions.emplace_back(position);
             ++remaining_uses[position];
@@ -500,7 +512,7 @@ static Block adaptBlockStructure(Block block, const Block & header)
                     col.column = blob->convertFrom();
                 col.column = col.column->cut(0, 1);
 
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
 
                 if (!isColumnConst(*column))
                     column = ColumnConst::create(column, num_rows);
@@ -525,11 +537,11 @@ static Block adaptBlockStructure(Block block, const Block & header)
                 /// reuse it without a copy when it is not shared with anyone else.
                 ColumnPtr blob = is_last_use ? std::move(col.column) : col.column;
                 auto mutable_blob = IColumn::mutate(std::move(blob));
-                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type);
+                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type, context);
                 column = std::move(mutable_blob);
             }
             else
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
         }
 
         res.insert({column, elem.type, elem.name});
@@ -550,7 +562,7 @@ Block RemoteQueryExecutor::adaptBlock(Block block) const
     if (!header)
         return block;
 
-    return adaptBlockStructure(std::move(block), *header);
+    return adaptBlockStructure(std::move(block), *header, context);
 }
 
 OpenTelemetry::SpanAttributes RemoteQueryExecutor::getFragmentSpanAttributes() const
@@ -1709,10 +1721,16 @@ bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)
 {
     LockAndBlocker guard(was_cancelled_mutex);
-    progress_callback = std::move(callback);
 
     if (extension && extension->parallel_reading_coordinator)
-        extension->parallel_reading_coordinator->setProgressCallback(progress_callback);
+    {
+        if (!extension->replica_info)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Replica info is not initialized");
+
+        extension->parallel_reading_coordinator->setProgressCallback(extension->replica_info->number_of_current_replica, callback);
+    }
+
+    progress_callback = std::move(callback);
 }
 
 void RemoteQueryExecutor::setProfileInfoCallback(ProfileInfoCallback callback)

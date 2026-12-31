@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <memory>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/YTsaurusDictionarySource.h>
@@ -14,20 +11,14 @@
 #include <Common/Throttler.h>
 #include <Common/StringUtils.h>
 
-#endif
-
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    #if USE_YTSAURUS
     extern const int UNSUPPORTED_METHOD;
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_STORAGE;
-    #else
-    extern const int SUPPORT_IS_DISABLED;
-    #endif
 }
 
 
@@ -48,7 +39,6 @@ namespace Setting
 void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory);
 void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
 {
-    #if USE_YTSAURUS
     auto create_dictionary_source = [](
         const String & name,
         const DictionaryStructure & dict_struct,
@@ -95,22 +85,6 @@ void registerDictionarySourceYTsaurus(DictionarySourceFactory & factory)
 
         return std::make_unique<YTsaurusDictionarySource>(context, dict_struct, std::move(configuration), sample_block, name);
     };
-
-    #else
-    auto create_dictionary_source = [](
-        const String& /*name*/,
-        const DictionaryStructure & /* dict_struct */,
-        const Poco::Util::AbstractConfiguration & /* config */,
-        const std::string & /* root_config_prefix */,
-        Block & /* sample_block */,
-        ContextPtr /* context */,
-        const std::string & /* default_database */,
-        bool /* created_from_ddl */) -> DictionarySourcePtr
-    {
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "Dictionary source of type `ytsaurus` is disabled because ClickHouse was built without YTsaurus support.");
-    };
-    #endif
 
     factory.registerSource("ytsaurus", create_dictionary_source, SecretArgumentsSpec{.secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}}, Documentation{
         .description = R"DOCS_MD(
@@ -179,16 +153,11 @@ Set `encode_utf8` to `0` for non-ASCII key names or when `*` includes non-ASCII 
 In `ytsaurus_columns_description`, do not use a sorting key name as an alias, even in `id AS id`.
 Use `id` directly or give the expression a different name, such as `uint64(id) AS uid` with `PRIMARY KEY uid`.
 Set `check_table_schema` to `0` if the table schema does not contain the alias.
-)DOCS_MD"
-#if !USE_YTSAURUS
-            "\n\nCurrently unavailable, because this ClickHouse build does not include YTsaurus support."
-#endif
-        ,
+)DOCS_MD",
         .syntax = "SOURCE(YTSAURUS(http_proxy_urls 'url' cypress_path '//path' oauth_token 'token'))",
         .related = {}});
 }
 
-#if USE_YTSAURUS
 static const UInt64 max_block_size = 8192;
 
 
@@ -321,6 +290,5 @@ std::string YTsaurusDictionarySource::toString() const
 {
     return fmt::format("YTsaurus: {}", configuration->cypress_path);
 }
-#endif
 
 }

@@ -63,9 +63,7 @@ struct ExpressionAnalyzerData
 
     bool has_aggregation = false;
     NamesAndTypesList aggregation_keys;
-    NamesAndTypesLists aggregation_keys_list;
     ColumnNumbersList aggregation_keys_indexes_list;
-    bool has_const_aggregation_keys = false;
     AggregateDescriptions aggregate_descriptions;
 
     bool has_global_subqueries = false;
@@ -202,21 +200,14 @@ struct ExpressionAnalysisResult
     /// types-only analysis that skips them.
     bool from_aggregation_stage = false;
 
-    bool need_aggregate = false;
-    bool has_order_by   = false;
+    bool has_order_by = false;
 
     String where_column_name;
     bool remove_where_filter = false;
 
-    bool use_grouping_set_key = false;
-
     ActionsAndProjectInputsFlagPtr before_array_join;
     std::optional<ArrayJoin> array_join;
     ActionsAndProjectInputsFlagPtr before_where;
-    ActionsAndProjectInputsFlagPtr before_aggregation;
-    ActionsAndProjectInputsFlagPtr before_having;
-    String having_column_name;
-    bool remove_having_filter = false;
     ActionsAndProjectInputsFlagPtr before_order_by;
     ActionsAndProjectInputsFlagPtr before_limit_by;
     ActionsAndProjectInputsFlagPtr before_limit_range;
@@ -256,7 +247,6 @@ struct ExpressionAnalysisResult
 
     [[nodiscard]] bool hasPrewhere() const { return prewhere_info.get(); }
     [[nodiscard]] bool hasWhere() const { return before_where.get(); }
-    [[nodiscard]] bool hasHaving() const { return before_having.get(); }
     [[nodiscard]] bool hasLimitBy() const { return before_limit_by.get(); }
 
     void removeExtraColumns() const;
@@ -265,7 +255,6 @@ struct ExpressionAnalysisResult
         const ExpressionActionsChain & chain,
         ssize_t & prewhere_step_num,
         ssize_t & where_step_num,
-        ssize_t & having_step_num,
         const ASTSelectQuery & query);
 };
 
@@ -301,21 +290,6 @@ public:
     /// Does the expression have aggregate functions or a GROUP BY or HAVING section.
     [[nodiscard]] bool hasAggregation() const { return has_aggregation; }
     bool hasGlobalSubqueries() { return has_global_subqueries; }
-
-    /// When there is only one group in GROUPING SETS
-    /// it is a special case that is equal to GROUP BY, i.e.:
-    ///
-    ///     GROUPING SETS ((a, b)) -> GROUP BY a, b
-    ///
-    /// But it is rewritten by GroupingSetsRewriterVisitor to GROUP BY,
-    /// so instead of aggregation_keys_list.size() > 1,
-    /// !aggregation_keys_list.empty() can be used.
-    [[nodiscard]] bool useGroupingSetKey() const { return !aggregation_keys_list.empty(); }
-
-    [[nodiscard]] const NamesAndTypesList & aggregationKeys() const { return aggregation_keys; }
-    [[nodiscard]] bool hasConstAggregationKeys() const { return has_const_aggregation_keys; }
-    [[nodiscard]] const NamesAndTypesLists & aggregationKeysList() const { return aggregation_keys_list; }
-    [[nodiscard]] const AggregateDescriptions & aggregates() const { return aggregate_descriptions; }
 
     /// Tables that will need to be sent to remote servers for distributed query processing.
     [[nodiscard]] const TemporaryTablesMapping & getExternalTables() const { return external_tables; }
@@ -355,14 +329,8 @@ private:
     /// Columns in `additional_required_columns` will not be removed (they can be used for e.g. sampling or FINAL modifier).
     ActionsAndProjectInputsFlagPtr appendPrewhere(ExpressionActionsChain & chain, bool only_types);
     bool appendWhere(ExpressionActionsChain & chain, bool only_types);
-    bool appendGroupBy(ExpressionActionsChain & chain, bool only_types);
-    void validateGroupByKeyType(const DataTypePtr & key_type) const;
-    void appendAggregateFunctionsArguments(ExpressionActionsChain & chain, bool only_types);
-
-    void appendGroupByModifiers(ActionsDAG & before_aggregation, ExpressionActionsChain & chain, bool only_types);
 
     /// After aggregation:
-    bool appendHaving(ExpressionActionsChain & chain, bool only_types);
     ///  appendSelect
     ActionsAndProjectInputsFlagPtr appendOrderBy(ExpressionActionsChain & chain, bool only_types);
     void validateOrderByKeyType(const DataTypePtr & key_type) const;
