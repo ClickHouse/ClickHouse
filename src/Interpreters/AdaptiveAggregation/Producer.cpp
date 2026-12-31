@@ -374,7 +374,7 @@ void NO_INLINE Aggregator::executeFrozenCountOfGroupsImpl(
         size_t group = 0;
         if (tails.startBlock())
         {
-            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.holdsRowCounts() ? &adaptive.count_bins : nullptr;
+            AdaptiveTopKBins * const count_bins = adaptive.top_k_bins.holdsRowCounts() ? &adaptive.top_k_bins : nullptr;
             AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                 misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes);
             bool open = true;
@@ -503,7 +503,7 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
     }
 }
 
-std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKCountBins & bins) const
+std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKBins & bins) const
 {
     chassert(is_simple_count);
     std::vector<UInt64> counts;
@@ -530,10 +530,10 @@ std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants 
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive frozen path.");
 
     bins.appendNonEmpty(counts);
-    if (counts.size() < params.bucket_top_k)
+    if (counts.size() < params.bucket_top_k.getLimit())
         return std::nullopt;
-    ::nth_element(counts.begin(), counts.begin() + (params.bucket_top_k - 1), counts.end(), std::greater<>());
-    return counts[params.bucket_top_k - 1];
+    ::nth_element(counts.begin(), counts.begin() + (params.bucket_top_k.getLimit() - 1), counts.end(), std::greater<>());
+    return counts[params.bucket_top_k.getLimit() - 1];
 }
 
 /// The set counterpart of the frozen kernel. A `GROUP BY` without aggregate functions has no places to
