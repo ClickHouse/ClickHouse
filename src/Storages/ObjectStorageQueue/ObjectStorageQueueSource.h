@@ -95,7 +95,9 @@ public:
         bool useBucketsForProcessing() const { return use_buckets_for_processing; }
 
         /// The earliest time at which a file skipped because of a fresh foreign `processing`
-        /// observation becomes due for a recheck; `std::nullopt` if there are no such files.
+        /// observation becomes due for a recheck; `std::nullopt` if there are no such files, or if
+        /// the listing of this iterator is over while other files are still to be handed out
+        /// (no streaming task can take a recheck until the iterator is replaced).
         /// The streaming task schedules the next cycle no later than this time, so that
         /// `processing_state_cache_ttl_seconds` bounds the retry latency even when
         /// the queue is otherwise idle and the polling backoff is large.

@@ -1154,8 +1154,29 @@ std::optional<time_t> ObjectStorageQueueSource::FileIterator::earliestForeignPro
 {
     const auto ttl_sec = static_cast<time_t>(metadata->getProcessingStateCacheTTLSeconds());
 
+    /// Whether a cached or retried file of this iterator is still to be handed out (possibly by
+    /// another streaming task which owns its bucket): `isFinished` is false then, so the iterator
+    /// is not replaced. Checked under `mutex` alone, without nesting `next_mutex` inside it:
+    /// the result is only a scheduling hint, a concurrent change of the state is harmless.
+    bool has_files_to_hand_out = false;
+    if (!iterator_invalidated)
+    {
+        std::lock_guard lock(mutex);
+        has_files_to_hand_out = !objects_to_retry.empty()
+            || std::any_of(keys_cache_per_bucket.begin(), keys_cache_per_bucket.end(), [](const auto & v) { return !v.second->keys.empty(); });
+    }
+
     std::lock_guard lock(next_mutex);
     if (foreign_processing_files_to_recheck.empty())
+        return {};
+
+    /// After the listing is over, this iterator does not take rechecks any more: they are taken
+    /// by its replacement, which inherits them. While the iterator is kept because of the files
+    /// still to be handed out, a due recheck cannot be taken by any streaming task, so it must not
+    /// request an early poll: otherwise every task would run empty cycles without any delay until
+    /// those files are processed. The regular polling backoff applies instead, and the replacement
+    /// iterator rechecks the files once the remaining ones are handed out.
+    if (is_finished && has_files_to_hand_out)
         return {};
 
     if (mode != ObjectStorageQueueMode::ORDERED)
