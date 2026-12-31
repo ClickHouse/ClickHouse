@@ -3286,6 +3286,7 @@ try
                 }
             }
 
+            FileCacheFactory::instance().updateSettingsFromConfig(config());
             global_context->updateStorageConfiguration(config());
             /// The object storage for the temporary files of distributed queries is created again from the new config.
             global_context->resetDistributedQueryTemporaryFilesStorage();
@@ -3342,7 +3343,6 @@ try
             CompressionCodecEncrypted::Configuration::instance().tryLoad(config(), "encryption_codecs");
             global_context->reloadStatelessWorkersConfig(config());
             NamedCollectionFactory::instance().reloadFromConfig(config());
-            FileCacheFactory::instance().updateSettingsFromConfig(config());
 
             HTTPConnectionPools::instance().setLimits(
                 HTTPConnectionPools::Limits{
