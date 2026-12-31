@@ -310,7 +310,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                     if (!constant_key && aggregation_is_local && isUnfoldedConstantKey(grouping_set_key_node, expression_dag_nodes))
                     {
                         group_by_with_constant_keys = true;
-                        if (!group_by_use_nulls && !aggregates_descriptions.empty() && another_key_stays)
+                        if (!group_by_use_nulls && another_key_stays)
                             continue;
                     }
 
