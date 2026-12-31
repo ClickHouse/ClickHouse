@@ -1,0 +1,49 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs Tensor Engine
+
+-- `arrayFold` of tensors on the rows that the filter keeps, aggregated without leaving the GPU.
+-- Every query runs on the GPU and then on the CPU, with the same rounded results in the reference.
+-- A build without GPU support runs both on the CPU, so the last query checks the aggregation only where there is a GPU.
+
+SET allow_experimental_fixed_array_type = 1;
+SET max_bytes_ratio_before_external_group_by = 0;
+SET log_queries = 1;
+-- The GPU does not take a read distributed across replicas.
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
+
+DROP TABLE IF EXISTS gpu_tensors;
+CREATE TABLE gpu_tensors (id UInt64, k UInt8, flag UInt8, x Float32, v FixedArray(3, Float32), m FixedArray(2, 3, Float32), d FixedArray(3, Float64)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1;
+INSERT INTO gpu_tensors SELECT
+    number, number % 3, number % 10, (number % 11) / 11, [number % 7 / 7, 1, number % 5 / 5], [[number % 3, 1, 0], [number % 4, number % 2, 1]], [number % 7, 1, number % 5]
+FROM numbers(100000);
+
+{% set queries = [
+    ("shared", "sum(arrayFold((h, i) -> arrayMap(z -> 1 / (1 + exp(-z)), einsum('k,kj->j', h, w) + b * i), [1, 2, 3], v)[1])", 1),
+    ("layers", "sum(arrayFold((h, l) -> arrayMap(x -> 1 / (1 + exp(-x)), einsum('k,kj->j', h, l)), ws, v)[2]), avg(arrayFold((h, l) -> einsum('k,kj->j', h, l), ws, v + b)[3] + x)", 1),
+    ("not_constant", "sum(arrayFold((h, i) -> arrayMap(z -> 1 / (1 + exp(-z)), h), range(id % 3), v)[1])", 0),
+] -%}
+{% for name, query, is_on_gpu in queries -%}
+{% for is_gpu in [1, 0] -%}
+SELECT '{{ name }}, {{ "GPU" if is_gpu else "CPU" }}';
+WITH [[1, 2, -1], [0.5, 0.25, 1], [-1, 0, 2]]::FixedArray(3, 3, Float32) AS w, [0.5, -0.5, 1]::FixedArray(3, Float32) AS b,
+    [[[1, 0, 0], [0, 0.5, 0], [0, 1, 1]], [[0, 1, 0], [1, 0, 0], [0, 0, -1]]]::FixedArray(2, 3, 3, Float32) AS ws
+SELECT k, count(), arrayMap(x -> round(x, 1), [{{ query }}]) FROM gpu_tensors WHERE flag < 3 GROUP BY k ORDER BY k
+SETTINGS allow_experimental_gpu_aggregation = {{ is_gpu }}{% if is_gpu %}, log_comment = '06511_gpu_tensors_{{ name }}'{% endif %};
+{% endfor -%}
+{% endfor -%}
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'aggregated on the GPU as expected, if there is one';
+SELECT
+    log_comment,
+    (ProfileEvents['GPUAggregationBatches'] > 0) = (log_comment NOT IN ({% for name, query, is_on_gpu in queries if not is_on_gpu %}'06511_gpu_tensors_{{ name }}'{{ ", " if not loop.last }}{% endfor %}))
+        OR (SELECT value != '1' FROM system.build_options WHERE name = 'USE_GPU')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06511\_gpu\_tensors\_%'
+    AND event_date >= yesterday()
+ORDER BY log_comment, event_time_microseconds DESC
+LIMIT 1 BY log_comment;
+
+DROP TABLE gpu_tensors;

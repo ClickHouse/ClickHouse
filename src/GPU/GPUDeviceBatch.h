@@ -45,6 +45,8 @@ private:
     bool isVariable() const;
 
     GPUElementType type;
+    /// The elements of a row, see `DeviceFixedColumn`.
+    size_t width;
     DeviceBuffer values_memory;
     /// Of a `String`: a zero, then the sizes of its rows, which become their offsets.
     DeviceBuffer offsets_memory;

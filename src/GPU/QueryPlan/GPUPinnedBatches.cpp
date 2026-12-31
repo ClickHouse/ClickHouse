@@ -7,14 +7,17 @@
 namespace DB
 {
 
-GPUPinnedBatches::GPUPinnedBatches(const std::vector<GPU::GPUElementType> & column_types)
+GPUPinnedBatches::GPUPinnedBatches(const std::vector<GPU::GPUElementType> & column_types, const std::vector<size_t> & column_widths)
     : upload_stream(std::make_shared<GPU::StreamPtr>(GPU::createStream()))
 {
     for (Batch & batch : batches)
     {
         batch.host.columns.resize(column_types.size());
         for (size_t i = 0; i < column_types.size(); ++i)
+        {
             batch.host.columns[i].type = column_types[i];
+            batch.host.columns[i].width = column_widths.at(i);
+        }
     }
 }
 

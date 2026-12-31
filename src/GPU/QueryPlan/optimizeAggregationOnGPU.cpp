@@ -18,6 +18,7 @@
 #include <GPU/QueryPlan/GPUAggregatingStep.h>
 #include <GPU/QueryPlan/GPUExpressionStep.h>
 #include <GPU/QueryPlan/GPUFilterStep.h>
+#include <GPU/QueryPlan/GPUTensorStep.h>
 #include <GPU/QueryPlan/GPUToHostStep.h>
 #include <GPU/QueryPlan/MergeTreeCompressedColumnsReader.h>
 #include <GPU/QueryPlan/ReadFromGPUCompressedColumns.h>
@@ -600,6 +601,22 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     std::vector<NameAndTypePair> values;
     NameSet value_names;
     std::vector<GPUExpressionStep::Expression> derived;
+#if USE_TENSOR_ENGINE
+    /// The functions of tensors that the arguments take elements of.
+    GPUTensorExpressions tensor_expressions;
+#endif
+    NameSet tensor_elements;
+    const GPU::GPUComputedInput tensor_element = [&]([[maybe_unused]] const ActionsDAG::Node & function) -> std::optional<NameAndTypePair>
+    {
+#if USE_TENSOR_ENGINE
+        if (auto element = tensor_expressions.add(function))
+        {
+            tensor_elements.insert(element->name);
+            return element;
+        }
+#endif
+        return {};
+    };
     /// Of the device: its aggregates, the kind, the type of the argument and of the result of each, and the columns of the
     /// groups it emits, the keys and then the aggregates.
     std::vector<GPUAggregatingStep::Aggregate> aggregates;
@@ -626,34 +643,56 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
                 argument = column->name;
                 argument_type = column->type;
             }
-            else if (const auto same = std::ranges::find(derived, name, &GPUExpressionStep::Expression::name); same != derived.end())
-            {
-                argument = name;
-                argument_type = same->compiled.result_type;
-            }
             else
             {
-                /// An argument the expression computes, of stored columns of a fixed width, which the device computes in its place.
-                String refusal;
-                auto compiled = expression ? GPU::compileGPUExpression(expression->getExpression(), name, refusal) : std::nullopt;
-                if (!compiled)
-                    GPU_AGGREGATION_REFUSE("an aggregated column that is neither a stored column the device reads nor one it computes: " + refusal);
-                if (read_header.has(name))
-                    GPU_AGGREGATION_REFUSE("a computed argument of the name of a column the read produces");
-                for (const auto & input : compiled->columns)
+                /// cuDF sums a `Float32` into a `Float32`, where ClickHouse sums it into a `Float64`, so of a computed one, the
+                /// device computes the `Float64`.
+                const auto * output = expression ? expression->getExpression().tryFindInOutputs(name) : nullptr;
+                const bool widened = output && WhichDataType(output->result_type).isFloat32()
+                    && (sumCountElements(aggregate) || (*aggregations)[i].front() == GPU::GPUAggregationKind::Sum
+                        || (*aggregations)[i].front() == GPU::GPUAggregationKind::Mean);
+                const String derived_name = widened ? "__float64_of_" + name : name;
+                if (const auto same = std::ranges::find(derived, derived_name, &GPUExpressionStep::Expression::name); same != derived.end())
                 {
-                    const auto input_column = read_column_of(input.name);
-                    if (!input_column || !input_column->type->equals(*input.type) || isString(*input_column->type)
-                        || !GPU::columnTypeOf(*input_column->type))
-                        GPU_AGGREGATION_REFUSE("a computed argument of a column that is not a stored column of a fixed width");
-                    if (key_names.contains(input_column->name))
-                        GPU_AGGREGATION_REFUSE("a column that is both a key and the input of a computed argument");
-                    if (value_names.insert(input_column->name).second)
-                        values.push_back(*input_column);
+                    argument = derived_name;
+                    argument_type = same->compiled.result_type;
                 }
-                argument = name;
-                argument_type = compiled->result_type;
-                derived.push_back({.compiled = std::move(*compiled), .name = name});
+                else
+                {
+                    /// An argument the expression computes, of stored columns of a fixed width, which the device computes in its place.
+                    String refusal;
+                    std::optional<GPU::CompiledGPUExpression> compiled;
+                    if (widened)
+                    {
+                        ActionsDAG dag = ActionsDAG::cloneSubDAG({output}, true);
+                        const auto & wide = dag.addFunction(
+                            FunctionFactory::instance().get("toFloat64", reading->getContext()), {dag.getOutputs().front()}, derived_name);
+                        dag.getOutputs() = {&wide};
+                        compiled = GPU::compileGPUExpression(dag, derived_name, refusal, tensor_element);
+                    }
+                    else if (expression)
+                        compiled = GPU::compileGPUExpression(expression->getExpression(), name, refusal, tensor_element);
+                    if (!compiled)
+                        GPU_AGGREGATION_REFUSE("an aggregated column that is neither a stored column the device reads nor one it computes: " + refusal);
+                    if (read_header.has(derived_name))
+                        GPU_AGGREGATION_REFUSE("a computed argument of the name of a column the read produces");
+                    for (const auto & input : compiled->columns)
+                    {
+                        if (tensor_elements.contains(input.name))
+                            continue;
+                        const auto input_column = read_column_of(input.name);
+                        if (!input_column || !input_column->type->equals(*input.type) || isString(*input_column->type)
+                            || !GPU::columnTypeOf(*input_column->type))
+                            GPU_AGGREGATION_REFUSE("a computed argument of a column that is not a stored column of a fixed width");
+                        if (key_names.contains(input_column->name))
+                            GPU_AGGREGATION_REFUSE("a column that is both a key and the input of a computed argument");
+                        if (value_names.insert(input_column->name).second)
+                            values.push_back(*input_column);
+                    }
+                    argument = derived_name;
+                    argument_type = compiled->result_type;
+                    derived.push_back({.compiled = std::move(*compiled), .name = derived_name});
+                }
             }
         }
 
@@ -677,6 +716,19 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         }
         add((*aggregations)[i].front(), argument, argument_type, aggregate.function->getResultType(), aggregate.column_name);
     }
+
+#if USE_TENSOR_ENGINE
+    for (const auto & tensors : tensor_expressions.getColumns())
+    {
+        const auto column = read_column_of(tensors.name);
+        if (!column || !column->type->equals(*tensors.type))
+            GPU_AGGREGATION_REFUSE("a function of tensors of a column that is not a stored column the device reads");
+        if (key_names.contains(column->name))
+            GPU_AGGREGATION_REFUSE("a column that is both a key and the input of a function of tensors");
+        if (value_names.insert(column->name).second)
+            values.push_back(*column);
+    }
+#endif
 
     if (values.empty())
         GPU_AGGREGATION_REFUSE("an aggregation of no column");
@@ -767,6 +819,12 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             std::make_unique<GPUFilterStep>(top->step->getOutputHeader(), std::move(*device_prewhere)),
             top,
             "PREWHERE on the device");
+
+#if USE_TENSOR_ENGINE
+    if (!tensor_expressions.empty())
+        top = add_node(
+            std::make_unique<GPUTensorStep>(top->step->getOutputHeader(), std::move(tensor_expressions)), top, "Functions of tensors on the device");
+#endif
 
     if (!derived.empty())
         top = add_node(

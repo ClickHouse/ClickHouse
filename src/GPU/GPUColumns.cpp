@@ -8,6 +8,7 @@
 
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 
@@ -39,6 +40,24 @@ GPUElementType columnTypeOrThrow(const IDataType & type)
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
 }
 
+namespace
+{
+
+/// The type of the elements of a (multidimensional) `FixedArray` and how many of them a value has; of another type, it and 1.
+std::pair<const IDataType &, size_t> elementsOf(const IDataType & type)
+{
+    const IDataType * element = &type;
+    size_t count = 1;
+    while (const auto * array = typeid_cast<const DataTypeFixedArray *>(element))
+    {
+        count *= array->getArraySize();
+        element = array->getNestedType().get();
+    }
+    return {*element, count};
+}
+
+}
+
 GPUElementType uploadTypeOrThrow(const IDataType & type)
 {
     if (isString(type))
@@ -47,8 +66,25 @@ GPUElementType uploadTypeOrThrow(const IDataType & type)
         return *element_type;
     if (const auto element_type = filterElementTypeOf(type))
         return *element_type;
+    if (const auto * array = typeid_cast<const DataTypeFixedArray *>(&type))
+    {
+        const WhichDataType element(elementsOf(*array).first);
+        if (element.isFloat32())
+            return GPUElementType::Float32;
+        if (element.isFloat64())
+            return GPUElementType::Float64;
+        if (element.isUInt8())
+            return GPUElementType::UInt8;
+        if (element.isInt8())
+            return GPUElementType::Int8;
+    }
 
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Columns of {} are not supported on the GPU yet", type.getName());
+}
+
+size_t uploadWidthOf(const IDataType & type)
+{
+    return elementsOf(type).second;
 }
 
 namespace
@@ -122,6 +158,8 @@ const DeviceFixedColumn & fixedOrThrow(const DeviceColumnView & view)
     checkNoNulls(view);
     if (view.kind != GPUColumnKind::Fixed)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of kind {} where one of fixed-width values is expected", view.kind);
+    if (view.fixed.width != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A column of {} elements in a row where one of one element is expected", view.fixed.width);
     return view.fixed;
 }
 

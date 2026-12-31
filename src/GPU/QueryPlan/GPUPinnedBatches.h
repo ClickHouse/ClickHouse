@@ -31,8 +31,8 @@ class GPUPinnedBatches
 public:
     using ColumnBlock = MergeTreeCompressedColumnsReader::ColumnBlock;
 
-    /// Of columns of `column_types`, the columns that the blocks are of.
-    explicit GPUPinnedBatches(const std::vector<GPU::GPUElementType> & column_types);
+    /// Of columns of `column_types`, the columns that the blocks are of, with `column_widths` elements in a row.
+    GPUPinnedBatches(const std::vector<GPU::GPUElementType> & column_types, const std::vector<size_t> & column_widths);
 
     /// Waits for the device to be done with the pinned memory.
     ~GPUPinnedBatches();

@@ -70,6 +70,7 @@ bool GPUDeviceColumn::isVariable() const
 
 GPUDeviceColumn::GPUDeviceColumn(const GPUHostColumn & host, DecompressionBatch & decompression, cuda::stream_ref stream)
     : type(host.type)
+    , width(host.width)
     , values_memory(stream)
     , offsets_memory(stream)
 {
@@ -99,9 +100,9 @@ void GPUDeviceColumn::finish(size_t rows, uint64_t * end, cuda::stream_ref strea
 {
     if (!isVariable())
     {
-        if (values_bytes != rows * sizeOf(type))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU column of {} bytes of a batch of {} rows of {} bytes", values_bytes, rows, sizeOf(type));
-        column_view.emplace(DeviceFixedColumn{.element_type = type, .data = values, .rows = rows});
+        if (values_bytes != rows * width * sizeOf(type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A GPU column of {} bytes of a batch of {} rows of {} bytes", values_bytes, rows, width * sizeOf(type));
+        column_view.emplace(DeviceFixedColumn{.element_type = type, .data = values, .rows = rows, .width = width});
         return;
     }
 

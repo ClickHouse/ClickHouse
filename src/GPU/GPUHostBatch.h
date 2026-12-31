@@ -18,6 +18,8 @@ namespace DB::GPU
 struct GPUHostColumn
 {
     GPUElementType type = GPUElementType::UInt8;
+    /// The elements of a row, see `DeviceFixedColumn`.
+    size_t width = 1;
     CompressedHostColumn values;
     /// Of a `String` only, as `string_serialization_version = 'with_size_stream'` writes them.
     CompressedHostColumn sizes;

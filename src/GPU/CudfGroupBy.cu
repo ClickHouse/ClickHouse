@@ -1,6 +1,7 @@
 #include <GPU/CudfGroupBy.cuh>
 
 #include <GPU/Cudf.cuh>
+#include <GPU/TensorKernels.cuh>
 
 #include <cudf/binaryop.hpp>
 #include <cudf/column/column.hpp>
@@ -16,8 +17,10 @@
 #include <cudf/unary.hpp>
 
 #include <rmm/device_buffer.hpp>
+#include <rmm/device_uvector.hpp>
 #include <rmm/exec_policy.hpp>
 
+#include <thrust/sequence.h>
 #include <thrust/tabulate.h>
 
 #include <algorithm>
@@ -1098,12 +1101,21 @@ private:
 
 class CudfRowFilter::Impl
 {
+    struct WideColumn
+    {
+        rmm::device_buffer values;
+        size_t width;
+    };
+
+    __host__ static bool isWide(const DeviceColumnView & column) { return column.kind == GPUColumnKind::Fixed && column.fixed.width != 1; }
+
 public:
     __host__ Impl(GPUSpan<GPUElementType> values_, cuda::stream_ref stream_)
         : values(values_.begin(), values_.end())
         , stream(stream_)
         , all_true(0, stream_)
         , widened_offsets(values.size())
+        , wide(values.size())
     {
     }
 
@@ -1113,6 +1125,8 @@ public:
             throwGPUError(("a batch of " + std::to_string(batch_values.size()) + " columns to filter, expected " + std::to_string(values.size())).c_str());
 
         kept.reset();
+        for (auto & column : wide)
+            column.reset();
         whole.clear();
         for (const DeviceColumnView & column : batch_values)
             whole.push_back(column);
@@ -1128,10 +1142,49 @@ public:
         whole.clear();
         if (static_cast<size_t>(left_out) == rows)
             return 0;
+
+        /// cuDF has no columns of more than one element in a row: it compacts the positions of the rows in their place, and
+        /// their rows are copied by the positions it keeps.
         std::vector<cudf::column_view> columns;
-        appendColumns(columns, batch_values, values, rows);
+        std::optional<rmm::device_uvector<cudf::size_type>> positions;
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            const DeviceColumnView & column = batch_values[i];
+            if (column.rows() != rows)
+                throwGPUError(("a column of " + std::to_string(column.rows()) + " rows in a batch of " + std::to_string(rows)).c_str());
+            if (!isWide(column))
+            {
+                columns.push_back(columnViewOf(column, values[i]));
+                continue;
+            }
+            if (column.null_mask || column.fixed.element_type != values[i])
+                throwGPUError("a column to filter of more than one element in a row arrived with a null mask or of another type");
+            if (!positions)
+            {
+                positions.emplace(rows, stream);
+                thrust::sequence(rmm::exec_policy_nosync(stream), positions->begin(), positions->end());
+            }
+            columns.emplace_back(cudf::data_type{cudf::type_id::INT32}, static_cast<cudf::size_type>(rows), positions->data(), nullptr, 0);
+        }
         kept = keptRows(cudf::table_view(columns), mask, left_out, all_true, stream);
-        return static_cast<size_t>(kept->num_rows());
+
+        const auto kept_rows = static_cast<size_t>(kept->num_rows());
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            if (!isWide(batch_values[i]))
+                continue;
+            const size_t width = batch_values[i].fixed.width;
+            wide[i].emplace(WideColumn{.values = rmm::device_buffer(kept_rows * width * sizeOf(values[i]), stream), .width = width});
+            copyRowsAt(
+                batch_values[i].fixed.data,
+                values[i],
+                width,
+                kept->view().column(static_cast<cudf::size_type>(i)).head<int32_t>(),
+                kept_rows,
+                static_cast<char *>(wide[i]->values.data()),
+                stream);
+        }
+        return kept_rows;
     }
 
     __host__ DeviceColumnView value(size_t index) const
@@ -1140,6 +1193,12 @@ public:
             throwGPUError(("column " + std::to_string(index) + " of " + std::to_string(values.size()) + " filtered").c_str());
         if (!whole.empty())
             return whole[index];
+        if (wide[index])
+            return DeviceFixedColumn{
+                .element_type = values[index],
+                .data = static_cast<const char *>(wide[index]->values.data()),
+                .rows = static_cast<size_t>(kept->num_rows()),
+                .width = wide[index]->width};
         return viewOf(kept.get(), index, values[index], widened_offsets[index], stream);
     }
 
@@ -1151,6 +1210,8 @@ private:
     std::vector<DeviceColumnView> whole;
     std::unique_ptr<cudf::table> kept;
     mutable std::vector<std::unique_ptr<cudf::column>> widened_offsets;
+    /// Of the columns of more than one element in a row, the rows it keeps: `kept` has their positions in the batch.
+    std::vector<std::optional<WideColumn>> wide;
 };
 
 namespace

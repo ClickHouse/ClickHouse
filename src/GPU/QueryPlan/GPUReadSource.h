@@ -46,6 +46,8 @@ struct GPUReadSettings
     /// The columns read, and the element types the device takes them as.
     std::vector<NameAndTypePair> columns;
     std::vector<GPU::GPUElementType> column_types;
+    /// The elements of a row of each, see `GPU::uploadWidthOf`.
+    std::vector<size_t> column_widths;
     MergeTreeReaderSettings reader_settings = MergeTreeReaderSettings::createFromSettings();
 };
 
