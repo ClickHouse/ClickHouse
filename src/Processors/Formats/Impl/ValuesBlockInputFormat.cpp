@@ -153,21 +153,22 @@ static char * findRowSymbol(char * pos, char * end)
 }
 
 /// A doubled quote is skipped as two adjacent strings.
+/// A template, because the search must not stop at the other quotes: there are many of them in JSON strings.
+template <char quote>
 static void skipQuoted(ReadBuffer & buf)
 {
-    const char quote = *buf.position();
     ++buf.position();
     while (!buf.eof())
     {
-        buf.position() = find_first_symbols<'\'', '"', '`', '\\'>(buf.position(), buf.buffer().end());
+        buf.position() = find_first_symbols<quote, '\\'>(buf.position(), buf.buffer().end());
         if (!buf.hasPendingData())
             continue;
 
-        const char c = *buf.position();
+        const bool is_end = *buf.position() == quote;
         ++buf.position();
-        if (c == quote)
+        if (is_end)
             return;
-        if (c == '\\' && !buf.eof())
+        if (!buf.eof())
             ++buf.position();
     }
 }
@@ -215,8 +216,9 @@ static bool skipToEndOfRow(ReadBuffer & buf, int balance)
         else if (c == ')')
         {
             ++buf.position();
+            --balance;
             /// Only a closing bracket ends a row: a comment before the row is not a row.
-            if (--balance <= 0)
+            if (balance <= 0)
                 break;
         }
         else if (c == '\\')
@@ -225,8 +227,12 @@ static bool skipToEndOfRow(ReadBuffer & buf, int balance)
             if (!buf.eof())
                 ++buf.position();
         }
-        else if (c == '\'' || c == '"' || c == '`')
-            skipQuoted(buf);
+        else if (c == '\'')
+            skipQuoted<'\''>(buf);
+        else if (c == '"')
+            skipQuoted<'"'>(buf);
+        else if (c == '`')
+            skipQuoted<'`'>(buf);
         else if (c == '$' && (buf.position() == buf.buffer().begin() ? in_name : isWordCharASCII(buf.position()[-1])))
         {
             /// It is a part of the name, and so are the next ones.
