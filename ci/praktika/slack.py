@@ -7,31 +7,17 @@ from .secret import Secret
 
 
 class SlackError(RuntimeError):
-    """A Slack Web API request failed or the poster is not configured. Slack reports
-    application errors with HTTP 200 and ``{"ok": false, "error": ...}``, so this also
-    carries the ``error`` code Slack returned (for example ``not_in_channel``,
-    ``channel_not_found`` or ``invalid_auth``)."""
+    """A Slack request failed, or the poster is not configured. Carries the
+    ``error`` code Slack returned (e.g. ``not_in_channel``, ``invalid_auth``)."""
 
 
 class Slack:
-    """Generic Slack poster built on the Slack Web API and a bot token.
+    """Post/reply/update messages and upload files via the Slack Web API.
 
-    One class to post messages to a channel, reply in a thread and upload files
-    (for example a rendered statistics chart). Unlike an incoming webhook, a bot
-    token can post to any channel the bot is a member of, returns the message
-    timestamp needed to thread follow-ups, and can upload files.
+    Token: the ``token`` arg, else ``SLACK_BOT_TOKEN``, else the SSM parameter
+    named by ``Settings.SECRET_SLACK_BOT_TOKEN``. The bot must be in the target
+    channel (or hold ``chat:write.public`` for public channels).
 
-    Token resolution order:
-      1. the ``token`` passed to the constructor;
-      2. the ``SLACK_BOT_TOKEN`` environment variable;
-      3. the SSM parameter named by ``Settings.SECRET_SLACK_BOT_TOKEN``.
-
-    The bot must be a member of the target channel (or hold the
-    ``chat:write.public`` scope for public channels it has not joined), otherwise
-    Slack answers with ``not_in_channel`` / ``channel_not_found``, surfaced here as
-    a `SlackError`.
-
-    Example:
         slack = Slack()
         head = slack.post("C0123456789", text="*Daily statistics*")
         slack.reply(head, text="42 queries, p99 1.2s")
@@ -42,12 +28,8 @@ class Slack:
 
     @dataclasses.dataclass
     class Message:
-        """The result of a post / reply / update / upload.
-
-        ``ts`` is the message timestamp; pass it (or this whole object) as
-        ``thread_ts`` to reply in the same thread, or to `update`. ``ts`` is empty
-        for an upload, which does not return a thread anchor.
-        """
+        """Result of a post/reply/update/upload. Pass it (or its ``ts``) as
+        ``thread_ts`` to thread or to `update`; ``ts`` is empty for an upload."""
 
         ok: bool
         channel: str = ""
@@ -104,8 +86,7 @@ class Slack:
             )
 
     def _api_json(self, method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """POST a JSON body to ``api/<method>`` and return the parsed response,
-        raising `SlackError` when Slack reports ``ok: false``."""
+        """POST a JSON body to a Slack method; raise `SlackError` on ``ok: false``."""
         import urllib.request
 
         self._require_token()
@@ -128,8 +109,7 @@ class Slack:
         return res
 
     def _api_form(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
-        """POST a form-urlencoded body to ``api/<method>`` (used by the file-upload
-        handshake, which does not accept JSON)."""
+        """POST a form-urlencoded body (the file-upload handshake rejects JSON)."""
         import urllib.parse
         import urllib.request
 
@@ -176,15 +156,10 @@ class Slack:
         unfurl_media: bool = True,
         **kwargs: Any,
     ) -> "Slack.Message":
-        """Post a message to ``channel`` (a channel id like ``C0123456789`` or a
-        ``#channel-name``). Provide ``text`` (Slack mrkdwn), ``blocks`` (Block Kit),
-        or both; with blocks, ``text`` is used as the notification fallback.
-
-        Pass ``thread_ts`` (a timestamp string or a returned `Message`) to post
-        inside an existing thread; ``reply_broadcast`` also echoes the reply to the
-        channel. Extra Slack ``chat.postMessage`` arguments can be passed via
-        ``kwargs``. Returns a `Message` whose ``ts`` anchors the thread.
-        """
+        """Post to ``channel`` (an id or ``#name``) with ``text`` (mrkdwn) and/or
+        ``blocks``; with blocks, ``text`` is the notification fallback. Pass
+        ``thread_ts`` (a ts or a `Message`) to post in a thread. Returns a
+        `Message` whose ``ts`` anchors the thread."""
         assert (
             text is not None or blocks is not None
         ), "Provide text and/or blocks to post"
@@ -271,17 +246,9 @@ class Slack:
         initial_comment: Optional[str] = None,
         thread_ts: Union[str, "Slack.Message", None] = None,
     ) -> "Slack.Message":
-        """Upload a file to ``channel`` — for example a rendered statistics chart
-        (PNG/SVG/PDF). Give either ``file_path`` or in-memory ``content`` (bytes, or
-        str encoded as UTF-8). ``initial_comment`` is the message shown with the
-        file, and ``thread_ts`` places the upload inside an existing thread.
-
-        Uses the current Slack upload flow: ``files.getUploadURLExternal`` to obtain
-        a one-time URL, a POST of the bytes to it, then
-        ``files.completeUploadExternal`` to share the file into the channel. Returns
-        a `Message`; its ``raw`` holds Slack's ``files`` metadata (``ts`` is unset —
-        an upload does not return a thread anchor).
-        """
+        """Upload a file to ``channel`` (e.g. a chart PNG). Give ``file_path`` or
+        in-memory ``content``; ``thread_ts`` places it in a thread. Uses
+        ``files.getUploadURLExternal`` + ``files.completeUploadExternal``."""
         if content is None:
             assert file_path, "Provide file_path or content to upload"
             with open(file_path, "rb") as f:

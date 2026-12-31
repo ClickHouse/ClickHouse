@@ -283,9 +283,8 @@ class _Settings:
     # S3 path for Slack feed events storage (format: bucket/prefix)
     # Used by EventFeed and FeedSubscription for PR notification subscriptions
     EVENT_FEED_S3_PATH: str = ""
-    # SSM parameter name holding the Slack bot token (xoxb-...) used by the generic
-    # Slack poster (ci/praktika/slack.py). Overridden by the SLACK_BOT_TOKEN env var
-    # when set.
+    # SSM parameter name with the Slack bot token for `Slack`; the SLACK_BOT_TOKEN
+    # env var overrides it.
     SECRET_SLACK_BOT_TOKEN: str = ""
     # Optional prebaked base venv name shared by both workflow and job sides.
     # The selected env is expected to already contain praktika.

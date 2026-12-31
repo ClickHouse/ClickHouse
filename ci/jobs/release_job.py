@@ -41,9 +41,8 @@ from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
 
 def _release_slack_blocks(release_info, ok, title, mention=None):
-    """Build the one-liner release notification posted via the praktika `Slack`
-    class: a status line with the release, commit and workflow run linked. The
-    install commands go into a threaded reply, see `_release_install_blocks`."""
+    """One-liner release notification: status plus release, commit and workflow
+    links. Install commands go to a threaded reply (`_release_install_blocks`)."""
     info = dataclasses.asdict(release_info)
 
     icon = ":white_check_mark:" if ok else ":red_circle:"
@@ -79,10 +78,7 @@ def _release_slack_blocks(release_info, ok, title, mention=None):
 
 
 def _release_install_blocks(release_info):
-    """Block Kit for the install commands, posted as a threaded reply so they do
-    not clutter the main notification. Each manager is its own mrkdwn code block.
-    Returns an empty list when there are no commands (for example a new release
-    branch, or a dry run)."""
+    """Install commands as Block Kit for a threaded reply; empty when none."""
     info = dataclasses.asdict(release_info)
     install = [(k, info.get(k, "")) for k in ("debian", "rpm", "tgz", "docker")]
     install_lines = "\n".join(f"*{k}*\n```{v}```" for k, v in install if v)
@@ -780,8 +776,7 @@ def main():
             text=f"{status}: {title} {release_info.release_tag}",
             blocks=blocks,
         )
-        # Keep the install commands out of the main notification - post them as a
-        # threaded reply.
+        # Install commands go to a threaded reply.
         install_blocks = _release_install_blocks(release_info)
         if install_blocks:
             slack.reply(head, text="Install commands", blocks=install_blocks)

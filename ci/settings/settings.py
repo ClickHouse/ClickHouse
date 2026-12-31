@@ -83,8 +83,7 @@ CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"
 
 EVENT_FEED_S3_PATH = "clickhouse-test-reports-private/slack_feed"
 
-# SSM parameter holding the Praktika Slack app bot token, used by the generic
-# Slack poster (ci/praktika/slack.py) to post statistics, alerts, etc.
+# SSM parameter with the Praktika Slack app bot token for the `Slack` poster.
 SECRET_SLACK_BOT_TOKEN = "praktika_slack_app_token"
 CLOUD_INFRASTRUCTURE_CONFIG_PATH = "./ci/infrastructure/projects.py"
 

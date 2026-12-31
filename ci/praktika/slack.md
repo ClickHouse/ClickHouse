@@ -1,9 +1,9 @@
 # Slack poster
 
-`ci/praktika/slack.py` provides `Slack`, a generic poster built on the Slack Web
-API and a bot token. Use it to post daily statistics, alerts, release
-notifications, and anything else to a Slack channel — as plain text, Block Kit
-layouts, or an uploaded chart image.
+`slack.py` provides `Slack`, a generic poster built on the Slack Web API and a
+bot token. Use it to post daily statistics, alerts, release notifications, and
+anything else to a Slack channel — as plain text, Block Kit layouts, or an
+uploaded chart image.
 
 Unlike an incoming webhook, a bot token can post to any channel the bot belongs
 to, returns the message timestamp needed to thread follow-ups, and can upload
