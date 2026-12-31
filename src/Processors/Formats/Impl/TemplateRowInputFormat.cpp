@@ -145,7 +145,7 @@ bool TemplateRowInputFormat::readRow(MutableColumns & columns, RowReadExtension 
             extra.read_columns[col_idx] = deserializeField(data_types[col_idx], serializations[col_idx], *columns[col_idx], i);
         }
         else
-            format_reader->skipField(row_format.escaping_rules[i]);
+            format_reader->skipField(row_format, i);
     }
 
     format_reader->skipRowEndDelimiter();
@@ -176,7 +176,7 @@ bool TemplateRowInputFormat::deserializeField(const DataTypePtr & type,
 
 bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number)
 {
-    /// `deserializeField` changes the CSV delimiters, and the next skipped CSV field uses them.
+    /// Keep delimiter changes made during diagnostic parsing local to this pass.
     FormatSettings::CSV csv_settings = settings.csv;
     SCOPE_EXIT(settings.csv = std::move(csv_settings));
 
@@ -275,7 +275,7 @@ void TemplateRowInputFormat::tryDeserializeField(const DataTypePtr & type, IColu
     if (index)
         deserializeField(type, serializations[*index], column, file_column);
     else
-        format_reader->skipField(row_format.escaping_rules[file_column]);
+        format_reader->skipField(row_format, file_column);
 }
 
 bool TemplateRowInputFormat::isGarbageAfterField(size_t, ReadBuffer::Position)
@@ -336,13 +336,14 @@ TemplateFormatReader::TemplateFormatReader(
     const ParsedTemplateFormatString & format_,
     const ParsedTemplateFormatString & row_format_,
     std::string row_between_delimiter_,
-    const FormatSettings & format_settings_)
+    FormatSettings & format_settings_)
     : buf(&buf_)
     , ignore_spaces(ignore_spaces_)
     , format(format_)
     , row_format(row_format_)
     , row_between_delimiter(std::move(row_between_delimiter_))
     , format_settings(format_settings_)
+    , default_csv_delimiter(format_settings_.csv.delimiter)
 {
     /// Validate format string for result set
     bool has_data = false;
@@ -389,8 +390,11 @@ void TemplateFormatReader::readPrefix()
     }
 }
 
-void TemplateFormatReader::skipField(EscapingRule escaping_rule)
+void TemplateFormatReader::skipField(const ParsedTemplateFormatString & part, size_t field_index)
 {
+    const auto escaping_rule = part.escaping_rules[field_index];
+    updateFormatSettingsIfNeeded(escaping_rule, format_settings, part, default_csv_delimiter, field_index);
+
     try
     {
         skipFieldByEscapingRule(*buf, escaping_rule, format_settings);
@@ -424,12 +428,12 @@ ReturnType TemplateFormatReader::tryReadPrefixOrSuffix(size_t & input_part_beg, 
     {
         skipSpaces();
         if constexpr (throw_exception)
-            skipField(format.escaping_rules[input_part_beg]);
+            skipField(format, input_part_beg);
         else
         {
             try
             {
-                skipField(format.escaping_rules[input_part_beg]);
+                skipField(format, input_part_beg);
             }
             catch (const Exception & e)
             {

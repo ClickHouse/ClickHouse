@@ -83,10 +83,10 @@ public:
         const ParsedTemplateFormatString & format_,
         const ParsedTemplateFormatString & row_format_,
         std::string row_between_delimiter,
-        const FormatSettings & format_settings_);
+        FormatSettings & format_settings_);
 
     void readPrefix();
-    void skipField(EscapingRule escaping_rule);
+    void skipField(const ParsedTemplateFormatString & part, size_t field_index);
     void skipSpaces() { if (ignore_spaces) skipWhitespaceIfAny(*buf); }
 
     template <typename ReturnType = void>
@@ -108,7 +108,8 @@ private:
     const ParsedTemplateFormatString & format;
     const ParsedTemplateFormatString & row_format;
     const std::string row_between_delimiter;
-    const FormatSettings & format_settings;
+    FormatSettings & format_settings;
+    const char default_csv_delimiter;
     size_t format_data_idx;
     size_t row_num{};
 };
