@@ -2,6 +2,9 @@
 -- subqueries, can generate other names than CREATE. A materialized view matches columns by name, so it must use the names
 -- of its definition: otherwise a column gets its default value, or the value of another column.
 
+DROP TABLE IF EXISTS mv_dropped_extra;
+DROP TABLE IF EXISTS mv_dropped_star;
+DROP TABLE IF EXISTS mv_dropped_qualified;
 DROP TABLE IF EXISTS mv_dropped_named;
 DROP TABLE IF EXISTS mv_dropped_ephemeral;
 DROP TABLE IF EXISTS mv_dropped;
@@ -149,12 +152,26 @@ CREATE MATERIALIZED VIEW mv_dropped_ephemeral (a Int32 EPHEMERAL, `f(a)` UInt8 E
     SELECT a, (SELECT 5), if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
 CREATE MATERIALIZED VIEW mv_dropped_named (a Int32, x UInt8, `f(a)` UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
     SELECT a, if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
+CREATE MATERIALIZED VIEW mv_dropped_qualified (a Int32, x UInt8, `f(a)` UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
+    SELECT s.a, if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped AS s;
+CREATE MATERIALIZED VIEW mv_dropped_star (a Int32, `plus(a, 1)` Int64, x UInt8, `f(a)` UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
+    SELECT *, a + 1, if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
+-- The view does not have the column `extra`, but all its columns get a value.
+CREATE MATERIALIZED VIEW mv_dropped_extra (a Int32, x UInt8) ENGINE = MergeTree ORDER BY a AS
+    SELECT *, a AS extra, if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped
+    SETTINGS allow_materialized_view_with_bad_select = 1;
 DROP TABLE dropped;
 INSERT INTO src_dropped VALUES (1);
 SELECT 'mv_dropped', * FROM mv_dropped;
 SELECT 'mv_dropped_ephemeral', * FROM mv_dropped_ephemeral;
 SELECT 'mv_dropped_named', * FROM mv_dropped_named;
+SELECT 'mv_dropped_qualified', * FROM mv_dropped_qualified;
+SELECT 'mv_dropped_star', * FROM mv_dropped_star;
+SELECT 'mv_dropped_extra', * FROM mv_dropped_extra;
 
+DROP TABLE mv_dropped_extra;
+DROP TABLE mv_dropped_star;
+DROP TABLE mv_dropped_qualified;
 DROP TABLE mv_dropped_named;
 DROP TABLE mv_dropped_ephemeral;
 DROP TABLE mv_dropped;
