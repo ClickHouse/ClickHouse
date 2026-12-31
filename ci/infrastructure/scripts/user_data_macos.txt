@@ -7,7 +7,11 @@
 # instance, installs the new user_data, and starts it again.
 
 set -xeuo pipefail
-trap reboot EXIT
+# Re-provision on any failure: ec2-macos-init re-runs this script on the next
+# boot. Back off first so a host hitting a persistent failure re-provisions on a
+# slow cadence instead of reboot-looping every few seconds (which wastes the
+# dedicated host and churns GitHub runner registration).
+trap 'sleep 120; reboot' EXIT
 
 USER=ec2-user
 # Pin HOME to the target user. In the EC2 user_data context this script runs as
@@ -35,6 +39,19 @@ else
   echo "Homebrew already installed"
   sudo -u "$USER" -i brew update
 fi
+
+# On long-lived dedicated hosts the Homebrew Cellar accumulates superseded kegs
+# (e.g. an old `python@3` keg) whose permissions brew can no longer rewrite, so
+# `brew upgrade`/`brew cleanup` abort with `Could not cleanup old kegs! Fix your
+# permissions on: ...`. That aborts the bootstrap and, via the EXIT-trap reboot
+# above, wedges the host in a reboot loop. Re-assert ownership of the Homebrew
+# tree (Homebrew's recommended remedy) before upgrading python@3.
+HOMEBREW_PREFIX=$(sudo -u "$USER" -i brew --prefix)
+for subdir in Cellar Caskroom; do
+  if [ -d "$HOMEBREW_PREFIX/$subdir" ]; then
+    chown -R "$USER":admin "$HOMEBREW_PREFIX/$subdir"
+  fi
+done
 
 # Install Python, then upgrade it: `brew install` is a no-op on an already
 # installed (even outdated) python@3, so a separate `brew upgrade` is needed for
