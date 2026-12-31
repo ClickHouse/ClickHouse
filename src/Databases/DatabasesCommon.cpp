@@ -28,6 +28,7 @@
 #include <Storages/TTLDescription.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 #include <Storages/Utils.h>
+#include <IO/ReadSettings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
@@ -482,7 +483,10 @@ void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query)
 
 String readMetadataFile(std::shared_ptr<IDisk> disk, const String & file_path)
 {
-    auto read_buf = disk->readFile(file_path, getReadSettingsForMetadata());
+    /// A concurrent `ALTER` can replace the file after its size was taken and before it is opened.
+    auto read_settings = getReadSettingsForMetadata();
+    read_settings.remote_fs_settings.ignore_object_size = true;
+    auto read_buf = disk->readFile(file_path, read_settings);
     String content;
     readStringUntilEOF(content, *read_buf);
 

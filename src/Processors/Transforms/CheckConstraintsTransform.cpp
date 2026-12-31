@@ -15,10 +15,16 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Core/Settings.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -36,6 +42,8 @@ ContextPtr makeStoredDefinitionContext(const ContextPtr & context)
         return context;
     auto copy = Context::createCopy(context);
     copy->setAllowCompoundTableIdentifierQualification(false);
+    if (copy->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        copy->setSetting("enable_case_insensitive_syntax", false);
     return copy;
 }
 

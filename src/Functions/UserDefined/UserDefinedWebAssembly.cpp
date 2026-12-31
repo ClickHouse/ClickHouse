@@ -83,7 +83,6 @@ extern const int BAD_ARGUMENTS;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int LOGICAL_ERROR;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-extern const int RESOURCE_NOT_FOUND;
 extern const int TOO_LARGE_STRING_SIZE;
 extern const int WASM_ERROR;
 }
@@ -1100,28 +1099,6 @@ void UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(const Co
     /// words the difference between the engine being turned off and being absent from the build.
     if (!context->hasWasmModuleManager())
         context->getWasmModuleManager();
-}
-
-FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::get(const String & function_name, ContextPtr context)
-{
-    std::shared_ptr<UserDefinedWebAssemblyFunction> wasm_func = nullptr;
-    {
-        std::shared_lock lock(registry_mutex);
-        auto it = registry.find(function_name);
-        if (it == registry.end())
-        {
-            throw Exception(
-                ErrorCodes::RESOURCE_NOT_FOUND,
-                "WebAssembly function '{}' not found in [{}]",
-                function_name,
-                fmt::join(registry | std::views::transform([](const auto & pair) { return pair.first; }), ", "));
-        }
-        wasm_func = it->second.function;
-    }
-
-    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::UserDefinedFunction, function_name);
-    auto executable_function = std::make_shared<FunctionUserDefinedWasm>(function_name, std::move(wasm_func), std::move(context));
-    return std::make_unique<FunctionToOverloadResolverAdaptor>(std::move(executable_function));
 }
 
 FunctionOverloadResolverPtr UserDefinedWebAssemblyFunctionFactory::tryGet(const String & function_name, ContextPtr context)

@@ -11,6 +11,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Interpreters/PreparedSets.h>
@@ -638,8 +639,11 @@ bool optimizePrewhere(
         /// the merge sums or copies every column it gets, so prewhere computes only the conditions
         const ActionsDAG::NodeRawConstPtrs conditions(optimize_result.prewhere_nodes_list.begin(), optimize_result.prewhere_nodes_list.end());
         ColumnsWithTypeAndName condition_inputs;
-        for (const auto & column : ActionsDAG::cloneSubDAG(conditions, false).getRequiredColumns())
-            condition_inputs.emplace_back(nullptr, column.type, column.name);
+        visitNodesPostOrder(conditions, [&](const ActionsDAG::Node * node)
+        {
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                condition_inputs.emplace_back(nullptr, node->result_type, node->result_name);
+        });
 
         const size_t filter_output = filter_step->getFilterOutput();
         const bool removes_filter = filter_step->removesFilterColumn();

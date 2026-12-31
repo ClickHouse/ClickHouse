@@ -44,7 +44,8 @@ TableFunctionPtr TableFunctionFactory::getWithoutArguments(
     const IAST & ast_function,
     ContextPtr context,
     bool is_replayed_definition,
-    bool creates_table) const
+    bool creates_table,
+    LoadingStrictnessLevel mode) const
 {
     const auto * table_function = ast_function.as<ASTFunction>();
     if (!table_function)
@@ -62,6 +63,7 @@ TableFunctionPtr TableFunctionFactory::getWithoutArguments(
 
     res->setReplayedDefinition(is_replayed_definition);
     res->setCreatesTable(creates_table);
+    res->setLoadingStrictnessLevel(mode);
     return res;
 }
 
@@ -69,9 +71,10 @@ TableFunctionPtr TableFunctionFactory::get(
     const ASTPtr & ast_function,
     ContextPtr context,
     bool is_replayed_definition,
-    bool creates_table) const
+    bool creates_table,
+    LoadingStrictnessLevel mode) const
 {
-    auto res = getWithoutArguments(*ast_function, context, is_replayed_definition, creates_table);
+    auto res = getWithoutArguments(*ast_function, context, is_replayed_definition, creates_table, mode);
     res->parseArguments(ast_function, context);
     return res;
 }
@@ -80,9 +83,10 @@ TableFunctionPtr TableFunctionFactory::get(
     IAST & ast_function,
     ContextPtr context,
     bool is_replayed_definition,
-    bool creates_table) const
+    bool creates_table,
+    LoadingStrictnessLevel mode) const
 {
-    auto res = getWithoutArguments(ast_function, context, is_replayed_definition, creates_table);
+    auto res = getWithoutArguments(ast_function, context, is_replayed_definition, creates_table, mode);
     res->parseArguments(ast_function, context);
     return res;
 }

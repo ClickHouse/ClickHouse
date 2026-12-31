@@ -18,6 +18,7 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
@@ -30,6 +31,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/ProcessList.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
@@ -37,7 +39,10 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
@@ -177,6 +182,63 @@ namespace
         }
 
         return nullptr;
+    }
+
+    /// The restored values of a `SimpleAggregateFunction` column are aggregated by the function of the definition in the backup.
+    void checkSimpleAggregateFunctionsAsInBackup(
+        const StoragePtr & storage,
+        const ASTCreateQuery & create_from_backup,
+        const IBackup & backup,
+        const String & data_path_in_backup,
+        const ContextPtr & context)
+    {
+        auto check = [&](const ASTColumns * columns_in_backup, const StoragePtr & table)
+        {
+            /// No data is restored into an `Alias`, and its target is a table with grants of its own.
+            if (!columns_in_backup || !columns_in_backup->columns || !table || typeid_cast<const StorageAlias *>(table.get()))
+                return;
+
+            const auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
+            for (const auto & ast : columns_in_backup->columns->children)
+            {
+                const auto & column_in_backup = ast->as<const ASTColumnDeclaration &>();
+                /// The values of these columns are not stored, so the backup does not have them.
+                if (column_in_backup.default_specifier == ColumnDefaultSpecifier::Alias
+                    || column_in_backup.default_specifier == ColumnDefaultSpecifier::Ephemeral)
+                    continue;
+
+                const auto column = metadata->getColumns().tryGetPhysical(column_in_backup.name);
+                if (!column)
+                    continue;
+
+                const auto type_in_backup = InterpreterCreateQuery::getColumnType(
+                    column_in_backup, /*make_columns_nullable=*/ false, /*pin_current_state_version=*/ false, /*stored_definition=*/ true);
+                if (!haveSameSimpleAggregateFunctions(type_in_backup, column->type))
+                    throw Exception(
+                        ErrorCodes::CANNOT_RESTORE_TABLE,
+                        "Column {} does not have the same SimpleAggregateFunction functions and parameters as in the backup: {}. "
+                        "Restore the table under another name and copy the data with INSERT INTO ... SELECT instead",
+                        backQuote(column_in_backup.name), type_in_backup->getName());
+            }
+        };
+
+        /// Only tables that receive data are compared: the inner tables of a TimeSeries table that have files in the backup,
+        /// and the inner table of a materialized view.
+        const auto * view = typeid_cast<const StorageMaterializedView *>(storage.get());
+        if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(storage.get()))
+        {
+            for (auto kind : StorageTimeSeries::getTargetKinds())
+                if (time_series->isInnerTable(kind)
+                    && backup.hasFiles(StorageTimeSeries::getTargetDataPathInBackup(backup, data_path_in_backup, kind)))
+                    check(create_from_backup.getTargetInnerColumns(kind), time_series->tryGetTargetTable(kind, context));
+        }
+        else if (view)
+        {
+            if (view->isInnerTableDataInBackup())
+                check(create_from_backup.columns_list, view->tryGetTargetTable());
+        }
+        else
+            check(create_from_backup.columns_list, storage);
     }
  }
 
@@ -749,7 +811,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         if (hosts_replace_table_function_to_null)
                             required_access.emplace_back(AccessType::TABLE_ENGINE, "Null");
                         else if (auto access = InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-                                     create.as_table_function->ptr(), table_function_context, /*is_replayed_definition=*/ false))
+                                     create.as_table_function->ptr(),
+                                     table_function_context,
+                                     /*is_replayed_definition=*/ false,
+                                     LoadingStrictnessLevel::RESTORE))
                             required_access.push_back(std::move(*access));
                     }
 
@@ -1511,6 +1576,8 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
 
         ASTPtr table_def_from_backup;
         bool is_predefined_table = false;
+        bool has_data = false;
+        String data_path_in_backup;
 
         {
             std::lock_guard lock{mutex};
@@ -1521,6 +1588,8 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             table_info.table_lock = table_lock;
             table_def_from_backup = table_info.create_table_query;
             is_predefined_table = table_info.is_predefined_table;
+            has_data = table_info.has_data;
+            data_path_in_backup = table_info.data_path_in_backup;
         }
 
         if (!restore_settings.allow_different_table_def && !is_predefined_table &&
@@ -1539,6 +1608,11 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
 
             std::lock_guard lock{mutex};
             tables_with_same_definition.insert(storage.get());
+        }
+        else if (!is_predefined_table && has_data && restore_settings.shouldRestoreTableData())
+        {
+            checkSimpleAggregateFunctionsAsInBackup(
+                storage, table_def_from_backup->as<const ASTCreateQuery &>(), *backup, data_path_in_backup, context);
         }
     }
     catch (Exception & e)

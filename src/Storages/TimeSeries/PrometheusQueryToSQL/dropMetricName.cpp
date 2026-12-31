@@ -163,7 +163,10 @@ namespace
 SQLQueryPiece dropMetricNameUnlessParentRemovesIt(SQLQueryPiece && query_piece, ConverterContext & context)
 {
     if ((query_piece.metric_name_count == MetricNameCount::ONE) && parentAggregationRemovesMetricName(query_piece.node))
+    {
+        context.metric_name_left_to_parent.insert(query_piece.node);
         return std::move(query_piece);
+    }
     return dropMetricName(std::move(query_piece), context);
 }
 

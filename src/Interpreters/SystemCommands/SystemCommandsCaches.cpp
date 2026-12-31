@@ -14,6 +14,7 @@
 #include <Interpreters/JIT/CHJIT.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/ColumnsDescription.h>
@@ -402,6 +403,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerSimpleCommand(Type::CLEAR_QUERY_CONDITION_CACHE, AccessType::SYSTEM_DROP_QUERY_CONDITION_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearQueryConditionCache();
+    });
+
+    factory.registerSimpleCommand(Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES, AccessType::SYSTEM_DROP_AUTOMATIC_PARALLEL_REPLICAS_CACHES, [](const ASTSystemQuery &, SystemCommandContext &)
+    {
+        getRuntimeDataflowStatisticsCache().clear();
     });
 
     factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)

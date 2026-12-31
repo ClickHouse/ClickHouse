@@ -11,6 +11,7 @@
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/Utils.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -582,7 +583,22 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     if (values && rhs_values)
         return values == rhs_values || deferredValuesEqual(*values, *rhs_values);
 
-    return getColumn()->compareAt(0, 0, *rhs_typed.getColumn(), 1) == 0;
+    /// `compareAt` is zero also for other values: for `0.` and `-0.`, and for the values of other types in `Dynamic`, but
+    /// a function can give other results for them, e.g. `cityHash64`. `tryIsSameValue` finds them, and it does not depend on
+    /// how the columns store the values, e.g. on the unused variants of `Dynamic`. When it does not know, e.g. for `Function`,
+    /// `compareAt` decides as before: a false result for equal constants makes `GROUP BY` throw.
+    const auto & column = *getColumn();
+    const auto & rhs_column = *rhs_typed.getColumn();
+    if (const auto is_same_value = tryIsSameValue(column, *type, 0, rhs_column, *rhs_type, 0))
+        return *is_same_value;
+
+    /// `tryIsSameValue` does not know for aggregate states with other serialized forms, e.g. of `minState(0.)` and `minState(-0.)`,
+    /// and `ColumnAggregateFunction::compareAt` is always zero. So these constants are not equal: a false result only makes
+    /// `GROUP BY` throw `NOT_AN_AGGREGATE`, and a true result for other states makes the planner throw `NOT_FOUND_COLUMN_IN_BLOCK`.
+    if (anyInTypeTree(*type, [](const IDataType & element) { return WhichDataType(element).isAggregateFunction(); }))
+        return false;
+
+    return column.compareAt(0, 0, rhs_column, 1) == 0;
 }
 
 void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const

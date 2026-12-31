@@ -13,6 +13,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/StreamingSQLSecurity.h>
+#include <Storages/SubcolumnCodecs.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskFromAST.h>
@@ -710,9 +711,21 @@ bool StorageFactory::appliesColumnCodecs(const String & engine_name) const
 void StorageFactory::checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
     LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const
 {
-    if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
+    if (!refusesColumnCodecs(engine_name) || isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
         return;
-    checkColumnCodecsAreApplied(engine_name, columns);
+
+    if (mode != LoadingStrictnessLevel::RESTORE)
+    {
+        checkColumnCodecsAreApplied(engine_name, columns);
+        return;
+    }
+
+    /// Older servers accepted and ignored these codecs, so a backup can have them. An ignored encryption codec leaves the data unencrypted.
+    ColumnsDescription encrypted_columns;
+    for (const auto & column : columns)
+        if (hasEncryptingCodec(column, /*current_default=*/ nullptr, /*may_be_sparse=*/ true))
+            encrypted_columns.add(column);
+    checkColumnCodecsAreApplied(engine_name, encrypted_columns);
 }
 
 
