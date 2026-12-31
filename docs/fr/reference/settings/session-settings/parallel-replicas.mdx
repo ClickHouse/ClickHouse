@@ -211,6 +211,8 @@ Type de filtre à utiliser avec la clé personnalisée pour les répliques paral
 
 Détermine s’il faut utiliser des répliques parallèles et à quels endroits en analysant le plan de requête, plutôt qu’en se basant sur l’arbre de requête. Par conséquent, un fragment de plan est envoyé aux répliques distantes au lieu d’une requête SQL. Expérimental.
 
+Les répliques n’acceptent un fragment de plan provenant d’un autre serveur que si le cluster défini dans [cluster&#95;for&#95;parallel&#95;replicas](/fr/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) possède un `secret` identique sur tous ses serveurs, ou si le paramètre du serveur `process_query_plan_packet` y est activé. Dans le cas contraire, une requête utilisant des répliques parallèles échoue avec l’erreur `SUPPORT_IS_DISABLED`. Pour une table `Distributed` ou les fonctions de table `cluster` et `remote` portant sur un cluster nommé, c’est ce cluster qui doit disposer du `secret`.
+
 N’a aucun effet sur un `INSERT SELECT` distribué ([parallel&#95;distributed&#95;insert&#95;select](/fr/reference/settings/session-settings/parallel#parallel_distributed_insert_select) = 2), qui transmet l’intégralité de l’`INSERT` sous forme de requête à chaque réplique : une réplique qui exécute cette requête lit les données via l’implémentation basée sur l’arbre de requête ; l’initiateur, qui participe en tant que réplique supplémentaire, l’utilise donc également.
 
 ## parallel_replicas_prefer_local_join {#parallel_replicas_prefer_local_join}

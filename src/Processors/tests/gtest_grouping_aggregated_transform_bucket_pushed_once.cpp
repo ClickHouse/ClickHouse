@@ -27,7 +27,7 @@ namespace
 SharedHeader oneColumnHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "key")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "key")});
 }
 
 /// One partially aggregated two level chunk of `bucket`, reporting `ooo` as the buckets which are
@@ -57,7 +57,6 @@ AggregatingTransformParamsPtr makeMergeParams(const SharedHeader & header)
         /*max_threads_=*/ 1,
         /*max_block_size_=*/ 65536,
         /*min_hit_rate_to_use_consecutive_keys_optimization_=*/ 0.5f,
-        /*serialize_string_with_zero_byte_=*/ false,
         /*enable_packed_string_keys_=*/ true,
         /*enable_fixed_and_packed_string_keys_=*/ true);
     return std::make_shared<AggregatingTransformParams>(header, params, /*final=*/ false);
@@ -300,12 +299,14 @@ std::vector<std::pair<Int32, VectorWithMemoryTracking<Int32>>> generateStream(pc
         }
         else if (rng() % 4 == 0)
         {
-            postponed.push_back(next++);
+            postponed.push_back(next);
+            ++next;
             std::ranges::sort(postponed);
         }
         else
         {
-            emit(next++);
+            emit(next);
+            ++next;
         }
     }
     return stream;
@@ -354,13 +355,15 @@ TEST(GroupingAggregatedOOO, EveryBucketIsPushedOnceAndTheTransformFinishesFuzz)
             {
                 /// Every port is busy, let the transform read them.
                 d.step();
-                ASSERT_LT(++idle, 100) << "seed " << seed << ": the transform stopped reading the inputs";
+                ++idle;
+                ASSERT_LT(idle, 100) << "seed " << seed << ": the transform stopped reading the inputs";
                 continue;
             }
 
             idle = 0;
             const size_t input = ready[rng() % ready.size()];
-            const auto & [bucket, reported] = streams[input][positions[input]++];
+            const auto & [bucket, reported] = streams[input][positions[input]];
+            ++positions[input];
             d.send(input, bucket, reported);
             /// Sometimes let the transform breathe, this is when it pushes.
             if (rng() % 3 == 0)

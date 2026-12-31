@@ -8,6 +8,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/FieldVisitors.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -479,10 +480,10 @@ void MergeTreePartition::load(const IMergeTreeDataPart & part)
 
 std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(
     StorageMetadataPtr metadata_snapshot, ContextPtr storage_context,
-    IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums) const
+    IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums, const WriteSettings & settings) const
 {
     const auto & partition_key_sample = adjustPartitionKey(metadata_snapshot, storage_context).sample_block;
-    return store(partition_key_sample, data_part_storage, checksums, storage_context->getWriteSettings());
+    return store(partition_key_sample, data_part_storage, checksums, settings);
 }
 
 std::unique_ptr<WriteBufferFromFileBase> MergeTreePartition::store(const Block & partition_key_sample, IDataPartStorage & data_part_storage, MergeTreeDataPartChecksums & checksums, const WriteSettings & settings) const
@@ -527,12 +528,14 @@ void MergeTreePartition::create(const StorageMetadataPtr & metadata_snapshot, Bl
         if (element.name.starts_with(modulo_legacy_function_name))
             partition_column.name = "modulo" + partition_column.name.substr(std::strlen(modulo_legacy_function_name));
 
-        partition_column.column->get(row, value[i++]);
+        partition_column.column->get(row, value[i]);
+        ++i;
     }
 }
 
 NamesAndTypesList MergeTreePartition::executePartitionByExpression(const StorageMetadataPtr & metadata_snapshot, Block & block, ContextPtr context)
 {
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto adjusted_partition_key = adjustPartitionKey(metadata_snapshot, context);
     /// Materialize subcolumns that the partition key expression needs.
     /// The block may contain only parent columns (e.g. a Tuple or JSON column),
@@ -540,7 +543,7 @@ NamesAndTypesList MergeTreePartition::executePartitionByExpression(const Storage
     for (const auto & required_column : adjusted_partition_key.expression->getRequiredColumns())
     {
         if (!block.has(required_column))
-            block.insert(block.getSubcolumnByName(required_column));
+            block.insert(metadata_snapshot->getColumns().getSubcolumnFromBlock(block, required_column));
     }
     adjusted_partition_key.expression->execute(block);
     return adjusted_partition_key.sample_block.getNamesAndTypesList();
@@ -548,7 +551,16 @@ NamesAndTypesList MergeTreePartition::executePartitionByExpression(const Storage
 
 KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr & metadata_snapshot, ContextPtr context)
 {
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
+    return adjustPartitionKey(
+        metadata_snapshot->getPartitionKey(), metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+}
+
+KeyDescription MergeTreePartition::adjustPartitionKey(
+    const KeyDescription & partition_key,
+    const ColumnsDescription & columns,
+    const VirtualColumnsDescription & virtuals,
+    const ContextPtr & context)
+{
     if (!partition_key.definition_ast)
         return partition_key;
 
@@ -558,7 +570,7 @@ KeyDescription MergeTreePartition::adjustPartitionKey(const StorageMetadataPtr &
     /// calculated according to previous version - `moduloLegacy`.
     if (KeyDescription::moduloToModuloLegacyRecursive(ast_copy))
     {
-        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+        auto adjusted_partition_key = KeyDescription::getKeyFromAST(ast_copy, columns, virtuals, context);
         return adjusted_partition_key;
     }
 

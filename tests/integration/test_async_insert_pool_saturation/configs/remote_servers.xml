@@ -1,0 +1,7 @@
+<clickhouse>
+    <remote_servers>
+        <self_via_loopback>
+            <shard><replica><host>127.0.0.2</host><port>9000</port></replica></shard>
+        </self_via_loopback>
+    </remote_servers>
+</clickhouse>

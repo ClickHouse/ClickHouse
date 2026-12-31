@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: AES_128_GCM_SIV depends on OpenSSL.
-
 -- The structural substreams (`.size`, `.null`, `.dict`, `.size0`) must be encrypted like the values.
 
 DROP TABLE IF EXISTS t_enc_substreams;

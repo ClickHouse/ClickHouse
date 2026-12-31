@@ -87,7 +87,9 @@ bool checkIfGroupAlwaysTrueFullMatch(const Analyzer::CNF::OrGroup & group, const
             {
                 if (match(constraint_atoms[i], atom) == MatchState::FULL_MATCH)
                 {
-                    if ((--found[(*constraint_atom_ids)[i].group_id]) == 0)
+                    const size_t group_id = (*constraint_atom_ids)[i].group_id;
+                    --found[group_id];
+                    if (found[group_id] == 0)
                         return true;
                 }
             }
@@ -138,10 +140,12 @@ bool checkIfAtomAlwaysFalseFullMatch(const Analyzer::CNFAtomicFormula & atom, co
     const auto constraint_atom_ids = query_tree_constraints.getAtomIds(atom.node_with_hash);
     if (constraint_atom_ids)
     {
-        for (const auto & constraint_atom : query_tree_constraints.getAtomsById(*constraint_atom_ids))
+        const auto & constraints_data = query_tree_constraints.getConstraintData();
+        for (const auto & id : *constraint_atom_ids)
         {
-            const auto match_result = match(constraint_atom, atom);
-            if (match_result == MatchState::PARTIAL_MATCH)
+            /// Only a single-atom group holds its atom for every row, a row can satisfy a wider group through another atom.
+            const auto & group = constraints_data[id.group_id];
+            if (group.size() == 1 && match(group[id.atom_id], atom) == MatchState::PARTIAL_MATCH)
                 return true;
         }
     }
@@ -737,7 +741,7 @@ void optimizeNode(QueryTreeNodePtr & node, const TableExpressionNodes & table_ex
     /// every group it ends up in. When an atom holds a correlated subquery (e.g. `exists((SELECT ...))`
     /// referencing an outer column), this produces several independent copies of the subquery that
     /// share one action name. Decorrelation then adds the same synthetic column (e.g. `exists(__table2)`)
-    /// on both sides of the generated join, and `HashJoin::getNonJoinedBlocks` fails the column-count
+    /// on both sides of the generated join, and `HashJoin::getNonJoinedChunks` fails the column-count
     /// check. A correlated subquery must be evaluated exactly once, so skip the conversion for such a
     /// filter and keep the original expression - it executes correctly without CNF conversion.
     if (containsCorrelatedSubquery(node))

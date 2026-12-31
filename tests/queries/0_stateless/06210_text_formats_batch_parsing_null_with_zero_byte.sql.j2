@@ -1,0 +1,52 @@
+-- The readers of fields compare a field with the representation of NULL (`format_tsv_null_representation`,
+-- `format_csv_null_representation`) as with a C string, up to its first zero byte. The rows are not parsed in batches
+-- (the setting `input_format_text_batch_parsing`) with such a representation: a batch compares it as a whole,
+-- and equal fields would be NULL or not depending on whether their rows are in a batch.
+-- The first row of TSV is never in a batch, and a batch has only the rows far enough from the end of the buffer,
+-- so every input begins with a row of filler and ends with many of them (their `id` is 0).
+
+SET input_format_parallel_parsing = 0;
+SET input_format_tsv_detect_header = 0;
+SET input_format_csv_detect_header = 0;
+
+{% for batch in [0, 1] -%}
+
+SELECT '--- input_format_text_batch_parsing = {{ batch }}';
+SET input_format_text_batch_parsing = {{ batch }};
+
+SELECT 'TSV: the representation of NULL is a zero byte';
+SELECT id, ifNull(hex(s), 'NULL') FROM format(TSV, 'id UInt32, s Nullable(String)', concat(
+    '0\tx\n', '1\t\0\n', '2\t\n', '3\tx\n', '4\t\0\0\n', '5\t\0\n', repeat('0\tx\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = '\0';
+
+SELECT 'TSV: a zero byte inside the representation of NULL';
+SELECT id, ifNull(hex(s), 'NULL') FROM format(TSV, 'id UInt32, s Nullable(String)', concat(
+    '0\tx\n', '1\tN\n', '2\tN\0L\n', '3\tNL\n', '4\tx\n', '5\tN\n', repeat('0\tx\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = 'N\0L';
+
+SELECT 'TSV: a column that is not Nullable';
+SELECT id, hex(s) FROM format(TSV, 'id UInt32, s String', concat(
+    '0\tx\n', '1\t\0\n', '2\t\n', '3\tx\n', '4\t\0\0\n', '5\t\0\n', repeat('0\tx\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = '\0', input_format_null_as_default = 1;
+
+SELECT 'TSVRaw: the representation of NULL is a zero byte';
+SELECT id, ifNull(hex(s), 'NULL') FROM format(TSVRaw, 'id UInt32, s Nullable(String)', concat(
+    '0\tx\n', '1\t\0\n', '2\t\n', '3\tx\n', '4\t\0\0\n', '5\t\0\n', repeat('0\tx\n', 60))) WHERE id != 0
+SETTINGS format_tsv_null_representation = '\0';
+
+SELECT 'CSV: the representation of NULL is a zero byte';
+SELECT id, ifNull(hex(s), 'NULL') FROM format(CSV, 'id UInt32, s Nullable(String)', concat(
+    '0,x\n', '1,\0\n', '2,\n', '3,x\n', '4,\0\0\n', '5,\0\n', repeat('0,x\n', 60))) WHERE id != 0
+SETTINGS format_csv_null_representation = '\0';
+
+SELECT 'CSV: a zero byte inside the representation of NULL';
+SELECT id, ifNull(hex(s), 'NULL') FROM format(CSV, 'id UInt32, s Nullable(String)', concat(
+    '0,x\n', '1,N\n', '2,N\0L\n', '3,NL\n', '4,x\n', '5,N\n', repeat('0,x\n', 60))) WHERE id != 0
+SETTINGS format_csv_null_representation = 'N\0L';
+
+SELECT 'CSV: a column that is not Nullable';
+SELECT id, hex(s) FROM format(CSV, 'id UInt32, s String', concat(
+    '0,x\n', '1,\0\n', '2,\n', '3,x\n', '4,\0\0\n', '5,\0\n', repeat('0,x\n', 60))) WHERE id != 0
+SETTINGS format_csv_null_representation = '\0', input_format_null_as_default = 1;
+
+{% endfor -%}

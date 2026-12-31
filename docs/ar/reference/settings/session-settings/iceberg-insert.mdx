@@ -116,9 +116,16 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 يستوعب ملف البيان الجديد الخاص بتقسيمٍ ما عناصرَ أحدث ملفات البيان في اللقطة السابقة التي تقتصر على
 التقسيم نفسه، بحدٍّ أقصى قدره [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) بايتات
 منها، وذلك متى بلغ عدد ملفات البيان [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
-على الأقل بما فيها الملف الجديد. ولا تُدمج إلا ملفات البيان المطابقة لمواصفات التقسيم والمخطط وصيغة الملف الخاصة
-بعملية الإدراج، وضمن تقسيم واحد فقط، كي يظل `ALTER TABLE ... DROP PARTITION` يعمل كما ينبغي. ولا يُدمج أي ملف
-عند تفعيل [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
+على الأقل بما فيها الملف الجديد. ولا تُدمج بهذه الطريقة إلا ملفات البيان المطابقة لمواصفات التقسيم والمخطط وصيغة الملف الخاصة
+بعملية الإدراج، وضمن تقسيم واحد فقط، ولا يحدث ذلك عند تفعيل
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ar/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
+
+بعد ذلك، تُدمج ملفات بيان البيانات الصغيرة المتبقية من اللقطة السابقة، أيًّا كانت تقسيماتها ومواصفات تقسيمها
+ومخططاتها، في عدد أقل من الملفات إذا كان عددها في اللقطة الجديدة سيتجاوز
+[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/ar/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact)، أو قيمة خاصية جدول Iceberg
+`commit.manifest.min-count-to-merge` إذا كانت مضبوطة. ويمكن لملف البيان المدمج بهذه الطريقة أن يسرد ملفات بيانات تابعة لعدة
+تقسيمات، ويُعيد `ALTER TABLE ... DROP PARTITION` كتابته دون ملفات التقسيم المحذوف. ولا يُعطّل ضبط خاصية جدول Iceberg
+`commit.manifest-merge.enabled` = `false` إلا هذا الدمج الثاني.
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 
@@ -126,11 +133,11 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
 
-تكتب عملية `INSERT` في جدول Iceberg مقسّم إلى أقسام ملف بيان واحدًا لجميع الأقسام التي تشملها، على غرار Spark
-وPyIceberg، بدلًا من كتابة ملف بيان منفصل لكل قسم. وتُثبَّت تدفقات الإدراج معًا، ولذلك يُكتب ملف بيان واحد
+تكتب عملية `INSERT` في جدول Iceberg مقسّم إلى تقسيمات ملف بيان واحدًا لجميع التقسيمات التي تشملها، على غرار Spark
+وPyIceberg، بدلًا من كتابة ملف بيان منفصل لكل تقسيم. وتُثبَّت تدفقات الإدراج معًا، ولذلك يُكتب ملف بيان واحد
 لكل لقطة تثبّتها عملية `INSERT`؛ راجع `iceberg_insert_snapshot_interval_minutes`.
-ويدمج `OPTIMIZE TABLE ... MANIFEST` بعد ذلك أيضًا ملفات البيان العائدة إلى أقسام مختلفة في ملف واحد.
-ولا يمكن لـ `ALTER TABLE ... DROP PARTITION` حذف قسم يتشارك ملف البيان الخاص به مع أقسام أخرى.
+ويدمج `OPTIMIZE TABLE ... MANIFEST` بعد ذلك أيضًا ملفات البيان العائدة إلى تقسيمات مختلفة في ملف واحد.
+ويعيد `ALTER TABLE ... DROP PARTITION` كتابة ملف البيان المشترك هذا مع استبعاد ملفات التقسيم المحذوف.
 
 ## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
 

@@ -40,7 +40,7 @@ ColumnPtr convertColumn(const ColumnWithTypeAndName & column, const DataTypePtr 
     ColumnsWithTypeAndName arguments
     {
         column,
-        {DataTypeString().createColumnConst(column.column->size(), type->getName()), std::make_shared<DataTypeString>(), ""},
+        {DataTypeString().createColumnConst(column.column->size(), type->getName()), make_intrusive<DataTypeString>(), ""},
     };
 
     const auto cast = createInternalCast(column, type, CastType::nonAccurate, {}, nullptr);
@@ -279,7 +279,10 @@ Chunk MSSQLSource::generate()
                 for (const UInt8 has_value : mask)
                 {
                     if (has_value)
-                        with_defaults->insertFrom(*column, position++);
+                    {
+                        with_defaults->insertFrom(*column, position);
+                        ++position;
+                    }
                     else
                         with_defaults->insertDefault();
                 }

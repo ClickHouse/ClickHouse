@@ -12,16 +12,14 @@ import SettingsInfoBlock from "/snippets/fr/components/SettingsInfoBlock/Setting
 
 Ces paramètres configurent le serveur ClickHouse et sont générés automatiquement à partir du code source de ClickHouse.
 
-<div id="tmp_path">
-  ## tmp_path
-</div>
+## tmp_path {#tmp_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/tmp/" changeable_without_restart="No" />
 
 Chemin sur le système de fichiers local où sont stockées les données temporaires utilisées pour le traitement des requêtes volumineuses.
 
 <Note>
-  * Une seule option peut être utilisée pour configurer le stockage des données temporaires : tmp&#95;path, tmp&#95;policy, temporary&#95;data&#95;in&#95;cache.
+  * `tmp_path` n&#39;est pas utilisé si `tmp_policy` ou `temporary_data_in_cache` est défini.
   * Le slash de fin est obligatoire.
 </Note>
 
@@ -31,16 +29,14 @@ Chemin sur le système de fichiers local où sont stockées les données tempora
 <tmp_path>/var/lib/clickhouse/tmp/</tmp_path>
 ```
 
-<div id="tmp_policy">
-  ## tmp_policy
-</div>
+## tmp_policy {#tmp_policy}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
 Politique de stockage des données temporaires. Tous les fichiers portant le préfixe `tmp` seront supprimés au démarrage.
 
 <Note>
-  Recommandations pour l’utilisation du stockage objet pour `tmp_policy` :
+  Recommandations pour l’utilisation du stockage objet pour `tmp_policy` :
 
   * Utilisez un `bucket:path` distinct sur chaque serveur
   * Utilisez `metadata_type=plain`
@@ -48,7 +44,8 @@ Politique de stockage des données temporaires. Tous les fichiers portant le pr�
 </Note>
 
 <Note>
-  * Une seule option peut être utilisée pour configurer le stockage des données temporaires : `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+  * `tmp_path` n’est pas utilisé si `tmp_policy` est défini.
+  * `tmp_policy` peut être utilisé conjointement avec [`temporary_data_in_cache`](/fr/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache) : les données temporaires sont alors écrites dans le cache, et celles pour lesquelles le cache n’a plus d’espace sont écrites dans le volume de la politique.
   * `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` sont ignorés.
   * La politique doit comporter exactement *un volume*
 

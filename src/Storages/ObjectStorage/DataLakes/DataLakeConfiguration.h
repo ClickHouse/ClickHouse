@@ -100,6 +100,42 @@ public:
 #endif
     }
 
+    Strings getSupportedDataLakeFormats() const override
+    {
+#if USE_AVRO
+        if constexpr (std::is_same_v<DataLakeMetadata, IcebergMetadata>)
+        {
+            /// Iceberg records the format of every data file in its manifest and honours it on
+            /// read: the three data file formats of the Iceberg specification, plus `Vortex`.
+            return {"Parquet", "ORC", "Avro", "Vortex"};
+        }
+        if constexpr (std::is_same_v<DataLakeMetadata, PaimonMetadata>)
+        {
+            /// The data file formats of the Paimon specification.
+            return {"Parquet", "ORC", "Avro"};
+        }
+#endif
+        if constexpr (std::is_same_v<DataLakeMetadata, HudiMetadata>)
+        {
+            /// `format` selects the extension of the base files that are listed, and Hudi base
+            /// files are columnar.
+            return {"Parquet", "ORC"};
+        }
+        /// Delta Lake. Its log carries no per-file format, so the reader always falls back to the
+        /// configured one: writing anything but `Parquet` corrupts the table for every reader,
+        /// and reading with anything but `Parquet` silently returns garbage.
+        return {"Parquet"};
+    }
+
+    bool isDeltaLakeConfiguration() const override
+    {
+#if USE_PARQUET && USE_DELTA_KERNEL_RS
+        return std::is_same_v<DataLakeMetadata, DeltaLakeMetadataDeltaKernel>;
+#else
+        return false;
+#endif
+    }
+
     /// Only DeltaLake can onboard an existing table from a columnless CREATE (schema read from the
     /// `_delta_log`); Iceberg's create path still requires an explicit schema, so it keeps the default.
     bool supportsCreateFromExistingTableInCatalog() const override
@@ -472,7 +508,7 @@ public:
             catalog);
     }
 
-    std::shared_ptr<DataLake::ICatalog> getCatalog([[maybe_unused]] ContextPtr context, [[maybe_unused]] const StorageID & table_id) const override
+    std::shared_ptr<DataLake::ICatalog> getCatalog(ContextPtr context, const StorageID & table_id) const override
     {
 #if USE_AVRO && USE_PARQUET
         const auto current_settings = getDataLakeSettings();
@@ -486,12 +522,13 @@ public:
             return nullptr;
         return datalake_database->getCatalog();
 #else
+        UNUSED(context, table_id);
         return nullptr;
 #endif
     }
 
     ASTs completeEngineArgsFromCatalog(
-        [[maybe_unused]] const StorageID & table_id, [[maybe_unused]] ContextPtr context) override
+        const StorageID & table_id, ContextPtr context) override
     {
 #if USE_AVRO && USE_PARQUET
         auto datalake_database = tryGetDataLakeDatabase(table_id, context);
@@ -501,6 +538,7 @@ public:
         datalake_database->applyCatalogSpecificConfiguration(*this);
         return args;
 #else
+        UNUSED(table_id, context);
         return {};
 #endif
     }

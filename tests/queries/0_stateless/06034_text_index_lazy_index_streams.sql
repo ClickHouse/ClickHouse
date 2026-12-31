@@ -17,6 +17,7 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 SET use_text_index_header_cache = 1;
 SET use_text_index_tokens_cache = 1;
 SET use_text_index_postings_cache = 1;
+SET load_marks_asynchronously = 0; -- an async prefetch of the marks would open the marks files after another test clears the mark cache
 
 DROP TABLE IF EXISTS tab_ref;
 DROP TABLE IF EXISTS tab;
@@ -78,7 +79,7 @@ SYSTEM FLUSH LOGS query_log;
 -- A cache miss (e.g. another test dropped the caches) opens files, so then nothing is checked.
 SELECT
     log_comment,
-    if(ProfileEvents['TextIndexHeaderCacheMisses'] + ProfileEvents['TextIndexTokensCacheMisses'] + ProfileEvents['TextIndexPostingsCacheMisses'] = 0, ProfileEvents['FileOpen'], 0)
+    if(ProfileEvents['TextIndexHeaderCacheMisses'] + ProfileEvents['TextIndexTokensCacheMisses'] + ProfileEvents['TextIndexPostingsCacheMisses'] + ProfileEvents['MarkCacheMisses'] = 0, ProfileEvents['FileOpen'], 0)
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600
     AND current_database = currentDatabase()

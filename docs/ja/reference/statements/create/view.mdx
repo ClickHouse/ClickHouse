@@ -431,6 +431,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 * `refresh_retry_max_backoff_ms` - リフレッシュ試行の間隔が指数的に増加する際の上限です。デフォルト: 60000 ms (1 分) 。
 * `all_replicas` - `APPEND` を使用する [Replicated database](/ja/reference/engines/database-engines/replicated) で、すべてのレプリカが独立してリフレッシュするか、スケジュール時刻ごとに 1 つのレプリカだけがリフレッシュするかを制御します。ビューの作成後は変更できません。デフォルト: `false`。
 * `refresh_coordination_jitter_ms` - リフレッシュがレプリカ間で協調されている場合、各レプリカは予定時刻を迎えたリフレッシュを開始する前に、最大でこの値までのランダムな時間だけ待機します。これにより、`RANDOMIZE FOR` を使用しなくてもリフレッシュがレプリカ間に分散されます。この待機時間は `next_refresh_time` には反映されません。0 を指定すると待機は無効になります。デフォルト: 1000 ms。
+* `allow_refresh` - このレプリカがリフレッシュを開始するかどうかを指定します。`false` の場合、レプリカは新しいリフレッシュを開始しませんが、すでに実行中のリフレッシュは最後まで実行されます。また、[`system.view_refreshes`](/ja/reference/system-tables/view_refreshes) にはステータス `RefreshNotAllowed` が表示されます。ClickHouse Cloud では、[`MODIFY SETTING ... ON LOCAL GROUP`](/ja/reference/statements/alter/setting#on-local-group) を使用して、特定の 1 つのサービスに限定して変更できます。たとえば、warehouse 内の 1 つのサービスでのみビューをリフレッシュしたい場合に利用できます。デフォルト: `true`。
 
 ### リフレッシュパラメータの変更 {#changing-refresh-parameters}
 

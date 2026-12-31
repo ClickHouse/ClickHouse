@@ -121,7 +121,7 @@ void ITableFunctionXDBC::parseArguments(const ASTPtr & ast_function, ContextPtr 
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Table function '{0}' requires 1, 2 or 3 arguments: {0}(named_collection) or {0}('DSN', table) or {0}('DSN', schema, table)", getName());
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(ast_function->children.at(0)->children, context))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(ast_function->children.at(0)->children, context, xdbcSecretArguments()))
     {
         if (Poco::toLower(getName()) == "jdbc")
         {
@@ -295,7 +295,7 @@ SELECT a.datasource AS server1, b.datasource AS server2, b.name AS db
 FROM jdbc('mysql-dev?datasource_column', 'show databases') a
 INNER JOIN jdbc('self?datasource_column', 'show databases') b ON a.Database = b.name
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, xdbcSecretArguments());
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, xdbcSecretArguments(), {.named_collection_argument = 0});
 }
 
 void registerTableFunctionODBC(TableFunctionFactory & factory)
@@ -406,6 +406,6 @@ SELECT * FROM odbc('DSN=mysqlconn', 'test', 'test')
 
 - [ODBC dictionaries](/reference/statements/create/dictionary/sources/odbc)
 - [ODBC table engine](/reference/engines/table-engines/integrations/odbc).
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, xdbcSecretArguments());
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, xdbcSecretArguments(), {.named_collection_argument = 0});
 }
 }

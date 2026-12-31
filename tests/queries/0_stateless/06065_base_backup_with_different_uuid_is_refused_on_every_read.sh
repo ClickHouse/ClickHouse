@@ -50,9 +50,6 @@ echo 'base with a different UUID: restore'
 $CLICKHOUSE_CLIENT -q "RESTORE TABLE $db.t AS $db.t_restored FROM $(s3_location inc_bad) FORMAT Null" 2>&1 | grep -c 'has different UUID'
 
 echo 'base with a different UUID: Backup database'
-$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db}_bad ENGINE = Backup('$db', $(s3_location inc_bad))"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM ${db}_bad.t"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = '${db}_bad' AND table = 't' AND active"
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db}_bad ENGINE = Backup('$db', $(s3_location inc_bad))" 2>&1 | grep -c 'has different UUID'
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_ok"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_bad"

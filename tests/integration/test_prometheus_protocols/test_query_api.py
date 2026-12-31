@@ -269,6 +269,7 @@ def test_error_before_dispatch():
     for params, status_code, error_type, error in (
         ({"no_such_setting": "1"}, 404, "not_found", "UNKNOWN_SETTING"),
         ({"max_threads": "abc"}, 400, "bad_data", "CANNOT_PARSE"),
+        ({"skip_unavailable_shards": "abc"}, 400, "bad_data", "CANNOT_PARSE_BOOL"),
         ({"user": "prometheus_password_user", "password": "wrong"}, 403, "bad_data", "AUTHENTICATION_FAILED"),
     ):
         response = get_response_to_http_api_query(

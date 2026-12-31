@@ -26,7 +26,6 @@
 #include "Poco/Net/Session.h"
 #include "Poco/Net/SocketImpl.h"
 
-#include <memory>
 #include <mutex>
 
 namespace Poco
@@ -221,30 +220,22 @@ namespace Net
         /// Returns true while the handshake is still owed, so that a caller
         /// can tell that any I/O it starts would run the handshake first.
 
-        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
-        int sendNow(const void * buffer, int length);
-        int receiveNow(void * buffer, int length);
-        void throwHeldSendError();
+        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] int sendNow(const void * buffer, int length);
+        [[nodiscard]] int receiveNow(void * buffer, int length);
+        [[noreturn]] void throwHeldSendError();
+        [[nodiscard]] Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` after the handshake; the first call installs a
         /// `NonBlockingFilterBIO`. `sendNow` writes one record at a time, only into an empty queue.
         /// The wait also reports data that OpenSSL has decrypted (`SSL_pending`). The wait and a
-        /// blocking receive send the queued bytes while they wait for data.
+        /// blocking receive send the queued bytes while they wait for data. `bytesSentNow` is the
+        /// count of the transport socket, to which the filter sends.
 
 
         void setBioMethod(const BIO_METHOD * method);
         /// Optionally inject a custom BIO_METHOD for the SSL transport BIO.
         /// Has no effect once the SSL handshake has been initiated (i.e. once
         /// any I/O has happened). If never called, `BIO_s_socket()` is used.
-
-        struct RecursiveMutex
-        {
-            virtual ~RecursiveMutex() = default;
-            virtual void lock() = 0;
-            virtual void unlock() = 0;
-        };
-
-        void setMutex(std::unique_ptr<RecursiveMutex> mutex);
-        /// Replace the lock guarding SSL operations.
 
 
     protected:
@@ -319,16 +310,7 @@ namespace Net
         /// Returns the BIO_METHOD to use for the SSL transport BIO.
         /// Falls back to `BIO_s_socket()` when no custom method was set via `setBioMethod`.
 
-        struct StdRecursiveMutex final : RecursiveMutex
-        {
-            void lock() override { _m.lock(); }
-            void unlock() override { _m.unlock(); }
-            std::recursive_mutex _m;
-        };
-
-        using ScopedLock = std::lock_guard<RecursiveMutex>;
-
-        mutable std::unique_ptr<RecursiveMutex> _mutex{std::make_unique<StdRecursiveMutex>()};
+        mutable std::recursive_mutex _mutex;
         SSL * _pSSL; // GUARDED_BY _mutex
         Poco::AutoPtr<SocketImpl> _pSocket;
         Context::Ptr _pContext;

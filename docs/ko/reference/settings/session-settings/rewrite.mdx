@@ -37,6 +37,8 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 &#39;x IN subquery&#39;와 같은 표현식을 JOIN으로 재작성합니다. 이는 JOIN 재정렬을 통해 전체 쿼리를 최적화하는 데 유용할 수 있습니다.
 
+이때 서브쿼리는 결합된 테이블처럼 쿼리 실행 계획(query plan)의 일부가 됩니다. 따라서 `IN`은 프라이머리 키 분석과 순서대로 읽기에 사용되지 않으며, 행의 순서도 보존되지 않습니다.
+
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

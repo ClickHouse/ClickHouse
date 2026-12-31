@@ -54,7 +54,7 @@ def test_server_fail_on_invalid_replicated_user(started_cluster):
 
     node2.stop_clickhouse()
 
-    invalid_definition = f"ATTACH USER {user_name} IDENTIFIED WITH no_password; ATTACH GRANT WRONG GRANT ON default.foo TO {user_name};"
+    invalid_definition = f"ATTACH USER {user_name} IDENTIFIED WITH no_password; ATTACH REVOKE WRONG GRANT ON foo FROM {user_name};"
     zk.set(entity_path, invalid_definition.encode("utf-8"))
 
     node2.start_clickhouse(start_wait_sec=60, expected_to_fail=True)
@@ -66,4 +66,42 @@ def test_server_fail_on_invalid_replicated_user(started_cluster):
     # Cleanup: restore valid entity and restart node2 for subsequent test runs
     zk.set(entity_path, original_data.encode("utf-8"))
     node2.start_clickhouse()
+    node1.query(f"DROP USER {user_name}")
+
+
+def test_server_starts_with_unknown_access_type(started_cluster):
+    user_name = f"test_unknown_access_type_{uuid.uuid4().hex[:8]}"
+
+    node1.query(f"CREATE USER {user_name} IDENTIFIED WITH no_password")
+
+    assert_eq_with_retry(
+        node2,
+        f"SELECT name FROM system.users WHERE name = '{user_name}'",
+        f"{user_name}\n",
+        retry_count=30,
+        sleep_time=1,
+    )
+
+    zk = cluster.get_kazoo_client("zoo1")
+
+    user_uuid = zk.get(f"/clickhouse/access/U/{user_name}")[0].decode("utf-8")
+    entity_path = f"/clickhouse/access/uuid/{user_uuid}"
+
+    original_data = zk.get(entity_path)[0].decode("utf-8")
+    assert f"ATTACH USER {user_name}" in original_data
+
+    node2.stop_clickhouse()
+
+    # A newer version can store an access type that this one does not know: it is skipped.
+    definition = f"ATTACH USER {user_name} IDENTIFIED WITH no_password; ATTACH GRANT SELECT, WRONG GRANT ON default.* TO {user_name};"
+    zk.set(entity_path, definition.encode("utf-8"))
+
+    node2.start_clickhouse()
+
+    assert (
+        node2.query(f"SHOW GRANTS FOR {user_name}")
+        == f"GRANT SELECT ON default.* TO {user_name}\n"
+    )
+
+    zk.set(entity_path, original_data.encode("utf-8"))
     node1.query(f"DROP USER {user_name}")

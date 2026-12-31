@@ -8,6 +8,7 @@
 
 #include <Common/ThreadPool_fwd.h>
 
+#include <atomic>
 #include <memory>
 
 namespace DB
@@ -22,27 +23,35 @@ namespace DB
 /// 2. Commit metadata transaction.
 struct DiskObjectStorageTransaction : public IDiskTransaction, public std::enable_shared_from_this<DiskObjectStorageTransaction>
 {
-    void waitBlobRemoval(const StoredObjects & blobs, const BatchIds & batches) const;
-
 protected:
     const ClusterConfigurationPtr cluster;
     const MetadataStoragePtr metadata_storage;
     const ObjectStorageRouterPtr object_storages;
-    const BlobKillerThreadPtr blob_killer;
     /// Thread pool used by `copyFile` to dispatch `copyObjectToAnotherObjectStorage`
     /// calls in parallel. Owned by `DiskObjectStorage` and shared across transactions.
     const std::shared_ptr<ThreadPool> copy_object_pool;
-    const bool wait_blob_removal;
 
     MetadataTransactionPtr metadata_transaction;
     std::vector<std::function<void(MetadataTransactionPtr tx)>> operations_to_execute;
     std::unordered_map<Location, StoredObjects> written_blobs;
+
+    /// Set from the write buffers of this transaction, which sync on the IO pool, so it is atomic;
+    /// monotonic because a transaction covers one part and one sync intent applies to all of it.
+    std::atomic<bool> sync_metadata = false;
 
     /// Execute the operation right away if the metadata storage applies operations eagerly,
     /// otherwise queue it until commit.
     void addOperation(std::function<void(MetadataTransactionPtr tx)> op);
 
 public:
+    /// Ask for the metadata files this transaction writes to be fsync'ed. Consumed by commit,
+    /// where the queued operations that write them are constructed.
+    void requestMetadataFileSync();
+
+    /// fsync the metadata file for `path`, which must already be committed. For writers that commit
+    /// inside their own finalize callback, where the intent can no longer reach commit.
+    void syncCommittedMetadataFile(const std::string & path);
+
     /// Record locations still missing the blob, for blobs without a per-file metadata node.
     void recordBlobReplication(const StoredObject & object, const Locations & missing_locations);
 
@@ -56,9 +65,7 @@ public:
         ClusterConfigurationPtr cluster_,
         MetadataStoragePtr metadata_storage_,
         ObjectStorageRouterPtr object_storages_,
-        BlobKillerThreadPtr blob_killer_,
-        std::shared_ptr<ThreadPool> copy_object_pool_,
-        bool wait_blob_removal_);
+        std::shared_ptr<ThreadPool> copy_object_pool_);
 
     void commit() override;
     TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) override;

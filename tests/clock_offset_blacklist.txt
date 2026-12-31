@@ -21,6 +21,5 @@
     Real AWS S3 over HTTPS: with the shifted clock its TLS certificate looks expired.
 03441_deltalake_clickhouse_public_datasets
 03441_deltalake_clickhouse_virtual_columns
-04103_deltalake_parquet_metadata_cache
 04300_deltalake_ffi_panic_guard
 04301_deltalake_cdf_ffi_panic_guard

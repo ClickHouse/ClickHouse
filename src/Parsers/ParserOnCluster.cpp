@@ -1,4 +1,5 @@
 #include <Parsers/ParserOnCluster.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -8,9 +9,9 @@ bool ParserOnCluster::parseImpl(Pos &, ASTPtr &, Expected &)
     return false;
 }
 
-std::map<String, Documentation> ParserOnCluster::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserOnCluster::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ON CLUSTER"] =
     {

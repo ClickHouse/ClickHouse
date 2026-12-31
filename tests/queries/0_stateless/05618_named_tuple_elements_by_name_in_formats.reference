@@ -84,6 +84,10 @@ Vortex
 1	(0)
 0	('5')
 1	\N
+0	(0)
+1	(1)
+0	(NULL,0)
+1	(11,0)
 Parquet NULL rows
 0	7	b	b	(9)
 1	0	a	a	(0)
@@ -155,3 +159,13 @@ Vortex NULL rows
 0
 0
 (1)
+Parquet	[('k',0),('j',7)]
+ORC	[('k',0),('j',7)]
+Arrow	[('k',0),('j',7)]
+Native	[('k',0),('j',7)]
+Vortex	[('k',0),('j',7)]
+['k','j']
+['k','j']	[(NULL,'k'),(7,'j')]
+1
+[(NULL,'k'),(7,'j')]
+['k','j']	[('k',NULL),('j',NULL)]

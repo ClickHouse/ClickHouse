@@ -118,8 +118,15 @@ O novo arquivo de manifesto de uma partição incorpora as entradas dos arquivos
 mesma partição única, até um total de [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) bytes,
 assim que houver pelo menos [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
 arquivos de manifesto, contando o novo. Somente arquivos de manifesto com a mesma especificação de particionamento, o mesmo schema e o mesmo formato de arquivo do
-insert são mesclados, e apenas de uma única partição, para que `ALTER TABLE ... DROP PARTITION` continue funcionando. Nenhuma mesclagem ocorre
-com [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
+insert são mesclados dessa forma, e apenas de uma única partição, e nunca quando
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/pt-BR/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) está habilitada.
+
+Os arquivos de manifesto de dados pequenos que restarem do snapshot anterior, quaisquer que sejam suas partições, especificações de particionamento e
+esquemas, são então mesclados em um número menor de arquivos se o novo snapshot passar a ter mais deles do que
+[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/pt-BR/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact) ou, se estiver definida, do que a propriedade de tabela do Iceberg
+`commit.manifest.min-count-to-merge`. Um arquivo de manifesto mesclado dessa forma pode listar arquivos de dados de várias
+partições, e `ALTER TABLE ... DROP PARTITION` o reescreve sem os arquivos da partição removida. A propriedade de tabela do Iceberg
+`commit.manifest-merge.enabled` = `false` desativa apenas essa segunda mesclagem.
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 
@@ -131,7 +138,7 @@ Um `INSERT` em uma tabela Iceberg particionada grava um único arquivo de manife
 e o PyIceberg, em vez de um arquivo de manifesto por partição. Os fluxos de inserção fazem o commit em conjunto, portanto há um manifesto
 para cada snapshot cujo commit é feito pelo `INSERT`; consulte `iceberg_insert_snapshot_interval_minutes`.
 Com isso, `OPTIMIZE TABLE ... MANIFEST` passa a mesclar também manifestos de partições diferentes em um só.
-`ALTER TABLE ... DROP PARTITION` não consegue remover uma partição cujo manifesto é compartilhado com outras partições.
+`ALTER TABLE ... DROP PARTITION` reescreve esse manifesto sem os arquivos da partição removida.
 
 ## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
 

@@ -34,9 +34,11 @@ struct ArraySortImpl
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
 
+    static bool isIdempotent(const ColumnsWithTypeAndName & arguments);
+
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
-        return std::make_shared<DataTypeArray>(array_element);
+        return make_intrusive<DataTypeArray>(array_element);
     }
 
     static void checkArguments(
@@ -61,7 +63,7 @@ struct ArraySortImpl
     static ColumnPtr execute(
         const ColumnArray & array,
         ColumnPtr mapped,
-        const ColumnWithTypeAndName * fixed_arguments [[maybe_unused]] = nullptr);
+        const ColumnWithTypeAndName * fixed_arguments = nullptr);
 };
 
 struct NameArraySort

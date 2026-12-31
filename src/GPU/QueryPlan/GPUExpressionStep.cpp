@@ -51,12 +51,9 @@ public:
     {
         for (const auto & expression : expressions)
         {
-            Names names;
-            for (const auto & column : expression.compiled.columns)
-                names.push_back(column.name);
             computed.push_back({
                 .expression = std::make_unique<LoadedGPUExpression>(expression.compiled),
-                .input_positions = positionsIn(input_header, names, "GPUExpression"),
+                .input_positions = positionsIn(input_header, namesOf(expression.compiled.columns), "GPUExpression"),
             });
         }
     }

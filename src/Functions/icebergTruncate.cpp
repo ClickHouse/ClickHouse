@@ -136,12 +136,12 @@ public:
 
         if (which_truncate.isStringOrFixedString())
         {
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         else if (which_truncate.isUInt64())
         {
             /// `value - value mod N` is in `[0, value]`, which the `Int64` result of `minus` cannot hold.
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
         }
         else if (which_truncate.isDecimal())
         {
@@ -158,7 +158,7 @@ public:
         }
         else
         {
-            auto get_column_const = [] (const DataTypePtr data_type)
+            auto get_column_const = [] (const DataTypePtr & data_type)
             {
                 return ColumnWithTypeAndName(data_type->createColumnConst(1, data_type->getDefault()), data_type, "");
             };
@@ -200,12 +200,12 @@ public:
             if (which_truncate.isFixedString())
             {
                 auto substr_func = FunctionFactory::instance().get("left", context)->build(string_arguments);
-                return substr_func->execute(string_arguments, std::make_shared<DataTypeString>(), input_rows_count, false);
+                return substr_func->execute(string_arguments, make_intrusive<DataTypeString>(), input_rows_count, false);
             }
             else
             {
                 auto substr_func = FunctionFactory::instance().get("leftUTF8", context)->build(string_arguments);
-                return substr_func->execute(string_arguments, std::make_shared<DataTypeString>(), input_rows_count, false);
+                return substr_func->execute(string_arguments, make_intrusive<DataTypeString>(), input_rows_count, false);
             }
         }
         else if (which_truncate.isDecimal())
@@ -249,7 +249,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
