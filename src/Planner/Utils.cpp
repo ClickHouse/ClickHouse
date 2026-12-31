@@ -982,8 +982,15 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
     auto view_source = getViewSourceIfRead(query_context, view_source_in_subqueries);
+
+    /// The column of the filter is removed after filtering, so the names of its sets are in no header.
     QueryAnalysisPass query_analysis_pass(
-        table_expression, /*only_analyze_=*/ false, view_source, view_source_in_subqueries, allow_compound_table_identifier_qualification);
+        table_expression,
+        /*only_analyze_=*/ false,
+        view_source,
+        view_source_in_subqueries,
+        allow_compound_table_identifier_qualification,
+        /*record_filters_selected_by_alias_=*/ true);
     query_analysis_pass.run(filter_query_tree, query_context);
 
     if (check_access_rights)

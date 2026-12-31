@@ -91,7 +91,8 @@ public:
         bool only_analyze_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true);
+        bool allow_compound_table_identifier_qualification_ = true,
+        bool record_filters_selected_by_alias_ = false);
 
     String getName() override
     {

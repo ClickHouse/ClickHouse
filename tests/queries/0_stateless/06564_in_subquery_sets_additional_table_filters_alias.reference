@@ -23,6 +23,16 @@ GROUP BY, an aggregate function of a key
 [(0,1),(1,0)]
 GROUPING SETS
 [(0,2),(1,2)]
+inside additional_table_filters, both orders
+[1,3,4]
+[1,3,4]
+inside additional_result_filter, both orders
+1
+3
+4
+1
+3
+4
 number of sets: no filters, equal filters, different filters
 1
 1

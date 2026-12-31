@@ -57,6 +57,16 @@ FROM
     GROUP BY g
 );
 
+SELECT 'inside additional_table_filters, both orders';
+SELECT arraySort(groupArray(n)) FROM t AS src
+SETTINGS additional_table_filters = {'src': 'n IN (SELECT n FROM t AS a) OR n IN (SELECT n FROM t AS b)', 'a': 'n = 1', 'b': 'n > 2'};
+SELECT arraySort(groupArray(n)) FROM t AS src
+SETTINGS additional_table_filters = {'src': 'n IN (SELECT n FROM t AS b) OR n IN (SELECT n FROM t AS a)', 'a': 'n = 1', 'b': 'n > 2'};
+
+SELECT 'inside additional_result_filter, both orders';
+SELECT n FROM t ORDER BY n SETTINGS additional_result_filter = 'n IN (SELECT n FROM t AS a) OR n IN (SELECT n FROM t AS b)';
+SELECT n FROM t ORDER BY n SETTINGS additional_result_filter = 'n IN (SELECT n FROM t AS b) OR n IN (SELECT n FROM t AS a)';
+
 SELECT 'number of sets: no filters, equal filters, different filters';
 SELECT count() FROM (EXPLAIN SELECT n IN (SELECT n FROM t AS a), n IN (SELECT n FROM t AS b) FROM t
     SETTINGS enable_parallel_replicas = 0, additional_table_filters = {}) WHERE explain ILIKE '%CreatingSet %';

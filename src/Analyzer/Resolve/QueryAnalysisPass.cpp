@@ -132,12 +132,14 @@ QueryAnalysisPass::QueryAnalysisPass(
     bool only_analyze_,
     StoragePtr replaced_storage_,
     bool view_source_in_subqueries_,
-    bool allow_compound_table_identifier_qualification_)
+    bool allow_compound_table_identifier_qualification_,
+    bool record_filters_selected_by_alias_)
     : table_expression(std::move(table_expression_))
     , only_analyze(only_analyze_)
     , replaced_storage(std::move(replaced_storage_))
     , view_source_in_subqueries(view_source_in_subqueries_)
     , allow_compound_table_identifier_qualification(allow_compound_table_identifier_qualification_)
+    , record_filters_selected_by_alias(record_filters_selected_by_alias_)
 {}
 
 QueryAnalysisPass::QueryAnalysisPass(
