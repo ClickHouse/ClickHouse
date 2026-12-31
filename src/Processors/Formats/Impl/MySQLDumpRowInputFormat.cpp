@@ -382,7 +382,8 @@ SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_c
                     /// Without `ANSI_QUOTES` in `sql_mode` a double quote starts a string, else an identifier, where `\` is a byte.
                     statement.certain = statement.certain && backslash_escapes == true && c == '\'';
                     value.push_back('\\');
-                    if (++i == text.size())
+                    ++i;
+                    if (i == text.size())
                         break;
                 }
                 value.push_back(toLowerASCII(text[i]));
@@ -668,7 +669,8 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
         assignments.push_back(std::move(assignment));
         if (pos == end)
             break;
-        parsed = is_symbol(pos++, ',');
+        parsed = is_symbol(pos, ',');
+        ++pos;
     }
 
     if (!parsed || !statement.certain)
@@ -1192,7 +1194,8 @@ static void readQuotedBytes(
                 ++in.position();
                 if (!in.eof())
                 {
-                    escape_copy[escape_size++] = *in.position();
+                    escape_copy[escape_size] = *in.position();
+                    ++escape_size;
                     ++in.position();
                     if (escape_copy[1] == 'x')
                         escape_size += in.read(escape_copy + 2, 2);
