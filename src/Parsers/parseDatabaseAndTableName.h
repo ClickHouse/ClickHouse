@@ -1,5 +1,8 @@
 #pragma once
+#include <Core/Types.h>
 #include <Parsers/IParser.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -19,5 +22,11 @@ bool parseDatabaseAndTableNameOrAsterisks(IParser::Pos & pos, Expected & expecte
 bool parseDatabase(IParser::Pos & pos, Expected & expected, String & database_str);
 
 bool parseDatabaseAsAST(IParser::Pos & pos, Expected & expected, ASTPtr & database);
+
+/// Splits a standalone string that is one ClickHouse compound identifier, e.g. "`sales.eu`.orders",
+/// into its components ({"sales.eu", "orders"}). The whole string must be consumed by the
+/// identifier; returns nothing otherwise. Used by data lake catalogs that flatten a hierarchy
+/// into one composite table name whose components may hold literal dots.
+std::optional<Strings> tryParseCompoundIdentifierParts(const String & name);
 
 }

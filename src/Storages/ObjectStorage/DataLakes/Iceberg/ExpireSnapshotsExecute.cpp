@@ -855,7 +855,7 @@ ExpireSnapshotsResult expireSnapshots(
         Poco::JSON::Object::Ptr committed_metadata;
         if (catalog_commits_metadata)
         {
-            const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
+            const auto & [namespace_name, parsed_table_name] = catalog->parseTableName(table_name);
             committed_metadata = catalog->removeSnapshots(
                 namespace_name,
                 parsed_table_name,
@@ -897,7 +897,7 @@ ExpireSnapshotsResult expireSnapshots(
             if (catalog)
             {
                 auto catalog_filename = persistent_table_components.path_resolver.resolveForCatalog(metadata_info.path);
-                const auto & [namespace_name, parsed_table_name] = DataLake::parseTableName(table_name);
+                const auto & [namespace_name, parsed_table_name] = catalog->parseTableName(table_name);
                 /// Nothing is deleted yet, so a conflict is retried like the metadata file conflict above.
                 if (!catalog->updateMetadata(namespace_name, parsed_table_name, catalog_filename, base_catalog_metadata_location, nullptr, metadata))
                 {

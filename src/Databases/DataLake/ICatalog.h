@@ -250,6 +250,30 @@ public:
     /// namespaces via `getNamespaces()`.
     [[nodiscard]] virtual CatalogTables getTables(const TableNameFilter & filter) const;
 
+    /// Split a composite table name, as produced by listing (`namespace.table`), back into
+    /// (namespace, table). The split convention is defined by the catalog: the default splits at
+    /// the last dot, which suits catalogs with nested namespaces (e.g. Iceberg REST). Catalogs
+    /// whose names may contain literal dots follow the ClickHouse identifier grammar instead,
+    /// quoting such components with backticks (e.g. Glue, where Confluent Tableflow names tables
+    /// after Kafka topics, so a table named `a.b` in database `db` is listed as db.`a.b`); their
+    /// override may throw on a name that does not tell the parts apart.
+    /// Returns nothing if `name` has no namespace part.
+    [[nodiscard]] virtual std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const;
+
+    /// Same as tryParseTableName, but throws if `name` has no namespace part.
+    [[nodiscard]] std::pair<std::string, std::string> parseTableName(const std::string & name) const;
+
+    /// The namespaces that can hold a table listed under the composite `name`; used to prune
+    /// listing for a `name` equality/IN predicate, so unlike tryParseTableName it never throws:
+    /// a name that cannot match any listed name yields nothing, and the caller falls back to the
+    /// unpruned listing. The default is the namespace of the default split.
+    [[nodiscard]] virtual Namespaces namespaceCandidatesForTableName(const std::string & name) const;
+
+    /// The prefixes that the listed composite names of the namespace's tables can start with;
+    /// used to prune namespaces for a `name LIKE` predicate. Several when the catalog lists some
+    /// of the namespace's tables in a quoted form (see the Glue override).
+    [[nodiscard]] virtual Namespaces listedNamespacePrefixes(const std::string & namespace_name) const;
+
     /// Check that a table exists in a given namespace.
     [[nodiscard]] virtual bool existsTable(
         const std::string & namespace_naem,

@@ -50,6 +50,18 @@ public:
 
     [[nodiscard]] bool existsTable(const std::string & database_name, const std::string & table_name) const override;
 
+    /// Glue databases form a single flat level, but both database and table names may contain
+    /// dots (e.g. Confluent Tableflow names a table after its Kafka topic, and topic names often
+    /// contain dots), so the composite name follows the ClickHouse identifier grammar: the
+    /// unquoted dot separates the database from the table, and a component holding literal dots
+    /// is backquoted, e.g. `sales.eu`.orders or db.`a.b`. A name with several unquoted dots
+    /// throws instead of guessing.
+    [[nodiscard]] std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name) const override;
+
+    [[nodiscard]] Namespaces namespaceCandidatesForTableName(const std::string & name) const override;
+
+    [[nodiscard]] Namespaces listedNamespacePrefixes(const std::string & namespace_name) const override;
+
     void getTableMetadata(
         const std::string & database_name,
         const std::string & table_name,

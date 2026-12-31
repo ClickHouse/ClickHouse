@@ -1,3 +1,4 @@
+#include <Core/Defines.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIdentifier_fwd.h>
@@ -155,6 +156,21 @@ bool parseDatabaseAndTableNameOrAsterisks(IParser::Pos & pos, Expected & expecte
 
         return false;
     });
+}
+
+std::optional<Strings> tryParseCompoundIdentifierParts(const String & name)
+{
+    Tokens tokens(name.data(), name.data() + name.size(), /*max_query_size*/ 0, /*skip_insignificant*/ true);
+    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    Expected expected;
+    ASTPtr identifier;
+    if (!ParserCompoundIdentifier({.allow_json_subcolumns = false}).parse(pos, identifier, expected))
+        return std::nullopt;
+
+    if (pos->type != TokenType::EndOfStream)
+        return std::nullopt;
+
+    return std::move(identifier->as<ASTIdentifier &>().name_parts);
 }
 
 }

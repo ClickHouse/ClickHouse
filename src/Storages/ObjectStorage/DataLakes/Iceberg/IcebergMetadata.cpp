@@ -1030,7 +1030,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             {
                 /// The catalog needs the full URI of the metadata file.
                 auto catalog_filename = persistent_components.path_resolver.resolveForCatalog(metadata_info.path);
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
+                const auto & [namespace_name, table_name] = catalog->parseTableName(storage_id.getTableName());
                 commit_result_unknown = true;
                 if (!catalog->updateMetadata(
                         namespace_name, table_name, catalog_filename, base_catalog_metadata_location, result.snapshot, metadata_object))
@@ -1357,7 +1357,7 @@ void IcebergMetadata::createInitial(
     String namespace_name;
     String table_name;
     if (catalog)
-        std::tie(namespace_name, table_name) = DataLake::parseTableName(table_id_.getTableName());
+        std::tie(namespace_name, table_name) = catalog->parseTableName(table_id_.getTableName());
 
     if (catalog_writes_metadata)
     {

@@ -1156,7 +1156,7 @@ std::optional<DataLake::TableMetadata> DatabaseDataLake::tryGetNewTableMetadata(
     const DataLake::ICatalog & catalog,
     const String & name) const
 {
-    const auto [namespace_name, table_name] = DataLake::parseTableName(name);
+    const auto [namespace_name, table_name] = catalog.parseTableName(name);
 
     auto location = catalog.getDefaultTableLocation(namespace_name, table_name);
     if (!location)
@@ -1240,7 +1240,7 @@ String DatabaseDataLake::getDefaultTableEngineName(const String & name) const
     const DatabaseDataLakeSettings & settings = *settings_version;
 
     auto catalog = getCatalog();
-    const auto namespace_name = DataLake::parseTableName(name).first;
+    const auto namespace_name = catalog->parseTableName(name).first;
 
     auto table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
     const auto catalog_storage_type = catalog->getStorageType();
@@ -1274,7 +1274,7 @@ ASTs DatabaseDataLake::getEngineArgsForNewTable(const String & name, ObjectStora
     const DatabaseDataLakeSettings & settings = *settings_version;
 
     auto catalog = getCatalog();
-    const auto namespace_name = DataLake::parseTableName(name).first;
+    const auto namespace_name = catalog->parseTableName(name).first;
     const auto engine_type = toDataLakeStorageType(engine_storage_type);
 
     auto table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
@@ -1466,7 +1466,7 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
 
-    const auto [namespace_name, table_name] = DataLake::parseTableName(name);
+    const auto [namespace_name, table_name] = catalog->parseTableName(name);
 
     /// The engine arguments that the table inherits from a database definition supplied in this server run are
     /// validated as a fresh definition (see `table_definition_mode`). Check them before the catalog creates the table,
@@ -1558,10 +1558,11 @@ bool DatabaseDataLake::empty() const
 bool DatabaseDataLake::isTableExist(const String & name, ContextPtr /* context_ */) const
 {
     /// an existence probe must not throw on a name without a namespace
-    const auto parsed = DataLake::tryParseTableName(name);
+    const auto catalog = getCatalog();
+    const auto parsed = catalog->tryParseTableName(name);
     if (!parsed)
         return false;
-    return getCatalog()->existsTable(parsed->first, parsed->second);
+    return catalog->existsTable(parsed->first, parsed->second);
 }
 
 StoragePtr DatabaseDataLake::tryGetTable(const String & name, ContextPtr context_)  const
@@ -1597,7 +1598,9 @@ void DatabaseDataLake::finishStatefulTablesShutdown(size_t count) const
 StoragePtr DatabaseDataLake::tryGetTableImpl(
     const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const
 {
-    auto parsed = DataLake::tryParseTableName(name);
+    auto catalog = getCatalog();
+
+    auto parsed = catalog->tryParseTableName(name);
     if (!parsed)
         return nullptr;
 
@@ -1605,8 +1608,6 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
-
-    auto catalog = getCatalog();
     auto table_metadata = DataLake::TableMetadata().withSchema().withLocation().withDataLakeSpecificProperties();
     if (settings[DatabaseDataLakeSetting::force_add_bucket])
         table_metadata.withForceAddBucket();
@@ -2181,7 +2182,7 @@ void DatabaseDataLake::checkMetadataFilenameAvailability(const String & table_na
 {
     /// runs before storage creation on CREATE, before any object-storage write,
     /// validate the name so no side effect can target an unrepresentable table
-    if (!DataLake::tryParseTableName(table_name))
+    if (!getCatalog()->tryParseTableName(table_name))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table name {} must be namespace-qualified (namespace.table)", backQuote(table_name));
 }
@@ -2311,7 +2312,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     if (settings[DatabaseDataLakeSetting::force_add_bucket])
         table_metadata.withForceAddBucket();
 
-    const auto [namespace_name, table_name] = DataLake::parseTableName(name);
+    const auto [namespace_name, table_name] = catalog->parseTableName(name);
 
     if (!catalog->tryGetTableMetadata(namespace_name, table_name, table_metadata))
     {

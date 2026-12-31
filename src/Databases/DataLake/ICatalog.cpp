@@ -1,4 +1,5 @@
 #include <Databases/DataLake/ICatalog.h>
+#include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/DataLakeConstants.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -472,16 +473,17 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
 
         case TableNameFilter::Kind::In:
         {
-            /// `name IN ('ns.a', 'other.b')` -> list only namespaces `ns` and `other`; the outer
-            /// filter keeps the exact rows. A name without a namespace tells us nothing about
-            /// which namespace to list, so fall back to the whole catalog.
+            /// `name IN ('ns.a', 'other.b')` -> list only the namespaces that can hold these
+            /// names; the outer filter keeps the exact rows. A name that gives away no namespace
+            /// tells us nothing about which namespace to list, so fall back to the whole catalog.
             std::set<std::string> namespaces;
             for (const auto & value : filter.values)
             {
-                const auto pos = value.rfind('.');
-                if (pos == std::string::npos)
+                auto candidates = namespaceCandidatesForTableName(value);
+                if (candidates.empty())
                     return getTables();
-                namespaces.emplace(value.substr(0, pos));
+                for (auto & candidate : candidates)
+                    namespaces.emplace(std::move(candidate));
             }
 
             CatalogTables result;
@@ -514,8 +516,16 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
             CatalogTables result;
             for (const auto & namespace_name : getNamespaces())
             {
-                const std::string namespace_prefix = namespace_name + ".";
-                if (!startsWith(namespace_prefix, fixed_prefix) && !startsWith(fixed_prefix, namespace_prefix))
+                bool may_match = false;
+                for (const auto & namespace_prefix : listedNamespacePrefixes(namespace_name))
+                {
+                    if (startsWith(namespace_prefix, fixed_prefix) || startsWith(fixed_prefix, namespace_prefix))
+                    {
+                        may_match = true;
+                        break;
+                    }
+                }
+                if (!may_match)
                     continue;
                 auto tables = listTablesInNamespaceDirect(namespace_name);
                 std::move(tables.begin(), tables.end(), std::back_inserter(result));
@@ -524,6 +534,32 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
         }
     }
     return {};
+}
+
+std::optional<std::pair<std::string, std::string>> ICatalog::tryParseTableName(const std::string & name) const
+{
+    return DataLake::tryParseTableName(name);
+}
+
+std::pair<std::string, std::string> ICatalog::parseTableName(const std::string & name) const
+{
+    auto result = tryParseTableName(name);
+    if (!result)
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
+    return *result;
+}
+
+ICatalog::Namespaces ICatalog::namespaceCandidatesForTableName(const std::string & name) const
+{
+    const auto parsed = DataLake::tryParseTableName(name);
+    if (!parsed)
+        return {};
+    return {parsed->first};
+}
+
+ICatalog::Namespaces ICatalog::listedNamespacePrefixes(const std::string & namespace_name) const
+{
+    return {namespace_name + "."};
 }
 
 std::optional<std::string> ICatalog::getDefaultTableLocation(const std::string & /*namespace_name*/, const std::string & /*table_name*/) const

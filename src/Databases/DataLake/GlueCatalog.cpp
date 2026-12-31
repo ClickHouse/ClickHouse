@@ -62,6 +62,8 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
+#include <Common/quoteString.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 
 namespace DB::ErrorCodes
 {
@@ -97,6 +99,38 @@ namespace DB::ServerSetting
 
 namespace DataLake
 {
+
+/// The composite name of a Glue table is `database.table`, and both Glue names may hold literal
+/// dots, so a composite name whose components hold dots (or backticks) spells them as backquoted
+/// ClickHouse identifiers, e.g. `sales.eu`.orders or db.`a.b`. Listing produces this form and
+/// resolution parses it back with the ClickHouse identifier grammar, so names round-trip without
+/// consulting the catalog. A composite of plain components keeps the unquoted form even for
+/// characters a ClickHouse identifier could not hold (e.g. `-`), so only names that cannot
+/// round-trip plainly pay the quoting.
+static bool glueNameNeedsQuoting(std::string_view part)
+{
+    return part.find_first_of(".`") != std::string_view::npos;
+}
+
+static std::string composeListedName(std::string_view database_name, std::string_view table_name)
+{
+    if (!glueNameNeedsQuoting(database_name) && !glueNameNeedsQuoting(table_name))
+        return std::string(database_name) + "." + std::string(table_name);
+    /// backQuoteIfNeed quotes every component that is not a plain identifier, so the whole
+    /// composite parses as one ClickHouse compound identifier.
+    return DB::backQuoteIfNeed(database_name) + "." + DB::backQuoteIfNeed(table_name);
+}
+
+[[noreturn]] static void throwAmbiguousCompositeName(const std::string & name)
+{
+    throw DB::Exception(
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+        "Table name `{}` does not tell the database and the table apart: an unquoted dot separates them, "
+        "so exactly one is allowed. Backquote the component that holds literal dots: "
+        "`sales.eu`.orders names the table `orders` in the database `sales.eu`, "
+        "and sales.`eu.orders` names the table `eu.orders` in the database `sales`",
+        name);
+}
 
 namespace
 {
@@ -301,7 +335,7 @@ CatalogTables GlueCatalog::getTablesForDatabase(const std::string & db_name, siz
                 if (limit != 0 && result.size() >= limit)
                     break;
                 result.push_back(CatalogTable{
-                    .name = fmt::format("{}.{}", db_name, table.GetName()),
+                    .name = composeListedName(db_name, table.GetName()),
                     .is_readable = isReadableGlueTable(table),
                 });
             }
@@ -360,10 +394,67 @@ CatalogTables GlueCatalog::listTablesInNamespaceDirect(const std::string & names
     return getTablesForDatabase(namespace_name);
 }
 
+ICatalog::Namespaces GlueCatalog::listedNamespacePrefixes(const std::string & namespace_name) const
+{
+    /// The listed name of a table quotes both components when either needs it (see
+    /// composeListedName), so the same namespace can appear plainly and backquoted.
+    Namespaces prefixes{namespace_name + "."};
+    if (auto quoted = DB::backQuoteIfNeed(namespace_name) + "."; quoted != prefixes.front())
+        prefixes.push_back(std::move(quoted));
+    return prefixes;
+}
+
 bool GlueCatalog::existsTable(const std::string & database_name, const std::string & table_name) const
 {
     TableMetadata metadata;
     return tryGetTableMetadata(database_name, table_name, metadata);
+}
+
+std::optional<std::pair<std::string, std::string>> GlueCatalog::tryParseTableName(const std::string & name) const
+{
+    /// Glue databases form a single flat level, but both database and table names may contain
+    /// dots, so the composite name follows the ClickHouse identifier grammar: the unquoted dot
+    /// is the separator, and a component holding literal dots is backquoted (see
+    /// composeListedName). More than one unquoted dot does not tell the database and the table
+    /// apart, so it is an error rather than a guess.
+    if (name.contains('`'))
+    {
+        auto parts = DB::tryParseCompoundIdentifierParts(name);
+        if (!parts || parts->size() < 2)
+            return std::nullopt;
+        if (parts->size() > 2)
+            throwAmbiguousCompositeName(name);
+        if ((*parts)[0].empty() || (*parts)[1].empty())
+            return std::nullopt;
+        return std::make_pair(std::move((*parts)[0]), std::move((*parts)[1]));
+    }
+
+    const auto first_dot = name.find('.');
+    if (first_dot == std::string::npos)
+        return std::nullopt;
+    if (name.find('.', first_dot + 1) != std::string::npos)
+        throwAmbiguousCompositeName(name);
+    if (first_dot == 0 || first_dot + 1 == name.size())
+        return std::nullopt;
+    return std::make_pair(name.substr(0, first_dot), name.substr(first_dot + 1));
+}
+
+ICatalog::Namespaces GlueCatalog::namespaceCandidatesForTableName(const std::string & name) const
+{
+    /// A name that does not parse into `database.table` cannot match any listed name, and the
+    /// listing filter must not throw, so the pruning yields the parsed database or nothing.
+    if (name.contains('`'))
+    {
+        const auto parts = DB::tryParseCompoundIdentifierParts(name);
+        if (!parts || parts->size() != 2 || (*parts)[0].empty())
+            return {};
+        return {(*parts)[0]};
+    }
+
+    const auto first_dot = name.find('.');
+    if (first_dot == std::string::npos || first_dot == 0 || name.find('.', first_dot + 1) != std::string::npos)
+        return {};
+    return {name.substr(0, first_dot)};
 }
 
 bool GlueCatalog::tryGetTableMetadata(

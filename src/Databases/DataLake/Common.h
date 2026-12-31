@@ -25,6 +25,9 @@ String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
 /// A.B.C.D.E -> A.B.C.D and E, where
 /// `A.B.C.D` is a table "namespace".
 /// `E` is a table name.
+/// This is the convention of catalogs with nested namespaces only; the split convention is
+/// defined by the catalog (e.g. Glue splits at the first dot because its table names may
+/// contain dots), so generic code must use `ICatalog::parseTableName` instead.
 std::pair<std::string, std::string> parseTableName(const std::string & name);
 
 std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
