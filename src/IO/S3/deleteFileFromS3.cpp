@@ -78,7 +78,7 @@ void deleteFileFromS3(
     else
     {
         const auto & err = outcome.GetError();
-        throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing object with path {} from S3",
+        throw S3Exception(err, "{} (Code: {}) while removing object with path {} from S3",
                           err.GetMessage(), static_cast<size_t>(err.GetErrorType()), key);
     }
 }
@@ -383,10 +383,17 @@ void deleteFilesFromS3(
                 if (if_exists && S3::isNotFoundError(err.GetErrorType()))
                 {
                     LOG_TRACE(log, "Object with paths [{}] were skipped because they didn't exist", comma_separated_keys);
+
+                    /// The bucket is gone, so are its objects. Any other not-found answer says nothing about them.
+                    if (successful_keys && err.GetErrorType() == Aws::S3::S3Errors::NO_SUCH_BUCKET)
+                    {
+                        for (const auto & chunk : current_chunk)
+                            successful_keys->emplace_back(chunk.GetKey());
+                    }
                 }
                 else
                 {
-                    throw S3Exception(err.GetErrorType(), "{} (Code: {}) while removing objects with paths [{}] from S3",
+                    throw S3Exception(err, "{} (Code: {}) while removing objects with paths [{}] from S3",
                                       err.GetMessage(), static_cast<size_t>(err.GetErrorType()), comma_separated_keys);
                 }
             }
