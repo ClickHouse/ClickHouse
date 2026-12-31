@@ -538,8 +538,8 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
         values.resize_fill(values.size() + num, value);
 }
 
-/// A cheap check whether a run of matching unique keys may start at two equal keys that have one row each: the keys
-/// two rows ahead must be equal too. The last key column changes most often, it is compared first.
+/// A cheap check whether a run of matching unique keys may start at two equal keys that have one row each: the next two
+/// keys must be equal on both sides too. The last key column changes most often, it is compared first.
 class UniqueRunProbe
 {
 public:
@@ -561,9 +561,11 @@ public:
     {
         if (lpos >= left_end || rpos >= right_end)
             return false;
-        if (!valuesEqual(left_ahead + lpos * value_size, right_ahead + rpos * value_size, value_size))
+        const char * left = left_ahead + lpos * value_size;
+        const char * right = right_ahead + rpos * value_size;
+        if (!valuesEqual(left, right, value_size) || !valuesEqual(left - value_size, right - value_size, value_size))
             return false;
-        return num_other_keys == 0 || otherKeysEqual(lpos + rows_ahead, rpos + rows_ahead);
+        return num_other_keys == 0 || (otherKeysEqual(lpos + rows_ahead, rpos + rows_ahead) && otherKeysEqual(lpos + 1, rpos + 1));
     }
 
 private:
