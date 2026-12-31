@@ -2,7 +2,6 @@
 #include <Processors/IInflatingTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/RollupTransform.h>
-#include <Processors/Transforms/finalizeChunk.h>
 
 
 namespace DB
@@ -20,8 +19,6 @@ protected:
     Chunk generate() override;
 
 private:
-    const ColumnsMask aggregates_mask;
-
     Columns current_columns;
     Columns current_zero_columns;
 
