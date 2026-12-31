@@ -11,7 +11,7 @@ DROP TABLE IF EXISTS t_columns_cache_gated_probe;
 DROP TABLE IF EXISTS t_columns_cache_gated_build;
 
 CREATE TABLE t_columns_cache_gated_probe (k UInt64, v String) ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_columns_cache_gated_probe SELECT intDiv(number, 8192), leftPad(toString(number), 128, '0') FROM numbers(200000);
 
 CREATE TABLE t_columns_cache_gated_build (k UInt64) ENGINE = MergeTree ORDER BY k;
