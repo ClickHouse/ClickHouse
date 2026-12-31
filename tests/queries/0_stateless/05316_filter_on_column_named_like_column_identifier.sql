@@ -51,6 +51,9 @@ INSERT INTO t_hint SELECT number, 2000 - number FROM numbers(2000);
 -- `indexHint(k ...)` still prunes by `k`, also when `__table1.k` is read.
 SELECT sum(k), sum(`__table1.k`) FROM t_hint WHERE indexHint(k IN (1, 2));
 SELECT sum(k) FROM t_hint WHERE indexHint(k IN (1, 2));
+-- In PREWHERE a hint uses the column names of the table: no pruning for `__table1.k`, and still pruning by `k`.
+SELECT sum(k), sum(`__table1.k`) FROM t_hint PREWHERE indexHint(`__table1.k` IN (1, 2));
+SELECT sum(k), sum(`__table1.k`) FROM t_hint PREWHERE indexHint(k IN (1, 2));
 
 DROP TABLE IF EXISTS t_chain;
 CREATE TABLE t_chain (k UInt64, `__table1.k` UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
@@ -59,6 +62,8 @@ INSERT INTO t_chain SELECT number, 2000 - number, 2 FROM numbers(2000);
 SELECT count(), sum(k) FROM t_chain WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1;
 SELECT count(), sum(k) FROM t_chain WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 0;
 SELECT count(), sum(k) FROM t_chain WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SELECT count(), sum(k) FROM t_chain PREWHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1;
+SELECT count(), sum(k) FROM t_chain PREWHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 -- The implied `k < 3` still prunes by `k`, in WHERE and in PREWHERE.
 SELECT count(), sum(k) FROM t_chain WHERE k < v AND v < 3 AND `__table1.k` > 0 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1;
 SELECT count(), sum(k) FROM t_chain PREWHERE k < v AND v < 3 AND `__table1.k` > 0 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1;

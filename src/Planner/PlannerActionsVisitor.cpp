@@ -1487,6 +1487,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto index_hint_function = std::make_shared<FunctionIndexHint>();
     index_hint_function->setActions(std::move(index_hint_actions_dag));
     index_hint_function->setImplied(implied);
+    index_hint_function->setRebound(!use_column_identifier_as_action_node_name);
     auto index_hint_function_overload_resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(index_hint_function));
 
     actions_stack[index_hint_function_level].addFunctionIfNecessary(function_node_name, {}, index_hint_function_overload_resolver);

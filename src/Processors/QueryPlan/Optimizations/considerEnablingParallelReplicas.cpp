@@ -722,8 +722,10 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
             /// One filter over the columns of the table, as the read builds it for index analysis (see
             /// `SourceStepWithFilter::applyFilters`), split into conjuncts below: the plans can name the columns
             /// differently, and split the same conditions differently between the row policy, `PREWHERE` and the filters.
-            const auto filter
-                = ActionsDAG::buildFilterActionsDAG(filter_nodes, read->getQueryInfo().buildNodeNameToInputNodeColumn());
+            const auto & query_info = read->getQueryInfo();
+            const auto index_hint_node_name_to_input = query_info.buildNodeNameToInputNodeColumn(/*for_index_hint=*/ true);
+            const auto filter = ActionsDAG::buildFilterActionsDAG(
+                filter_nodes, query_info.buildNodeNameToInputNodeColumn(), true, &index_hint_node_name_to_input);
             if (!filter)
                 return;
 
