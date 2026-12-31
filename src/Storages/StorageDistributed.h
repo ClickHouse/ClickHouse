@@ -124,6 +124,9 @@ public:
 
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool /*async_insert*/) override;
 
+    /// Whether an INSERT with these settings sends the data to the shards itself, not through the background queue.
+    bool insertsSynchronously(const Settings & settings) const;
+
     std::optional<QueryPipeline> distributedWrite(const ASTInsertQuery & query, ContextPtr context) override;
 
     /// Removes temporary data in local filesystem.
