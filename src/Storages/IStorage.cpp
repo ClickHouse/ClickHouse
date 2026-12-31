@@ -370,6 +370,28 @@ void IStorage::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /
     }
 }
 
+StoragePtr IStorage::tryGetFinalStorageForMutations(const StoragePtr & storage, const ContextPtr & context)
+{
+    std::vector<StoragePtr> chain{storage};
+    while (true)
+    {
+        StoragePtr next;
+        try
+        {
+            next = chain.back()->getStorageForMutations(context);
+        }
+        catch (...)
+        {
+            /// The mutation itself resolves the chain again and reports this.
+            break;
+        }
+        if (!next || std::ranges::contains(chain, next))
+            break;
+        chain.push_back(std::move(next));
+    }
+    return chain.back();
+}
+
 void IStorage::checkMutationIsPossible(const MutationCommands & /*commands*/, const Settings & /*settings*/) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Table engine {} doesn't support mutations", getName());

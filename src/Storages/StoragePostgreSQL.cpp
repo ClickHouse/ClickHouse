@@ -1010,6 +1010,11 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
         const String query = fmt::format("DELETE FROM {} WHERE {}", quoted_table, where);
         LOG_TRACE(log, "Query: {}", query);
 
+        /// A kill during the lock or translation stops before the DELETE is
+        /// sent, not after: it would take row locks and fire triggers.
+        if (query_status)
+            query_status->throwIfKilled();
+
         const auto result = tx.exec(query);
 
         /// A kill after the statement but before the commit must not commit:

@@ -2176,6 +2176,18 @@ def test_postgres_delete_errors(started_cluster):
     assert "Mutations cannot be combined" in error
     assert remote_count() == 10
 
+    # Nor with other commands: each segment would run on its own, so the
+    # first DELETE would commit before a later one is checked.
+    for commands in (
+        "DELETE WHERE id = 1, COMMENT COLUMN id 'c', DELETE WHERE id = 2",
+        "DELETE WHERE id = 1, COMMENT COLUMN id 'c'",
+        "COMMENT COLUMN id 'c', DELETE WHERE id = 1",
+    ):
+        query = f"ALTER TABLE test.pg_delete_errors {commands}"
+        error = node1.query_and_get_error(query)
+        assert "cannot be combined with other ALTER commands" in error, query
+    assert remote_count() == 10
+
     # A table backed by a query cannot be mutated.
     node1.query(
         f"CREATE TABLE test.pg_delete_query_backed "
@@ -2900,8 +2912,16 @@ def test_postgres_delete_replicated_database_runs_once(started_cluster):
 
     # An Alias of the table forwards the delete, so it must run once too.
     node1.query("CREATE TABLE pg_repl.pg_alias ENGINE = Alias('pg_repl', 'pg')")
+    # So does a materialized view whose inner table is PostgreSQL.
+    node1.query("CREATE TABLE pg_repl.mv_src (id Int32, value String) ENGINE = Null")
+    node1.query(
+        f"CREATE MATERIALIZED VIEW pg_repl.pg_mv "
+        f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', 'test_delete_repl', 'postgres', '{pg_pass}') "
+        f"AS SELECT id, value FROM pg_repl.mv_src"
+    )
     node2.query("SYSTEM SYNC DATABASE REPLICA pg_repl")
-    assert "pg_alias" in node2.query("SHOW TABLES FROM pg_repl")
+    tables = node2.query("SHOW TABLES FROM pg_repl")
+    assert "pg_alias" in tables and "pg_mv" in tables
 
     # Lightweight DELETE and the ALTER mutation form, both issued on node1,
     # on the table and through the alias.
@@ -2909,16 +2929,17 @@ def test_postgres_delete_replicated_database_runs_once(started_cluster):
     node1.query("ALTER TABLE pg_repl.pg DELETE WHERE id = 2")
     node1.query("DELETE FROM pg_repl.pg_alias WHERE id = 3")
     node1.query("ALTER TABLE pg_repl.pg_alias DELETE WHERE id = 4")
+    node1.query("ALTER TABLE pg_repl.pg_mv DELETE WHERE id = 5")
 
     # Drain node2's DDL log: had either mutation been replicated it would be executed by now (FIFO log).
     node2.query("SYSTEM SYNC DATABASE REPLICA pg_repl")
 
     # Each row was deleted exactly once on the shared remote.
     cursor.execute("SELECT id FROM test_delete_repl ORDER BY id")
-    assert cursor.fetchall() == [(0,), (5,), (6,), (7,), (8,), (9,)]
+    assert cursor.fetchall() == [(0,), (6,), (7,), (8,), (9,)]
 
     # node1 ran every remote statement and node2 none: not replicated.
-    for row_id in range(1, 5):
+    for row_id in range(1, 6):
         assert node1.contains_in_log(
             f'Query: DELETE FROM \\"test_delete_repl\\" WHERE \\"id\\" = {row_id}'
         )

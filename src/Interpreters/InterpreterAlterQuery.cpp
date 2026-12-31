@@ -657,6 +657,15 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 #endif
     }
 
+    /// An external database commits a mutation at once and cannot roll it
+    /// back, so a later segment that fails would leave it applied. Such a
+    /// mutation must be the whole ALTER; checked before any segment runs.
+    if (segments.size() > 1 && hasCommands<MutationCommands>(segments)
+        && IStorage::tryGetFinalStorageForMutations(table, context)->isExternalDatabase())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A mutation of the external-database table {} cannot be combined with other ALTER commands; "
+            "run it as an ALTER of its own", table->getStorageID().getNameForLogs());
+
     /// Each segment takes its own locks, a multi-segment ALTER is not atomic against concurrent DDL.
     for (auto & segment : segments)
     {

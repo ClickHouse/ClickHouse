@@ -3448,7 +3448,9 @@ bool DatabaseReplicated::shouldReplicateQuery(const ContextPtr & query_context, 
         auto table_id = query_context->resolveStorageID(ast, Context::ResolveOrdinary);
         StoragePtr table = DatabaseCatalog::instance().getTable(table_id, query_context);
 
-        return table->isExternalDatabase();
+        /// Classify what the mutation changes: a view, alias or proxy hands it
+        /// on, e.g. a materialized view to its PostgreSQL inner table.
+        return IStorage::tryGetFinalStorageForMutations(table, query_context)->isExternalDatabase();
     };
 
     const auto has_many_shards = [&]()
