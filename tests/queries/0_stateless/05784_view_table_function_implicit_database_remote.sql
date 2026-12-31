@@ -64,3 +64,5 @@ WHERE event_date >= yesterday() AND NOT is_initial_query AND position(query, '(`
 -- The table of remote() is resolved by the remote server, in its own default database.
 SELECT sum(number), count() FROM remote('127.0.0.2', numbers(4))
 WHERE number IN (SELECT x FROM remote('127.0.0.3', view(SELECT x FROM t_view_implicit_db))); -- { serverError UNKNOWN_TABLE }
+
+DROP TABLE t_view_implicit_db, t_view_implicit_db_arr, s;
