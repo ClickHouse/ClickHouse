@@ -446,6 +446,10 @@ bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTy
     if (!which_field_type.isNativeInteger() && !which_field_type.isFloat64() && !which_field_type.isString())
         return true;
 
+    /// `SimpleAggregateFunction` has the type id of its nested type. The text of a `Bool` is `true` or `false`.
+    if (data_type->hasCustomName() && !isBool(data_type))
+        return true;
+
     return field_type->getTypeId() != data_type->getTypeId();
 }
 
