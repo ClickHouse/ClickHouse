@@ -187,7 +187,8 @@ namespace
                 continue;
             const bool given = is_given(i);
             const IColumn * source = given ? &given_ids : other_ids;
-            const size_t position = given ? i : next_other++;
+            const size_t position = given ? i : next_other;
+            next_other += !given;
             if ((source != range_source) || (position != range_end))
             {
                 copy_range();

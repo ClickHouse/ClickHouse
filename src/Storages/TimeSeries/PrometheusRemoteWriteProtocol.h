@@ -63,8 +63,8 @@ public:
     void write(PreparedRequest request);
 
 private:
-    PreparedRequest prepareImpl(const prometheus::WriteRequest & request, bool look_up_known_series) const;
-    PreparedRequest prepareImpl(const io::prometheus::write::v2::Request & request, bool look_up_known_series) const;
+    [[nodiscard]] PreparedRequest prepareImpl(const prometheus::WriteRequest & request, bool look_up_known_series) const;
+    [[nodiscard]] PreparedRequest prepareImpl(const io::prometheus::write::v2::Request & request, bool look_up_known_series) const;
 
     std::shared_ptr<StorageTimeSeries> time_series_storage;
     LoggerPtr log;

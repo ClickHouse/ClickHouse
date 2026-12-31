@@ -49,6 +49,8 @@ Decimal64 getTimeSeriesTagsBucketStep(const TimeSeriesSettings & settings, const
 /// `offsets[i]` is the end of the range of row `i` in `timestamps`.
 struct TimestampsArray
 {
+    TimestampsArray(ColumnArray::OffsetsView offsets_, const IColumn & timestamps_) : offsets(offsets_), timestamps(timestamps_) {}
+
     ColumnArray::OffsetsView offsets;
     const IColumn & timestamps;
 };
