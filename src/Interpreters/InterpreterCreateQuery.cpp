@@ -61,6 +61,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/formatSettingValue.h>
 
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
@@ -5290,6 +5291,17 @@ BlockIO InterpreterCreateQuery::execute()
 
     /// Before the access check and the `ON CLUSTER` handoff, so both see the resulting `CREATE VIEW`.
     rewriteTableFunctionWithoutTableEngine(create);
+
+    /// A JSON AST can have a value that would make the stored definition impossible to parse. It is rejected here, before the
+    /// query is sent to other hosts, and not in `readJSON`, where the query would be logged with its passwords.
+    if (create.is_dictionary && create.dictionary && create.dictionary->dict_settings)
+    {
+        for (const auto & change : create.dictionary->dict_settings->changes)
+            if (!isSettingValueParseable(change.value))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The value of the setting {} of a dictionary must be a literal or a map from strings to strings",
+                    backQuote(change.name));
+    }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
