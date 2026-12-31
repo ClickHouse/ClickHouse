@@ -2128,7 +2128,8 @@ void MutationsInterpreter::prepare(bool dry_run)
             return !column_in_metadata || isArray(column_in_metadata->type);
         };
 
-        /// `TTLTransform` runs after every stage, and a GROUP BY TTL may resize a member. A column TTL keeps the sizes.
+        /// `TTLTransform` runs after every stage, and a GROUP BY TTL may resize a member. A column TTL
+        /// may do it only in all arrays of the part at once.
         if (std::ranges::any_of(dependencies, is_ttl_target) && metadata_snapshot->hasAnyGroupByTTL())
             return {};
 

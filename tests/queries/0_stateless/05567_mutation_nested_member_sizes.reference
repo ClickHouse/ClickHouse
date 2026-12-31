@@ -42,10 +42,26 @@ a column TTL resets an array to a DEFAULT of other sizes
 [5,6]	[7,8]
 [1,2]	[3,4]
 [5,6]	[7,8]
-the only array of its Nested
-[7]
-[7,8]
+a column TTL resets every array of the Nested
+[7]	[8]
+[5,6]	[7,8]
+[7]	[8]
+[7]	[8]
+the only array of its Nested that the part stores
+[7]	[0]
+[7,8]	[0,0]
+an array that the mutation clears, Compact part
+[1,2]	[]
+[3]	[0]
+an array with a TTL of its own that the mutation only reads
+[1,2]	[0,1]
+[3]	[0]
+[0,0]	[0,1]
+[3]	[0]
 a key array that no part stores keeps its value
+1	[]
+2	[]
+3	[]
 1	[]
 2	[]
 3	[]

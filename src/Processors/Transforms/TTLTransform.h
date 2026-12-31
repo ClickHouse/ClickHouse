@@ -27,7 +27,8 @@ public:
         time_t current_time,
         bool apply_ttl_,
         bool force_,
-        std::shared_ptr<WriteBuffer> ttl_skip_flags_ = nullptr
+        std::shared_ptr<WriteBuffer> ttl_skip_flags_ = nullptr,
+        std::optional<NameSet> rewritten_columns_ = {}
     );
 
     String getName() const override { return "TTL"; }
@@ -56,6 +57,8 @@ private:
     const std::shared_ptr<WriteBuffer> ttl_skip_flags;
     /// The column in which `consume` tags each row with its position in the chunk, if `ttl_skip_flags` is set.
     String ttl_row_position_column_name;
+    /// The columns that a mutation writes. Not set if the whole part is written.
+    const std::optional<NameSet> rewritten_columns;
 
     PreparedSets::Subqueries subqueries_for_sets;
 
@@ -72,6 +75,13 @@ private:
         bool shares_nested_offsets;
     };
     UnorderedMapWithMemoryTracking<String, ExpiredColumnData> expired_columns_data;
+
+    /// Index in `algorithms` -> the array of a `Nested` table that this column TTL resets.
+    UnorderedMapWithMemoryTracking<size_t, String> nested_arrays_with_ttl;
+    /// The arrays of `Nested` tables that the new part stores or that a key reads. The latter have to keep their value even if not stored.
+    NameOrderedSet nested_arrays_of_part;
+    /// The arrays of `Nested` tables with a column TTL that the mutation does not write keep their TTL infos.
+    TTLInfoMap ttl_infos_of_kept_arrays;
 
     /// A `MATERIALIZED` column whose expression reads a column that a column TTL resets to its default.
     /// Its stored value describes the pre-expiry data, so it is recomputed once the TTL algorithms that
@@ -110,6 +120,9 @@ private:
 
     /// Runs the TTL algorithms, recomputing the dependents in between.
     void executeAlgorithms(Block & block);
+
+    /// Throws if an array whose sizes a column TTL changed does not match the others of its `Nested` table in `nested_arrays_of_part`.
+    void checkResizedArrays(const Block & block, const Names & resized_arrays) const;
 
     LoggerPtr log;
 };

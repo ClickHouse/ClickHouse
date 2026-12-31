@@ -140,12 +140,48 @@ INSERT INTO ttl_mutation VALUES (1, '2000-01-01 00:00:00', [1, 2], [3, 4]), (2, 
 ALTER TABLE ttl_mutation MODIFY COLUMN `n.c` Array(UInt64) DEFAULT [7] TTL d SETTINGS materialize_ttl_after_modify = 1; -- { serverError UNFINISHED }
 KILL MUTATION WHERE database = currentDatabase() AND table = 'ttl_mutation' SYNC FORMAT Null;
 SELECT `n.a`, `n.c` FROM ttl_mutation ORDER BY id;
-SELECT 'the only array of its Nested';
+
+SELECT 'a column TTL resets every array of the Nested';
+CREATE TABLE ttl_all (id UInt64, d DateTime, `n.a` Array(UInt64) DEFAULT [7] TTL d, `n.c` Array(UInt64) DEFAULT [8] TTL d) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, merge_with_ttl_timeout = 86400;
+SYSTEM STOP TTL MERGES ttl_all;
+INSERT INTO ttl_all VALUES (1, '2000-01-01 00:00:00', [1, 2], [3, 4]), (2, '2100-01-01 00:00:00', [5, 6], [7, 8]);
+SYSTEM START TTL MERGES ttl_all;
+OPTIMIZE TABLE ttl_all FINAL;
+SELECT `n.a`, `n.c` FROM ttl_all ORDER BY id;
+ALTER TABLE ttl_all UPDATE d = '2000-01-01 00:00:00' WHERE id = 2;
+SELECT `n.a`, `n.c` FROM ttl_all ORDER BY id;
+
+SELECT 'the only array of its Nested that the part stores';
 CREATE TABLE ttl_lone (id UInt64, d DateTime, `n.c` Array(UInt64) DEFAULT [7] TTL d) ENGINE = MergeTree ORDER BY id
 SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, merge_with_ttl_timeout = 86400;
+SYSTEM STOP TTL MERGES ttl_lone;
 INSERT INTO ttl_lone VALUES (1, '2000-01-01 00:00:00', [3, 4]), (2, '2100-01-01 00:00:00', [7, 8]);
+ALTER TABLE ttl_lone ADD COLUMN `n.x` Array(UInt64);
+SYSTEM START TTL MERGES ttl_lone;
 OPTIMIZE TABLE ttl_lone FINAL;
-SELECT `n.c` FROM ttl_lone ORDER BY id;
+SELECT `n.c`, `n.x` FROM ttl_lone ORDER BY id;
+
+SELECT 'an array that the mutation clears, Compact part';
+CREATE TABLE ttl_cleared (id UInt64, d DateTime, v UInt64 TTL d, `n.a` Array(UInt64), `n.c` Array(UInt64) DEFAULT range(v) TTL d,
+    e UInt64 TTL d + INTERVAL length(`n.c`) DAY) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, min_bytes_for_full_part_storage = 0, merge_with_ttl_timeout = 86400;
+SYSTEM STOP TTL MERGES ttl_cleared;
+INSERT INTO ttl_cleared VALUES (1, '2000-01-01 00:00:00', 2, [1, 2], [3, 4], 1), (2, '2100-01-01 00:00:00', 1, [3], [5], 1);
+ALTER TABLE ttl_cleared CLEAR COLUMN `n.c`;
+SELECT `n.a`, `n.c` FROM ttl_cleared ORDER BY id;
+
+SELECT 'an array with a TTL of its own that the mutation only reads';
+CREATE TABLE ttl_not_written (id UInt64, k UInt64, d DateTime, z UInt64 TTL toDateTime(k) + INTERVAL 100 YEAR, `n.a` Array(UInt64) TTL d,
+    `n.m` Array(UInt64) MATERIALIZED range(k)) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, merge_with_ttl_timeout = 86400;
+SYSTEM STOP TTL MERGES ttl_not_written;
+INSERT INTO ttl_not_written VALUES (1, 2, '2000-01-01 00:00:00', 1, [1, 2]), (2, 1, '2100-01-01 00:00:00', 1, [3]);
+ALTER TABLE ttl_not_written UPDATE k = k WHERE 1;
+SELECT `n.a`, `n.m` FROM ttl_not_written ORDER BY id;
+SYSTEM START TTL MERGES ttl_not_written;
+OPTIMIZE TABLE ttl_not_written FINAL;
+SELECT `n.a`, `n.m` FROM ttl_not_written ORDER BY id;
 
 SELECT 'a key array that no part stores keeps its value';
 -- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
@@ -156,6 +192,12 @@ INSERT INTO key_not_stored VALUES (1, 3), (1, 2), (1, 1);
 ALTER TABLE key_not_stored ADD COLUMN `n.b` Array(UInt64), MODIFY ORDER BY (id, `n.b`);
 ALTER TABLE key_not_stored ADD COLUMN `n.c` Array(UInt64) DEFAULT range(v);
 ALTER TABLE key_not_stored MATERIALIZE COLUMN `n.c`; -- { serverError UNFINISHED }
+KILL MUTATION WHERE database = currentDatabase() AND table = 'key_not_stored' SYNC FORMAT Null;
+SELECT v, `n.b` FROM key_not_stored ORDER BY v;
+ALTER TABLE key_not_stored UPDATE `n.c` = [] WHERE 1;
+ALTER TABLE key_not_stored MODIFY COLUMN `n.c` Array(UInt64) DEFAULT [7] TTL toDateTime(v) + INTERVAL 1 DAY SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE key_not_stored FINAL; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+ALTER TABLE key_not_stored UPDATE v = v WHERE 1; -- { serverError UNFINISHED }
 KILL MUTATION WHERE database = currentDatabase() AND table = 'key_not_stored' SYNC FORMAT Null;
 SELECT v, `n.b` FROM key_not_stored ORDER BY v;
 

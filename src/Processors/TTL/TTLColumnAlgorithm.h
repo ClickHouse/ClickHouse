@@ -26,8 +26,7 @@ public:
         const String & column_name_,
         DefaultExpressionBuilder build_default_expression_,
         bool is_compact_part_,
-        bool shares_nested_offsets_,
-        bool must_keep_array_sizes_
+        bool shares_nested_offsets_
     );
 
     void execute(Block & block) override;
@@ -38,7 +37,6 @@ public:
 
 private:
     ColumnPtr executeDefaultExpression(const Block & block);
-    void replaceColumn(ColumnPtr & column, ColumnPtr new_column) const;
 
     const String column_name;
     /// Called on the first expired value, so a default that cannot be built fails only a merge that resets the column.
@@ -48,8 +46,6 @@ private:
     bool is_fully_empty = true;
     bool is_compact_part;
     bool shares_nested_offsets;
-    /// The table has another array in the same `Nested`.
-    bool must_keep_array_sizes;
 };
 
 }

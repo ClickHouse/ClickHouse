@@ -4821,7 +4821,9 @@ private:
                     NamesAndTypesList{} /*expired_columns*/,
                     ctx->time_of_mutation,
                     true /*apply_ttl*/,
-                    true /*force*/);
+                    true /*force*/,
+                    nullptr /*ttl_skip_flags*/,
+                    ctx->updated_header.getNamesAndTypesList().getNameSet());
                 subqueries = transform->getSubqueries();
                 builder->addTransform(std::move(transform));
             }
