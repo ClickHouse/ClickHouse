@@ -557,7 +557,7 @@ bool SLRUFileCachePriority::collectCandidatesForEvictionInProtected(
         {
             while (!key_candidates.candidates.empty())
             {
-                auto iterator = key_candidates.candidates.back()->getQueueIterator();
+                auto iterator = key_candidates.candidates.back().metadata->getQueueIterator();
                 auto * slru_iterator = assert_cast<SLRUIterator *>(iterator->getNestedOrThis());
                 auto entry = slru_iterator->getEntry();
                 chassert(entry->size > 0);

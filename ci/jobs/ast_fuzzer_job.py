@@ -337,7 +337,6 @@ def get_run_command(
         f"docker run "
         # For sysctl
         "--privileged "
-        "--network=host "
         f"--memory={Utils.physical_memory() - RUNNER_MEMORY_RESERVE} "
         "--tmpfs /tmp/clickhouse:mode=1777 "
         f"--volume={WORKSPACE_PATH}:/workspace "

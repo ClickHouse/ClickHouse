@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-object-storage, no-replicated-database, no-shared-merge-tree
-# no-fasttest: an encrypted disk requires USE_SSL
+# Tags: no-object-storage, no-replicated-database, no-shared-merge-tree
 # no-object-storage: the default disk must not contribute DirectorySync events
 # no-shared-merge-tree: custom disk
 

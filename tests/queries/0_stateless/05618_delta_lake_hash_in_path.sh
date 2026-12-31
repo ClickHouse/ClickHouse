@@ -30,17 +30,28 @@ DROP TABLE t_one;
 DROP TABLE t_two;
 "
 
+# Data files first, then the log in version order, so a copy that stops at a failed statement leaves no commit that references a missing file.
+function table_files()
+{
+    (
+        cd "$1" || exit 1
+        find . -type f -not -path './_delta_log/*' -printf '%P\n'
+        find _delta_log -type f -name '*.json' | LC_ALL=C sort
+        find _delta_log -type f -not -name '*.json' | LC_ALL=C sort
+    )
+}
+
 # Print the statements copying template $1 to the S3 key $2 (URL-encoded) or to the Azure blob path $2.
 function copy_s3()
 {
-    (cd "$DIR/$1" && find . -type f -printf '%P\n') | while read -r file; do
+    table_files "$DIR/$1" | while read -r file; do
         echo "INSERT INTO FUNCTION s3('$S3/$2/$file', 'test', 'testtest', 'RawBLOB') SELECT * FROM file('$DIR/$1/$file', 'RawBLOB');"
     done
 }
 
 function copy_azure()
 {
-    (cd "$DIR/$1" && find . -type f -printf '%P\n') | while read -r file; do
+    table_files "$DIR/$1" | while read -r file; do
         echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/$2/$file', 'RawBLOB') SELECT * FROM file('$DIR/$1/$file', 'RawBLOB');"
     done
 }

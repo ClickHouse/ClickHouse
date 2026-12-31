@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: RapidJSON, S2 and OpenSSL functions are not available in the fast test build.
+-- no-fasttest: RapidJSON and S2 functions are not available in the fast test build.
 -- Random settings limits: short_circuit_function_evaluation_for_nulls_threshold=(1, None)
 -- A function that rejects the default value of its argument type (an empty string, zero, the zero
 -- time) must still accept a LowCardinality argument, whose dictionary always holds that value, and a
