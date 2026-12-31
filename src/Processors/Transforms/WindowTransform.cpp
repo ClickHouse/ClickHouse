@@ -459,6 +459,16 @@ void WindowTransform::computeQueryResultPreview()
 
         if (sink.hasData())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A window transform computing a query result preview finished with unread output");
+
+        /// An empty preview is a preview state of its own: it replaces the previous one and tells the
+        /// client to clear it, so it is forwarded instead of being dropped (a preview emptied upstream
+        /// by `HAVING`, `OFFSET` or `LIMIT` arrives here with no rows).
+        /// Inside the guard: these steps allocate, and a preview must not fail the query.
+        if (!computed.hasColumns())
+            computed.setColumns(outputs.front().getHeader().cloneEmptyColumns(), 0);
+
+        /// A copy of the pointer, so the handler below still has it if `add` throws.
+        computed.getChunkInfos().add(preview_info);
     }
     catch (const Exception & e)
     {
@@ -466,13 +476,6 @@ void WindowTransform::computeQueryResultPreview()
         return;
     }
 
-    /// An empty preview is a preview state of its own: it replaces the previous one and tells the
-    /// client to clear it, so it is forwarded instead of being dropped (a preview emptied upstream
-    /// by `HAVING`, `OFFSET` or `LIMIT` arrives here with no rows).
-    if (!computed.hasColumns())
-        computed.setColumns(outputs.front().getHeader().cloneEmptyColumns(), 0);
-
-    computed.getChunkInfos().add(std::move(preview_info));
     pending_query_result_preview = std::move(computed);
 }
 

@@ -292,6 +292,11 @@ void MergeSortingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 nu
     try
     {
         preview = build_preview();
+        if (!preview || !preview.hasRows())
+            return;
+
+        /// Inside the guard: the annotation allocates, and a preview must not fail the query.
+        markAsQueryResultPreview(preview, std::shared_ptr<QueryResultPreviewsControl>(query_result_previews, &query_result_previews->control));
     }
     catch (const Exception & e)
     {
@@ -299,10 +304,6 @@ void MergeSortingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 nu
         return;
     }
 
-    if (!preview || !preview.hasRows())
-        return;
-
-    markAsQueryResultPreview(preview, std::shared_ptr<QueryResultPreviewsControl>(query_result_previews, &query_result_previews->control));
     generated_chunk = std::move(preview);
 }
 

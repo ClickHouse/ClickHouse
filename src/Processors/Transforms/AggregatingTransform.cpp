@@ -2006,6 +2006,11 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
     try
     {
         preview = build_preview();
+        if (!preview.getNumRows())
+            return;
+
+        /// Inside the guard: the annotation allocates, and a preview must not fail the query.
+        markAsQueryResultPreview(preview, std::shared_ptr<QueryResultPreviewsControl>(query_result_previews, &query_result_previews->control));
     }
     catch (const Exception & e)
     {
@@ -2013,10 +2018,6 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
         return;
     }
 
-    if (!preview.getNumRows())
-        return;
-
-    markAsQueryResultPreview(preview, std::shared_ptr<QueryResultPreviewsControl>(query_result_previews, &query_result_previews->control));
     pending_query_result_preview = std::move(preview);
 }
 
