@@ -2,7 +2,6 @@
 description: 'Documentation for the Dynamic data type in ClickHouse, which can store
   values of different types in a single column'
 sidebarTitle: 'Dynamic'
-slug: /sql-reference/data-types/dynamic
 title: 'Dynamic'
 doc_type: 'guide'
 ---
@@ -183,6 +182,8 @@ SELECT d::Nullable(Float64) FROM test;
 │                            0 │
 └──────────────────────────────┘
 ```
+
+A type that cannot be converted to the destination type causes an error only if the column contains values of this type.
 
 ### Converting a Variant column to Dynamic column {#converting-a-variant-column-to-dynamic-column}
 

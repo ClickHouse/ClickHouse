@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/Formats/RowInputFormatWithDiagnosticInfo.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/ParsedTemplateFormatString.h>
@@ -45,12 +46,14 @@ private:
     bool deserializeField(const DataTypePtr & type,
         const SerializationPtr & serialization, IColumn & column, size_t file_column);
 
-    bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out) override;
+    bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number) override;
     void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) override;
 
     bool isGarbageAfterField(size_t after_col_idx, ReadBuffer::Position pos) override;
+    void switchReadBuffer(ReadBuffer & in_) override;
 
-    std::unique_ptr<PeekableReadBuffer> buf;
+    std::unique_ptr<PeekableReadBuffer> owned_buf;
+    PeekableReadBuffer * buf;
     const DataTypes data_types;
 
     FormatSettings settings;
@@ -59,7 +62,7 @@ private:
     const ParsedTemplateFormatString row_format;
 
     bool end_of_stream = false;
-    std::vector<size_t> always_default_columns;
+    VectorWithMemoryTracking<size_t> always_default_columns;
     const char default_csv_delimiter;
 
     const std::string row_between_delimiter;
@@ -90,13 +93,14 @@ public:
     ReturnType tryReadPrefixOrSuffix(size_t & input_part_beg, size_t input_part_end);
     bool checkForSuffix();
 
-    void setReadBuffer(PeekableReadBuffer & buf_) { buf = &buf_; }
+    void setReadBuffer(PeekableReadBuffer & buf_) { switchReadBuffer(buf_); row_num = 0; }
+    void switchReadBuffer(PeekableReadBuffer & buf_) { buf = &buf_; }
 
     void skipDelimiter(size_t index);
     void skipRowEndDelimiter();
     void skipRowBetweenDelimiter();
 
-    size_t getFormatDataIdx() const { return format_data_idx; }
+    [[nodiscard]] size_t getFormatDataIdx() const { return format_data_idx; }
 
 private:
     PeekableReadBuffer * buf;
@@ -123,6 +127,7 @@ public:
 
 private:
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     const ParsedTemplateFormatString format;

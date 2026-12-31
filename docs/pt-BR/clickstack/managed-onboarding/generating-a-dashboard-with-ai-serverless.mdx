@@ -1,0 +1,166 @@
+---
+title: 'Geração de dashboards com IA'
+sidebarTitle: 'Gerar um dashboard com IA'
+description: 'Descreva em linguagem natural o dashboard que você deseja e o ClickHouse Observability o cria a partir da sua telemetria, registrando cada etapa em um AI Notebook para que você possa ver os dados por trás do resultado.'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'dashboards', 'Text-to-Dashboard', 'IA', 'AI Notebooks', 'gerar dashboard', 'linguagem natural', 'visão geral do serviço']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+<Info>
+  **Resumo**
+
+  Descreva em linguagem natural o dashboard que você deseja e o ClickHouse Observability o cria a partir da telemetria que você já está enviando. A IA trabalha em um notebook, então você pode abrir cada etapa e ver os dados por trás do resultado.
+
+  Tempo necessário: cerca de 5 minutos
+</Info>
+
+## Por que gerar seu primeiro dashboard {#why-generate-your-first-dashboard}
+
+Sua telemetria já está chegando, então o próximo passo é um dashboard: uma única página que mostra se seus serviços estão saudáveis. Criar um manualmente exige conhecer primeiro o seu schema: qual coluna contém o nome do serviço, como um erro é registrado e quais spans contam como uma requisição.
+
+O [Text-to-Dashboard](/pt-BR/clickstack/observability/text-to-dashboard) faz esse trabalho por você. Basta descrever o que você quer ver. A IA analisa seus dados, cria blocos com base no que encontra, verifica se cada bloco retorna dados e salva um dashboard que você pode abrir e editar.
+
+Tudo isso acontece em um [AI Notebook](/pt-BR/clickstack/observability/notebooks). Cada etapa executada pela IA fica registrada ali como um bloco, da leitura do seu schema ao teste do dashboard pronto, e você pode abrir qualquer etapa para ver os dados que ela retornou. Assim, é possível conferir como a IA chegou ao resultado antes de confiar nele.
+
+<Note>
+  **Ainda não tem dados?**
+
+  A IA trabalha com base nos dados do seu serviço. Comece com [Instrumente sua aplicação com OpenTelemetry](/pt-BR/clickstack/managed-onboarding/instrument-application-serverless) ou envie um lote de dados de amostra conforme descrito em [Conectando um Coletor OpenTelemetry](/pt-BR/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless#send-sample-data).
+</Note>
+
+## Pré-requisitos {#prerequisites}
+
+* Um serviço do ClickHouse Observability que esteja recebendo telemetria. Se você ainda não tiver um, siga o [Guia de primeiros passos](/pt-BR/clickstack/observability/getting-started).
+* IA Generativa ativada para sua equipe. Um administrador da equipe pode ativá-la em **Team settings**, na seção **IA Generativa**. Consulte [Como habilitar a IA Generativa](/pt-BR/clickstack/observability/notebooks#enabling-generative-ai).
+* Uma função que permita usar AI Notebooks e criar dashboards.
+
+## Gerar um dashboard {#generate-a-dashboard}
+
+As capturas de tela abaixo acompanham uma execução real com o OpenTelemetry demo, uma aplicação de demonstração de loja online. Seus serviços e números serão diferentes, mas as etapas são as mesmas.
+
+<Steps>
+  <Step title="Abra Generate with AI" id="open-generate-with-ai">
+    Selecione **Dashboards** na barra lateral. Abra **New Dashboard** e selecione **Generate with AI**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Página Dashboards com o menu New Dashboard aberto, mostrando Saved Dashboard, Temporary Dashboard e Generate with AI](/images/clickstack/getting-started/observability-ai-dashboard-menu.png)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Descreva o dashboard" id="describe-the-dashboard">
+    Diga o que você quer que o dashboard mostre, como faria ao pedir a um colega. Para um primeiro dashboard, peça uma visão geral dos seus serviços:
+
+    ```text wrap
+    Create a dashboard that gives me a complete overview of my services. Include request volume, error rate, and p95 latency by service, and the most common errors.
+    ```
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Diálogo Generate dashboard with AI com um prompt solicitando uma visão geral dos serviços e o botão Generate dashboard](/images/clickstack/getting-started/observability-ai-dashboard-prompt.png)
+      </Frame>
+    </div>
+
+    Você não precisa informar nomes de tabelas ou colunas. A IA examina seus dados primeiro e monta o dashboard a partir do que encontra. Se seus dados não contiverem o que você pediu, ela avisa em vez de criar blocos genéricos.
+
+    Selecione **Generate dashboard**.
+  </Step>
+
+  <Step title="Acompanhe a IA no notebook" id="follow-the-ai-in-the-notebook">
+    Um AI Notebook é aberto com seu prompt no topo. Cada etapa aparece logo abaixo à medida que a IA trabalha. Nesta execução, foram cinco:
+
+    1. Ela inspecionou o schema de traces e os valores de código de status para entender como uma requisição e um erro são registrados.
+    2. Ela verificou quais serviços têm tráfego e erros recentes.
+    3. Ela pré-visualizou os erros mais comuns entre os serviços.
+    4. Ela salvou o dashboard.
+    5. Ela executou cada bloco do novo dashboard para confirmar que todos retornam dados.
+
+    O notebook termina com um **Resumo**, que traz um link para o dashboard, indica a fonte de dados usada pela IA, lista cada bloco com a forma como é calculado e acrescenta observações sobre os dados.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![AI Notebook mostrando o prompt, cinco etapas executadas pela IA e um Resumo com link para o dashboard Service Overview e a lista de seus blocos](/images/clickstack/getting-started/observability-ai-dashboard-notebook.png)
+      </Frame>
+    </div>
+
+    Aqui, o resumo informa um dashboard de seis blocos criado a partir da fonte de dados Traces, abrangendo 13 serviços, com todos os blocos retornando dados da última hora. O dashboard foi salvo 35 segundos após o envio do prompt.
+  </Step>
+
+  <Step title="Abra uma etapa para ver os dados por trás dela" id="open-a-step">
+    As etapas que retornaram dados têm uma seta ao lado do título. Selecione-a para ver o que a IA viu. Ao abrir **Preview most common error groups across services**, você vê os erros que a IA encontrou, agrupados por serviço, operação e mensagem, antes de criar o dashboard.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![AI Notebook com uma etapa aberta mostrando uma tabela de contagens de erros por serviço, nome do span e mensagem de status, com um botão Restart from Here abaixo](/images/clickstack/getting-started/observability-ai-dashboard-notebook-step.png)
+      </Frame>
+    </div>
+
+    Se uma etapa mostrar a IA seguindo em uma direção que você não pretendia, selecione **Restart from Here** para continuar a partir desse ponto com um prompt diferente. Consulte [Ramificação de uma investigação](/pt-BR/clickstack/observability/notebooks#branching).
+  </Step>
+
+  <Step title="Abra seu dashboard" id="open-your-dashboard">
+    Selecione o link no topo do **Resumo**. Nesta execução, ele é **Open the Service Overview dashboard**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Dashboard Service Overview gerado, com gráficos de volume de requisições, taxa de erros, latência p95 e erros ao longo do tempo por serviço, uma tabela de resumo dos serviços e uma tabela dos erros mais comuns](/images/clickstack/getting-started/observability-ai-dashboard-result.png)
+      </Frame>
+    </div>
+
+    O dashboard deste exemplo tem seis blocos:
+
+    * Volume de requisições, taxa de erros e latência p95 de cada serviço, em gráficos.
+    * Erros ao longo do tempo de cada serviço, em barras empilhadas.
+    * Uma tabela de resumo com uma linha por serviço.
+    * Uma tabela dos erros mais comuns por serviço, operação e mensagem.
+
+    A IA também adicionou um filtro **Service**, que restringe todos os blocos aos serviços que você escolher. O dashboard fica salvo para sua equipe, e você pode encontrá-lo novamente em **Dashboards**.
+  </Step>
+</Steps>
+
+## Verifique e refine o resultado {#check-and-refine-the-result}
+
+Um dashboard gerado por IA pode conter uma consulta ou suposição incorreta, por isso revise-o antes de usá-lo para tomar decisões:
+
+* Leia as notas no **Resumo**. Elas descrevem as suposições feitas pela IA. Nesta execução, ela observou que o bloco **Most Common Errors** contabiliza todos os spans com erro, inclusive os spans do gerador de carga.
+* Verifique a fonte de dados, o filtro e a agregação de cada bloco e altere o intervalo de tempo para confirmar que os blocos são atualizados.
+
+Para alterar o dashboard, volte ao notebook e faça a solicitação. A IA atualiza o mesmo dashboard em vez de criar um novo. Por exemplo:
+
+```text
+Leave the load-generator service out of the Most Common Errors tile.
+```
+
+Nesta execução, a IA buscou o dashboard, alterou apenas aquele bloco e o executou novamente para confirmar o resultado.
+
+Você também pode editar os blocos e o layout por conta própria usando os [controles do dashboard](/pt-BR/clickstack/observability/features/dashboards/overview).
+
+### Prompts para experimentar a seguir {#prompts-to-try-next}
+
+Adapte-os aos dados do seu serviço:
+
+* `Create a dashboard for <service> with request volume, error rate, and p95 latency by endpoint.`
+* `Create a dashboard showing log volume over time, error counts by service, and the most frequent error messages.`
+* `Build a dashboard for failed payments. Show how often they happen, and break them down by service and error message.`
+
+Cite um campo pelo nome quando o significado dele não for óbvio a partir do schema e explique como um erro ou falha é identificado nos seus dados.
+
+## Se não funcionar {#if-it-does-not-work}
+
+* Se a opção **Generate with AI** não estiver disponível, peça a um administrador da equipe que verifique se a IA Generativa está ativada e se a sua função tem permissão para usar AI Notebooks e criar dashboards.
+* Se a IA informar que seus dados não contêm o que você pediu, confira na **Busca** se os dados estão chegando e, em seguida, especifique a fonte de dados ou os campos no seu prompt.
+* Se um bloco estiver vazio, amplie o intervalo de tempo. Um bloco vazio também pode indicar que um filtro está restritivo demais.
+* Se os blocos responderem a uma pergunta diferente da que você pretendia, diga isso no notebook. Especifique os serviços e campos que lhe interessam e explique como você define um erro.
+
+## Próximos passos {#next-steps}
+
+* [Text-to-Dashboard](/pt-BR/clickstack/observability/text-to-dashboard): referência sobre a geração de dashboards.
+* [AI Notebooks](/pt-BR/clickstack/observability/notebooks): use o mesmo notebook para investigar um problema, adicionar seus próprios blocos e compartilhar o resultado.
+* [Dashboards e visualizações](/pt-BR/clickstack/observability/features/dashboards/overview): edite blocos, adicione filtros e organize seus dashboards.
+* [Modelos de dashboard](/pt-BR/clickstack/observability/features/dashboards/dashboard-templates): comece com um dashboard pronto para infraestruturas e aplicações comuns.
+* [Alertas](/pt-BR/clickstack/observability/features/alerts#dashboard-alerts): crie alertas com base em um gráfico do seu novo dashboard.
+* [Conectando um agente de IA ao servidor MCP](/pt-BR/clickstack/managed-onboarding/using-the-mcp-server-serverless): peça a um agente no seu próprio editor que investigue seus dados e crie dashboards.

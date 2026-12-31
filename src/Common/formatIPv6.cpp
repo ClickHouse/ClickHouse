@@ -12,56 +12,6 @@
 namespace DB
 {
 
-/** Further we want to generate constexpr array of strings with sizes from sequence of unsigned ints [0..N)
- *  in order to use this arrey for fast conversion of unsigned integers to strings
- */
-namespace detail
-{
-    template <unsigned... digits>
-    struct ToChars
-    {
-        static const char value[];
-        static const size_t size;
-     };
-
-    template <unsigned... digits>
-    constexpr char ToChars<digits...>::value[] = {('0' + digits)..., 0};
-
-    template <unsigned... digits>
-    constexpr size_t ToChars<digits...>::size = sizeof...(digits);
-
-    template <unsigned rem, unsigned... digits>
-    struct Decompose : Decompose<rem / 10, rem % 10, digits...> {};
-
-    template <unsigned... digits>
-    struct Decompose<0, digits...> : ToChars<digits...> {};
-
-    template <>
-    struct Decompose<0> : ToChars<0> {};
-
-    template <unsigned num>
-    struct NumToString : Decompose<num> {};
-
-    template <class T, T... ints>
-    static consteval std::array<std::pair<const char *, size_t>, sizeof...(ints)> str_make_array_impl(std::integer_sequence<T, ints...>)
-    {
-        return std::array<std::pair<const char *, size_t>, sizeof...(ints)> { std::pair<const char *, size_t> {NumToString<ints>::value, NumToString<ints>::size}... };
-    }
-}
-
-/** str_make_array<N>() - generates static array of std::pair<const char *, size_t> for numbers [0..N), where:
- *      first - null-terminated string representing number
- *      second - size of the string as would returned by strlen()
- */
-template <size_t N>
-static consteval std::array<std::pair<const char *, size_t>, N> str_make_array()
-{
-    return detail::str_make_array_impl(std::make_integer_sequence<int, N>{});
-}
-
-/// This will generate static array of pair<const char *, size_t> for [0..255] at compile time
-extern constexpr auto one_byte_to_string_lookup_table = str_make_array<256>();
-
 /// integer logarithm, return ceil(log(value, base)) (the smallest integer greater or equal than log(value, base)
 static constexpr UInt32 intLog(const UInt32 value, const UInt32 base, const bool carry)
 {
@@ -75,7 +25,10 @@ template <UInt32 base, typename T>
 static void printInteger(char *& out, T value)
 {
     if (value == 0)
-        *out++ = '0';
+    {
+        *out = '0';
+        ++out;
+    }
     else
     {
         constexpr size_t buffer_size = sizeof(T) * intLog(256, base, false);
@@ -153,14 +106,20 @@ void formatIPv6(const unsigned char * src, char *& dst, uint8_t zeroed_tail_byte
             if (i >= best_base && i < (best_base + best.len))
             {
                 if (i == best_base)
-                    *dst++ = ':';
+                {
+                    *dst = ':';
+                    ++dst;
+                }
                 continue;
             }
         }
 
         /// Are we following an initial run of 0x00s or any real hex?
         if (i != 0)
-            *dst++ = ':';
+        {
+            *dst = ':';
+            ++dst;
+        }
 
         /// Is this address an encapsulated IPv4?
         if (i == 6 && best.base == 0 && (best.len == 6 || (best.len == 5 && words[5] == 0xffffu)))
@@ -179,7 +138,10 @@ void formatIPv6(const unsigned char * src, char *& dst, uint8_t zeroed_tail_byte
 
     /// Was it a trailing run of 0x00's?
     if (best.base != -1 && static_cast<size_t>(best.base) + static_cast<size_t>(best.len) == words.size())
-        *dst++ = ':';
+    {
+        *dst = ':';
+        ++dst;
+    }
 }
 
 #if defined(__SSE4_1__)

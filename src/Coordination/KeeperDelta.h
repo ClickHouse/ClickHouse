@@ -93,6 +93,13 @@ struct SubDeltaEnd
 {
 };
 
+/// The new value of the node of an `Increment` request. It changes nothing by itself: the node is changed by the other deltas
+/// of the request. It tells the value to the processing of the request, and of the requests that follow it in a multi request.
+struct IncrementedValueDelta
+{
+    int64_t value = 0;
+};
+
 struct AddAuthDelta
 {
     int64_t session_id;
@@ -120,6 +127,7 @@ struct KeeperDelta
         AddAuthDelta,
         ErrorDelta,
         SubDeltaEnd,
+        IncrementedValueDelta,
         FailedMultiDelta,
         CloseSessionDelta>;
 
@@ -127,14 +135,14 @@ struct KeeperDelta
 
     KeeperDelta(int64_t zxid_, Coordination::Error error) : KeeperDelta("", zxid_, ErrorDelta{error}) { }
 
-    KeeperDelta(int64_t zxid_, Operation subdelta) : KeeperDelta("", zxid_, subdelta) { }
+    KeeperDelta(int64_t zxid_, Operation subdelta) : KeeperDelta("", zxid_, std::move(subdelta)) { }
 
     String path;
     int64_t zxid;
     Operation operation;
 };
 
-/// For the duration of a preprocessRequest call, these fields accumulate changes made by the
+/// For the duration of a preprocessOneRequest call, these fields accumulate changes made by the
 /// transaction that's being preprocessed. These deltas are already applied to uncommitted stats;
 /// if the transaction fails, they must be rolled back.
 struct KeeperStagingTransaction

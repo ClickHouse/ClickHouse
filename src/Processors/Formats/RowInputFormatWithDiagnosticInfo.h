@@ -13,7 +13,7 @@ class RowInputFormatWithDiagnosticInfo : public IRowInputFormat
 public:
     RowInputFormatWithDiagnosticInfo(SharedHeader header_, ReadBuffer & in_, const Params & params_);
 
-    std::pair<String, String> getDiagnosticAndRawDataImpl(bool is_errors_record);
+    std::pair<String, String> getDiagnosticAndRawDataImpl(bool is_errors_record, size_t bytes_read_before_buffer = 0);
     String getDiagnosticInfo() override;
     std::pair<String, String> getDiagnosticAndRawData() override;
 
@@ -21,12 +21,19 @@ public:
 
 protected:
     void updateDiagnosticInfo();
+    /// The same as if `updateDiagnosticInfo` was called at the start of every row of a batch of rows
+    /// that have been read from the buffer without refilling it. The offsets are from the start of the buffer.
+    void updateDiagnosticInfoAfterBatch(size_t rows, size_t offset_of_previous_row, size_t offset_of_last_row);
     bool deserializeFieldAndPrintDiagnosticInfo(const String & col_name, const DataTypePtr & type, IColumn & column,
                                                 WriteBuffer & out, size_t file_column);
 
-    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out) = 0;
+    /// Print diagnostics for the row at the current position; `row_number` is its 1-based number
+    /// (during diagnostics `getRowNum` already counts the failed row).
+    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number) = 0;
     virtual void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) = 0;
     virtual bool isGarbageAfterField(size_t after_input_pos_idx, ReadBuffer::Position pos) = 0;
+    /// Replaces the buffer and keeps the parse state.
+    virtual void switchReadBuffer(ReadBuffer & in_) = 0;
 
 private:
     /// How many bytes were read, not counting those still in the buffer.

@@ -3,7 +3,9 @@ set(USEARCH_PROJECT_DIR "${ClickHouse_SOURCE_DIR}/contrib/usearch")
 add_library(_usearch INTERFACE)
 target_include_directories(_usearch SYSTEM INTERFACE ${USEARCH_PROJECT_DIR}/include)
 
-target_link_libraries(_usearch INTERFACE _fp16)
+# `include/fp16/fp16.h` has the only two functions of the FP16 library that usearch uses: exact conversions between
+# half and single precision. Without them it falls back to approximate ones (SimSIMD) or to `_Float16`.
+target_include_directories(_usearch SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_definitions(_usearch INTERFACE USEARCH_USE_FP16LIB)
 
 # SimSIMD supports x86 and ARM platforms. The latter requires Clang 19 because older versions had a buggy bf16 implementation.

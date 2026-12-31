@@ -1,13 +1,13 @@
 #pragma once
 
 #include <IO/CompressedReadBufferWrapper.h>
+#include <IO/LZMA/LZMA.h>
 #include <IO/ReadBuffer.h>
-
-#include <lzma.h>
 
 namespace DB
 {
 
+/// Decompresses the data in the `.xz` format, see `IO/LZMA/LZMA.h`.
 class LZMAInflatingReadBuffer : public CompressedReadBufferWrapper
 {
 public:
@@ -22,8 +22,12 @@ public:
 private:
     bool nextImpl() override;
 
-    lzma_stream lstr{};
-    bool eof_flag;
+    LZMA::CoderPtr decoder;
+    /// The part of the buffer of the nested stream that is not decompressed yet.
+    const UInt8 * input_pos = nullptr;
+    const UInt8 * input_end = nullptr;
+    bool has_read_input = false;
+    bool eof_flag = false;
 };
 
 }

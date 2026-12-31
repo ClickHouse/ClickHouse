@@ -2,12 +2,10 @@
 sidebarTitle: 'Configuração da autenticação JWT'
 slug: /cloud/security/jwt-authentication-setup
 title: 'Configuração da autenticação JWT'
-description: 'Como configurar provedores de autenticação JWT (JWKS) para cada serviço do ClickHouse Cloud pelo Console'
+description: 'Como configurar provedores de autenticação JWT (JWKS) para um serviço do ClickHouse Cloud pelo console ou para um cluster do ClickHouse Privado na configuração do servidor'
 doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', 'autenticação', 'provedor de identidade', 'RS256']
+keywords: ['ClickHouse Cloud', 'ClickHouse Privado', 'JWT', 'JWKS', 'autenticação', 'provedor de identidade', 'RS256']
 ---
-
-import { Image } from "/snippets/pt-BR/components/Image.jsx";
 
 import { EnterprisePlanFeatureBadge } from "/snippets/pt-BR/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
@@ -15,87 +13,156 @@ import { VersionBadge } from "/snippets/pt-BR/components/VersionBadge/VersionBad
 
 <VersionBadge minVersion="26.4" />
 
-<EnterprisePlanFeatureBadge feature="Autenticação JWT com provedor de identidade personalizado" />
+Você pode autenticar conexões com o ClickHouse usando JSON Web Tokens (JWTs) em vez de senhas de banco de dados. Seu provedor de identidade emite tokens de curta duração, e o ClickHouse valida cada token com base nas chaves públicas de um documento JSON Web Key Set (JWKS), disponível em uma URL configurada por você.
+
+Este guia abrange o ClickHouse Cloud e o ClickHouse Privado. Selecione **Cloud** ou **Privado** para exibir as etapas correspondentes à sua implantação. Para conhecer a estrutura de um JWT, suas claims obrigatórias, as claims de funções e de concessões e os usuários efêmeros, consulte a referência [Autenticação JWT](/pt-BR/concepts/features/security/external-authenticators/jwt).
 
 <Tip>
-  Este guia aborda a configuração de provedores JWKS no Cloud Console. Para saber como gerar um JWT e como é sua estrutura — as claims obrigatórias, as claims de funções e grants e o funcionamento dos usuários efêmeros — consulte a referência sobre [Autenticação JWT](/pt-BR/concepts/features/security/external-authenticators/jwt).
+  **Usa o Microsoft Entra ID?**
+
+  Siga o guia [Autenticação JWT com Microsoft Entra ID](/pt-BR/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id). Ele aborda a configuração do Entra ID, a configuração do ClickHouse e como mapear as app roles do Entra ID para os papéis do ClickHouse.
 </Tip>
-
-O ClickHouse Cloud permite autenticar conexões com um serviço usando JSON Web Tokens (JWTs) validados nos seus próprios endpoints de JSON Web Key Set (JWKS). Em vez de gerenciar credenciais de banco de dados, seu provedor de identidade emite tokens de curta duração que o ClickHouse verifica com base nas chaves públicas publicadas em um URL JWKS configurado por você.
-
-Você pode configurar esses provedores JWKS para cada serviço em **Settings → Security** no Cloud Console do ClickHouse.
-
-<div id="before-you-begin">
-  ## Antes de começar
-</div>
-
-Para configurar provedores JWT para um serviço, você precisa de:
-
-* Uma organização no plano **Enterprise**.
-* Um serviço executando o **ClickHouse versão 26.4 ou posterior**.
-* Uma função com a permissão `control-plane:service:manage` no serviço (por exemplo, **Admin** ou **Service admin**). Os membros sem essa permissão veem a seção como somente leitura.
-* Uma URL JWKS **HTTPS** acessível publicamente que publique pelo menos uma chave **RSA** (`RS256`) ou, para serviços na versão 26.8 ou posterior, uma chave **EC** (`ES256`, `ES384`, `ES512`).
-
-<Note>
-  Provedores baseados em JWKS aceitam chaves **RSA** e, a partir da versão 26.8, chaves **EC** nas curvas P-256, P-384 e P-521. Um documento JWKS pode conter outros tipos de chave, mas deve haver pelo menos uma chave utilizável.
-</Note>
 
 ## Como funciona {#how-it-works}
 
-O cliente (seu provedor de identidade ou aplicação) gera um JWT e o assina com sua **chave privada**. O token deve seguir o [formato de token](/pt-BR/concepts/features/security/external-authenticators/jwt#token-claims) esperado. Em seguida, o ClickHouse o verifica usando as chaves **públicas** publicadas no URL do seu JWKS:
+Seu provedor de identidade ou aplicação cria um JWT e o assina com sua **chave privada**. O token deve usar o [formato de token](/pt-BR/concepts/features/security/external-authenticators/jwt#token-claims) esperado pelo ClickHouse. Em seguida, o ClickHouse valida o token com base nas chaves **públicas** disponíveis na sua URL do JWKS:
 
-1. O ClickHouse lê o cabeçalho `kid` (ID da chave) do token e seleciona a chave correspondente no documento JWKS.
-2. Ele verifica a assinatura do token usando essa chave pública e valida as claims `iss` (emissor) e `aud` (audiência) em relação à configuração do seu provedor.
-3. Em caso de sucesso, a conexão é estabelecida como um usuário efêmero, cujos direitos de acesso são derivados das claims `clickhouse:grants` e `clickhouse:roles` do token, limitados pelo limite de permissões (o usuário `default`). Consulte [Direitos de acesso](/pt-BR/concepts/features/security/external-authenticators/jwt#access-rights) para obter detalhes.
+1. O ClickHouse lê o cabeçalho `kid` (ID da chave) do token e localiza a chave com esse ID no documento JWKS.
+2. O ClickHouse verifica a assinatura do token com essa chave. Em seguida, compara as claims `iss` (emissor) e `aud` (audiência) com os valores que você configurou.
+3. Se todas as verificações forem bem-sucedidas, a conexão é executada como um usuário efêmero. As claims `clickhouse:grants` e `clickhouse:roles` do token definem os direitos de acesso desse usuário. O usuário efêmero nunca recebe mais privilégios do que o limite de permissões. No ClickHouse Cloud, o limite de permissões é o usuário `default`. No ClickHouse Private, você o define com `permission_limit`. Para mais detalhes, consulte [Direitos de acesso](/pt-BR/concepts/features/security/external-authenticators/jwt#access-rights).
 
-O ClickHouse valida e busca o URL JWKS quando você adiciona ou atualiza um provedor. Assim, um URL configurado incorretamente ou inacessível é rejeitado imediatamente.
+<View title="Cloud">
+  <EnterprisePlanFeatureBadge feature="Autenticação JWT com um provedor de identidade personalizado" />
 
-<div id="add-a-jwt-provider">
-  ## Adicionar um provedor JWT
-</div>
+  No ClickHouse Cloud, você mesmo configura os provedores JWKS, por serviço, em **Settings → Security** no console do Cloud.
 
-<Steps>
-  <Step title="Abra as configurações de segurança do serviço" id="open-security-settings">
-    Acesse o serviço, abra **Settings** e role até a seção **Security**. Localize o cartão **JWT authentication**.
+  ## Antes de começar {#before-you-begin}
 
-    <Image img="/images/cloud/security/jwt/jwt-section.png" size="lg" alt="Seção de autenticação JWT nas configurações de segurança do serviço" force />
-  </Step>
+  Para configurar provedores JWT para um serviço, você precisa de:
 
-  <Step title="Abra o painel de provedores" id="open-flyout">
-    Selecione **Set up JWT providers** (ou **Manage JWT providers**, caso já tenha algum configurado). O painel será aberto com um formulário para um novo provedor pronto para preenchimento.
-  </Step>
+  * Uma organização no plano **Enterprise**.
+  * Um serviço executando a **versão 26.4 ou posterior do ClickHouse**.
+  * Uma função com a permissão `control-plane:service:manage` no serviço (por exemplo, **Admin** ou **Service admin**). Membros sem essa permissão veem a seção apenas em modo de leitura.
+  * Uma URL do JWKS **HTTPS** publicamente acessível que disponibilize pelo menos uma chave **RSA** (`RS256`) ou, para serviços na versão 26.8 ou posterior, uma chave **EC** (`ES256`, `ES384`, `ES512`).
 
-  <Step title="Preencha os detalhes do provedor" id="fill-provider-details">
-    Preencha o formulário do provedor e selecione **Save**.
+  <Note>
+    Provedores baseados em JWKS aceitam chaves **RSA** e, a partir da versão 26.8, chaves **EC** nas curvas P-256, P-384 e P-521. Um documento JWKS pode conter outros tipos de chave, mas deve conter pelo menos uma chave utilizável.
+  </Note>
 
-    | Campo                      | Descrição                                                                                                                                                                                          |
-    | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | **Name**                   | Um nome único para este provedor no serviço. Não pode ser alterado após a criação.                                                                                                                 |
-    | **Issuer**                 | A claim `iss` esperada nos tokens recebidos.                                                                                                                                                       |
-    | **Audience**               | A claim `aud` esperada nos tokens recebidos.                                                                                                                                                       |
-    | **JWKS URL**               | A URL HTTPS pública que disponibiliza as chaves públicas usadas para verificar assinaturas de tokens.                                                                                              |
-    | **Roles claim** (opcional) | A claim do token da qual as funções do ClickHouse serão lidas. Deixe em branco para usar o nome de claim padrão `clickhouse:roles`. As funções especificadas no token já devem existir no serviço. |
-  </Step>
+  ## Adicionar um provedor JWT {#add-a-jwt-provider}
 
-  <Step title="Adicione mais provedores, se necessário" id="add-more-providers">
-    Use **Add another provider** para configurar provedores adicionais. Um serviço pode ter no máximo cinco provedores JWT.
-  </Step>
-</Steps>
+  <Steps>
+    <Step title="Abra as configurações de segurança do serviço" id="open-security-settings">
+      Acesse o serviço, abra **Settings** e role até a seção **Security**. Localize o cartão **autenticação JWT**.
 
-<Warning>
-  Excluir um provedor JWT interrompe imediatamente a aceitação de tokens emitidos por ele, e quaisquer workloads que ainda se autentiquem com esses tokens deixarão de funcionar.
-</Warning>
+      <div className="ch-image-lg">
+        <Frame>
+          ![Seção de autenticação JWT nas configurações de segurança do serviço](/images/cloud/security/jwt/jwt-section.png)
+        </Frame>
+      </div>
+    </Step>
 
-<div id="limits">
-  ## Limites
-</div>
+    <Step title="Abra o painel de provedores" id="open-flyout">
+      Selecione **Set up JWT providers** (ou **Manage JWT providers**, caso já tenha algum configurado). O painel será aberto com um formulário para um novo provedor pronto para preenchimento.
+    </Step>
 
-* No máximo **cinco** provedores JWT por serviço.
-* Provedores JWKS aceitam chaves **RSA** (`RS256`) e, a partir da versão 26.8, chaves **EC** (`ES256`, `ES384`, `ES512`).
-* A URL JWKS deve ser um endpoint HTTPS público. Endereços privados, internos ou de link local são rejeitados.
+    <Step title="Preencha os detalhes do provedor" id="fill-provider-details">
+      Preencha o formulário do provedor e selecione **Save**.
+
+      | Campo                      | Descrição                                                                                                                                                                                          |
+      | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+      | **Name**                   | Um nome único para este provedor no serviço. Não pode ser alterado após a criação.                                                                                                                 |
+      | **emissor**                | A claim `iss` esperada nos tokens recebidos.                                                                                                                                                       |
+      | **audiência**              | A claim `aud` esperada nos tokens recebidos.                                                                                                                                                       |
+      | **URL do JWKS**            | A URL HTTPS pública que disponibiliza as chaves públicas usadas para verificar assinaturas de tokens.                                                                                              |
+      | **Roles claim** (opcional) | A claim do token da qual os papéis do ClickHouse serão lidos. Deixe em branco para usar o nome de claim padrão `clickhouse:roles`. Os papéis especificados no token já devem existir no serviço. |
+
+      O ClickHouse valida e busca a URL do JWKS quando você adiciona ou atualiza um provedor, de modo que uma URL mal configurada ou inacessível é rejeitada logo de início.
+    </Step>
+
+    <Step title="Adicione mais provedores, se necessário" id="add-more-providers">
+      Use **Add another provider** para configurar provedores adicionais. Um serviço pode ter no máximo cinco provedores JWT.
+    </Step>
+  </Steps>
+
+  <Warning>
+    Excluir um provedor JWT interrompe imediatamente a aceitação de tokens emitidos por ele, e quaisquer workloads que ainda se autentiquem com esses tokens deixarão de funcionar.
+  </Warning>
+
+  ## Limites {#limits}
+
+  * No máximo **cinco** provedores JWT por serviço.
+  * Provedores JWKS aceitam chaves **RSA** (`RS256`) e, a partir da versão 26.8, chaves **EC** (`ES256`, `ES384`, `ES512`).
+  * A URL do JWKS deve ser um endpoint HTTPS público. Endereços privados, internos ou link-local são rejeitados.
+</View>
+
+<View title="Privado">
+  No ClickHouse Private, você configura a autenticação JWT na configuração do servidor do cluster, no recurso `ClickHouseCluster` ou nos valores do Helm.
+
+  ## Antes de começar {#before-you-begin}
+
+  Para configurar a autenticação JWT de um cluster, você precisa de:
+
+  * Um cluster ClickHouse Private que execute o **ClickHouse 26.4 ou posterior**.
+  * Permissão para alterar a configuração do servidor do cluster, no recurso `ClickHouseCluster` ou nos valores da release do Helm.
+  * Uma URL **HTTPS** do JWKS, acessível pelo cluster, que publique pelo menos uma chave **RSA** (`RS256`) ou, para clusters na versão 26.8 ou posterior, uma chave **EC** (`ES256`, `ES384`, `ES512`).
+
+  ## Configurar o autenticador JWT {#configure-jwt-authenticator}
+
+  Adicione uma entrada `jwt` a `user_directories` na configuração do servidor do cluster. A entrada tem as seguintes configurações:
+
+  | Configuração                    | Descrição                                                                                                                                                                                                   |
+  | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `aud`                           | O valor que a claim `aud` de cada token deve ter.                                                                                                                                                           |
+  | `iss`                           | O valor que a claim `iss` de cada token deve ter.                                                                                                                                                           |
+  | `jwks.url`                      | A URL HTTPS do documento JWKS. O ClickHouse usa as chaves públicas desse documento para verificar as assinaturas dos tokens.                                                                                |
+  | `jwks.update_interval_ms`       | O intervalo, em milissegundos, com que o ClickHouse busca as chaves novamente. Os exemplos usam `300000` (5 minutos).                                                                                       |
+  | `permission_limit.user`         | O usuário cujos privilégios definem o limite máximo para usuários JWT, por exemplo `default`. Neste guia, ele é chamado de usuário `permission_limit`.                                                      |
+  | `remap_claims.roles` (opcional) | A claim do token que contém os nomes dos papéis do ClickHouse. Se não for definida, o ClickHouse usa a claim `clickhouse:roles`. Todos os papéis presentes no token devem existir previamente no cluster. |
+
+  <Tabs>
+    <Tab title="Recurso ClickHouseCluster" id="clickhousecluster-resource">
+      Coloque a configuração em `spec.extraConfig.server` no recurso `ClickHouseCluster`:
+
+      ```yaml
+      spec:
+        extraConfig:
+          server:
+            user_directories:
+              jwt:
+                aud: "<AUDIENCE>"
+                iss: "<ISSUER>"
+                jwks:
+                  url: "<JWKS_URL>"
+                  update_interval_ms: 300000
+                permission_limit:
+                  user: default
+      ```
+    </Tab>
+
+    <Tab title="Valores do Helm" id="helm-values">
+      Coloque a configuração em `server.config` nos valores da release do Helm:
+
+      ```yaml
+      server:
+        config:
+          user_directories:
+            jwt:
+              aud: "<AUDIENCE>"
+              iss: "<ISSUER>"
+              jwks:
+                url: "<JWKS_URL>"
+                update_interval_ms: 300000
+              permission_limit:
+                user: default
+      ```
+    </Tab>
+  </Tabs>
+</View>
 
 <div id="related">
-  ## Conteúdo relacionado
+  ## Conteúdo relacionado {#related}
 </div>
 
 * [Autenticação JWT](/pt-BR/concepts/features/security/external-authenticators/jwt) — claims de tokens, usuários efêmeros e uso do cliente.
+* [Autenticação JWT com Microsoft Entra ID](/pt-BR/products/cloud/guides/security/cloud-access-management/jwt-authentication-entra-id) — configure o Entra ID como provedor JWT.

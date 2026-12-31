@@ -9,13 +9,16 @@
     {"prefix":"format_schema","mode":"token","target":"/reference/settings/formats/format-schema"},
     {"prefix":"output_format","mode":"token","target":"/reference/settings/formats/output-format"},
     {"prefix":"input_format","mode":"token","target":"/reference/settings/formats/input-format"},
+    {"prefix":"chart_image","mode":"token","target":"/reference/settings/formats/chart-image"},
     {"prefix":"format_avro","mode":"token","target":"/reference/settings/formats/format-avro"},
     {"prefix":"format_capn","mode":"token","target":"/reference/settings/formats/format-capn"},
     {"prefix":"show_create","mode":"token","target":"/reference/settings/formats/show-create"},
+    {"prefix":"chart_text","mode":"token","target":"/reference/settings/formats/chart-text"},
     {"prefix":"format_csv","mode":"token","target":"/reference/settings/formats/format-csv"},
     {"prefix":"date_time","mode":"token","target":"/reference/settings/formats/date-time"},
     {"prefix":"type_json","mode":"token","target":"/reference/settings/formats/type-json"},
     {"prefix":"format","mode":"token","target":"/reference/settings/formats/format"},
+    {"prefix":"chart","mode":"token","target":"/reference/settings/formats/chart"},
     {"prefix":"bool","mode":"token","target":"/reference/settings/formats/bool"},
     {"prefix":"","mode":"raw","target":"/reference/settings/formats/other"}
   ]

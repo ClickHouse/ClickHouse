@@ -68,7 +68,8 @@ DeduplicationHash DeduplicationHash::createUnifiedHash(UInt128 hash, std::string
 
 std::string DeduplicationHash::getBlockId() const
 {
-    return fmt::format("{}_{}_{}", partition_id, hash.items[0], hash.items[1]);
+    /// The halves in numeric order, so that a block id does not depend on the byte order.
+    return fmt::format("{}_{}_{}", partition_id, hash.items[UInt128::_impl::little(0)], hash.items[UInt128::_impl::little(1)]);
 }
 
 
@@ -121,7 +122,7 @@ std::vector<std::string> getDeduplicationBlockIds(const std::vector<Deduplicatio
 }
 
 
-std::vector<std::string> getDeduplicationPaths(std::string storage_path, const std::vector<DeduplicationHash> & deduplication_hashes)
+std::vector<std::string> getDeduplicationPaths(const std::string & storage_path, const std::vector<DeduplicationHash> & deduplication_hashes)
 {
     std::vector<std::string> result;
     result.reserve(deduplication_hashes.size());
@@ -147,7 +148,7 @@ DeduplicationInfo::FilterResult DeduplicationInfo::deduplicateSelf(bool deduplic
 }
 
 
-DeduplicationInfo::Ptr DeduplicationInfo::filterToPartition(const PaddedPODArray<UInt64> & row_to_partition, size_t partition_index, bool deduplication_enabled) const
+DeduplicationInfo::Ptr DeduplicationInfo::filterToPartition(PaddedSpan<const UInt64> row_to_partition, size_t partition_index, bool deduplication_enabled) const
 {
     /// An empty selector means the block was not split (single partition); with dedup off or a
     /// single token there is nothing to attribute. Every token then belongs to this partition.
@@ -468,7 +469,7 @@ DeduplicationHash DeduplicationInfo::getBlockUnifiedHash(size_t offset, const st
     else
     {
         auto data_hash = getDataHash(offset);
-        extension = fmt::format("{}_{}", data_hash.items[0], data_hash.items[1]);
+        extension = fmt::format("{}_{}", data_hash.items[UInt128::_impl::little(0)], data_hash.items[UInt128::_impl::little(1)]);
     }
 
     // for other token sources addition parts are appended
@@ -787,7 +788,8 @@ void DeduplicationInfo::truncateTokensForRetry()
                 original_block_view_id,
                 debug());
 
-        auto next = ++it;
+        ++it;
+        auto next = it;
         if (next == token.extra_tokens.end() || (next->type != TokenDefinition::Extra::Type::SOURCE_NUMBER && next->type != TokenDefinition::Extra::Type::VIEW_NUMBER))
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
@@ -971,7 +973,7 @@ size_t DeduplicationInfo::getTokenBegin(size_t pos) const
     chassert(pos < offsets.size());
     if (pos == 0)
         return 0;
-    return offsets[pos - 1];
+    return offsets[static_cast<ssize_t>(pos) - 1];
 }
 
 

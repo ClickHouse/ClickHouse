@@ -409,7 +409,16 @@ Poco::UInt16 SocketAddress::resolveService(const std::string& service)
 	}
 	else
 	{
+#if defined(__linux__) && !defined(__ANDROID__)
+		// getservbyname returns a pointer to a static object.
+		struct servent entry;
+		struct servent* se = NULL;
+		char buffer[1024];
+		if (getservbyname_r(service.c_str(), NULL, &entry, buffer, sizeof(buffer), &se) != 0)
+			se = NULL;
+#else
 		struct servent* se = getservbyname(service.c_str(), NULL);
+#endif
 		if (se)
 			return ntohs(se->s_port);
 		else

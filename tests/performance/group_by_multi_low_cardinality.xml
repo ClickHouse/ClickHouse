@@ -7,6 +7,9 @@
 
         The second query groups by plain String copies of the same keys as a control: it takes the
         same serialized method without the cache and must not change.
+
+        The third query groups by one LowCardinality key with count() alone, which counts the rows of
+        each dictionary position; the fourth is its String control.
     -->
     <settings>
         <max_insert_threads>8</max_insert_threads>
@@ -35,6 +38,8 @@
             number
         FROM numbers_mt(50000000)
     </fill_query>
+    <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+    <fill_query>OPTIMIZE TABLE t_lc_group_by FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
 
     <query>
         SELECT metric, region, count(), sum(value)
@@ -51,6 +56,9 @@
         FORMAT Null
         SETTINGS max_threads = 8
     </query>
+
+    <query>SELECT metric, count() FROM t_lc_group_by GROUP BY metric FORMAT Null SETTINGS max_threads = 8</query>
+    <query>SELECT metric_plain, count() FROM t_lc_group_by GROUP BY metric_plain FORMAT Null SETTINGS max_threads = 8</query>
 
     <drop_query>DROP TABLE IF EXISTS t_lc_group_by</drop_query>
 </test>

@@ -1,9 +1,10 @@
+#include <base/pathToString.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageSet.h>
 #include <Storages/TableLockHolder.h>
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -12,16 +13,19 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/joinDispatch.h>
 #include <Interpreters/MutationsInterpreter.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/castColumn.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
+#include <Disks/DiskFromAST.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
 #include <Formats/NativeWriter.h>
 
@@ -32,7 +36,6 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Poco/String.h>
 #include <filesystem>
-#include <numeric>
 #include <unordered_set>
 
 
@@ -60,7 +63,74 @@ namespace ErrorCodes
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NOT_IMPLEMENTED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int UNSUPPORTED_JOIN_KEYS;
+}
+
+namespace
+{
+
+/// The table stores every column as `Nullable` when a join of its kind returns the right columns as `Nullable`.
+bool storesNullableColumns(bool use_nulls, JoinKind kind)
+{
+    return use_nulls && isLeftOrFull(kind);
+}
+
+JoinParametersPtr makeBuildParameters(
+    const StorageMetadataHandle & metadata,
+    const Names & key_names,
+    bool use_nulls,
+    SizeLimits limits,
+    JoinKind kind,
+    JoinStrictness strictness)
+{
+    for (const auto & key : key_names)
+        if (!metadata->getColumns().hasPhysical(key))
+            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Key column ({}) does not exist in table declaration.", key);
+
+    Block header = metadata->getSampleBlock();
+    if (storesNullableColumns(use_nulls, kind))
+        for (auto & column : header)
+            JoinCommon::convertColumnToNullable(column);
+
+    Block distinct_keys;
+    JoinClauseSpec clause;
+    for (const auto & key : key_names)
+    {
+        if (!distinct_keys.has(key))
+            distinct_keys.insert(header.getByName(key));
+        clause.keys.push_back({.left = distinct_keys.getPositionByName(key), .right = header.getPositionByName(key)});
+    }
+
+    auto spec = std::make_shared<JoinSpec>();
+    spec->left_header = std::make_shared<const Block>(std::move(distinct_keys));
+    spec->right_header = std::make_shared<const Block>(std::move(header));
+    spec->result_header = std::make_shared<const Block>();
+    spec->kind = kind;
+    spec->strictness = strictness;
+    spec->clauses.push_back(std::move(clause));
+
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = std::move(spec);
+    parameters->join_use_nulls = use_nulls;
+    /// The settings of a query do not change the build of the table.
+    parameters->settings.join_algorithms = {JoinAlgorithm::HASH};
+    parameters->settings.max_rows_in_join = limits.max_rows;
+    parameters->settings.max_bytes_in_join = limits.max_bytes;
+    parameters->settings.join_overflow_mode = limits.overflow_mode;
+    return parameters;
+}
+
+/// Whether a join of the query can read a hash table that was built for a join of the engine.
+bool canReadHashTableOf(const JoinSpec & engine, const JoinSpec & query)
+{
+    if (engine.kind == query.kind && engine.strictness == query.strictness)
+        return true;
+
+    /// Compatibility: old ANY INNER == new SEMI LEFT
+    const auto is_left_semi = [](const JoinSpec & spec) { return isLeft(spec.kind) && spec.strictness == JoinStrictness::Semi; };
+    const auto is_old_any_inner = [](const JoinSpec & spec) { return isInner(spec.kind) && spec.strictness == JoinStrictness::RightAny; };
+    return (is_left_semi(engine) && is_old_any_inner(query)) || (is_old_any_inner(engine) && is_left_semi(query));
+}
+
 }
 
 StorageJoin::StorageJoin(
@@ -78,22 +148,51 @@ StorageJoin::StorageJoin(
     bool overwrite_,
     bool persistent_)
     : StorageSetOrJoinBase{disk_, relative_path_, table_id_, columns_, constraints_, comment, persistent_}
-    , key_names(key_names_)
-    , use_nulls(use_nulls_)
-    , limits(limits_)
-    , kind(kind_)
-    , strictness(strictness_)
+    , build_parameters(makeBuildParameters(
+          getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false), key_names_, use_nulls_, limits_, kind_, strictness_))
     , overwrite(overwrite_)
+    , join(createEmptyJoin())
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    for (const auto & key : key_names)
-        if (!metadata_snapshot->getColumns().hasPhysical(key))
-            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Key column ({}) does not exist in table declaration.", key);
-
-    table_join = std::make_shared<TableJoin>(limits, use_nulls, kind, strictness, key_names);
-    join = std::make_shared<HashJoin>(table_join, std::make_shared<const Block>(getRightSampleBlock()), overwrite);
     restore();
     optimizeUnlocked();
+}
+
+bool StorageJoin::useNulls() const
+{
+    return build_parameters->join_use_nulls;
+}
+
+const Block & StorageJoin::getStorageHeader() const
+{
+    return *build_parameters->spec->right_header;
+}
+
+Names StorageJoin::getKeyNames() const
+{
+    const auto & spec = *build_parameters->spec;
+    return spec.getKeyNames(spec.getOnlyClause(), JoinTableSide::Right);
+}
+
+HashJoinPtr StorageJoin::createEmptyJoin() const
+{
+    /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
+    return HashJoin::create(build_parameters, build_parameters->spec->right_header, HashJoinBuildLayout::oneBucket(1), overwrite);
+}
+
+RWLockImpl::LockHolder StorageJoin::lockTimed(
+    const RWLock & lock, RWLockImpl::Type type, const String & query_id, std::chrono::milliseconds acquire_timeout) const
+{
+    auto holder = lock->getLock(type, query_id, acquire_timeout, /*throw_in_fast_path=*/ false);
+    if (!holder)
+        throw Exception(
+            ErrorCodes::DEADLOCK_AVOIDED,
+            "Cannot lock Join table {} for {}: a query with the same initial query id holds the lock, "
+            "or the locking attempt timed out ({} ms). Owner query ids: {}",
+            getStorageID().getNameForLogs(),
+            type == RWLockImpl::Read ? "reading" : "writing",
+            acquire_timeout.count(),
+            lock->getOwnerQueryIdsDescription());
+    return holder;
 }
 
 RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const
@@ -101,7 +200,7 @@ RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock,
     const String query_id = context ? context->getInitialQueryId() : RWLockImpl::NO_QUERY;
     const std::chrono::milliseconds acquire_timeout
         = context ? std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()) : std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC);
-    return tryLockTimed(lock, type, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
+    return lockTimed(lock, type, query_id, acquire_timeout);
 }
 
 RWLockImpl::LockHolder StorageJoin::tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context)
@@ -154,7 +253,7 @@ void StorageJoin::optimizeUnlocked()
     size_t dummy = current_bytes;
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join->shrinkStoredBlocksToFit(dummy, true);
     }
 
@@ -165,6 +264,7 @@ void StorageJoin::optimizeUnlocked()
 
 void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::truncate");
     std::lock_guard mutate_lock(mutate_mutex);
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Write, context);
 
@@ -174,12 +274,12 @@ void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPt
         LOG_INFO(getLogger("StorageJoin"), "Path {} is already removed from disk {}", path, disk->getName());
 
     disk->createDirectories(path);
-    disk->createDirectories(fs::path(path) / "tmp/");
+    disk->createDirectories(pathToGenericString(fs::path(path) / "tmp/"));
 
     increment = 0;
     {
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
-        join = std::make_shared<HashJoin>(table_join, std::make_shared<const Block>(getRightSampleBlock()), overwrite);
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
+        join = createEmptyJoin();
     }
 }
 
@@ -192,6 +292,7 @@ void StorageJoin::checkMutationIsPossible(const MutationCommands & commands, con
 
 void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::mutate");
     /// Firstly acquire lock for mutation, that locks changes of data.
     /// We cannot acquire rwlock here, because read lock is needed
     /// for execution of mutation interpreter.
@@ -204,7 +305,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     auto compressed_backup_buf = CompressedWriteBuffer(*backup_buf);
     auto backup_stream = NativeWriter(compressed_backup_buf, 0, std::make_shared<const Block>(metadata_snapshot->getSampleBlock()));
 
-    auto new_data = std::make_shared<HashJoin>(table_join, std::make_shared<const Block>(getRightSampleBlock()), overwrite);
+    auto new_data = createEmptyJoin();
 
     // New scope controls lifetime of pipeline.
     {
@@ -217,7 +318,9 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
         Block block;
         while (executor.pull(block))
         {
-            new_data->addBlockToJoin(block, block.rows(), JoinBuildContext::serial());
+            Block block_to_insert = block;
+            convertRightBlock(block_to_insert);
+            new_data->addChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()), JoinBuildContext::serial());
             if (persistent)
                 backup_stream.write(block);
         }
@@ -227,7 +330,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Write, context);
 
     {
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join = std::move(new_data);
     }
     setCurrentQueryMemoryDriftExpected();
@@ -256,42 +359,47 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     }
 }
 
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, String query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const
+HashJoinPtr StorageJoin::getJoinLocked(
+    const JoinParameters & query_parameters,
+    const String & query_id,
+    std::chrono::milliseconds acquire_timeout) const
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (!analyzed_join->sameStrictnessAndKind(strictness, kind))
+    const Names key_names = getKeyNames();
+    const auto & query_spec = *query_parameters.spec;
+
+    if (!canReadHashTableOf(*build_parameters->spec, query_spec))
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "Table '{}' has incompatible type of JOIN", getStorageID().getNameForLogs());
 
-    if ((analyzed_join->forceNullableRight() && !use_nulls) ||
-        (!analyzed_join->forceNullableRight() && isLeftOrFull(analyzed_join->kind()) && use_nulls))
+    if (isLeftOrFull(query_spec.kind) && query_parameters.join_use_nulls != useNulls())
         throw Exception(
             ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Table {} needs the same join_use_nulls setting as present in LEFT or FULL JOIN",
             getStorageID().getNameForLogs());
 
-    if (analyzed_join->getClauses().size() != 1)
+    if (!query_spec.hasOneClause())
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "JOIN keys should match to the Join engine keys [{}]",
-                        fmt::join(getKeyNames(), ", "));
+                        fmt::join(key_names, ", "));
 
-    const auto & join_on = analyzed_join->getOnlyClause();
-    if (join_on.on_filter_condition_left || join_on.on_filter_condition_right)
-        throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "ON section of JOIN with filter conditions is not implemented");
+    const auto & query_clause = query_spec.clauses.front();
 
     /// The prebuilt join is reused as is (see reuseJoinedData below), so it cannot serve an
     /// expression the query derived: the names are unqualified, the saved block has a different
     /// layout and the maps variant may differ.
-    if (analyzed_join->getMixedJoinExpression())
+    if (query_spec.mixed)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "ON section of JOIN with a condition involving columns from both tables is not implemented for the Join table engine");
 
-    const auto & key_names_right = join_on.key_names_right;
-    const auto & key_names_left = join_on.key_names_left;
-    if (key_names.size() != key_names_right.size() || key_names.size() != key_names_left.size())
+    if (key_names.size() != query_clause.keys.size())
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Number of keys in JOIN ON section ({}) doesn't match number of keys in Join engine ({})",
-            key_names_right.size(), key_names.size());
+            query_clause.keys.size(), key_names.size());
 
-    /* Resort left keys according to right keys order in StorageJoin
+    /// The table is built already, so a condition on its columns cannot filter the rows of the build.
+    if (query_clause.right_condition)
+        throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
+            "ON section of JOIN with a condition on the columns of the Join table engine is not implemented");
+
+    /* Order the equalities of the query as the keys of StorageJoin
      * We can't change the order of keys in StorageJoin
      * because the hash table was already built with tuples serialized in the order of key_names.
      * If we try to use the same hash table with different order of keys,
@@ -302,46 +410,51 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
      * CREATE TABLE t_right (a UInt32, b UInt32) ENGINE = Join(ALL, INNER, a, b);
      * SELECT * FROM t_left JOIN t_right ON t_left.y = t_right.b AND t_left.x = t_right.a;
      * ```
-     * In that case right keys should still be (a, b), need to change the order of the left keys to (x, y).
+     * In that case right keys should still be (a, b), so the equalities become (x = a, y = b).
      */
-    Names left_key_names_resorted;
+    JoinClauseSpec clause = query_clause;
+    clause.keys.clear();
+    const auto & storage_columns = query_parameters.right_storage_columns;
+    VectorWithMemoryTracking<bool> is_used_equality(query_clause.keys.size(), false);
     for (const auto & key_name : key_names)
     {
-        const auto & renamed_key = analyzed_join->renamedRightColumnNameWithAlias(key_name);
-        /// find position of renamed_key in key_names_right
-        auto it = std::find(key_names_right.begin(), key_names_right.end(), renamed_key);
-        if (it == key_names_right.end())
+        /// The first equality of the clause that uses the key of the table and that no earlier key took.
+        /// So each equality on a key that the engine lists twice is checked.
+        size_t equality = 0;
+        while (equality < query_clause.keys.size()
+            && (is_used_equality[equality] || storage_columns.at(query_clause.keys[equality].right) != key_name))
+            ++equality;
+        if (equality == query_clause.keys.size())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
-        const size_t key_position = std::distance(key_names_right.begin(), it);
-        left_key_names_resorted.push_back(key_names_left[key_position]);
+        is_used_equality[equality] = true;
+        clause.keys.push_back(query_clause.keys[equality]);
     }
 
-    /// Set qualified identifiers to original names (table.column -> column).
-    /// It's required because storage join stores non-qualified names.
-    /// Qualifies will be added by join implementation (TableJoin contains a rename mapping).
-    analyzed_join->setRightKeys(key_names);
-    analyzed_join->setLeftKeys(left_key_names_resorted);
-    Block right_sample_block;
-    for (const auto & name : required_columns_names)
-        right_sample_block.insert(getRightSampleBlock().getByName(name));
-    HashJoinPtr join_clone = std::make_shared<HashJoin>(analyzed_join, std::make_shared<const Block>(std::move(right_sample_block)));
+    auto spec = std::make_shared<JoinSpec>(query_spec);
+    spec->clauses.front() = std::move(clause);
 
-    RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
+    /// The columns of the table that the right header of the query has, under their names in the query.
+    ColumnsWithTypeAndName right_columns;
+    VectorWithMemoryTracking<size_t> build_positions;
+    for (size_t position = 0; position < storage_columns.size(); ++position)
+    {
+        build_positions.push_back(getStorageHeader().getPositionByName(storage_columns[position]));
+        auto & column = right_columns.emplace_back(getStorageHeader().getByPosition(build_positions.back()));
+        column.name = query_spec.right_header->getByPosition(position).name;
+    }
+
+    auto parameters = std::make_shared<JoinParameters>(query_parameters);
+    parameters->spec = std::move(spec);
+    HashJoinPtr join_clone = HashJoin::create(
+        std::move(parameters), std::make_shared<const Block>(std::move(right_columns)), HashJoinBuildLayout::oneBucket(1));
+
+    RWLockImpl::LockHolder holder = lockTimed(rwlock, RWLockImpl::Read, query_id, acquire_timeout);
     join_clone->setLock(holder);
-    join_clone->reuseJoinedData(*join);
+    join_clone->reuseJoinedData(*join, build_positions);
 
     return join_clone;
-}
-
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const
-{
-    const String query_id = context ? context->getInitialQueryId() : RWLockImpl::NO_QUERY;
-    const std::chrono::milliseconds acquire_timeout
-        = context ? std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()) : std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC);
-
-    return getJoinLocked(analyzed_join, query_id, acquire_timeout, required_columns_names);
 }
 
 void StorageJoin::insertBlock(const Block & block, ContextPtr context)
@@ -354,7 +467,7 @@ void StorageJoin::insertBlock(const Block & block, ContextPtr context)
     if (!holder)
         throw Exception(ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 
-    join->addBlockToJoin(block_to_insert, block_to_insert.rows(), JoinBuildContext::serial());
+    join->addChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()), JoinBuildContext::serial());
 }
 
 size_t StorageJoin::getSize(ContextPtr context) const
@@ -383,22 +496,18 @@ std::optional<UInt64> StorageJoin::totalRows(ContextPtr query_context) const
 
     /// getTotalRowCount counts keys, so the rows of each key are summed here.
     const auto data = join->getJoinedData();
-    const auto * maps = std::get_if<HashJoin::MapsAll>(&data->maps.front());
-    if (!maps)
+    const HashJoinTable & table = *data->tables.front();
+    if (!table.holds<HashJoin::MapsAll>())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageJoin keeps every row of a key in a map that is not MapsAll");
 
     UInt64 rows = 0;
-    switch (data->type)
+    auto count_rows = [&](const auto &, const RowRefList & mapped)
     {
-#define M(TYPE) \
-        case HashJoin::Type::TYPE: \
-            if (maps->TYPE) \
-                for (const auto & cell : *maps->TYPE) \
-                    rows += cell.getMapped().rows(); \
-            break;
-        APPLY_FOR_JOIN_VARIANTS(M)
-#undef M
-    }
+        rows += mapped.rows();
+        return size_t(0);
+    };
+    HashJoinTable::Cursor cursor;
+    table.forEachCell<HashJoin::MapsAll>(cursor, std::numeric_limits<size_t>::max(), count_rows);
     return rows;
 }
 
@@ -409,21 +518,29 @@ std::optional<UInt64> StorageJoin::totalBytes(ContextPtr query_context) const
     return join->getTotalByteCount();
 }
 
-DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const
+DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const
 {
+    /// `truncate` and `mutate` replace `join` under the write lock and destroy the previous instance,
+    /// so it must not be accessed without the lock, even to check the types.
+    TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
     return join->joinGetCheckAndGetReturnType(data_types, column_name, or_null);
 }
 
-ColumnWithTypeAndName StorageJoin::joinGet(const Block & block, const Block & block_with_columns_to_add, ContextPtr context) const
+ColumnPtr StorageJoin::joinGet(Chunk keys, const NameAndTypePair & result_column, ContextPtr context) const
 {
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
-    return join->joinGet(block, block_with_columns_to_add);
+    return join->joinGet(std::move(keys), result_column);
 }
 
 void StorageJoin::convertRightBlock(Block & block) const
 {
-    bool need_covert = use_nulls && isLeftOrFull(kind);
-    if (!need_covert)
+    /// The join reads a block by the positions of the header of the table.
+    Block ordered_block;
+    for (const auto & column : getStorageHeader())
+        ordered_block.insert(block.getByName(column.name));
+    block = std::move(ordered_block);
+
+    if (!storesNullableColumns(useNulls(), build_parameters->spec->kind))
         return;
 
     for (auto & col : block)
@@ -489,7 +606,10 @@ void registerStorageJoin(StorageFactory & factory)
                 else if (setting.name == "any_join_distinct_right_table_keys")
                     old_any_join = setting.value;
                 else if (setting.name == "disk")
+                {
+                    DiskFromAST::ensureDiskIsNotInline(setting.value);
                     disk_name = setting.value.safeGet<String>();
+                }
                 else if (setting.name == "persistent")
                 {
                     persistent = setting.value.safeGet<bool>();
@@ -499,7 +619,7 @@ void registerStorageJoin(StorageFactory & factory)
             }
         }
 
-        DiskPtr disk = args.getContext()->getDisk(disk_name);
+        DiskPtr disk = args.getDisk(disk_name);
 
         if (engine_args.size() < 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -589,6 +709,8 @@ void registerStorageJoin(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .has_builtin_setting_fn = has_builtin_fn,
+            .stores_data_on_disk = true,
+            .supports_temporary = true,
         },
         Documentation{
             .description = R"DOCS_MD(
@@ -645,7 +767,7 @@ Main use-cases for `Join`-engine tables are following:
 
 ### Deleting data {#deleting-data}
 
-`ALTER DELETE` queries for `Join`-engine tables are implemented as [mutations](/reference/statements/alter#mutations). `DELETE` mutation reads filtered data and overwrites data of memory and disk.
+`ALTER DELETE` queries for `Join`-engine tables are implemented as [mutations](/reference/statements/alter/index#mutations). `DELETE` mutation reads filtered data and overwrites data of memory and disk.
 
 ### Limitations and settings {#join-limitations-and-settings}
 
@@ -755,136 +877,36 @@ ALTER TABLE id_val_join DELETE WHERE id = 3;
             .related = {"Set"}});
 }
 
-namespace
-{
-
-template <typename T>
-const char * rawData(const T & t)
-{
-    return reinterpret_cast<const char *>(&t);
-}
-
-template <typename T>
-size_t rawSize(const T &)
-{
-    return sizeof(T);
-}
-
-template <>
-const char * rawData(const std::string_view & t)
-{
-    /// We must return a non-null pointer for empty strings because ColumnNullable::insertData
-    /// treats nullptr as NULL. Empty string_views used as "zero keys" in hash tables have
-    /// data() == nullptr, but they represent empty strings, not NULLs.
-    static constexpr char empty_string[] = "";
-    return t.data() ? t.data() : empty_string;
-}
-
-template <>
-size_t rawSize(const std::string_view & t)
-{
-    return t.size();
-}
-
-/// Byte range of one key column inside a packed map key, plus the output column it belongs to.
-struct PackedKeyColumn
-{
-    size_t output_pos;
-    size_t offset;
-    size_t width;
-};
-
-/// How output key columns are recovered from a map key: the whole key for the single-key maps, or
-/// one byte range per key column for the keysN maps, which pack all key columns into one blob.
-struct KeyLayout
-{
-    std::optional<size_t> whole_key_pos;
-    std::vector<PackedKeyColumn> packed;
-    /// Indexed by output column position, so the fill loops stay a constant-time test per column.
-    std::vector<bool> is_key_column;
-};
-
-/// HashMethodKeysFixed is the only join key getter that packs key columns into one blob, and the only
-/// one declaring shuffleKeyColumns, so this selects exactly the keysN maps.
-template <typename KeyGetter>
-concept PacksKeysIntoBlob = requires(std::vector<IColumn *> & columns, const Sizes & sizes) {
-    { KeyGetter::shuffleKeyColumns(columns, sizes) } -> std::same_as<std::optional<Sizes>>;
-};
-
-/// Order in which key slots occupy bytes of the packed key. `packed_sizes` is what
-/// HashMethodKeysFixed::shuffleKeyColumns reports: the widths in packed order, or nothing for plain
-/// clause order. Slots of one width keep their clause order there, which makes the mapping unique.
-std::vector<size_t> packedKeyOrder(const Sizes & clause_sizes, const std::optional<Sizes> & packed_sizes)
-{
-    std::vector<size_t> order(clause_sizes.size());
-    if (!packed_sizes)
-    {
-        std::iota(order.begin(), order.end(), 0);
-        return order;
-    }
-
-    if (packed_sizes->size() != clause_sizes.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "StorageJoin packed key has {} components but the join has {} keys",
-            packed_sizes->size(),
-            clause_sizes.size());
-
-    std::vector<bool> taken(clause_sizes.size(), false);
-    for (size_t position = 0; position < packed_sizes->size(); ++position)
-    {
-        auto slot = clause_sizes.size();
-        for (size_t i = 0; i < clause_sizes.size(); ++i)
-        {
-            if (!taken[i] && clause_sizes[i] == (*packed_sizes)[position])
-            {
-                slot = i;
-                break;
-            }
-        }
-        if (slot == clause_sizes.size())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "StorageJoin has no key of size {} left to pack", (*packed_sizes)[position]);
-        taken[slot] = true;
-        order[position] = slot;
-    }
-    return order;
-}
-
-}
-
 class JoinSource final : public ISource
 {
 public:
     JoinSource(HashJoinPtr join_, TableLockHolder lock_holder_, UInt64 max_block_size_, SharedHeader sample_block_)
         : ISource(sample_block_)
         , join(join_)
-        , lock_holder(lock_holder_)
+        , lock_holder(std::move(lock_holder_))
         , max_block_size(max_block_size_)
         , sample_block(std::move(sample_block_))
     {
-        const auto & table_join = join->getTableJoin();
-        if (!table_join.oneDisjunct())
-            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "StorageJoin does not support OR for keys in JOIN ON section");
-
         column_indices.resize(sample_block->columns());
 
         auto & saved_block = join->getJoinedData()->sample_block;
-        std::unordered_map<String, size_t> key_output_positions;
+        /// The header of the table. A read gives the names of the columns of the table.
+        const auto & storage_header = join->right_sample_block;
+        /// The output position of a column of the table that is a key.
+        VectorWithMemoryTracking<std::optional<size_t>> key_output_positions(storage_header.columns());
 
         for (size_t i = 0; i < sample_block->columns(); ++i)
         {
-            const auto & [_, type, name] = sample_block->getByPosition(i);
-            if (join->right_table_keys.has(name))
+            const size_t storage_position = storage_header.getPositionByName(sample_block->getByPosition(i).name);
+            const auto key = std::ranges::find(join->right_table_keys_positions, storage_position);
+            if (key != join->right_table_keys_positions.end())
             {
-                key_pos = i;
-                key_output_positions.emplace(name, i);
-                const auto & column = join->right_table_keys.getByName(name);
-                restored_block.insert(column);
+                key_output_positions[storage_position] = i;
+                restored_block.insert(join->right_table_keys.getByPosition(key - join->right_table_keys_positions.begin()));
             }
             else
             {
-                size_t pos = saved_block.getPositionByName(name);
+                size_t pos = join->getSavedPosition(storage_position);
                 column_indices[i] = pos;
 
                 const auto & column = saved_block.getByPosition(pos);
@@ -892,23 +914,17 @@ public:
             }
         }
 
-        /// Key slots of a packed map key, in engine-clause order. They come from the clause and not
-        /// from right_table_keys, which deduplicates a repeated key name while the packed key does not.
-        const auto & key_names_right = table_join.getOnlyClause().key_names_right;
-        const auto & key_sizes = join->getKeySizes().at(0);
-        if (key_names_right.size() != key_sizes.size())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "StorageJoin has {} key names but {} key sizes",
-                key_names_right.size(),
-                key_sizes.size());
-
-        key_slots.reserve(key_names_right.size());
-        for (size_t slot = 0; slot < key_names_right.size(); ++slot)
+        /// The output position of each key, in clause order. It comes from the clause and not from
+        /// `right_table_keys`, which deduplicates a repeated key while the packed key does not.
+        is_key_column.assign(sample_block->columns(), false);
+        for (size_t right_key : join->clauses.front().right_keys)
         {
-            auto it = key_output_positions.find(key_names_right[slot]);
-            size_t output_pos = it == key_output_positions.end() ? not_selected : it->second;
-            key_slots.push_back({output_pos, 0, key_sizes[slot]});
+            auto & output = key_outputs.emplace_back();
+            if (const auto output_position = key_output_positions[right_key])
+            {
+                output = *output_position;
+                is_key_column[*output_position] = true;
+            }
         }
     }
 
@@ -917,23 +933,22 @@ public:
 protected:
     Chunk generate() override
     {
-        if (join->data->columns.empty())
+        if (join->data->build_streams.front().columns.empty())
             return {};
 
         Chunk chunk;
-        if (!joinDispatch(
+        if (!dispatchJoinShape(
                 join->kind,
                 join->strictness,
-                join->data->maps.front(),
                 join->getMapsKind(),
-                [&](auto kind, auto strictness, auto & map)
+                [&]<JoinKind kind, JoinStrictness strictness, typename Maps>()
                 {
                     /// `StorageJoin` reads the right rows back out of the maps, so it never stores them
                     /// in a map that keeps none.
-                    if constexpr (SetJoinMaps<decltype(map)>)
+                    if constexpr (SetJoinMaps<Maps>)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "StorageJoin cannot read rows from a set map");
                     else
-                        chunk = createChunk<kind, strictness>(map);
+                        chunk = createChunk<kind, strictness, Maps>();
                 }))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown JOIN strictness");
         return chunk;
@@ -947,40 +962,20 @@ private:
     SharedHeader sample_block;
     Block restored_block; /// sample_block with parent column types
 
-    static constexpr size_t not_selected = std::numeric_limits<size_t>::max();
-
     ColumnNumbers column_indices;
-    std::optional<size_t> key_pos;
-    /// One entry per engine key argument, in clause order; `offset` is filled per map variant.
-    std::vector<PackedKeyColumn> key_slots;
+    /// One entry per engine key argument, in clause order: the position of the key in the output, if it is selected.
+    std::vector<std::optional<size_t>> key_outputs;
+    /// Indexed by output column position, so the fill loops test a column in constant time.
+    std::vector<bool> is_key_column;
 
-    std::unique_ptr<void, std::function<void(void *)>> position; /// type erasure
-
+    HashJoinTable::Cursor position;
 
     template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-    Chunk createChunk(const Maps & maps)
+    Chunk createChunk()
     {
         MutableColumns mut_columns = restored_block.cloneEmpty().mutateColumns();
 
-        size_t rows_added = 0;
-
-        switch (join->data->type)
-        {
-#define M(TYPE)                                           \
-    case HashJoin::Type::TYPE:                                \
-        rows_added = fillColumns<KIND, STRICTNESS, HashJoin::Type::TYPE>(*maps.TYPE, mut_columns); \
-        break;
-            APPLY_FOR_JOIN_VARIANTS_LIMITED(M)
-#undef M
-
-            default:
-                throw Exception(
-                    ErrorCodes::UNSUPPORTED_JOIN_KEYS,
-                    "Cannot read a Join table whose keys are stored as {}: the key values are not recoverable "
-                    "from the map. Read it with a JOIN or joinGet instead",
-                    join->data->type);
-        }
-
+        const size_t rows_added = fillColumns<KIND, STRICTNESS, Maps>(mut_columns);
         if (!rows_added)
             return {};
 
@@ -1007,133 +1002,57 @@ private:
         return Chunk(std::move(columns), num_rows);
     }
 
-    template <JoinKind KIND, JoinStrictness STRICTNESS, HashJoin::Type TYPE, typename Map>
-    size_t fillColumns(const Map & map, MutableColumns & columns)
+    template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
+    size_t fillColumns(MutableColumns & columns)
     {
-        size_t rows_added = 0;
         const StoredBlock * const * stored_columns = join->getJoinedData()->stored_columns_index->blocksData();
-        const KeyLayout layout = makeKeyLayout<TYPE, Map>();
 
-        if (!position)
-            position = decltype(position)(
-                static_cast<void *>(new typename Map::const_iterator(map.begin())),
-                [](void * ptr) { delete reinterpret_cast<typename Map::const_iterator *>(ptr); });
-
-        auto & it = *reinterpret_cast<typename Map::const_iterator *>(position.get());
-        auto end = map.end();
-
-        for (; it != end; ++it)
-        {
-            if constexpr (STRICTNESS == JoinStrictness::Asof)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This JOIN is not implemented yet");
-            else if constexpr (readsAllRowsOfKey(KIND, STRICTNESS))
-                fillAll<Map>(columns, column_indices, it, layout, rows_added, stored_columns);
-            else
-                fillOne<Map>(columns, column_indices, it, layout, rows_added, stored_columns);
-
-            if (rows_added >= max_block_size)
+        return join->data->tables.front()->readCells<Maps>(
+            position,
+            max_block_size,
+            key_outputs,
+            columns,
+            [&]([[maybe_unused]] const auto & mapped) -> size_t
             {
-                ++it;
-                break;
-            }
-        }
-
-        return rows_added;
+                if constexpr (STRICTNESS == JoinStrictness::Asof)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This JOIN is not implemented yet");
+                /// RIGHT ANTI has a map with one row per key only for `EXCEPT DISTINCT`, never in a `Join` table.
+                else if constexpr (readsAllRowsOfKey(KIND, STRICTNESS) && std::is_same_v<std::decay_t<decltype(mapped)>, RowRefList>)
+                    return fillAll(columns, column_indices, is_key_column, mapped, stored_columns);
+                else
+                    return fillOne(columns, column_indices, is_key_column, mapped, stored_columns);
+            });
     }
 
-    /// Byte ranges of the key columns inside this map's key. Empty `packed` means the map key is a
-    /// single key value inserted whole, which is how every non-keysN variant behaves.
-    template <HashJoin::Type TYPE, typename Map>
-    KeyLayout makeKeyLayout() const
-    {
-        KeyLayout layout;
-        layout.whole_key_pos = key_pos;
-        layout.is_key_column.assign(sample_block->columns(), false);
-        if (key_pos)
-            layout.is_key_column[*key_pos] = true;
-
-        /// Note key32 and keys32 (likewise key64/keys64) share one map type, so the variant has to come
-        /// from the enum: only the keysN ones pack several key columns into the map key.
-        using KeyGetter = typename KeyGetterForType<TYPE, std::remove_cvref_t<Map>>::Type;
-        if constexpr (PacksKeysIntoBlob<KeyGetter>)
-        {
-            Sizes clause_sizes;
-            clause_sizes.reserve(key_slots.size());
-            for (const auto & slot : key_slots)
-                clause_sizes.push_back(slot.width);
-
-            /// Aggregation reports the packed order the same way (Aggregator.cpp: shuffleKeyColumns
-            /// feeding the sizes to insertKeyIntoColumns), so the two cannot disagree about the layout.
-            std::vector<IColumn *> unused_columns(key_slots.size(), nullptr);
-            const auto order = packedKeyOrder(clause_sizes, KeyGetter::shuffleKeyColumns(unused_columns, clause_sizes));
-
-            size_t offset = 0;
-            std::unordered_set<size_t> emitted;
-            for (size_t slot : order)
-            {
-                auto entry = key_slots[slot];
-                entry.offset = offset;
-                offset += entry.width;
-                /// A key name repeated in the engine arguments (Join(ALL, INNER, a, a, b)) occupies one
-                /// slot per argument, all holding the same value, but has one output column.
-                if (entry.output_pos != not_selected && emitted.insert(entry.output_pos).second)
-                {
-                    layout.packed.push_back(entry);
-                    layout.is_key_column[entry.output_pos] = true;
-                }
-            }
-
-            if (offset > sizeof(typename Map::key_type))
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "StorageJoin keys occupy {} bytes but the map key holds {}",
-                    offset,
-                    sizeof(typename Map::key_type));
-
-            layout.whole_key_pos.reset();
-        }
-        return layout;
-    }
-
-    template <typename Map>
-    static void insertKey(MutableColumns & columns, const KeyLayout & layout, typename Map::const_iterator & it)
-    {
-        if (layout.whole_key_pos)
-            columns[*layout.whole_key_pos]->insertData(rawData(it->getKey()), rawSize(it->getKey()));
-        else
-            for (const auto & slot : layout.packed)
-                columns[slot.output_pos]->insertData(rawData(it->getKey()) + slot.offset, slot.width);
-    }
-
-    template <typename Map>
-    static void fillOne(MutableColumns & columns, const ColumnNumbers & column_indices, typename Map::const_iterator & it,
-                        const KeyLayout & layout, size_t & rows_added, const StoredBlock * const * stored_columns)
+    template <typename Mapped>
+    static size_t fillOne(MutableColumns & columns, const ColumnNumbers & column_indices, const std::vector<bool> & is_key_column,
+                          const Mapped & mapped, const StoredBlock * const * stored_columns)
     {
         /// The mapped value of MapsOne is a single encoded ref; the mapped value of MapsAll
         /// (RightAny under preferUseMapsAll) is a tagged ref list whose first element is taken.
-        const UInt64 ref_word = firstRefWord(it->getMapped());
+        const UInt64 ref_word = firstRefWord(mapped);
         const StoredBlock * block = stored_columns[refWordBlockNo(ref_word)];
         for (size_t j = 0; j < columns.size(); ++j)
-            if (!layout.is_key_column[j])
+            if (!is_key_column[j])
                 columns[j]->insertFrom(*block->columns[column_indices[j]], refWordRowNo(ref_word));
-        insertKey<Map>(columns, layout, it);
-        ++rows_added;
+        return 1;
     }
 
-    template <typename Map>
-    static void fillAll(MutableColumns & columns, const ColumnNumbers & column_indices, typename Map::const_iterator & it,
-                        const KeyLayout & layout, size_t & rows_added, const StoredBlock * const * stored_columns)
+    template <typename Mapped>
+    static size_t fillAll(MutableColumns & columns, const ColumnNumbers & column_indices, const std::vector<bool> & is_key_column,
+                          const Mapped & mapped, const StoredBlock * const * stored_columns)
     {
-        for (auto ref_it = it->getMapped().begin(); ref_it.ok(); ++ref_it)
+        size_t rows_added = 0;
+        for (auto ref_it = mapped.begin(); ref_it.ok(); ++ref_it)
         {
             const UInt64 ref_word = *ref_it;
             const StoredBlock * block = stored_columns[refWordBlockNo(ref_word)];
             for (size_t j = 0; j < columns.size(); ++j)
-                if (!layout.is_key_column[j])
+                if (!is_key_column[j])
                     columns[j]->insertFrom(*block->columns[column_indices[j]], refWordRowNo(ref_word));
-            insertKey<Map>(columns, layout, it);
             ++rows_added;
         }
+        return rows_added;
     }
 };
 
@@ -1153,6 +1072,18 @@ Pipe StorageJoin::read(
     auto source_sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
     RWLockImpl::LockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
     return Pipe(std::make_shared<JoinSource>(join, std::move(holder), max_block_size, source_sample_block));
+}
+
+QualifiedTableName StorageJoin::qualifyTableNameWithDatabase(const String & table_name, const ContextPtr & context)
+{
+    /// The lookup of `getJoin` (`FunctionJoinGet.cpp`), which finds a temporary table first. Only the name is resolved:
+    /// the database is not asked whether the table exists, because this runs before `getJoin` checks the access to the
+    /// table, and an external database (e.g. `PostgreSQL`) would answer by querying its remote server.
+    return QualifiedTableName::qualifyWithDatabaseIfExists(table_name, context->getCurrentDatabase(), [&](const QualifiedTableName & qualified)
+    {
+        auto storage_id = context->tryResolveStorageID({"", qualified.table});
+        return storage_id && storage_id.database_name == qualified.database;
+    });
 }
 
 }

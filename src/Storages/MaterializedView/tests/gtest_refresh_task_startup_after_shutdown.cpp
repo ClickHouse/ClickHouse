@@ -43,7 +43,7 @@ private:
         tryRegisterAggregateFunctions();
 
         DatabasePtr database = std::make_shared<DatabaseMemory>(database_name, context);
-        const ColumnsDescription columns{{"x", std::make_shared<DataTypeUInt64>()}};
+        const ColumnsDescription columns{{"x", DB::make_intrusive<DataTypeUInt64>()}};
         for (const auto * table_name : {"src", "target"})
             database->attachTable(
                 context,
@@ -73,7 +73,7 @@ std::shared_ptr<StorageMaterializedView> attachRefreshableView(const ContextMuta
         StorageID(database_name, view_name),
         context,
         ast->as<const ASTCreateQuery &>(),
-        ColumnsDescription{{"x", std::make_shared<DataTypeUInt64>()}},
+        ColumnsDescription{{"x", DB::make_intrusive<DataTypeUInt64>()}},
         LoadingStrictnessLevel::ATTACH,
         /*comment=*/String{},
         /*is_restore_from_backup=*/false);

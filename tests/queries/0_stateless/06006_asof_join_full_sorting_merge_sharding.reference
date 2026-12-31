@@ -1,0 +1,22 @@
+pk sharding	['Sharding: [(k = k)]']
+pk sharding left	['Sharding: [(k = k)]']
+pk shards	1
+pk chain sharding	['Sharding: [(k = k)]','Sharding: [(k = k)]']
+pk asof above longer split	['Sharding: [(k = k), (t = t)]']
+no hash sharding	0
+pk no equality key sharding	0
+pk inner >=	1
+pk inner >	1
+pk inner <=	1
+pk inner <	1
+pk left >=	1
+pk left >	1
+pk left <=	1
+pk left <	1
+pk left join_use_nulls	1
+pk order by result	30000	1
+pk chain	1
+pk asof above longer split	1
+pk no equality key	1
+pk one key sharding	0
+pk one key	1

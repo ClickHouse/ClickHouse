@@ -12,6 +12,7 @@
 #include <Columns/IColumn.h>
 
 #include <Common/assert_cast.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Core/Field.h>
 
@@ -45,16 +46,25 @@ namespace
 
 constexpr auto FORMAT_NAME = "Prometheus";
 
-bool isDataTypeMapString(const DataTypePtr & type)
+bool isDataTypeMapString(const DataTypePtr & in_type, bool optional)
 {
+    const auto & type = optional ? removeNullable(in_type) : in_type;
     if (!isMap(type))
         return false;
     const auto * type_map = assert_cast<const DataTypeMap *>(type.get());
-    return isStringOrFixedString(type_map->getKeyType()) && isStringOrFixedString(type_map->getValueType());
+    return isStringOrFixedString(removeLowCardinality(type_map->getKeyType()))
+        && isStringOrFixedString(removeLowCardinality(type_map->getValueType()));
 }
 
-template <typename ResType>
-void getColumnPos(const Block & header, const String & col_name, bool (*pred)(const DataTypePtr &), ResType & res)
+bool isAcceptableString(const DataTypePtr & type, bool optional)
+{
+    const auto& t1 = removeLowCardinality(type);
+    const auto& t2 = optional ? removeNullable(t1) : t1;
+    return isStringOrFixedString(t2);
+}
+
+template <typename Pred, typename ResType>
+void getColumnPos(const Block & header, const String & col_name, Pred&& pred, ResType & res)
 {
     static_assert(std::is_same_v<ResType, size_t> || std::is_same_v<ResType, std::optional<size_t>>, "Illegal ResType");
 
@@ -64,7 +74,7 @@ void getColumnPos(const Block & header, const String & col_name, bool (*pred)(co
     {
         res = header.getPositionByName(col_name);
         const auto & col = header.getByName(col_name);
-        if (!pred(is_optional ? removeNullable(col.type) : col.type))
+        if (!pred(col.type, is_optional))
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal type '{}' of column '{}' for output format '{}'",
                 col.type->getName(), col_name, FORMAT_NAME);
@@ -93,18 +103,23 @@ PrometheusTextOutputFormat::PrometheusTextOutputFormat(
     WriteBuffer & out_,
     SharedHeader header_,
     const FormatSettings & format_settings_)
-    : IRowOutputFormat(header_, out_)
+    : IRowOutputFormat(std::move(header_), out_)
     , string_serialization(DataTypeString().getDefaultSerialization())
     , format_settings(format_settings_)
 {
     const Block & header = getPort(PortKind::Main).getHeader();
 
-    getColumnPos(header, "name", isStringOrFixedString, pos.name);
-    getColumnPos(header, "value", isNumber, pos.value);
+    auto is_number = [](const DataTypePtr & type, bool optional)
+    {
+        return isNumber(optional ? removeNullable(type) : type);
+    };
 
-    getColumnPos(header, "help", isStringOrFixedString, pos.help);
-    getColumnPos(header, "type", isStringOrFixedString, pos.type);
-    getColumnPos(header, "timestamp", isNumber, pos.timestamp);
+    getColumnPos(header, "name", isAcceptableString, pos.name);
+    getColumnPos(header, "value", is_number, pos.value);
+
+    getColumnPos(header, "help", isAcceptableString, pos.help);
+    getColumnPos(header, "type", isAcceptableString, pos.type);
+    getColumnPos(header, "timestamp", is_number, pos.timestamp);
     getColumnPos(header, "labels", isDataTypeMapString, pos.labels);
 }
 
@@ -146,29 +161,51 @@ void PrometheusTextOutputFormat::fixupBucketLabels(CurrentMetric & metric)
             return false;
         });
 
-    if (metric.type == "histogram")
-    {
-        /// If we have only `_count` or metric with `le="+Inf" need to create both
-        std::optional<CurrentMetric::RowValue> inf_bucket;
-        std::optional<CurrentMetric::RowValue> count_bucket;
-        for (const auto & val : metric.values)
-        {
-            if (auto it = val.labels.find("count"); it != val.labels.end())
-            {
-                inf_bucket = val;
-                inf_bucket->labels = {{"le", "+Inf"}};
-            }
-            if (auto it = val.labels.find("le"); it != val.labels.end() && it->second == "+Inf")
-            {
-                count_bucket = val;
-                count_bucket->labels = {{"count", ""}};
-            }
-        }
-        if (inf_bucket.has_value() && !count_bucket.has_value())
-            metric.values.emplace_back(*inf_bucket);
+    if (metric.type != "histogram")
+        return;
 
-        if (!inf_bucket.has_value() && count_bucket.has_value())
-            metric.values.emplace_back(*count_bucket);
+    struct HistogramSamples
+    {
+        std::optional<size_t> count;
+        std::optional<size_t> inf_bucket;
+    };
+    using Labels = decltype(CurrentMetric::RowValue::labels);
+    MapWithMemoryTracking<Labels, HistogramSamples> samples_by_series;
+    for (size_t i = 0; i < metric.values.size(); ++i)
+    {
+        const auto & labels = metric.values[i].labels;
+        const auto le = labels.find("le");
+        const bool is_inf_bucket = le != labels.end() && le->second == "+Inf";
+        const bool is_count = labels.contains("count");
+        if (!is_inf_bucket && !is_count)
+            continue;
+
+        /// Match by ordinary labels. Prometheus treats an empty label value as an absent label.
+        auto series_labels = labels;
+        std::erase_if(series_labels, [](const auto & label)
+        {
+            return label.first == "le" || label.first == "count" || label.second.empty();
+        });
+        auto & samples = samples_by_series[std::move(series_labels)];
+        if (is_count)
+            samples.count = i;
+        if (is_inf_bucket)
+            samples.inf_bucket = i;
+    }
+
+    for (const auto & [_, samples] : samples_by_series)
+    {
+        if (samples.count && samples.inf_bucket)
+            continue;
+
+        auto missing_sample = metric.values[samples.count ? *samples.count : *samples.inf_bucket];
+        missing_sample.labels.erase("le");
+        missing_sample.labels.erase("count");
+        if (samples.count)
+            missing_sample.labels.emplace("le", "+Inf");
+        else
+            missing_sample.labels.emplace("count", "");
+        metric.values.push_back(std::move(missing_sample));
     }
 }
 

@@ -1,4 +1,3 @@
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Merges/Algorithms/FinishAggregatingInOrderAlgorithm.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -15,7 +14,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-FinishAggregatingInOrderAlgorithm::State::State(const Chunk & chunk, const SortDescriptionWithPositions & desc, Int64 total_bytes_)
+FinishAggregatingInOrderAlgorithm::State::State(const Chunk & chunk, const PositionalSortDescription & desc, Int64 total_bytes_)
     : all_columns(chunk.getColumns()), num_rows(chunk.getNumRows()), total_bytes(total_bytes_)
 {
     if (!chunk)
@@ -36,17 +35,14 @@ FinishAggregatingInOrderAlgorithm::State::State(const Chunk & chunk, const SortD
 }
 
 FinishAggregatingInOrderAlgorithm::FinishAggregatingInOrderAlgorithm(
-    SharedHeader header_,
     size_t num_inputs_,
     AggregatingTransformParamsPtr params_,
-    const SortDescription & description_,
+    const PositionalSortDescription & description_,
     size_t max_block_size_rows_,
     size_t max_block_size_bytes_,
     size_t limit_hint_)
-    : num_inputs(num_inputs_), params(params_), max_block_size_rows(max_block_size_rows_), max_block_size_bytes(max_block_size_bytes_), limit_hint(limit_hint_)
+    : num_inputs(num_inputs_), params(params_), description(description_), max_block_size_rows(max_block_size_rows_), max_block_size_bytes(max_block_size_bytes_), limit_hint(limit_hint_)
 {
-    for (const auto & column_description : description_)
-        description.emplace_back(column_description, header_->getPositionByName(column_description.column_name));
 }
 
 void FinishAggregatingInOrderAlgorithm::initialize(Inputs inputs)
@@ -158,8 +154,9 @@ Chunk FinishAggregatingInOrderAlgorithm::prepareToMerge()
     accumulated_bytes = 0;
 
     auto info = std::make_shared<ChunksToMerge>();
-    info->chunks = std::make_shared<VectorWithMemoryTracking<Chunk>>(std::move(chunks));
-    info->chunk_num = chunk_num++;
+    info->chunks = std::make_shared<Chunks>(std::move(chunks));
+    info->chunk_num = chunk_num;
+    ++chunk_num;
 
     Chunk chunk;
     chunk.getChunkInfos().add(std::move(info));

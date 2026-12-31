@@ -125,6 +125,11 @@ void SerializationInterval::serializeTextJSON(const IColumn & column, size_t row
     }
 }
 
+void SerializationInterval::serializeTextEscaped(const IColumn & column, size_t row, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeText(column, row, ostr, settings);
+}
+
 void SerializationInterval::serializeTextCSV(const IColumn & column, size_t row, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     switch (settings.interval_output_format)

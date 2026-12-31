@@ -1,0 +1,155 @@
+---
+title: 'ミューテーションの代わりに REPLACE PARTITION を使用して行を一括削除・修正する方法'
+sidebarTitle: 'REPLACE PARTITION による一括削除・修正'
+slug: /resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition
+description: 'ミューテーションを使わずに、パーティション分割された MergeTree テーブルの多数の行を削除または修正します。影響を受けるパーティションをステージングテーブルで再構築し、REPLACE PARTITION で入れ替えます。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Best Practices']
+keywords: ['REPLACE PARTITION', 'delete', 'update', 'mutation', 'staging table', 'partition']
+---
+
+`ALTER TABLE ... DELETE` や `ALTER TABLE ... UPDATE` のミューテーションを使わずに、パーティション分割された `MergeTree` テーブルの多数の行を削除または修正するには、残したい行を修正済みの状態で同じ構造のステージングテーブルに書き込み、[`ALTER TABLE ... REPLACE PARTITION`](/ja/reference/statements/alter/partition#replace-partition) でパーティション単位で入れ替えます。負荷の高い処理は通常の `INSERT ... SELECT` だけなので、本番テーブルに手を加える前に結果を確認し、必要に応じてやり直すことができます。その後、各パーティションはアトミックに置換されます。
+
+## 例 {#example}
+
+`events` テーブルは月単位でパーティション分割されています。
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    user_id UInt32,
+    action LowCardinality(String),
+    payload String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY (user_id, event_date);
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 90,
+    number % 997,
+    ['view', 'click', 'purchase'][number % 3 + 1],
+    concat('payload-', toString(number))
+FROM numbers(900000);
+```
+
+1月と2月には、ユーザー `17` と `42` のすべての行を削除し、ユーザー `99` の `payload` を空にする必要があります。
+
+```sql
+SELECT
+    toYYYYMM(event_date) AS month,
+    count() AS rows,
+    countIf(user_id IN (17, 42)) AS rows_to_delete,
+    countIf(user_id = 99 AND payload != '') AS rows_to_correct
+FROM events
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   ┌──month─┬───rows─┬─rows_to_delete─┬─rows_to_correct─┐
+1. │ 202601 │ 310000 │            622 │             313 │
+2. │ 202602 │ 280000 │            564 │             280 │
+3. │ 202603 │ 310000 │            620 │             310 │
+   └────────┴────────┴────────────────┴─────────────────┘
+```
+
+`CREATE TABLE ... AS` でステージングテーブルを作成します。この方法では、カラム、キー、索引、プロジェクション、設定がコピーされます。次に、対象パーティションのデータをクリーンアップしたものをこのテーブルに投入します:
+
+```sql
+CREATE TABLE events_staging AS events;
+
+INSERT INTO events_staging
+SELECT * REPLACE (if(user_id = 99, '', payload) AS payload)
+FROM events
+WHERE event_date < '2026-03-01'
+  AND user_id NOT IN (17, 42);
+```
+
+先に進む前に、ステージングテーブルの内容 (たとえば各パーティションの行数) を確認してください。
+
+```sql
+SELECT
+    partition_id,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'events_staging' AND active
+GROUP BY partition_id
+ORDER BY partition_id;
+```
+
+```text
+   ┌─partition_id─┬───rows─┐
+1. │ 202601       │ 309378 │
+2. │ 202602       │ 279436 │
+   └──────────────┴────────┘
+```
+
+パーティションごとに個別の `REPLACE PARTITION` 文が必要です。パーティションが多数ある場合は、`system.parts` から文を生成してください。
+
+```sql
+SELECT DISTINCT
+    format('ALTER TABLE events REPLACE PARTITION ID \'{}\' FROM events_staging;', partition_id) AS statement
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'events_staging' AND active
+ORDER BY statement;
+```
+
+```text
+   ┌─statement─────────────────────────────────────────────────────────────┐
+1. │ ALTER TABLE events REPLACE PARTITION ID '202601' FROM events_staging; │
+2. │ ALTER TABLE events REPLACE PARTITION ID '202602' FROM events_staging; │
+   └───────────────────────────────────────────────────────────────────────┘
+```
+
+パーティションを置き換えて、結果を確認します。
+
+```sql
+ALTER TABLE events REPLACE PARTITION ID '202601' FROM events_staging;
+ALTER TABLE events REPLACE PARTITION ID '202602' FROM events_staging;
+
+SELECT
+    toYYYYMM(event_date) AS month,
+    count() AS rows,
+    countIf(user_id IN (17, 42)) AS rows_to_delete,
+    countIf(user_id = 99 AND payload != '') AS rows_to_correct
+FROM events
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   ┌──month─┬───rows─┬─rows_to_delete─┬─rows_to_correct─┐
+1. │ 202601 │ 309378 │              0 │               0 │
+2. │ 202602 │ 279436 │              0 │               0 │
+3. │ 202603 │ 310000 │            620 │             310 │
+   └────────┴────────┴────────────────┴─────────────────┘
+```
+
+`REPLACE PARTITION` はステージングテーブルからデータを削除しないため、最後にステージングテーブルを削除します：
+
+```sql
+DROP TABLE events_staging;
+```
+
+## 必要な条件 {#what-it-requires}
+
+* 両方のテーブルで、構造、パーティションキー、sorting key、主キー、ストレージポリシーが同一である必要があります。また、本番テーブルはステージングテーブルのすべての索引とプロジェクションを備えている必要があります。条件の完全な一覧は [`REPLACE PARTITION`](/ja/reference/statements/alter/partition#replace-partition) のリファレンスを参照してください。条件を満たしていない場合は `Tables have different ordering` などのエラーが報告され、置換は一切行われません。
+* ステージングテーブルの対象パーティションにデータが存在している必要があります。バージョン 26.6 以降では、パーツが1つもないソースからパーティションを置換しようとすると、パーティションが暗黙的に空にされるのではなく、`BAD_ARGUMENTS` エラーで失敗します ([`allow_replace_partition_from_empty_source`](/ja/reference/settings/session-settings/allow#allow_replace_partition_from_empty_source) を参照) 。パーティション内の行を1行も残さない場合は、`ALTER TABLE ... DROP PARTITION` を使用してください。
+* 古いパーツが削除されるまでは、保持する行をもう1つ複製できるだけのディスク容量が必要です。両方のテーブルが同じローカルディスク上にある場合、入れ替え自体ではデータはコピーされず、ステージング側のパーツのファイルが本番テーブルにハードリンクされます。置換されたパーツは非アクティブになり、[`old_parts_lifetime`](/ja/reference/settings/merge-tree-settings/other#old_parts_lifetime) (デフォルトは 480 秒) が経過した後にディスクから削除されます。
+
+## 注意事項 {#what-to-watch-out-for}
+
+* **コピー後に挿入された行は失われます。** パーティションはステージングテーブルの内容で置き換えられます。`INSERT ... SELECT` から `REPLACE PARTITION` までの間に本番パーティションへ挿入された行は消失します。この方法は、新たなデータを受け取らなくなったパーティションに対して使用するか、作業中はそれらのパーティションへの書き込みを停止してください。
+* **アトミック性はパーティション単位であり、集合全体には及びません。** 各パーティションはアトミックに置き換えられますが、複数のパーティションは1つずつ順番に置き換えられます。その途中で実行されたクエリからは、一部のパーティションが新しい状態、残りが古い状態のまま見えます。
+* **materialized view は更新されません。** materialized view はソーステーブルへの挿入をトリガーとして動作します。ステージングテーブルへの挿入も `REPLACE PARTITION` も本番テーブルのビューをトリガーしないため、それらのターゲットテーブルには、削除または変更された行から導出されたデータが残ったままになります。
+* **パーティション全体が書き換えられます。** この方法は、多数の行に影響する変更や、パーティション内に散在する行の変更に適しています。対象が少数の行であれば、[論理削除](/ja/concepts/features/operations/delete/lightweight-delete)やミューテーションの方が負荷を抑えられます。
+
+## 関連ページ {#related-pages}
+
+* [削除の概要](/ja/concepts/features/operations/delete/overview) では、データを削除する他の方法を比較しています。
+* [ミューテーションを避ける](/ja/concepts/best-practices/avoid-mutations) では、ミューテーションに伴うコストについて説明しています。
+* [アトミックな挿入処理と複数テーブル間の整合性の実現](/ja/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts) では、ステージングテーブルとパーティション操作を使用して新しいデータを読み込む方法を説明しています。

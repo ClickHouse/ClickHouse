@@ -1,0 +1,179 @@
+-- one key, with a limit
+value_0
+value_0
+value_0
+value_9
+value_9
+value_9
+unique_0
+unique_0
+unique_0
+unique_999
+unique_999
+unique_999
+unique_1
+unique_1
+unique_1
+unique_683
+unique_683
+unique_683
+value_7
+value_7
+value_7
+unique_1
+unique_1
+unique_1
+unique_549
+unique_549
+unique_549
+position_500
+position_500
+position_500
+position_499
+position_499
+position_499
+position_501	19577
+position_501	18577
+position_501	17577
+position_850
+position_850
+position_850
+position_479
+position_479
+position_479
+unique_998
+unique_998
+unique_998
+unique_714
+unique_714
+unique_714
+unique_91
+unique_91
+value_41
+value_41
+value_41
+value_31
+value_31
+value_31
+
+value_1
+
+
+-- one key, all rows
+20000	8965403197853402225
+20000	14030724572078980923
+20000	13773481167361212649
+10000	16585426500977312092
+10000	5701048595133779737
+10000	1968916296927013329
+20000	6368402836743788787
+18000	8724452480317728696
+18000	17332316123547588082
+20000	5466021763056637077
+-- NULL and NaN
+n_0
+n_0
+\N
+\N
+n_6
+n_6
+n_6
+n_6
+20000	12971967166933989921
+20000	8396347920647266687
+-inf
+-inf
+5
+5
+\N
+nan
+nan
+5
+20000	11724482909391268919
+20000	15222032201853492882
+n_0
+n_0
+n_6
+n_6
+\N
+n_0
+n_0
+\N
+10000	6174732791854926855
+10000	3918211749515168356
+-- several keys
+value_0	0
+value_0	50
+value_0	100
+value_9	19987
+value_9	19937
+value_9	19887
+value_1	unique_159	17243
+value_1	unique_159	18243
+value_1	unique_159	19243
+0	value_9	87
+0	value_9	237
+0	value_9	387
+\N	value_0	18000
+\N	value_0	18150
+\N	value_0	18300
+['a_4','b_2']	-5	19869
+['a_4','b_2']	-5	19704
+['a_4','b_2']	-5	19539
+20000	4956337309178549747
+20000	10294542156052609267
+10000	6526103028601446027
+value_29	19997
+value_29	19947
+value_29	19897
+n_4	unique_689	53
+n_4	unique_689	1053
+n_4	unique_689	2053
+position_549	273
+position_549	1273
+position_549	2273
+10000	16096742472238833129
+value_32	10026
+value_32	10076
+value_32	10126
+18000	14065624668192435656
+unique_91	2999
+unique_91	2998
+unique_91	2997
+value_41	13
+value_41	63
+value_41	113
+	1
+	0
+value_1	19993
+unique_91	2000
+unique_91	2001
+unique_91	2002
+3000	8730329087783987272
+-- after a filter
+unique_0	0
+unique_0	7000
+unique_0	14000
+unique_995	11615
+unique_987	9999
+unique_979	8383
+6667	4149486487479828797
+-- ARRAY JOIN
+unique_999	0
+unique_999	1
+unique_999	2
+value_24
+value_24
+position_500
+position_500
+position_499	2
+position_498	0
+1500	15493403438907071409
+10000	7503286921443839225
+-- window functions and LIMIT BY
+value_0	19000	400
+value_1	843	1
+value_1	1843	2
+value_9	37
+value_8	44
+value_7	1

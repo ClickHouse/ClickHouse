@@ -10,12 +10,11 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHistory.jsx";
+import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="compile_aggregate_expressions">
-  ## compile_aggregate_expressions
-</div>
+## compile_aggregate_expressions {#compile_aggregate_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -30,9 +29,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 * [min&#95;count&#95;to&#95;compile&#95;aggregate&#95;expression](/ru/reference/settings/session-settings/min-count#min_count_to_compile_aggregate_expression)
 
-<div id="compile_expressions">
-  ## compile_expressions
-</div>
+## compile_expressions {#compile_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -40,9 +37,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Компилирует некоторые скалярные функции и операторы в нативный код.
 
-<div id="compile_regular_expressions">
-  ## compile_regular_expressions
-</div>
+## compile_regular_expressions {#compile_regular_expressions}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -50,9 +45,17 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Компилирует простые регулярные выражения, используемые в таких функциях, как `match` и `extract`, в нативный код. Для шаблонов, не входящих в поддерживаемое подмножество, автоматически используется общий движок.
 
-<div id="compile_sort_description">
-  ## compile_sort_description
-</div>
+## compile_regular_expressions_to_bitstreams {#compile_regular_expressions_to_bitstreams}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая экспериментальная настройка для сопоставления регулярных выражений с помощью битовых потоков."}]}]} />
+
+Компилирует регулярные выражения функции `match` в побитовые операции, которые проверяют все строки столбца за один проход, как это делает Parabix. Такой механизм сопоставления также поддерживает альтернацию и повторяющиеся группы, а его скорость не зависит от данных. Работает только вместе с `compile_regular_expressions`.
+
+## compile_sort_description {#compile_sort_description}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

@@ -30,7 +30,7 @@ public:
     CollapsingSortedAlgorithm(
         SharedHeader header,
         size_t num_inputs,
-        SortDescription description_,
+        PositionalSortDescription description_,
         const String & sign_column,
         bool only_positive_sign_, /// For select final. Skip rows with sum(sign) < 0.
         size_t max_block_size_rows_,
@@ -41,7 +41,7 @@ public:
         bool use_average_block_sizes = false,
         bool throw_if_invalid_sign_ = false);
 
-    const char * getName() const override { return "CollapsingSortedAlgorithm"; }
+    [[nodiscard]] const char * getName() const override { return "CollapsingSortedAlgorithm"; }
     Status merge() override;
 
 private:

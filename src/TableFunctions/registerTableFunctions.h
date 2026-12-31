@@ -26,11 +26,12 @@ void registerTableFunctionFilesystem(TableFunctionFactory & factory);
 #if USE_MONGODB
 void registerTableFunctionMongoDB(TableFunctionFactory & factory);
 #endif
-#if USE_YTSAURUS
+
 void registerTableFunctionYTsaurus(TableFunctionFactory & factory);
-#endif
 void registerTableFunctionRedis(TableFunctionFactory & factory);
 void registerTableFunctionBigQuery(TableFunctionFactory & factory);
+void registerTableFunctionElasticsearch(TableFunctionFactory & factory);
+void registerTableFunctionMSSQL(TableFunctionFactory & factory);
 
 #if USE_ARROWFLIGHT
 void registerTableFunctionArrowFlight(TableFunctionFactory & factory);
@@ -56,6 +57,8 @@ void registerTableFunctionJDBC(TableFunctionFactory & factory);
 void registerTableFunctionView(TableFunctionFactory & factory);
 void registerTableFunctionViewIfPermitted(TableFunctionFactory & factory);
 
+void registerTableFunctionObfuscate(TableFunctionFactory & factory);
+
 #if USE_MYSQL
 void registerTableFunctionMySQL(TableFunctionFactory & factory);
 #endif
@@ -67,6 +70,8 @@ void registerTableFunctionPostgreSQL(TableFunctionFactory & factory);
 #if USE_SQLITE
 void registerTableFunctionSQLite(TableFunctionFactory & factory);
 #endif
+
+void registerTableFunctionOracle(TableFunctionFactory & factory);
 
 void registerTableFunctionDictionary(TableFunctionFactory & factory);
 

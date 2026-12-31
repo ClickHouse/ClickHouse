@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: Too slow for fast test (~25s), covered by regular stateless runs.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -68,7 +70,7 @@ CLIENT_OPT=$(echo "${CLICKHOUSE_CLIENT_EXPECT_OPT}" | sed "s/--host=[^ ]*//g; s/
 expect << EOF
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 exp_internal -f $CLICKHOUSE_TMP/$(basename "${BASH_SOURCE[0]}").debuglog 0
 expect_after {
     -i \$any_spawn_id eof { exp_continue }

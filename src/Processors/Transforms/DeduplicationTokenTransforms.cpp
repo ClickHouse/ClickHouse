@@ -1,4 +1,5 @@
 #include <Processors/Transforms/DeduplicationTokenTransforms.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
@@ -55,7 +56,9 @@ void UpdateDeduplicationInfoWithViewIDTransform::transform(Chunk & chunk)
 {
     auto info = chunk.getChunkInfos().getSafe<DeduplicationInfo>();
     info->setViewID(view_id);
-    info->setViewBlockNumber(block_number++);
+    const size_t current_block_number = block_number;
+    ++block_number;
+    info->setViewBlockNumber(current_block_number);
 }
 
 
@@ -77,7 +80,7 @@ void SelectPartitionTransform::transform(Chunk & chunk)
     size_t max_parts = 0; // do not limit here part count
     BlocksWithPartition part_blocks = MergeTreeDataWriter::splitBlockIntoParts(std::move(block), max_parts, metadata_snapshot, context);
 
-    std::vector<std::string> all_partitions;
+    VectorWithMemoryTracking<std::string> all_partitions;
     for (const auto & current_block : part_blocks)
         all_partitions.push_back(current_block.partition_id + "size=" + DB::toString(current_block.block->rows()));
 
@@ -141,7 +144,9 @@ void AddDeduplicationInfoTransform::transform(Chunk & chunk)
     if (info->getVisitedViews().empty())
     {
         info->setRootViewID(root_view_id);
-        info->setSourceBlockNumber(block_number++);
+        const size_t current_block_number = block_number;
+        ++block_number;
+        info->setSourceBlockNumber(current_block_number);
     }
     info->updateOriginalBlock(chunk, getInputPort().getSharedHeader());
 }
