@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <vector>
@@ -293,6 +294,36 @@ TEST(MapBucketedSerialization, RejectsBucketIndexesThatDoNotMatchBucketSizes)
     {
         SCOPED_TRACE(target.name);
         expectReadError(target.serialization, target.type, streams, num_rows, ErrorCodes::INCORRECT_DATA);
+    }
+}
+
+/// The bucket count in the `buckets_info` stream is a raw `UInt64` that sizes the per-bucket
+/// state vectors of every reader of the buckets. Legitimate counts are written from the
+/// `max_buckets_in_map` MergeTree setting, which is capped at `MAX_MAP_BUCKETS`, so a value
+/// outside `[1, MAX_MAP_BUCKETS]` is corruption and must be rejected up front with a clean
+/// `INCORRECT_DATA` error instead of propagating a huge allocation into the readers.
+TEST(MapBucketedSerialization, RejectsInvalidNumberOfBuckets)
+{
+    auto type = getMapType();
+    constexpr size_t num_rows = 20;
+    auto column = makeTestColumn(type, num_rows);
+    auto streams = serializeWithBuckets(type, *column);
+
+    ASSERT_TRUE(streams.contains("buckets_info"));
+    /// Layout of the stream: [UInt8 version][UInt64 LE number of buckets][statistics...].
+    ASSERT_GE(streams["buckets_info"].size(), sizeof(UInt8) + sizeof(UInt64));
+
+    for (UInt64 buckets : {UInt64(0), MAX_MAP_BUCKETS + 1, UInt64(100000)})
+    {
+        SCOPED_TRACE("buckets " + std::to_string(buckets));
+        auto damaged = streams;
+        memcpy(damaged["buckets_info"].data() + sizeof(UInt8), &buckets, sizeof(buckets));
+
+        for (const auto & target : getReadTargets(type, {"keys", "values", "size0"}))
+        {
+            SCOPED_TRACE(target.name);
+            expectReadError(target.serialization, target.type, damaged, num_rows, ErrorCodes::INCORRECT_DATA);
+        }
     }
 }
 

@@ -956,6 +956,18 @@ SerializationMap::deserializeBucketsInfoStatePrefix(DeserializeBinaryBulkSetting
         UInt64 buckets = 0;
         readBinaryLittleEndian(buckets, *stream);
 
+        /// The writer clamps the bucket count to `[1, max_buckets_in_map]` and the setting
+        /// itself is capped at `MAX_MAP_BUCKETS`, so any other value means the part is damaged.
+        /// Reject it here, before the count sizes the per-bucket state vectors of every reader
+        /// of the buckets (`SerializationMap`, `SerializationMapKeysOrValues`, `SerializationMapSize`)
+        /// or is used as a divisor by `SerializationMapKeyValue`.
+        if (buckets == 0 || buckets > MAX_MAP_BUCKETS)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Map column has an invalid number of buckets: {} (must be in the range [1, {}])",
+                buckets,
+                MAX_MAP_BUCKETS);
+
         /// Read statistics if any. In Wide parts they are the last data in the buckets info stream,
         /// so skipped ones can be left unread. In other layouts they are followed by other data and must be consumed.
         using StatisticsMode = DeserializeBinaryBulkSettings::StatisticsMode;

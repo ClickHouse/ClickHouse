@@ -91,5 +91,14 @@ enum class MergeTreeMapBucketsStrategy : uint8_t
 /// and the reader-side validation.
 inline constexpr uint64_t MAX_OBJECT_SHARED_DATA_BUCKETS = 256;
 
+/// The maximum number of buckets in the `with_buckets` serialization of a `Map` column.
+/// Legitimate bucket counts are written from the MergeTree setting `max_buckets_in_map`,
+/// which is non-zero and capped at this value, and the writer additionally clamps the
+/// computed count to `[1, max_buckets_in_map]`. A bucket count read from a `buckets_info`
+/// stream that is outside `1 .. MAX_MAP_BUCKETS` can therefore only be data corruption.
+/// This constant is the single source of truth for both the writer-side setting bound
+/// and the reader-side validation.
+inline constexpr uint64_t MAX_MAP_BUCKETS = 256;
+
 
 }

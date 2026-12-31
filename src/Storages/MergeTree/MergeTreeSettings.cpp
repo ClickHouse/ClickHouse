@@ -3664,15 +3664,15 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
             (*this)[MergeTreeSetting::merge_selecting_sleep_slowdown_factor].value);
     }
 
-    static constexpr UInt64 max_allowed_buckets = 256;
-
-    if ((*this)[MergeTreeSetting::max_buckets_in_map] > max_allowed_buckets)
+    /// The reader validates the on-wire bucket count against the same bound
+    /// (`MAX_MAP_BUCKETS`), so keep this cap and that guard in sync via the constant.
+    if ((*this)[MergeTreeSetting::max_buckets_in_map] > MAX_MAP_BUCKETS)
     {
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The value of max_buckets_in_map setting ({}) exceeds the maximum allowed value of {}",
             (*this)[MergeTreeSetting::max_buckets_in_map].value,
-            max_allowed_buckets);
+            MAX_MAP_BUCKETS);
     }
 
     if (!std::isfinite((*this)[MergeTreeSetting::map_buckets_coefficient]) || (*this)[MergeTreeSetting::map_buckets_coefficient] <= 0)
