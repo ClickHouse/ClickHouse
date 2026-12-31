@@ -69,6 +69,7 @@ namespace Setting
 {
 extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
 extern const SettingsUInt64 automatic_parallel_replicas_mode;
+extern const SettingsBool enable_case_insensitive_syntax;
 extern const SettingsBool inject_random_order_for_select_without_order_by;
 extern const SettingsParallelReplicasMode parallel_replicas_mode;
 extern const SettingsBool use_concurrency_control;
@@ -158,7 +159,13 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
 
     if (select_query_options.allow_compound_table_identifier_qualification)
+    {
         result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
+        /// A stored or resolved text (the flag is false) is read as written: switch the setting off for it.
+        if (!*select_query_options.allow_compound_table_identifier_qualification
+            && result_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            result_context->setSetting("enable_case_insensitive_syntax", false);
+    }
 
     const auto & settings = result_context->getSettingsRef();
     // If `automatic_parallel_replicas_mode` is not zero, the heuristic for automatic parallel replicas decides whether
@@ -462,6 +469,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 {
     ProfileEventTimeIncrement<Microseconds> analysis_time_watch(ProfileEvents::QueryAnalysisMicroseconds);
 
+    /// The text of a query; stored SQL that comes here (a view body) is marked in the context.
     auto query_tree = buildQueryTree(query, context);
 
     /// We should not apply any query tree level optimizations on shards
@@ -472,7 +480,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
 
     QueryTreePassManager query_tree_pass_manager(context);
     /// Only this analysis swaps the view source in, so only it may analyze the view source table without data.
-    addQueryTreePasses(
+    addQueryTreeResolvePasses(
         query_tree_pass_manager,
         select_query_options.only_analyze,
         select_query_options.positional_arguments_already_resolved,
@@ -481,11 +489,12 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
         /*allow_compound_table_identifier_qualification=*/ true,
         /*header_must_not_change=*/ only_resolve);
 
+    /// Collect origins before optimization. A rewrite can turn an expression with no origin into a column.
+    query_tree_pass_manager.runOnlyResolve(query_tree);
+    result_column_origins = getResultColumnOrigins(query_tree);
+
     if (only_resolve)
     {
-        query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
-
         /// Shards of distributed queries (and `StorageMerge` child plans built via `is_local_plan_for_distributed_query`)
         /// run only the resolve passes, and the outer table cannot rewrite functions to subcolumns because it does not
         /// know the underlying tables' schema and indexes. Rewrites inside WHERE/PREWHERE do not change the header, so
@@ -510,10 +519,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     }
     else
     {
-        /// The origins are collected before the optimizations: they can rewrite an expression into a column
-        /// (e.g. `length(arr)` into the subcolumn `arr.size0`), but the result of an expression has no origin.
-        query_tree_pass_manager.runOnlyResolve(query_tree);
-        result_column_origins = getResultColumnOrigins(query_tree);
+        addQueryTreeOptimizationPasses(query_tree_pass_manager, query_tree);
         query_tree_pass_manager.runFrom(query_tree, QueryTreePassManager::resolve_passes_count);
     }
 
