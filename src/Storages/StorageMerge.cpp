@@ -846,6 +846,17 @@ const ActionsDAG::Node & addCastWithTupleElementsByPosition(
     return dag.addCast(to_named, to, {}, context);
 }
 
+/// The same cast in a query tree.
+QueryTreeNodePtr buildCastWithTupleElementsByPosition(QueryTreeNodePtr node, const DataTypePtr & to, const ContextPtr & context)
+{
+    if (const auto named = nameTupleElementsByPosition(node->getResultType(), to))
+    {
+        node = buildCastFunction(node, named->first, context);
+        node = buildCastFunction(node, named->second, context);
+    }
+    return buildCastFunction(node, to, context);
+}
+
 using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
 
 /// Wraps every reference to a column of `table_expression` named in `types` into a cast to its `Merge` type. Subqueries are other scopes.
@@ -2385,14 +2396,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of the subcolumn {} is not found in the Merge table", column, required_column_name);
                     /// Unnamed tuples of different sizes are converted by position, as in `addCastWithTupleElementsByPosition`.
                     if (!argument->getResultType()->equals(*merge_parent->type))
-                    {
-                        if (const auto named = nameTupleElementsByPosition(argument->getResultType(), merge_parent->type))
-                        {
-                            argument = buildCastFunction(argument, named->first, modified_context);
-                            argument = buildCastFunction(argument, named->second, modified_context);
-                        }
-                        argument = buildCastFunction(argument, merge_parent->type, modified_context);
-                    }
+                        argument = buildCastWithTupleElementsByPosition(argument, merge_parent->type, modified_context);
                     auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
                     auto & arguments = get_subcolumn_node->getArguments().getNodes();
                     arguments.push_back(std::move(argument));
@@ -2434,7 +2438,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     /// A filter compares the values under the type the `Merge` table declares.
                     auto merge_column = merge_storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
                     if (merge_column && !readKeepsStoredValues(column_type, merge_column->type))
-                        filter_column_name_to_node.emplace(column, buildCastFunction(column_node->clone(), merge_column->type, modified_context));
+                        filter_column_name_to_node.emplace(
+                            column, buildCastWithTupleElementsByPosition(column_node->clone(), merge_column->type, modified_context));
                     /// `aliases` keeps the child's type: `convertAndFilterSourceStream` converts the output to the `Merge` type.
                     aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
                     add_subcolumn_of_owning_alias();

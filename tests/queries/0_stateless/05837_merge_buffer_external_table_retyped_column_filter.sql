@@ -60,6 +60,14 @@ CREATE TABLE m_outer_chain_b (id UInt32, b UInt64, a UInt32) ENGINE = Merge(curr
 SELECT id, b, a FROM m_outer_chain;
 SELECT id, b, a FROM m_outer_chain_b;
 
+-- A retyped ALIAS whose unnamed tuple has fewer elements than the `Merge` type.
+CREATE TABLE m_inner_tuple (id UInt32, a Tuple(UInt32) ALIAS tuple(id)) ENGINE = Merge(currentDatabase(), '^d_leaf$');
+CREATE TABLE m_outer_tuple (id UInt32, a Tuple(UInt32, UInt32)) ENGINE = Merge(currentDatabase(), '^m_inner_tuple$');
+SELECT id, a FROM m_outer_tuple WHERE toString(a) LIKE '%256%';
+SELECT id, a FROM m_outer_tuple WHERE a = (256, 0);
+
+DROP TABLE m_outer_tuple;
+DROP TABLE m_inner_tuple;
 DROP TABLE m_outer_chain_b;
 DROP TABLE m_outer_chain;
 DROP TABLE m_inner_chain;
