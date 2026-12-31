@@ -248,6 +248,18 @@ ALTER TABLE t DROP COLUMN n.x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT * FROM t;
 DROP ROW POLICY policy_06507 ON t;
 DROP TABLE t;
+-- A session with the setting off does not read `n.b.x` as `n`, and the ALTER cannot know the sessions that read the table.
+CREATE TABLE t (id UInt8, `n.a` Array(UInt8), gap UInt8, `n.b.x` Array(UInt8)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t VALUES (1, [1], 0, [2]), (2, [], 0, []);
+CREATE ROW POLICY policy_06507 ON t USING ([] AS n) = n TO ALL;
+ALTER TABLE t DROP COLUMN n.a; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t RENAME COLUMN n.a TO n.a.y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t DROP COLUMN n.a, ADD COLUMN n.c.x Array(UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t SETTINGS analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0;
+ALTER TABLE t DROP COLUMN n.b.x;
+SELECT * FROM t SETTINGS analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0;
+DROP ROW POLICY policy_06507 ON t;
+DROP TABLE t;
 SET flatten_nested = 1, prefer_column_name_to_alias = 0;
 
 SELECT 'no members';

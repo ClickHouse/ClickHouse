@@ -66,7 +66,8 @@ void collectNames(const ASTPtr & ast, NameSet & names, NameSet parameters = {})
 }
 
 /// the storage columns a name reads: its column, or the arrays `name.<rest>`, which the analyzer reads as one `Nested`
-Names storageColumns(const String & name, const ColumnsDescription & columns)
+/// a `<rest>` with dots counts only with analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested
+Names storageColumns(const String & name, const ColumnsDescription & columns, bool allow_compound)
 {
     if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name))
         return {column->getNameInStorage()};
@@ -77,14 +78,17 @@ Names storageColumns(const String & name, const ColumnsDescription & columns)
     if (name.contains('.'))
         return {};
     Names arrays;
+    const auto prefix = name + ".";
     for (const auto & column : columns)
-        if (column.name.starts_with(name + ".") && isArray(column.type) && column.default_desc.kind != ColumnDefaultKind::Ephemeral)
+        if (column.name.starts_with(prefix) && isArray(column.type) && column.default_desc.kind != ColumnDefaultKind::Ephemeral
+            && (allow_compound || column.name.find('.', prefix.size()) == String::npos))
             arrays.push_back(column.name);
     return arrays;
 }
 
 /// the storage columns a name binds or reads before the alter, if it loses them and reads no new column after it
-Names lostColumns(const String & name, const StorageID & table_id, const ColumnsDescription & before, const ColumnsDescription & after)
+Names lostColumns(
+    const String & name, const StorageID & table_id, const ColumnsDescription & before, const ColumnsDescription & after, bool allow_compound)
 {
     for (const auto & qualifier : {String(), table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
     {
@@ -95,10 +99,10 @@ Names lostColumns(const String & name, const StorageID & table_id, const Columns
         if (before.has(candidate) && !after.has(candidate))
             return {candidate};
         /// only the first binding counts, a later one would read another column
-        if (auto read = storageColumns(candidate, before); !read.empty())
+        if (auto read = storageColumns(candidate, before, allow_compound); !read.empty())
         {
             /// a column that was hidden behind the name before the alter does not keep it
-            const bool kept = std::ranges::any_of(storageColumns(candidate, after), [&](const auto & column)
+            const bool kept = std::ranges::any_of(storageColumns(candidate, after, allow_compound), [&](const auto & column)
             {
                 return std::ranges::contains(read, column) || !before.has(column);
             });
@@ -155,9 +159,11 @@ void checkRowPoliciesBeforeAlter(
             collectNames(ast, names);
         }
 
+        /// the session that reads the table chooses the setting, so the policy must keep its columns with both values
         NameSet lost;
         for (const auto & name : names)
-            lost.insert_range(lostColumns(name, table_id, columns, columns_after));
+            for (bool allow_compound : {true, false})
+                lost.insert_range(lostColumns(name, table_id, columns, columns_after, allow_compound));
 
         for (const auto & command : commands)
         {
