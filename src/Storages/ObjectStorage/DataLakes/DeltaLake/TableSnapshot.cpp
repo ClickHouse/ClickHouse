@@ -1,3 +1,4 @@
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/TableStatisticsNdv.h>
 #include "config.h"
 
 #if USE_DELTA_KERNEL_RS
@@ -1431,6 +1432,40 @@ const std::unordered_set<String> & TableSnapshot::getTimestampNtzPaths() const
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     return schema->timestamp_ntz_paths;
+}
+
+TableStatisticsNdv TableSnapshot::getColumnsNdv() const
+{
+    std::lock_guard lock(mutex);
+    if (columns_ndv.has_value())
+        return *columns_ndv;
+
+    const auto pre_fingerprint = kernel_state_credentials_fingerprint;
+    try
+    {
+        columns_ndv = getColumnsNdvImpl();
+    }
+    catch (const DB::Exception & e)
+    {
+        if (!tryRefreshAfterStaleTokenError(e, pre_fingerprint, "table statistics read"))
+            throw;
+        kernel_state_credentials_fingerprint = {};
+        columns_ndv = getColumnsNdvImpl();
+    }
+    return *columns_ndv;
+}
+
+TableStatisticsNdv TableSnapshot::getColumnsNdvImpl() const
+{
+    const auto state = getKernelSnapshotState();
+    const auto query_engine = state->createQueryEngine(*helper);
+    auto * engine = query_engine.get() ? query_engine.get() : state->engine.get();
+
+    auto statistics = readTableStatistics(state->snapshot.get(), engine, log);
+    if (!statistics || statistics->snapshot_version != state->snapshot_version)
+        return {};
+
+    return std::move(*statistics);
 }
 
 }

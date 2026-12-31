@@ -69,6 +69,8 @@ public:
     const std::unordered_set<String> & getTimestampNtzPaths() const override;
 
     DB::ObjectStoragePtr getObjectStorage() const { return object_storage; }
+
+    TableStatisticsNdv getColumnsNdv() const override;
 private:
     class Iterator;
 
@@ -129,6 +131,7 @@ private:
         std::optional<size_t> total_rows;
     };
     mutable std::optional<SnapshotStats> snapshot_stats;
+    mutable std::optional<TableStatisticsNdv> columns_ndv TSA_GUARDED_BY(mutex);
 
     mutable std::mutex mutex;
 
@@ -139,6 +142,8 @@ private:
 
     SnapshotStats getSnapshotStats() const TSA_REQUIRES(mutex);
     SnapshotStats getSnapshotStatsImpl() const TSA_REQUIRES(mutex);
+
+    TableStatisticsNdv getColumnsNdvImpl() const TSA_REQUIRES(mutex);
 
     /// One-shot recovery from `DELTA_KERNEL_ERROR` with `ExpiredToken`/`InvalidToken`:
     /// invokes the catalog refresh callback and compares pre/post credentials fingerprint

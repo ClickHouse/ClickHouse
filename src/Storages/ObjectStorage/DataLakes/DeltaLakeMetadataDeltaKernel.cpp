@@ -18,6 +18,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeCatalogRegistration.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
@@ -73,6 +74,8 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_start_version;
     extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsInt64 delta_lake_snapshot_version;
+    extern const SettingsBool use_statistics;
+    extern const SettingsBool use_datalake_metadata_statistics;
 }
 
 void tracingCallback(struct ::Event event);
@@ -1172,6 +1175,49 @@ void DeltaLakeMetadataDeltaKernel::logMetadataFiles(ContextPtr context) const
 std::string DeltaLakeMetadataDeltaKernel::latestSnapshotVersionToStr() const
 {
     return latest_snapshot_version.has_value() ? toString(latest_snapshot_version.value()) : "Unknown";
+}
+
+std::optional<DataLakeReadEstimate> DeltaLakeMetadataDeltaKernel::estimateRead(
+    StorageMetadataPtr storage_metadata_snapshot, const ActionsDAG * /*filter*/, const Names & column_names, ContextPtr context) const
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::use_statistics] || !settings[Setting::use_datalake_metadata_statistics])
+        return std::nullopt;
+
+    if (settings[Setting::delta_lake_snapshot_start_version].value != DeltaLake::TableSnapshot::LATEST_SNAPSHOT_VERSION)
+        return std::nullopt;
+
+    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
+
+    const auto version = extractDeltaLakeSnapshotVersionFromMetadata(storage_metadata_snapshot);
+    if (!version)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No version found in table state snapshot");
+
+    const auto snapshot = getTableSnapshot(static_cast<SnapshotVersion>(*version), context);
+
+    DataLakeReadEstimate estimate;
+    estimate.rows = snapshot->getTotalRows(context);
+    if (!estimate.rows || *estimate.rows == 0)
+        return estimate;
+
+    const UInt64 rows = *estimate.rows;
+    const auto statistics = snapshot->getColumnsNdv();
+
+    ConditionSelectivityEstimatorBuilder builder(context);
+    builder.incrementRowCount(rows);
+    for (const auto & column_name : column_names)
+    {
+        const auto column = storage_metadata_snapshot->getColumns().tryGetPhysical(column_name);
+        const auto it = statistics.columns.find(column_name);
+        if (!column || it == statistics.columns.end())
+            continue;
+
+        builder.addStatistics(column_name, ColumnStatistics::createBasicFromSummary(column->type, rows, {}, {}, std::nullopt));
+        builder.setCardinality(column_name, std::clamp<UInt64>(it->second.ndv, 1, rows));
+    }
+
+    estimate.estimator = builder.getEstimator();
+    return estimate;
 }
 
 }

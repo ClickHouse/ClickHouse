@@ -10,6 +10,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/Logger.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/ITableSnapshot.h>
 
 #include <map>
 #include <memory>
@@ -91,6 +92,8 @@ private:
     std::unique_ptr<ColumnSketches> sketches;
     String written_file;
 };
+
+std::optional<TableStatisticsNdv> readTableStatistics(::SharedSnapshot * snapshot, ::SharedExternEngine * engine, const LoggerPtr & log);
 
 }
 

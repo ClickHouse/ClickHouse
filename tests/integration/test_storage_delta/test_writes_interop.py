@@ -475,6 +475,56 @@ def test_interleaved_spark_and_clickhouse_appends(started_cluster):
     assert sorted(r.version for r in spark.sql(f"DESCRIBE HISTORY {table}").collect()) == [0, 1, 2, 3, 4]
 
 
+def test_table_statistics_ndv_with_spark_commits(started_cluster):
+    node = started_cluster.instances["node1"]
+    spark = started_cluster.spark_session
+    table_name = randomize_table_name("test_statistics_ndv")
+    dim_name = f"{table_name}_dim"
+    table = f"delta.`{s3_path(started_cluster, table_name)}`"
+
+    spark.sql(f"CREATE TABLE {table} (id BIGINT, s STRING) USING delta TBLPROPERTIES ('delta.feature.domainMetadata' = 'supported')")
+    node.query(f"CREATE TABLE {table_name} ENGINE = {delta_engine_definition(started_cluster, 's3', table_name)}")
+    node.query(f"CREATE TABLE {dim_name} (s String) ENGINE = MergeTree ORDER BY s SETTINGS auto_statistics_types = 'uniq'")
+    node.query(f"INSERT INTO {dim_name} SELECT toString(number) FROM numbers(10)")
+
+    def estimated_join_rows(**settings):
+        return node.query(
+            f"""
+            SELECT extract(explain, 'ResultRows: (.*)')
+            FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM {table_name} AS t JOIN {dim_name} AS dim ON t.s = dim.s)
+            WHERE explain LIKE '%ResultRows: %'
+            """,
+            settings={
+                "use_statistics": 1,
+                "use_datalake_metadata_statistics": 1,
+                "explain_query_plan_default": "legacy",
+                "query_plan_optimize_join_order_limit": 10,
+                "query_plan_optimize_join_order_randomize": 0,
+                "use_hash_table_stats_for_join_reordering": 0,
+                "enable_join_runtime_filters": 0,
+                **settings,
+            },
+        ).strip()
+
+    node.query(
+        f"INSERT INTO {table_name} SELECT number, toString(number % 50) FROM numbers(10000)",
+        settings={"delta_lake_write_table_statistics_ndv": 1},
+    )
+
+    # 10000 rows * 10 keys / 50 distinct values.
+    assert estimated_join_rows() == "2000"
+    assert estimated_join_rows(use_datalake_metadata_statistics=0) == "unknown"
+
+    # Spark reads the table with the domain of ClickHouse, and its commit makes the statistics outdated.
+    assert spark.sql(f"SELECT count(*) AS c, count(DISTINCT s) AS d FROM {table}").collect()[0].asDict() == {"c": 10000, "d": 50}
+    spark.sql(f"INSERT INTO {table} SELECT id, concat('x', id) FROM range(10000, 20000)")
+    assert node.query(f"SELECT count(), uniqExact(s) FROM {table_name}") == "20000\t10050\n"
+
+    # The outdated 50 distinct values would give 20000 * 10 / 50.
+    assert estimated_join_rows() != "4000"
+    assert estimated_join_rows(delta_lake_snapshot_version=1) == "2000"
+
+
 def test_checkpoint_interplay(started_cluster):
     node = started_cluster.instances["node1"]
     spark = started_cluster.spark_session

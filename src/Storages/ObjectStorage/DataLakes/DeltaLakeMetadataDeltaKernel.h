@@ -108,6 +108,9 @@ public:
         ContextPtr context,
         std::shared_ptr<DataLake::ICatalog> catalog) override;
 
+    std::optional<DataLakeReadEstimate>
+    estimateRead(StorageMetadataPtr, const ActionsDAG * filter, const Names & column_names, ContextPtr) const override;
+
 private:
     using TableSnapshotCache = CacheBase<SnapshotVersion, DeltaLake::ITableSnapshot>;
 
