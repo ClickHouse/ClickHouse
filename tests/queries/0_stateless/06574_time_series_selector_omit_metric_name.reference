@@ -1,0 +1,31 @@
+-- the registered tags
+id_samples	[{},{'a':'1','b':'2'},{'b':'4'}]
+id_timestamp_value	[{},{'a':'1','b':'2'},{'b':'4'}]
+id_tags	[{},{'a':'1','b':'2'},{'b':'4'}]
+omit_metric_name = false	[{'__name__':'m','a':'1','b':'2'},{'__name__':'m','b':'4'}]
+-- the column `tags` does not depend on the argument
+[{'__name__':'m','a':'1','b':'2'},{'__name__':'m','b':'4'}]
+-- the tags of the same time series are registered both with and without the metric name
+1	[{'__name__':'m','a':'1','b':'2'},{'__name__':'m','b':'4'}]
+2	[{'a':'1','b':'2'},{'b':'4'}]
+3	[{'a':'1','b':'2'},{'b':'4'}]
+-- only one of the two sets of tags is registered
+-- wrong arguments
+-- PromQL queries to tables of other versions and with other types of identifiers
+SETTINGS recent_samples_ttl_seconds = 0, version = 9	[({'a':'1','b':'1'},0.25),({'a':'1','b':'2'},0.5)]
+SETTINGS recent_samples_ttl_seconds = 0, version = 11	[({'a':'1','b':'1'},0.25),({'a':'1','b':'2'},0.5)]
+SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())	[({'a':'1','b':'1'},0.25),({'a':'1','b':'2'},0.5)]
+-- the functions, for all the types of identifiers with a map of their own and for a generic one
+UInt64	1	1	{'__name__':'m','d':'1'}	{'d':'1'}
+UInt64	2	2	{'__name__':'m','d':'2'}	{'d':'2'}
+UInt128	1	1	{'__name__':'m','d':'1'}	{'d':'1'}
+UInt128	2	2	{'__name__':'m','d':'2'}	{'d':'2'}
+Tuple(UInt64, UInt64)	(1,1)	(1,1)	{'__name__':'m','d':'1'}	{'d':'1'}
+Tuple(UInt64, UInt64)	(2,2)	(2,2)	{'__name__':'m','d':'2'}	{'d':'2'}
+Tuple(UInt64, UUID)	(1,'00000000-0000-0001-0000-000000000000')	(1,'00000000-0000-0001-0000-000000000000')	{'__name__':'m','d':'1'}	{'d':'1'}
+Tuple(UInt64, UUID)	(2,'00000000-0000-0002-0000-000000000000')	(2,'00000000-0000-0002-0000-000000000000')	{'__name__':'m','d':'2'}	{'d':'2'}
+String	1	1	{'__name__':'m','d':'1'}	{'d':'1'}
+String	2	2	{'__name__':'m','d':'2'}	{'d':'2'}
+-- different sets of tags for one identifier
+1
+1

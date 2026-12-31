@@ -1,0 +1,97 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- With `omit_metric_name = true` the table function `timeSeriesSelector` registers the tags of the time series without `__name__`.
+-- They are found by `timeSeriesIdToGroupWithoutMetricName`, separately from the tags registered with the metric name.
+
+SET enable_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'a': 'a_column'}, recent_samples_ttl_seconds = 0;
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 1.)]),
+    ('m', {'b': '4'}, [(toDateTime64(100, 3), 2.)]),
+    ('n', {}, [(toDateTime64(100, 3), 3.)]);
+
+SELECT '-- the registered tags';
+{% for return_columns in ['id_samples', 'id_timestamp_value', 'id_tags'] -%}
+SELECT '{{ return_columns }}', arraySort(groupArray(timeSeriesGroupToTags(timeSeriesIdToGroupWithoutMetricName(id))))
+FROM timeSeriesSelector(ts, ['m{b=~".+"}', 'm{a="1"}', 'n'], return_columns = '{{ return_columns }}', store_tags_in_context = true, omit_metric_name = true);
+{% endfor -%}
+SELECT 'omit_metric_name = false', arraySort(groupArray(timeSeriesIdToTags(id)))
+FROM timeSeriesSelector(ts, 'm', return_columns = 'id_samples', store_tags_in_context = true, omit_metric_name = false);
+
+SELECT '-- the column `tags` does not depend on the argument';
+SELECT arraySort(groupArray(tags)) FROM timeSeriesSelector(ts, 'm', store_tags_in_context = true, omit_metric_name = true);
+
+SELECT '-- the tags of the same time series are registered both with and without the metric name';
+SELECT source, arraySort(groupArray(tags)) FROM
+(
+    SELECT 1 AS source, timeSeriesIdToTags(id) AS tags
+    FROM timeSeriesSelector(ts, 'm', return_columns = 'id_samples', store_tags_in_context = true)
+    UNION ALL
+    SELECT 2 AS source, timeSeriesGroupToTags(timeSeriesIdToGroupWithoutMetricName(id)) AS tags
+    FROM timeSeriesSelector(ts, 'm', return_columns = 'id_timestamp_value', store_tags_in_context = true, omit_metric_name = true)
+    UNION ALL
+    SELECT 3 AS source, tags FROM prometheusQuery(ts, 'm * 2', time = 100)
+)
+GROUP BY source ORDER BY source;
+
+SELECT '-- only one of the two sets of tags is registered';
+SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(ts, 'm', return_columns = 'id_samples', store_tags_in_context = true, omit_metric_name = true); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesIdToGroupWithoutMetricName(id) FROM timeSeriesSelector(ts, 'm', return_columns = 'id_samples', store_tags_in_context = true); -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- wrong arguments';
+{% for arguments in [
+    "omit_metric_name = true",
+    "store_tags_in_context = false, omit_metric_name = true",
+    "store_tags_in_context = true, omit_metric_name = 1",
+    "store_tags_in_context = true, omit_metric_name = 'true'",
+    "store_tags_in_context = true, omit_metric_name = NULL"
+] -%}
+SELECT * FROM timeSeriesSelector(ts, 'm', {{ arguments }}); -- { serverError BAD_ARGUMENTS }
+{% endfor %}
+-- A table of version 9 stores one sample per row. A table of version 11 has identifiers with the type `Tuple(UInt64, LowCardinality(UUID))`.
+-- With `generateUUIDv4()` every insert gives a time series another identifier: its samples are still grouped by the tags.
+SELECT '-- PromQL queries to tables of other versions and with other types of identifiers';
+{% for definition in [
+    "SETTINGS recent_samples_ttl_seconds = 0, version = 9",
+    "SETTINGS recent_samples_ttl_seconds = 0, version = 11",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())"
+] -%}
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries {{ definition }};
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.)]),
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 0.)]),
+    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.)]);
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 5.)]),
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(110, 3), 10.)]),
+    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 20.)]);
+SELECT $${{ definition }}$$, groupArray((tags, value))
+FROM (SELECT * FROM prometheusQuery(ts, 'rate(m[20s]) / on (a) group_left () rate(n[20s])', time = 110) ORDER BY ALL);
+{% endfor -%}
+DROP TABLE ts;
+
+SELECT '-- the functions, for all the types of identifiers with a map of their own and for a generic one';
+{% for id in [
+    'number',
+    'toUInt128(number)',
+    '(number, number)',
+    '(number, reinterpretAsUUID(toUInt128(number)))',
+    'toString(number)'
+] -%}
+SELECT
+    toTypeName(id),
+    timeSeriesStoreTags(id, [('__name__', 'm')], 'd', toString(number)) AS id_1,
+    timeSeriesStoreTagsWithoutMetricName(id_1, [('__name__', 'm')], 'd', toString(number)) AS id_2,
+    timeSeriesIdToTags(id_2) AS all_tags,
+    timeSeriesGroupToTags(timeSeriesIdToGroupWithoutMetricName(id_2)) AS tags_without_metric_name
+FROM (SELECT number, {{ id }} AS id FROM numbers(1, 2)) ORDER BY number;
+{% endfor %}
+SELECT '-- different sets of tags for one identifier';
+SELECT timeSeriesStoreTagsWithoutMetricName(1, [], '__name__', toString(number)) FROM numbers(2);
+SELECT timeSeriesStoreTagsWithoutMetricName(1, [], 'd', toString(number)) FROM numbers(2); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesStoreTagsWithoutMetricName(number, [('__name__', 'm')], '__name__', 'n') FROM numbers(2); -- { serverError BAD_ARGUMENTS }

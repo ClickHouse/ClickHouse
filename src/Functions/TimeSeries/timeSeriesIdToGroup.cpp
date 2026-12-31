@@ -17,10 +17,12 @@ namespace ErrorCodes
 
 /// Function timeSeriesIdToGroup(id) converts the specified identifier of a time series to its group index.
 /// Group indices are numbers 0, 1, 2, 3 associated with each unique set of tags in the context of the currently executed query.
+/// Function timeSeriesIdToGroupWithoutMetricName() uses the tags stored by function timeSeriesStoreTagsWithoutMetricName().
+template <bool without_metric_name>
 class FunctionTimeSeriesIdToGroup final : public IFunction
 {
 public:
-    static constexpr auto name = "timeSeriesIdToGroup";
+    static constexpr auto name = without_metric_name ? "timeSeriesIdToGroupWithoutMetricName" : "timeSeriesIdToGroup";
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesIdToGroup>(context); }
     explicit FunctionTimeSeriesIdToGroup(ContextPtr context) : tags_collector(TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context)) {}
@@ -92,7 +94,7 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t input_rows_count) const override
     {
         auto res = ColumnUInt64::create();
-        tags_collector->getGroupByID(arguments[0].column, res->getData());
+        tags_collector->getGroupByID(arguments[0].column, res->getData(), without_metric_name);
         chassert(res->size() == input_rows_count);
         return res;
     }
@@ -136,7 +138,8 @@ SELECT 8374283493092 AS id,
     FunctionDocumentation::Category category = FunctionDocumentation::Category::TimeSeries;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionTimeSeriesIdToGroup>(documentation);
+    factory.registerFunction<FunctionTimeSeriesIdToGroup</* without_metric_name = */ false>>(documentation);
+    factory.registerFunction<FunctionTimeSeriesIdToGroup</* without_metric_name = */ true>>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     factory.registerAlias("timeSeriesIdToTagsGroup", "timeSeriesIdToGroup");
 }
 

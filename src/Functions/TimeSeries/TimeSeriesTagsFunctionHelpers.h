@@ -36,10 +36,12 @@ void checkArgumentTypesForTagNamesAndValues(
 /// The first of these arguments is an argument containing an array of tuples Array(Tuple(String, String)),
 /// and zero or even number of other arguments contain separate pairs name & value.
 /// It looks like this: [('tag_name1', 'tag_value1'), ...], 'tag_name2', 'tag_value2', ...
+/// The tag `tag_name_to_exclude` is left out of the result.
 VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArguments(
     std::string_view function_name,
     const ColumnsWithTypeAndName & arguments,
-    size_t start_argument_index);
+    size_t start_argument_index,
+    std::string_view tag_name_to_exclude = {});
 
 /// Checks the type of a function argument containing a group.
 /// Group is an integer (UInt64) which is used to identify a set of tags.
