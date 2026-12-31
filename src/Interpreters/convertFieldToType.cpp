@@ -2721,10 +2721,19 @@ Field getColumnFieldInUUIDLayout(const IColumn & column, size_t row, const IData
         const auto discriminator = column_variant.globalDiscriminatorAt(row);
         if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
             return Null();
+        const auto & alternative_type = *variant_type->getVariant(discriminator);
+        if (convert_leaves_to_type && !typeContainsUUID2(alternative_type))
+        {
+            /// The active alternative has no `UUID2` value, so convert the `Field` through the whole `Variant`, as
+            /// `ColumnDynamic::get` does for a type without `UUID2`: it keeps a `Field` that the `Variant` accepts as is
+            /// (e.g. a `Bool` stays `UInt64`), so the value is equal to the same value taken directly.
+            Field res = column[row];
+            return convertFieldToType(res, type);
+        }
         return getColumnFieldInUUIDLayout(
             column_variant.getVariantByGlobalDiscriminator(discriminator),
             column_variant.offsetAt(row),
-            *variant_type->getVariant(discriminator), convert_leaves_to_type);
+            alternative_type, convert_leaves_to_type);
     }
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
