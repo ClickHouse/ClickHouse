@@ -1,6 +1,6 @@
 -- Tags: no-fasttest
 -- no-fasttest: COLLATE needs ICU, which the Fast test build does not have
--- The bucket-local Top-K by the result of a rank aggregate that is not a count (`result_bucket_top_k`) keeps only each
+-- The bucket-local top-K by finalized result (see `BucketTopK::usesResult`) keeps only each
 -- two-level bucket's best groups by the sort's own comparison. It must return what the plain conversion and sort return.
 -- The EXPLAIN block checks that n is the limit plus the offset. The last block checks that the selection ran
 -- (`AggregationBucketTopKConversions`) for every case of the first half but four: `small buckets`, whose buckets hold

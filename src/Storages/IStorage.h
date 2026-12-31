@@ -959,7 +959,7 @@ public:
     /// Rows this storage counts toward its database's `max_rows`: active rows for `MergeTree`, 0 otherwise.
     virtual UInt64 rowsForDatabaseLimit() const { return 0; }
 
-    /// Aggregated `(num_rows, num_defaults)` for `column_name` across all visible parts,
+    /// Aggregated `(num_rows, num_defaults)` for `column_name` across the parts of `storage_snapshot`,
     /// taken from per-part `SerializationInfo`. Returns nullopt when the storage cannot
     /// supply an exact count -- see `Storages/MergeTree/SparsityFilter.h` for the precise
     /// reliability rules. Default implementation returns nullopt.
@@ -969,7 +969,7 @@ public:
         UInt64 num_defaults = 0;
     };
     virtual std::optional<ColumnDefaultnessStats>
-    getColumnDefaultnessStats(const String & /*column_name*/, ContextPtr) const { return {}; }
+    getColumnDefaultnessStats(const String & /*column_name*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
     /// together with the number of rows, taken from the table metadata without reading the data.

@@ -9,6 +9,7 @@
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
+#include <base/unaligned.h>
 
 #include <charconv>
 #include <cmath>
@@ -682,8 +683,7 @@ std::optional<FooterMetadata> FooterMetadata::readImpl(ReadBuffer & in, const Fo
     if (memcmp(trailer + 4, "PAR1", 4) != 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet magic bytes not found in footer. Either the file is corrupted or this is not a parquet file");
 
-    UInt32 metadata_length = 0;
-    memcpy(&metadata_length, trailer, sizeof(metadata_length));
+    const UInt32 metadata_length = unalignedLoadLittleEndian<UInt32>(trailer);
     if (metadata_length > file_size - 8)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
@@ -956,9 +956,7 @@ T FooterMetadata::decodeStatisticsValue(std::string_view encoded)
 {
     if (encoded.size() < sizeof(T))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of stream while decoding Parquet statistics");
-    T value;
-    memcpy(&value, encoded.data(), sizeof(T));
-    return value;
+    return unalignedLoadLittleEndian<T>(encoded.data());
 }
 
 template Int32 FooterMetadata::decodeStatisticsValue<Int32>(std::string_view);
