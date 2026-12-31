@@ -42,9 +42,8 @@ from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
 def _release_slack_blocks(release_info, ok, title, mention=None):
     """Build the one-liner release notification posted via the praktika `Slack`
-    class: a status line with the release and commit linked and the release
-    fields inline. The install commands go into a threaded reply, see
-    `_release_install_blocks`."""
+    class: a status line with the release, commit and workflow run linked. The
+    install commands go into a threaded reply, see `_release_install_blocks`."""
     info = dataclasses.asdict(release_info)
 
     icon = ":white_check_mark:" if ok else ":red_circle:"
@@ -66,14 +65,6 @@ def _release_slack_blocks(release_info, ok, title, mention=None):
         f"{icon}  *{status}: {title}*",
         f"release {release_ref}",
         f"commit {commit_ref}",
-        f"version {info.get('version', '')}",
-        f"release_type {info.get('release_type', '')}",
-        f"release_branch {info.get('release_branch', '')}",
-        f"codename {info.get('codename', '')}",
-        f"latest {info.get('latest')}",
-        f"is_bump_landed {info.get('is_bump_landed')}",
-        f"is_tag_pushed {info.get('is_tag_pushed')}",
-        f"release_progress {info.get('release_progress', '')}",
     ]
     run_id = os.getenv("GITHUB_RUN_ID", "")
     if run_id:
