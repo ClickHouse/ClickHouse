@@ -23,10 +23,10 @@ struct RadixUniqExactGroupParams
 {
     static constexpr size_t MAX_GROUPS = 65536;
 
-    size_t key_position;
-    size_t result_position;
-    bool has_other_aggregates;
-    size_t max_block_size;
+    size_t key_position = 0;
+    size_t result_position = 0;
+    bool has_other_aggregates = false;
+    size_t max_block_size = 0;
     StatsCollectingParams stats;
 };
 

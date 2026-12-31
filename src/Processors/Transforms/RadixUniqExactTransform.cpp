@@ -810,14 +810,14 @@ public:
     void routeColumn(size_t stream_index, const IColumn & column, const UInt8 * null_map);
 
     template <typename Group, typename Value>
-    void routePairsImpl(size_t stream_index, const char * groups, const char * values, size_t num_rows)
+    void routePairsImpl(size_t stream_index, std::string_view groups, std::string_view values, size_t num_rows)
     {
         auto & stream = streams[stream_index];
         std::array<UInt128, KEYS_BATCH_SIZE> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled below
         auto pair = [&](size_t row)
         {
-            const auto group = unalignedLoad<Group>(groups + row * sizeof(Group));
-            const auto value = unalignedLoad<Value>(values + row * sizeof(Value));
+            const auto group = unalignedLoad<Group>(&groups[row * sizeof(Group)]);
+            const auto value = unalignedLoad<Value>(&values[row * sizeof(Value)]);
             return (UInt128(value) << 64) | group;
         };
         for (size_t begin = 0; begin < num_rows; begin += keys.size())
@@ -846,9 +846,9 @@ public:
             auto route_pairs = [&]<typename Group>()
             {
                 if (values.sizeOfValueIfFixed() == sizeof(UInt32))
-                    routePairsImpl<Group, UInt32>(stream_index, group_bytes.data(), value_bytes.data(), groups.size());
+                    routePairsImpl<Group, UInt32>(stream_index, group_bytes, value_bytes, groups.size());
                 else
-                    routePairsImpl<Group, UInt64>(stream_index, group_bytes.data(), value_bytes.data(), groups.size());
+                    routePairsImpl<Group, UInt64>(stream_index, group_bytes, value_bytes, groups.size());
             };
             if (groups.sizeOfValueIfFixed() == sizeof(UInt32))
                 route_pairs.template operator()<UInt32>();
