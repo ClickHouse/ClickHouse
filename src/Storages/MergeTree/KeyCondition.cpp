@@ -6257,6 +6257,46 @@ bool hasNaNInside(const Field & field)
     return anyFieldBelowTuplesSatisfies(field, isNaNField);
 }
 
+/// Whether `field` holds a real `NULL` inside an `Array` or a `Map`, at any depth. The comparison of
+/// such a container is `compareAt`-based and puts a nested `NULL` after every value, as the key order
+/// does, while `Field` order, in which a key range compares the constant, puts it before every value:
+/// `[1, NULL]` is above `[1, 5]` for the rows and below it for the range. So the range built from such a
+/// constant can miss the granules holding the rows that match it.
+bool hasNullInsideArrayOrMap(const Field & field)
+{
+    InlinedVectorWithMemoryTracking<std::pair<const Field *, bool>, 16> pending{{&field, false}};
+
+    while (!pending.empty())
+    {
+        const auto [current, inside_container] = pending.back();
+        pending.pop_back();
+
+        switch (current->getType())
+        {
+            case Field::Types::Null:
+                if (inside_container && isRealNullOrNaN(*current))
+                    return true;
+                break;
+            case Field::Types::Tuple:
+                for (const Field & element : current->safeGet<Tuple>())
+                    pending.emplace_back(&element, inside_container);
+                break;
+            case Field::Types::Array:
+                for (const Field & element : current->safeGet<Array>())
+                    pending.emplace_back(&element, true);
+                break;
+            case Field::Types::Map:
+                for (const Field & element : current->safeGet<Map>())
+                    pending.emplace_back(&element, true);
+                break;
+            default:
+                break;
+        }
+    }
+
+    return false;
+}
+
 /// `ifNull(x, ...)` or `coalesce(x, ...)` that returns `x` as is: `x` cannot be NULL and has the result type.
 bool isRedundantIfNullOrCoalesce(const ActionsDAG::Node & node)
 {
@@ -6969,6 +7009,11 @@ void KeyCondition::extractBinaryComparisonAtoms(
     /// or a `Map` is not: `[nan] <=> [nan]` is true, as in key order.
     const bool nested_null_is_ordinary_value = func_name == "isNotDistinctFrom";
     if (nested_null_is_ordinary_value ? hasNaNInside(const_value) : hasNullOrNaNInside(const_value))
+        return;
+
+    /// A `NULL` inside an `Array` or a `Map` is an ordinary value for the row-level comparison, but the
+    /// range built from the constant orders it differently from the key: see `hasNullInsideArrayOrMap`.
+    if (hasNullInsideArrayOrMap(const_value))
         return;
 
     /// Normalize `const <op> key` to `key <op'> const`. Pattern functions cannot swap their operands:
