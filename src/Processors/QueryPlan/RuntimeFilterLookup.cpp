@@ -319,14 +319,21 @@ bool equalsCanDisagreeWithHashTable(const IDataType & type)
     return anyInTypeTree(type, [](const IDataType & nested) { return isFloat(nested) || isObject(nested) || isNothing(nested); });
 }
 
-/// The JOIN compares the bytes, while `Set` converts a key to a `Bool` member type, turning every nonzero byte into 1.
+/// Whether `Set` converts a key of this type to `Bool`: a `Bool` or a `SimpleAggregateFunction(f, Bool)`.
+bool setConvertsToBool(const DataTypePtr & type)
+{
+    return isBool(type) || isSimpleAggregateFunctionOfBool(*type);
+}
+
+/// The JOIN compares the bytes, while `Set` converts a key to a `Bool` member type (also inside
+/// `SimpleAggregateFunction(f, Bool)`), turning every nonzero byte into 1.
 DataTypePtr setTypeComparingBytes(const DataTypePtr & type)
 {
-    if (!isBool(removeLowCardinalityAndNullable(type)))
+    if (!setConvertsToBool(removeLowCardinalityAndNullable(type)))
         return type;
     return rewriteTypeTree(
         type,
-        [](const DataTypePtr & nested) -> DataTypePtr { return isBool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
+        [](const DataTypePtr & nested) -> DataTypePtr { return setConvertsToBool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
         CustomizationPolicy::Keep);
 }
 
