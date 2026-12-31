@@ -9,6 +9,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <exception>
 #include <future>
+#include <type_traits>
 
 namespace DB
 {
@@ -157,7 +158,7 @@ ThreadPoolCallbackRunnerUnsafe<Result, Callback> threadPoolCallbackRunnerUnsafe(
 
         /// Note: calling method scheduleOrThrowOnError in intentional, because we don't want to throw exceptions
         /// in critical places where this callback runner is used (e.g. loading or deletion of parts)
-        my_pool->scheduleOrThrowOnError(makeServerOwnedJob([my_task = std::move(task)]{ my_task->run(); }), priority);
+        my_pool->scheduleOrThrowOnError(NamedJob{thread_name, makeServerOwnedJob([my_task = std::move(task)]{ my_task->run(); })}, priority);
 
         return future;
     };
@@ -166,8 +167,10 @@ ThreadPoolCallbackRunnerUnsafe<Result, Callback> threadPoolCallbackRunnerUnsafe(
 template <typename Result, typename T>
 std::future<Result> scheduleFromThreadPoolUnsafe(T && task, ThreadPool & pool, ThreadName thread_name, Priority priority = {})
 {
-    auto schedule = threadPoolCallbackRunnerUnsafe<Result, T>(pool, thread_name);
-    return schedule(std::move(task), priority); /// NOLINT
+    /// The runner owns its callback, so it takes the decayed type: an lvalue task is copied, an rvalue task is moved.
+    using Callback = std::decay_t<T>;
+    auto schedule = threadPoolCallbackRunnerUnsafe<Result, Callback>(pool, thread_name);
+    return schedule(Callback(std::forward<T>(task)), priority);
 }
 
 /// ============================================================================
@@ -384,9 +387,9 @@ public:
             /// Note: calling method scheduleOrThrowOnError in intentional, because we don't want to throw exceptions
             /// in critical places where this callback runner is used (e.g. loading or deletion of parts)
             if (wait_microseconds)
-                pool.scheduleOrThrow(std::move(task_func), priority, *wait_microseconds);
+                pool.scheduleOrThrow(NamedJob{thread_name, std::move(task_func)}, priority, *wait_microseconds);
             else
-                pool.scheduleOrThrowOnError(std::move(task_func), priority);
+                pool.scheduleOrThrowOnError(NamedJob{thread_name, std::move(task_func)}, priority);
         }
         catch (...)
         {
@@ -503,6 +506,10 @@ public:
 
     void operator()(std::function<void()> f);
 
+    /// Like `operator()`, but a full pool is not an error.
+    /// Returns false, and does not keep `f`, if no thread can run it.
+    bool trySchedule(std::function<void()> f);
+
     void bulkSchedule(VectorWithMemoryTracking<std::function<void()>> fs);
 
     /// Returns true if a task was run, false if queue is empty.
@@ -615,8 +622,11 @@ public:
     void shutdown();
 
 private:
-    static constexpr Int64 SHUTDOWN_START = 1l << 42; // shutdown requested
-    static constexpr Int64 SHUTDOWN_END = 1l << 52; // no shared locks remain
+    /// `1ll`, not `1l`: the constants are `Int64` and the shifts go well past 31, but `long` is
+    /// only 64 bits wide on LP64 platforms - on an LLP64 one it is 32, and shifting a 32-bit type
+    /// that far is undefined behaviour rather than merely a truncated constant.
+    static constexpr Int64 SHUTDOWN_START = 1ll << 42; // shutdown requested
+    static constexpr Int64 SHUTDOWN_END = 1ll << 52; // no shared locks remain
 
     /// If >= SHUTDOWN_START, no new try_lock_shared() calls will succeed.
     /// Whoever changes the value to exactly SHUTDOWN_START (i.e. shutdown requested, no shared locks)

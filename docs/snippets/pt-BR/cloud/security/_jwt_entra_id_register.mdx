@@ -1,0 +1,133 @@
+---
+title: Registro do JWT no Entra ID
+---
+
+## Registrar o ClickHouse no Entra ID {#register-in-entra-id}
+
+<Steps>
+  <Step title="Crie o registro do aplicativo" id="create-app-registration">
+    No Microsoft Entra admin center, abra **App registrations** e selecione **New registration**:
+
+    * **Name**: um nome de exibição, por exemplo `clickhouse-production`.
+    * **Supported account types**: tenant único. Dependendo da versão do portal, essa opção aparece como **Single tenant only** ou **Accounts in this organizational directory only**.
+    * **Redirect URI**: deixe em branco. Os usuários fazem login com o fluxo de device code, que não usa URI de redirecionamento.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Formulário de registro de aplicação no Microsoft Entra admin center com tipo de conta de tenant único e sem URI de redirecionamento](/images/cloud/security/jwt/entra-register-application.webp)
+      </Frame>
+    </div>
+
+    Selecione **Register**. Na página **Overview**, copie estes valores:
+
+    * **Application (client) ID**, chamado a seguir de `<client-id>`. Ele se torna a claim `aud` dos tokens.
+    * **Directory (tenant) ID**, chamado a seguir de `<tenant-id>`. Ele faz parte do emissor e da URL do JWKS.
+  </Step>
+
+  <Step title="Solicitar tokens de acesso v2.0" id="request-v2-tokens">
+    Por padrão, o Entra ID emite tokens de acesso v1.0, cujo emissor é `https://sts.windows.net/<tenant-id>/`. Configure a aplicação para receber tokens v2.0, cujo emissor é `https://login.microsoftonline.com/<tenant-id>/v2.0` e cuja claim `aud` é sempre o ID do cliente.
+
+    No registro da sua aplicação, abra **Manifest**, defina a versão do token de acesso como `2` e selecione **Save**. O nome da propriedade depende do formato de manifesto exibido pelo editor:
+
+    * Formato Microsoft Graph: `requestedAccessTokenVersion` na seção `api`.
+    * Formato Azure AD Graph: `accessTokenAcceptedVersion` no nível superior, como mostra a captura de tela abaixo.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Editor de manifesto da aplicação com accessTokenAcceptedVersion definido como 2](/images/cloud/security/jwt/entra-manifest-token-version.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Expor uma API" id="expose-an-api">
+    Abra **Expose an API**:
+
+    1. Ao lado de **Application ID URI**, selecione **Add**, aceite o valor default `api://<client-id>` e salve. Os clientes usam essa URI para solicitar tokens para o ClickHouse. Ela não altera a claim `aud` dos tokens v2.0, que continua sendo o client ID.
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Página Expose an API com o painel Application ID URI exibindo o valor default api://](/images/cloud/security/jwt/entra-application-id-uri.webp)
+         </Frame>
+       </div>
+
+    2. Selecione **Add a scope** e preencha o formulário. Os usuários solicitam esse escopo ao fazer login. Aplicações que se autenticam com a própria identidade não o utilizam.
+
+       | Campo                          | Valor                                                  |
+       | ------------------------------ | ------------------------------------------------------ |
+       | **Scope name**                 | `access_as_application`                                |
+       | **Who can consent?**           | **Admins only**                                        |
+       | **Admin consent display name** | Por exemplo, `Access ClickHouse as the signed-in user` |
+       | **Admin consent description**  | Qualquer descrição                                     |
+       | **State**                      | **Enabled**                                            |
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Painel Add a scope com o escopo access\_as\_application, consentimento restrito a administradores e o estado definido como Enabled](/images/cloud/security/jwt/entra-add-scope.webp)
+         </Frame>
+       </div>
+  </Step>
+
+  <Step title="Autorize uma aplicação cliente para permitir o login de usuários" id="authorize-client-application">
+    Os usuários obtêm tokens por meio de uma aplicação cliente pública. Ao pré-autorizar essa aplicação para o escopo `access_as_application`, os usuários não precisam dar consentimento. Este guia usa a Azure CLI, cujo ID de cliente é `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, tanto para o `az` quanto para o `clickhouse-client --login`.
+
+    Em **Expose an API**, na seção **Authorized client applications**, selecione **Add a client application**. Insira `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, selecione o escopo `api://<client-id>/access_as_application` e clique em **Add application**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Painel Add a client application com o ID de cliente da Azure CLI e o escopo access\_as\_application selecionado](/images/cloud/security/jwt/entra-authorize-client-application.webp)
+      </Frame>
+    </div>
+
+    <Note>
+      Para usar sua própria aplicação cliente em vez da Azure CLI, registre uma aplicação separada, defina **Allow public client flows** como **Yes** em **Authentication** e pré-autorize o ID de cliente dela aqui. Em seguida, informe esse ID de cliente em `--oauth-client-id` ao [fazer login com o clickhouse-client](#sign-in-with-clickhouse-client). Se o seu tenant não permitir o consentimento do usuário, um administrador também precisará conceder consentimento para as permissões `openid`, `profile` e `offline_access` dessa aplicação.
+    </Note>
+  </Step>
+
+  <Step title="Criar funções de aplicativo" id="create-app-roles">
+    Cada função de aplicativo corresponde a uma função do ClickHouse. O **Value** da função de aplicativo é o que aparece na claim `roles` do token e deve corresponder exatamente ao nome da função do ClickHouse, incluindo maiúsculas e minúsculas.
+
+    Abra **App roles** e selecione **Create app role** para cada função do ClickHouse:
+
+    | Campo                                    | Valor                                                                                                                                                            |
+    | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | **Display name**                         | Um nome legível, por exemplo, `ClickHouse analyst`                                                                                                               |
+    | **Allowed member types**                 | **Both (Users/Groups + Applications)**. Escolha **Users/Groups** se apenas pessoas forem se conectar ou **Applications** se apenas aplicações forem se conectar. |
+    | **Value**                                | O nome da função do ClickHouse, por exemplo, `ch_analyst`                                                                                                        |
+    | **Description**                          | Qualquer descrição                                                                                                                                               |
+    | **Do you want to enable this app role?** | Marcado                                                                                                                                                          |
+
+    O exemplo a seguir define três funções de aplicativo cujos valores são nomes de funções do ClickHouse:
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Página App roles listando ClickHouse Admin, ClickHouse Analyst DB e ClickHouse Read Only com os valores ch\_admin, ch\_analyst e ch\_readonly](/images/cloud/security/jwt/entra-app-roles.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Exigir atribuição" id="require-assignment">
+    Por padrão, qualquer usuário do seu tenant pode obter um token para o aplicativo. Para limitar os tokens aos usuários, grupos e aplicativos que você atribuir a uma função de aplicativo, abra **Aplicativos empresariais**, selecione o aplicativo com o mesmo nome do seu registro de aplicativo, abra **Propriedades**, defina **Atribuição obrigatória?** como **Sim** e selecione **Salvar**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Propriedades do aplicativo empresarial com Atribuição obrigatória definida como Sim](/images/cloud/security/jwt/entra-assignment-required.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Atribua usuários e grupos às funções do aplicativo" id="assign-users-and-groups">
+    No mesmo aplicativo empresarial, abra **Users and groups** e selecione **Add user/group**. Escolha um usuário ou grupo, selecione uma função de aplicativo e clique em **Assign**. Repita o processo para cada usuário ou grupo.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Página Users and groups do aplicativo empresarial mostrando um usuário atribuído à função de aplicativo ClickHouse Read Only](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
+      </Frame>
+    </div>
+
+    Um usuário com várias funções de aplicativo atribuídas, diretamente ou por meio de grupos, recebe todas elas na claim `roles`.
+
+    <Note>
+      A atribuição de grupos a funções de aplicativo exige o Microsoft Entra ID P1 ou P2. Grupos aninhados não são compatíveis: somente os membros diretos de um grupo atribuído recebem a função de aplicativo correspondente.
+    </Note>
+  </Step>
+</Steps>

@@ -1,5 +1,4 @@
 #include <Columns/ColumnString.h>
-#include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -7,6 +6,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Processors/Chunk.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/TableLockHolder.h>
@@ -42,12 +42,12 @@ public:
                               ContextPtr context_,
                               TableLockHolder table_lock_,
                               StorageJoinPtr storage_join_,
-                              const DB::Block & result_columns_)
+                              NameAndTypePair result_column_)
         : function_name(name_)
         , context(context_)
         , table_lock(std::move(table_lock_))
         , storage_join(std::move(storage_join_))
-        , result_columns(result_columns_)
+        , result_column(std::move(result_column_))
     {}
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
@@ -63,7 +63,8 @@ private:
     ContextPtr context;
     TableLockHolder table_lock;
     StorageJoinPtr storage_join;
-    DB::Block result_columns;
+    /// The column of the table to read, with the type of the result.
+    NameAndTypePair result_column;
 };
 
 class FunctionJoinGet final : public IFunctionBase
@@ -148,21 +149,17 @@ private:
 };
 
 
-ColumnPtr ExecutableFunctionJoinGet::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const
+ColumnPtr ExecutableFunctionJoinGet::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
 {
-    ColumnsWithTypeAndName keys;
+    Columns keys;
+    keys.reserve(arguments.size() - 2);
     for (size_t i = 2; i < arguments.size(); ++i)
-    {
-        auto key = arguments[i];
-        keys.emplace_back(std::move(key));
-    }
-    return storage_join->joinGet(keys, result_columns, context).column;
+        keys.push_back(arguments[i].column);
+    return storage_join->joinGet(Chunk(std::move(keys), input_rows_count), result_column, context);
 }
 
 ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) const
 {
-    Block result_columns {{return_type->createColumn(), return_type, attr_name}};
-
     Names column_names = storage_join->getKeyNames();
     column_names.push_back(attr_name);
     const auto storage_id = storage_join->getStorageID();
@@ -178,7 +175,7 @@ ExecutableFunctionPtr FunctionJoinGet::prepare(const ColumnsWithTypeAndName &) c
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use {} because a row policy is applied on table {} with the Join engine", function_name, storage_id.getNameForLogs());
 
-    return std::make_unique<ExecutableFunctionJoinGet>(function_name, context, table_lock, storage_join, result_columns);
+    return std::make_unique<ExecutableFunctionJoinGet>(function_name, context, table_lock, storage_join, NameAndTypePair(attr_name, return_type));
 }
 
 std::pair<std::shared_ptr<StorageJoin>, String>
@@ -236,7 +233,7 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
     }
 
     bool effective_or_null = or_null || storage_join->useNulls();
-    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null);
+    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null, getContext());
     auto table_lock = storage_join->lockForShare(getContext()->getInitialQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     const char * effective_name = effective_or_null ? "joinGetOrNull" : "joinGet";

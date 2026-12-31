@@ -51,4 +51,11 @@ template void divideImpl<Int32, Int32, Int32>(const Int32 * __restrict, Int32, I
 template void divideImpl<Int32, Int16, Int32>(const Int32 * __restrict, Int16, Int32 * __restrict, size_t);
 template void divideImpl<Int32, Int8, Int32>(const Int32 * __restrict, Int8, Int32 * __restrict, size_t);
 
+template void divideImpl<Int64, UInt32, Int64>(const Int64 * __restrict, UInt32, Int64 * __restrict, size_t);
+template void divideImpl<Int64, UInt16, Int64>(const Int64 * __restrict, UInt16, Int64 * __restrict, size_t);
+template void divideImpl<Int64, UInt8, Int64>(const Int64 * __restrict, UInt8, Int64 * __restrict, size_t);
+
+template void divideImpl<Int32, UInt16, Int32>(const Int32 * __restrict, UInt16, Int32 * __restrict, size_t);
+template void divideImpl<Int32, UInt8, Int32>(const Int32 * __restrict, UInt8, Int32 * __restrict, size_t);
+
 }

@@ -2,7 +2,6 @@
 description: 'Documentation for the MySQL protocol interface in ClickHouse, allowing
   MySQL clients to connect to ClickHouse'
 sidebarTitle: 'MySQL interface'
-slug: /concepts/features/connect-to-clickhouse/protocols/compatibility/mysql
 title: 'MySQL interface'
 doc_type: 'guide'
 ---
@@ -183,10 +182,12 @@ mysql>
 
 For compatibility with all MySQL clients, it is recommended to specify user password with [double SHA1](/concepts/features/configuration/settings/settings-users#user-namepassword) in configuration file.
 If user password is specified using [SHA256](/reference/functions/regular-functions/hash-functions#SHA256), some clients won't be able to authenticate (mysqljs and old versions of command-line tool MySQL and MariaDB).
+The same applies to users authenticated with `ldap` or `http`, including users of an `ldap` user directory.
+Since version 27.1, clients that cannot use `sha256_password` (mysqljs) get an error about that plugin, instead of the authentication error, when the password is wrong or there is no such user.
 
 Restrictions:
 
-- prepared queries aren't supported
+- prepared statements with bound parameters aren't supported (prepared statements without parameters work)
 
 - some data types are sent as strings
 

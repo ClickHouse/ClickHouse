@@ -1,0 +1,16 @@
+1
+2
+2
+2
+1
+ATTACH MATERIALIZED VIEW mv ON CLUSTER c SETTINGS distributed_ddl_task_timeout = 0
+ATTACH VIEW v ON CLUSTER c INTO OUTFILE \'f\' FORMAT `Null`
+=== access
+ACCESS_DENIED
+2
+=== ignore_empty_sql_security_in_create_view_query = 0
+false
+1
+1
+=== view without SELECT
+SELECT query is not specified for View. (INCORRECT_QUERY)

@@ -88,6 +88,8 @@ Paramètres de requête :
 * `command` - La commande à exécuter
 * `cwd` - Répertoire de travail courant pour les commandes basées sur un chemin ; doit être un chemin absolu (par défaut : `/`)
 
+Une commande Four-Letter Word ne s&#39;exécute que si elle figure dans `four_letter_word_allow_list` ; sinon, la requête renvoie `403`.
+
 Exemples :
 
 ```bash

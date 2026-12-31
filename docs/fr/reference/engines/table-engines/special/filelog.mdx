@@ -49,6 +49,7 @@ Paramètres facultatifs :
 * `poll_directory_watch_events_backoff_max` - Temporisation maximale de la tâche de streaming de la table. Sous MacOS, il s&#39;agit également de la temporisation maximale du thread qui surveille le répertoire. Par défaut : `32000`.
 * `poll_directory_watch_events_backoff_factor` - Vitesse du backoff, exponentielle par défaut. Par défaut : `2`.
 * `handle_error_mode` — Mode de gestion des erreurs du moteur FileLog. Valeurs possibles : default (un `SELECT` direct lève une exception si l&#39;analyse d&#39;un enregistrement échoue ; lorsque la table alimente des vues matérialisées en flux, cet enregistrement est ignoré et l&#39;erreur est consignée dans le journal du serveur), stream (le message d&#39;exception et l&#39;enregistrement brut seront enregistrés dans les colonnes virtuelles `_error` et `_raw_record`).
+* Les paramètres de format, par exemple `format_csv_delimiter`, peuvent également être définis dans la clause `SETTINGS`.
 
 ## Description {#description}
 

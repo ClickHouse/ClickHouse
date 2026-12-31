@@ -1,0 +1,9 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <!-- The server-wide AI call result cache would answer a test with the responses of earlier tests.
+                 The tests of the cache enable it. -->
+            <use_ai_call_result_cache>0</use_ai_call_result_cache>
+        </default>
+    </profiles>
+</clickhouse>

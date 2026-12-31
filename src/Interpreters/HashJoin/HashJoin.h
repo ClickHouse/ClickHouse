@@ -10,6 +10,7 @@
 #include <variant>
 #include <vector>
 
+#include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/RowDataStore.h>
@@ -17,6 +18,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/HashJoin/JoinGrowthBudget.h>
 #include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -34,12 +36,14 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
 class ExpressionActions;
 using Sizes = std::vector<size_t>;
 
 class MatchedRowsStats;
 class HashJoinTable;
+class HashJoinBloomFilter;
+struct JoinBloomFilterCandidate;
 
 namespace JoinStuff
 {
@@ -76,6 +80,31 @@ constexpr size_t BITS_FOR_BUCKET_SERIAL = 0;
 
 constexpr size_t NUM_HASH_TABLE_BUCKETS = 1ull << DEFAULT_BITS_FOR_BUCKET;
 
+/// The columns that one clause of a hash join reads. A left position is a position in a left block.
+/// A right position is a position in the right header of the join.
+struct HashJoinClause
+{
+    /// The keys of the two sides in the order of the hash key.
+    VectorWithMemoryTracking<size_t> left_keys;
+    VectorWithMemoryTracking<size_t> right_keys;
+    std::optional<size_t> left_condition;
+    std::optional<size_t> right_condition;
+};
+
+using HashJoinClauses = VectorWithMemoryTracking<HashJoinClause>;
+
+/// The mixed condition of a hash join, bound to its inputs.
+struct HashJoinMixedCondition
+{
+    ExpressionActionsPtr actions;
+    /// The source of each required column of `actions`. A left position is a position in a left block.
+    /// A right position is a position in the saved columns.
+    VectorWithMemoryTracking<JoinColumnSource> sources;
+    /// The required columns in their order, and the binding of `actions` to that order.
+    Block input_header;
+    VectorWithMemoryTracking<ssize_t> input_positions;
+};
+
 /// How a `HashJoin` is built: with two-level maps (the parallel layout) or one-bucket maps (the serial layout),
 /// how many build streams may fill it, and how many slots split the buckets of its maps.
 struct HashJoinBuildLayout
@@ -83,6 +112,8 @@ struct HashJoinBuildLayout
     bool two_level;
     size_t num_build_streams;
     size_t num_slots;
+    /// See `IJoin::getProbeStreamsCutoff`.
+    size_t probe_streams_cutoff = 0;
 
     /// One-bucket maps behind one slot, whatever the number of build streams.
     static HashJoinBuildLayout oneBucket(size_t num_build_streams) { return {false, std::max<size_t>(1, num_build_streams), 1}; }
@@ -92,6 +123,13 @@ struct HashJoinBuildLayout
     {
         const size_t streams = std::max<size_t>(1, num_build_streams);
         return {true, streams, std::min<size_t>(std::bit_ceil(streams), NUM_HASH_TABLE_BUCKETS)};
+    }
+
+    [[nodiscard]] HashJoinBuildLayout withProbeStreamsCutoff(size_t cutoff) const
+    {
+        HashJoinBuildLayout layout = *this;
+        layout.probe_streams_cutoff = cutoff;
+        return layout;
     }
 };
 
@@ -176,8 +214,10 @@ struct BuildResult
 class HashJoin : public IJoin
 {
 public:
+    /// `right_sample_block` has the columns of the right header of the specification. A table of the `Join` engine
+    /// keeps its own types in it where the specification has the types of the result.
     HashJoin(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block,
         bool any_take_last_row_,
         size_t reserve_num_,
@@ -187,14 +227,14 @@ public:
 
     /// A join without a reserve or an instance id.
     static std::shared_ptr<HashJoin> create(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block,
         HashJoinBuildLayout build_layout_,
         bool any_take_last_row_ = false,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {})
     {
         return std::make_shared<HashJoin>(
-            std::move(table_join_),
+            std::move(parameters_),
             std::move(right_sample_block),
             any_take_last_row_,
             /*reserve_num_=*/0,
@@ -209,63 +249,72 @@ public:
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::HASH); }
 
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
+
+    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
 
     bool isCloneSupported() const override
     {
-        return getTotals().empty() && getTotalRowCount() == 0;
+        return !getTotals() && getTotalRowCount() == 0;
     }
 
-    /// The left side is streamed through once, each row emitted in input order.
-    bool preservesLeftBlockOrder() const override { return true; }
+    bool preservesLeftBlockOrder() const override { return !allow_reordering; }
+    bool canPreserveLeftBlockOrder() const override { return true; }
+    void keepLeftPipelineInOrder() override { allow_reordering = false; }
+    void allowLeftRowsReordering() override { allow_reordering = true; }
 
-    std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
+    std::shared_ptr<IJoin> clone(JoinParametersPtr parameters_,
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
-        return cloneWith(table_join_, right_sample_block_, build_layout);
+        return cloneWith(parameters_, right_sample_block_, build_layout);
     }
 
-    /// `joinPipelinesByShards` never installs `NonJoinedBlocksTransform`: a clone reporting parallel
-    /// non-joined processing would skip the unmatched right rows of a RIGHT/FULL join.
-    std::shared_ptr<IJoin> cloneNoParallel(
-        const std::shared_ptr<TableJoin> & table_join_,
+    /// The join of a shard has the layout of this join, for the streams of the shard: built in parallel
+    /// only if this join is and the shard has several streams.
+    std::shared_ptr<IJoin> cloneForShard(
+        JoinParametersPtr parameters_,
         SharedHeader,
-        SharedHeader right_sample_block_) const override
+        SharedHeader right_sample_block_,
+        size_t num_streams,
+        size_t /*total_streams*/) const override
     {
-        return cloneWith(table_join_, right_sample_block_, HashJoinBuildLayout::oneBucket(1));
+        return cloneWith(parameters_, right_sample_block_, layoutForShard(num_streams));
     }
 
-    /** Add block of data from right hand of JOIN to the map.
+    [[nodiscard]] HashJoinBuildLayout layoutForShard(size_t num_streams) const
+    {
+        return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
+    }
+
+    /** Add chunk of data from right hand of JOIN to the map.
       * Returns false, if some limit was exceeded and you should not insert more data.
       */
-    bool addBlockToJoin(const Block & source_block_, size_t num_rows, JoinBuildContext context) override;
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    /// The same for a chunk with the layout of `savedBlockSample`, as `prepareRightColumns` and `releaseJoinedChunks` return it.
+    bool addSavedChunk(Chunk chunk, JoinBuildContext context);
 
-    void checkTypesOfKeys(const Block & block) const override;
-
-    using IJoin::joinBlock;
-
-    /** Join data from the map (that was previously built by calls to addBlockToJoin) to the block with data from "left" table.
+    /** Join data from the map (that was previously built by calls to addChunk) to the chunk with data from "left" table.
       * Could be called from different threads in parallel.
       */
-    JoinResultPtr joinBlock(Block block) override;
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
 
     /// Used by joinGet function that turns StorageJoin into a dictionary.
-    ColumnWithTypeAndName joinGet(const Block & block, const Block & block_with_columns_to_add) const;
-
-    bool isFilled() const override { return from_storage_join; }
+    /// `keys` has the key arguments. `result_column` is the column of the table to read and the type of the result.
+    ColumnPtr joinGet(Chunk keys, const NameAndTypePair & result_column) const;
 
     /// A concurrent fill needs several slots. The planner fills a join with one slot, in either layout, from one
     /// stream, so its output row order stays reproducible.
     bool supportParallelJoin() const override { return build_layout.num_slots > 1; }
     size_t getMaxBuildThreads() const override { return build_layout.num_build_streams; }
+    size_t getProbeStreamsCutoff() const override { return build_layout.probe_streams_cutoff; }
 
     bool supportParallelNonJoinedBlocksProcessing() const override;
 
-    void setTotals(const Block & block) override;
+    void setTotals(Chunk chunk) override;
 
     JoinPipelineType pipelineType() const override
     {
@@ -280,24 +329,22 @@ public:
     /** For RIGHT and FULL JOINs.
       * A stream that will contain default values from left table, joined with rows from right table, that was not joined before.
       * Use only after all calls to joinBlock was done.
-      * left_sample_block is passed without account of 'use_nulls' setting (columns will be converted to Nullable inside).
       */
-    IBlocksStreamPtr getNonJoinedBlocks(
-        const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
 
-    IBlocksStreamPtr getNonJoinedBlocks(
-        const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size,
-        size_t bucket_idx, size_t num_buckets) const override;
+    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size, size_t bucket_idx, size_t num_buckets) const override;
 
     void onBuildPhaseFinish() override;
-    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override
-    {
-        hash_table_matches = matched_right_rows;
-        probe_phase_finished = true;
-    }
+    void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override;
+
+    /// Counts a block of the probe side for the statistics of the probe. `joinBlock` counts the blocks it joins.
+    void countProbeBlock(size_t rows);
 
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
+
+    void takeOverJoinBloomFilters() override;
+    VectorWithMemoryTracking<JoinBloomFilterCandidate> takeJoinBloomFilterCandidates();
 
     /// Number of unique keys in all built JOIN maps.
     size_t getTotalRowCount() const final;
@@ -319,7 +366,8 @@ public:
     ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
-    const ColumnWithTypeAndName & rightAsofKeyColumn() const;
+    const DataTypePtr & rightAsofKeyType() const;
+    size_t rightAsofKeySavedPosition() const { return getSavedPosition(*rightAsofKey()); }
 
     /// Different types of keys for maps.
     #define APPLY_FOR_JOIN_VARIANTS(M) \
@@ -508,14 +556,16 @@ public:
         std::shared_ptr<JoinTwoLevelHashMap<UInt128, Mapped, UInt128HashCRC32>>   two_level_key_packed_string;
         std::shared_ptr<JoinHashMap<UInt128, Mapped, UInt128HashCRC32>>           key_packed_string;
 
-        void create(Type which, bool robin_hood_allowed)
+        void create(Type which, RobinHoodMode robin_hood_mode, HashTableGrowthBudget * growth_budget)
         {
-            visit(which, [robin_hood_allowed]<typename Table>(std::shared_ptr<Table> & map)
-            {
-                map = std::make_shared<Table>();
-                if constexpr (requires { map->setRobinHoodAllowed(robin_hood_allowed); })
-                    map->setRobinHoodAllowed(robin_hood_allowed);
-            });
+            visit(
+                which,
+                [robin_hood_mode, growth_budget]<typename Table>(std::shared_ptr<Table> & map)
+                {
+                    map = std::make_shared<Table>();
+                    if constexpr (requires { map->setRobinHoodMode(robin_hood_mode, growth_budget); })
+                        map->setRobinHoodMode(robin_hood_mode, growth_budget);
+                });
         }
 
         /// Calls `f` with the map of type `which`, a `std::shared_ptr` that is null until `create`.
@@ -621,6 +671,9 @@ public:
 
         void spliceBuildStreamLists();
 
+        /// Declared before `tables`, whose growers point to it, so that it outlives them.
+        JoinGrowthBudget growth_budget;
+
         /// One table per `ON` disjunct:
         /// tab1 join tab2 on t1.x = t2.x or t1.y = t2.y
         /// =>
@@ -628,6 +681,8 @@ public:
         /// join tab2 on [not_joined(t1.x = t2.x)] and t1.y = t2.y
         std::vector<std::unique_ptr<HashJoinTable>> tables;
         Block sample_block; /// Block as it would appear in the BlockList
+        /// The position in the right header of the build of each column of `sample_block`.
+        VectorWithMemoryTracking<size_t> saved_columns_positions;
         /// Track index of "right" table columns in columns list or row store.
         ColumnAccessIndexes column_access_indexes;
 
@@ -700,41 +755,44 @@ public:
     /// Hash table cannot be modified during HashJoin lifetime and must be protected with lock.
     void setLock(TableLockHolder rwlock_holder)
     {
-        storage_join_lock = rwlock_holder;
+        storage_join_lock = std::move(rwlock_holder);
     }
 
-    void reuseJoinedData(const HashJoin & join);
+    /// `build_positions[i]` is the position in the right header of `join` of column `i` of the right header of this join.
+    void reuseJoinedData(const HashJoin & join, const VectorWithMemoryTracking<size_t> & build_positions);
 
     RightTableDataPtr getJoinedData() const { return data; }
-    BlocksList releaseJoinedBlocks(bool restructure = false);
-    BlocksList releaseBuildStreamBlocks(size_t stream);
+    using ChunksList = std::list<Chunk>;
+    /// With `restructure`, the chunks have the layout and the nullability of the right header. Without it, they have
+    /// the layout of `savedBlockSample`.
+    ChunksList releaseJoinedChunks(bool restructure = false);
+    /// The chunks have the layout and the nullability of the right header.
+    ChunksList releaseBuildStreamChunks(size_t stream);
     void releaseJoinMaps();
 
-    /// Modify right block (update structure according to sample block) to save it in block list
-    static Block prepareRightBlock(const Block & block, const Block & saved_block_sample_);
-    Block prepareRightBlock(const Block & block) const;
+    /// Selects the columns to save from the columns of a right chunk, in the representation of `saved_block_sample_`.
+    /// `columns` has the columns of `header`. `saved_columns_positions[i]` is the position in it of column `i` of `saved_block_sample_`.
+    static Columns prepareRightColumns(
+        Columns columns, const Block & header, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
 
     const Block & savedBlockSample() const { return data->sample_block; }
+    /// The position in `savedBlockSample` of a column of the right header.
+    size_t getSavedPosition(size_t right_position) const;
+    /// The position in the right header of each column of `savedBlockSample`.
+    const VectorWithMemoryTracking<size_t> & savedColumnsPositions() const { return data->saved_columns_positions; }
+
 
     bool isUsed(UInt32 block_no, size_t row_idx) const;
 
-    void debugKeys() const;
-
     void shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_optimize = false, size_t stream = 0);
 
-    void setMaxJoinedBlockRows(size_t value) { max_joined_block_rows = value; }
-    void setMaxJoinedBlockBytes(size_t value) { max_joined_block_bytes = value; }
+    void materializeColumnsFromLeftChunk(Chunk & chunk) const;
 
-    void materializeColumnsFromLeftBlock(Block & block) const;
-    Block materializeColumnsFromRightBlock(Block block) const;
-
-    bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
 
-    static bool isUsedByAnotherAlgorithm(const TableJoin & table_join);
-    static bool canRemoveColumnsFromLeftBlock(const TableJoin & table_join);
+    static bool canRemoveColumnsFromLeftBlock(const JoinParameters & parameters);
 
 private:
     friend class NotJoinedHash;
@@ -744,19 +802,31 @@ private:
     friend class HashJoinMethods;
 
     std::shared_ptr<IJoin> cloneWith(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block_,
         HashJoinBuildLayout build_layout_) const
     {
-        return std::make_shared<HashJoin>(table_join_, right_sample_block_, any_take_last_row, reserve_num, instance_id, build_layout_);
+        auto cloned = std::make_shared<HashJoin>(
+            parameters_,
+            right_sample_block_,
+            any_take_last_row,
+            reserve_num,
+            instance_id,
+            build_layout_);
+        cloned->allow_reordering = allow_reordering;
+        return cloned;
     }
 
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     JoinKind kind;
     JoinStrictness strictness;
 
     /// This join was created from StorageJoin and it is already filled.
     bool from_storage_join = false;
+
+    const HashJoinClauses clauses;
+
+    bool allow_reordering = false;
 
     const bool any_take_last_row; /// Overwrite existing values when encountering the same key again
     const size_t reserve_num;
@@ -779,16 +849,28 @@ private:
 
     /// Block with columns from the right-side table.
     Block right_sample_block;
-    /// Block with columns from the right-side table except key columns.
-    Block sample_block_with_columns_to_add;
+    /// The columns of the right side that the join adds to the result: all except the keys, and the keys that must be read from
+    /// the right rows.
+    NamesAndTypes columns_to_add;
     /// Block with key columns in the same order they appear in the right-side table (duplicates appear once).
     Block right_table_keys;
+    /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `columns_to_add`.
+    VectorWithMemoryTracking<size_t> right_table_keys_positions;
+    VectorWithMemoryTracking<size_t> columns_to_add_positions;
+    /// The position in the saved sample of each column of `right_sample_block` that the data saves.
+    VectorWithMemoryTracking<std::optional<size_t>> saved_positions;
+    /// The positions in the saved sample of the columns of `columns_to_add`.
+    VectorWithMemoryTracking<size_t> columns_to_add_saved_positions;
     /// Block with key columns right-side table keys that are needed in result (would be attached after joined columns).
     Block required_right_keys;
-    /// Left table column names that are sources for required_right_keys columns
-    std::vector<String> required_right_keys_sources;
+    /// For each column of `required_right_keys`: its position in `right_sample_block`, and the position in a left block
+    /// of the left key that has its values.
+    VectorWithMemoryTracking<size_t> required_right_keys_positions;
+    VectorWithMemoryTracking<size_t> required_right_keys_sources;
+    /// The columns of a left block that the result of the join has.
+    VectorWithMemoryTracking<bool> is_left_column_of_result;
 
-    std::vector<std::pair<size_t, size_t>> additional_filter_required_rhs_pos;
+    std::optional<HashJoinMixedCondition> mixed_condition;
 
     /// Maximum number of rows in result block. If it is 0, then no limits.
     size_t max_joined_block_rows = 0;
@@ -820,12 +902,14 @@ private:
     /// Track if shared runtime filters were already published to keep publication one-shot.
     bool shared_runtime_filters_publish_attempted = false;
 
+    VectorWithMemoryTracking<JoinBloomFilterCandidate> join_bloom_filter_candidates;
+    std::unique_ptr<HashJoinBloomFilter> join_bloom_filter;
+
     const HashJoinStatsCollectingParams stats_collecting_params;
     bool build_phase_finished = false;
-    bool probe_phase_finished = false;
 
-    /// Rows emitted from hash-table matches across all probe threads (excludes default/miss rows).
-    std::optional<size_t> hash_table_matches;
+    std::atomic<size_t> probe_rows{0};
+    std::atomic<size_t> probe_blocks{0};
 
     /// Whether the maps store keys alone, see `JoinMapsKind::Set`. Decided once, before they are created.
     bool use_set_maps = false;
@@ -837,12 +921,33 @@ private:
     LoggerPtr log;
 
     /// Should be set via setLock to protect hash table from modification from StorageJoin
-    /// If set HashJoin instance is not available for modification (addBlockToJoin)
+    /// If set HashJoin instance is not available for modification (addChunk)
     TableLockHolder storage_join_lock = nullptr;
 
     void recomputeBucketBytes();
 
-    void initRightBlockStructure(Block & saved_block_sample);
+    /// The position in `columns_to_add` of the column that `joinGet` reads.
+    size_t getPositionOfColumnToAdd(const String & column_name) const;
+    void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
+    bool addChunkImpl(Chunk chunk, JoinBuildContext context, bool is_saved_chunk);
+    /// Fills `required_right_keys`: the keys of the result that have the values of their left keys.
+    void initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_right_column_of_result);
+    void moveKeysThatCannotBeRestoredFromLeft();
+    /// The position in `right_sample_block` of the `ASOF` key, if the join is an `ASOF` join.
+    std::optional<size_t> rightAsofKey() const;
+    /// The column of `required_right_keys` that is the `ASOF` key, if any.
+    std::optional<size_t> requiredAsofKey() const;
+    /// Finds the columns of `right_sample_block` in the saved sample of `data`.
+    /// `build_positions[i]` is the position of column `i` in the right header that built `data`.
+    void bindSavedColumns(const VectorWithMemoryTracking<size_t> & build_positions);
+    /// The same for every column of `right_sample_block`. The join saves all of them.
+    VectorWithMemoryTracking<size_t> getSavedPositionsOfRightHeader() const;
+    /// A chunk of the right header from a stored block.
+    /// `positions[i]` is the position in the stored block of column `i` of the right header.
+    Chunk restoreRightChunk(
+        const Block & saved_sample, const Chunk & saved_chunk, const VectorWithMemoryTracking<size_t> & positions) const;
+    /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
+    void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 
     class ContinuationResult;
 
@@ -854,7 +959,7 @@ public:
     bool mustKeepRightBlocks() const;
 
     /// Called by the algorithm that wraps this join, before it feeds it anything, when it may take
-    /// the right blocks back out with `releaseJoinedBlocks`. Off by default: a join nobody wraps
+    /// the right blocks back out with `releaseJoinedChunks`. Off by default: a join nobody wraps
     /// keeps no block a set map does not need, and whether some algorithm merely appears in
     /// `join_algorithm` says nothing about what was instantiated.
     void keepRightBlocksForAnotherAlgorithm() { right_blocks_may_be_taken = true; }
@@ -862,6 +967,23 @@ public:
     /// Called once that algorithm can no longer take them - it has settled on this join. A join that
     /// stores only the keys reads nothing from them, so they can go.
     void dropRightBlocksKeptForAnotherAlgorithm();
+
+    void setSpillThreshold(size_t max_bytes_before_external_join) { data->growth_budget.setSpillThreshold(max_bytes_before_external_join); }
+
+    /// What `halveHashTables` would do now: the bytes it would free, and the most one call allocates at once, its largest new
+    /// bucket buffer. Both are 0 unless the buckets are in the mode `RobinHoodMode::OnMemoryPressure`. Call it while no build
+    /// thread inserts.
+    struct Halving
+    {
+        size_t freed_bytes = 0;
+        size_t peak_bytes = 0;
+    };
+    Halving estimateHalvingHashTables() const;
+
+    /// Rebuilds each bucket in the Robin Hood mode in half its cells, if its keys fit there. It takes buckets from
+    /// `next_bucket` until none are left, so the threads that call it with the same `next_bucket` share the work. A halved bucket
+    /// doubles at its next growth, and every other bucket switches in place. Call it while no build thread inserts.
+    void halveHashTables(std::atomic<size_t> & next_bucket);
 
 private:
 
@@ -881,7 +1003,7 @@ private:
     void shrinkBuildStreamBlocks(BuildStreamData & build_stream);
 
     void validateAdditionalFilterExpression(std::shared_ptr<ExpressionActions> additional_filter_expression);
-    bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
+    bool needUsedFlagsForPerRightTableRow() const;
 
     bool isRightTableRerangeEnabled() const;
     bool rightTableCanBeReranged() const;
@@ -900,7 +1022,7 @@ private:
     void freezeMapsForProbing();
 
     /// Layout is from the sample block, before any fill thread.
-    void initRowStore(const Block & block);
+    void initRowStore();
 
     void reinitUsedFlags();
 

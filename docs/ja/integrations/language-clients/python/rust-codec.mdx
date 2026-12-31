@@ -37,6 +37,8 @@ pip install "clickhouse-connect[rust,pandas,arrow]"
 
 Time/Time64 の Array (ネストされた Array や Nullable なリーフを含む) 、および LowCardinality(Time) (Nullable 値を含む) も直接バッファを使用します。ネスト構造、期間の単位、NULL の表現は変わりません。LowCardinality(Time64) は、引き続き Rust コアではサポートされていません。
 
+数値型および Bool の LowCardinality カラム (`LowCardinality(Nullable(T))` やそれらの SimpleAggregateFunction ラッパーを含む) も直接バッファを使用します。これらのカラムについて、`query_np`、`query_df`、およびそれらのストリーミング版は、Python codec と同じ dtype とセルの型を返します。Nullable な整数に対する拡張 Pandas 出力では、Nullable 整数の dtype が使用されます。
+
 直接バッファで変換される Nullable な日付および日時カラムと、それらを単一の SimpleAggregateFunction ラッパーで包んだものについて、`query_df` と `query_df_stream` は Python codecと同じ dtype を返します。拡張出力では、すべてが NULL の Block をまたいでも宣言されたタイムゾーンが維持されます。また、Date と Date32 は秒単位を使用し、DateTime と DateTime64 は宣言された精度を維持します (DateTime64(9) の場合は小数点以下 9 桁すべてを含む) 。非拡張出力は、各 Pandas バージョンの dtype 推論に従い、すべてが NULL の Block では object dtype となります。名前付きタイムゾーンによってナノ秒の値が Pandas の範囲外になる場合、そのカラムでは従来のオブジェクト変換と範囲の動作が維持されます。ネストされた SimpleAggregateFunction ラッパーは、既存の dtype の動作を維持します。
 
 これらのカラムについて、`query_np` と `query_np_stream` のオブジェクトフィールドには、Python の `date` または `datetime` セルではなく `numpy.datetime64` セルが格納され、SQL の NULL には `None` が入ります。Date と Date32 は日単位を使用します。DateTime と DateTime64 は宣言された精度を維持します。名前付きタイムゾーンの値は、Python codec と同様に、タイムゾーンのメタデータを持たない UTC ティックを使用します。これにより、Pandas がなくてもナノ秒が保持されます。タイムゾーン対応のタイムスタンプが必要な場合は `query_df` を使用してください。0000 年の Date32 値も、NumPy および Pandas の出力で扱えます。LowCardinality カラム、およびコンテナ内にネストされた Nullable な日付や日時は、従来の変換パスを引き続き使用します。
@@ -104,6 +106,8 @@ pip install --upgrade clickhouse-connect-core
 コンパイル済み コーデック の修正やパフォーマンス改善は `clickhouse-connect-core` のリリースとして提供されるため、互換性のある core wheel へのアップグレードで取り込めます。ドライバーの Rust インテグレーションに関する変更を取り込むには、`clickhouse-connect` のアップグレードが必要です。
 
 実行環境由来のタイムゾーンが UTC 以外の場合に Python の行クエリおよびカラムクエリを Rust でサポートするには、`clickhouse-connect>=1.11.0` と `clickhouse-connect-core>=0.2.3` が必要です。この機能を有効にするには、両方のパッケージをアップグレードしてください。互換性はあるもののそれより古い core では、従来どおり `rust` モードでは Python へのフォールバックが行われ、`rust_strict` モードでは拒否されます。
+
+`DateTime` および `DateTime64` への行挿入処理で NumPy の `datetime64` スカラーを Rust でサポートするには、`clickhouse-connect>=1.14.0` と `clickhouse-connect-core>=0.2.4` が必要です。この機能を有効にするには、両方のパッケージをアップグレードしてください。それより古い core では、`rust` モードと `rust_strict` モードのいずれでも、これらの挿入処理はエラーを送出します。Python codec では、core のバージョンに関係なくこれらを受け付けます。
 
 ## 既知の動作の相違点 {#known-behavior-differences}
 

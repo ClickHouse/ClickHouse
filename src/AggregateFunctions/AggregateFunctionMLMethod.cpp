@@ -2,11 +2,17 @@
 #include <AggregateFunctions/AggregateFunctionMLMethod.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnVector.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
+
+#include <array>
 
 
 namespace DB
@@ -15,6 +21,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
@@ -99,6 +106,49 @@ namespace
             batch_size,
             argument_types,
             parameters);
+    }
+
+    /// Adds `weight * column[offset + row_num]` to `results[row_num]` for each row of `results`. Dispatches on the type of
+    /// the column once per block: the virtual `getFloat64` would be an indirect call for each value.
+    template <typename T, typename... Ts>
+    void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        if (const auto * typed_column = typeid_cast<const ColumnVector<T> *>(&column))
+        {
+            const auto & data = typed_column->getData();
+            for (size_t row_num = 0; row_num < results.size(); ++row_num)
+                results[row_num] += weight * static_cast<Float64>(data[offset + row_num]);
+        }
+        else if constexpr (sizeof...(Ts) > 0)
+        {
+            addWeightedColumn<Ts...>(results, column, weight, offset);
+        }
+        else if (const auto * const_column = typeid_cast<const ColumnConst *>(&column))
+        {
+            const Float64 value = const_column->getFloat64(0);
+            for (Float64 & result : results)
+                result += weight * value;
+        }
+        else
+        {
+            for (size_t row_num = 0; row_num < results.size(); ++row_num)
+                results[row_num] += weight * column.getFloat64(offset + row_num);
+        }
+    }
+
+    void addWeightedColumnOfAnyType(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        addWeightedColumn<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64>(results, column, weight, offset);
+    }
+
+    ALWAYS_INLINE void addWeightedColumn(VectorWithMemoryTracking<Float64> & results, const IColumn & column, Float64 weight, size_t offset)
+    {
+        /// With a nonconstant model column, `ColumnAggregateFunction::predictValues` predicts row by row, and one value
+        /// is cheaper to read with `getFloat64` (inline, without a call) than to dispatch on the type for.
+        if (results.size() == 1)
+            results[0] += weight * column.getFloat64(offset);
+        else
+            addWeightedColumnOfAnyType(results, column, weight, offset);
     }
 }
 
@@ -193,6 +243,39 @@ FROM train_data
 
 A query like this will fit the model and return its weights - first are weights, which correspond to the parameters of the model, the last one is bias.
 So in the example above the query will return a column with 3 values.
+
+**Getting a good model**
+
+Training makes one pass over the rows and does not check whether the model has converged.
+A bad model is returned without an error, so always test the model on rows that were not used for training.
+
+- Leave out constant features before you standardize. Their `stddevPop` is `0`, and the division makes all weights `nan`. In `train_data` above, `x2` is such a feature.
+- Standardize the other features: subtract the average and divide by `stddevPop`. Features with different scales can make the weights infinite.
+- Before you predict, standardize the new rows with the average and `stddevPop` of the training data. Pass the features in the same order as in training. Otherwise the predictions are wrong, and no error is reported.
+- Set `learning_rate` and `l2_regularization_coef` explicitly, and compare several values. The defaults often give a poor model.
+- Read the rows in random order. A table sorted by the target gives a biased model.
+- Use many more rows than `mini_batch_size`. If no thread reads at least `mini_batch_size` rows, all weights stay zero.
+- For a small table, make several passes: `FROM numbers(100) AS n CROSS JOIN train_data`.
+
+The result can depend on `max_threads`: each thread trains on a part of the rows, and then the weights are averaged.
+
+**When to train outside of ClickHouse**
+
+These functions work best for many rows with a small number of features.
+Training in another tool, such as scikit-learn, is often more practical in these cases:
+
+- The features are a long vector, such as an embedding. Every feature is a separate argument, and arrays are not accepted. A query with thousands of features can exceed `max_ast_elements`.
+- The data set is small. A solver that runs until it converges is faster than many passes, and has no learning rate to tune.
+- You need more than two classes, or class weights.
+
+You can still predict in ClickHouse with a linear model or a binary logistic model. Pass the trained weights to [`dotProduct`](/reference/functions/regular-functions/tuple-functions#dotProduct):
+
+```sql
+WITH [0.5, -1.2] AS weights, 0.3 AS bias
+SELECT dotProduct([x1, x2], weights) + bias FROM test_data
+```
+
+For logistic regression, apply `sigmoid` to the result to get the probability.
 )";
     FunctionDocumentation::Syntax syntax_linear = "stochasticLinearRegression([learning_rate, l2_regularization_coef, mini_batch_size, method])(target, x1, x2, ...)";
     FunctionDocumentation::Arguments arguments_linear = {
@@ -278,6 +361,8 @@ SELECT length(stochasticLinearRegression(0.01)(target, x1, x2)) FROM train_data
 This function implements stochastic logistic regression.
 It can be used for binary classification problem, supports the same custom parameters as [`stochasticLinearRegression`](/reference/functions/aggregate-functions/stochasticLinearRegression) and works the same way.
 
+The advice there on getting a good model, and on when to train outside of ClickHouse, also applies to this function.
+
 **Usage**
 
 The function is used in two steps:
@@ -299,8 +384,8 @@ INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1,
 DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model ENGINE = Memory AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 ```
 
 Here, we also need to insert data into the `train_data` table.
@@ -308,7 +393,11 @@ The number of parameters is not fixed, it depends only on the number of argument
 They all must be numeric values.
 Note that the column with target value (which we would like to learn to predict) is inserted as the first argument.
 
-Predicted labels have to be in [-1, 1].
+The labels must be exactly `-1` and `1`.
+The model learns nothing from rows with the label `0`, and no error is reported.
+Convert the labels `0` and `1` with `if(label = 1, 1, -1)`.
+
+The table in this example is very small, so the query reads it 100 times.
 
 2. Predicting
 
@@ -348,7 +437,7 @@ Then the result will be labels.
         {"l2_regularization_coef", "L2 regularization coefficient which may help to prevent overfitting. Default is `0.1`.", {"Float64"}},
         {"mini_batch_size", "Sets the number of elements which gradients will be computed and summed to perform one step of gradient descent. Pure stochastic descent uses one element, however having small batches (about 10 elements) makes gradient steps more stable. Default is `15`.", {"UInt64"}},
         {"method", "Method for updating weights: `Adam` (by default), `SGD`, `Momentum`, `Nesterov`. `Momentum` and `Nesterov` require a little bit more computations and memory, however they happen to be useful in terms of speed of convergence and stability of stochastic gradient methods.", {"String"}},
-        {"target", "Target binary classification labels. Must be in range [-1, 1].", {"Float"}},
+        {"target", "Target binary classification labels. Must be exactly `-1` or `1`. The model learns nothing from rows with the label `0`.", {"Float"}},
         {"x1, x2, ...", "Feature values (independent variables). All must be numeric.", {"Float"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_logistic = {"Returns the trained logistic regression model weights. Use `evalMLMethod` for predictions which returns probabilities of object having label `1`.", {"Array(Float64)"}};
@@ -367,8 +456,8 @@ CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 
 SELECT count() FROM your_model
         )",
@@ -388,8 +477,8 @@ CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 
 DROP TABLE IF EXISTS test_data;
 
@@ -420,8 +509,8 @@ CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 
 DROP TABLE IF EXISTS test_data;
 
@@ -435,7 +524,7 @@ evalMLMethod(model, x1, x2) AS result FROM test_data)
         )",
         R"(
 0
-0
+1
         )"
     }
     };
@@ -507,11 +596,11 @@ void LinearModelData::returnWeights(IColumn & to) const
 
 void LinearModelData::read(ReadBuffer & buf, UInt64 expected_param_num)
 {
-    readBinary(bias, buf);
-    readVectorBinary(weights, buf, expected_param_num);
-    readBinary(iter_num, buf);
-    readVectorBinary(gradient_batch, buf, expected_param_num + 1);
-    readBinary(batch_size, buf);
+    readBinaryLittleEndian(bias, buf);
+    readVectorLittleEndian(weights, buf, expected_param_num);
+    readBinaryLittleEndian(iter_num, buf);
+    readVectorLittleEndian(gradient_batch, buf, expected_param_num + 1);
+    readBinaryLittleEndian(batch_size, buf);
 
     if (weights.size() != expected_param_num)
         throw Exception(
@@ -535,11 +624,11 @@ void LinearModelData::read(ReadBuffer & buf, UInt64 expected_param_num)
 
 void LinearModelData::write(WriteBuffer & buf) const
 {
-    writeBinary(bias, buf);
-    writeBinary(weights, buf);
-    writeBinary(iter_num, buf);
-    writeBinary(gradient_batch, buf);
-    writeBinary(batch_size, buf);
+    writeBinaryLittleEndian(bias, buf);
+    writeVectorLittleEndian(weights, buf);
+    writeBinaryLittleEndian(iter_num, buf);
+    writeVectorLittleEndian(gradient_batch, buf);
+    writeBinaryLittleEndian(batch_size, buf);
     weights_updater->write(buf);
 }
 
@@ -550,6 +639,14 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
 
     updateState();
     /// can't update rhs state because it's constant
+
+    UInt64 merged_iter_num = 0;
+    if (common::addOverflow(iter_num, rhs.iter_num, merged_iter_num))
+        throw Exception(
+            ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+            "Cannot merge states of a machine learning aggregate function: the number of iterations ({} + {}) does not fit into UInt64",
+            iter_num,
+            rhs.iter_num);
 
     /// squared mean is more stable (in sense of quality of prediction) when two states with quietly different number of learning steps are merged
     Float64 iter_num_double = static_cast<Float64>(iter_num);
@@ -562,7 +659,7 @@ void LinearModelData::merge(const DB::LinearModelData & rhs)
     }
     bias = bias * frac + rhs.bias * (1 - frac);
 
-    iter_num += rhs.iter_num;
+    iter_num = merged_iter_num;
     weights_updater->merge(*rhs.weights_updater, frac, 1 - frac);
 }
 
@@ -602,14 +699,14 @@ namespace
 
 void Adam::write(WriteBuffer & buf) const
 {
-    writeBinary(average_gradient, buf);
-    writeBinary(average_squared_gradient, buf);
+    writeVectorLittleEndian(average_gradient, buf);
+    writeVectorLittleEndian(average_squared_gradient, buf);
 }
 
 void Adam::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(average_gradient, buf, expected_size);
-    readVectorBinary(average_squared_gradient, buf, expected_size);
+    readVectorLittleEndian(average_gradient, buf, expected_size);
+    readVectorLittleEndian(average_squared_gradient, buf, expected_size);
     checkUpdaterVectorSize(average_gradient.size(), expected_size);
     checkUpdaterVectorSize(average_squared_gradient.size(), expected_size);
 
@@ -685,15 +782,37 @@ void Adam::addToBatch(
     gradient_computer.compute(batch_gradient, weights, bias, l2_reg_coef, target, columns, row_num);
 }
 
+namespace
+{
+
+/// One value per feature: on the stack for up to 64 features, otherwise in a vector.
+class RowValues
+{
+public:
+    explicit RowValues(size_t size) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        : heap_values(size > stack_size ? size : 0)
+    {
+    }
+
+    [[nodiscard]] Float64 * data() { return heap_values.empty() ? stack_values.data() : heap_values.data(); }
+
+private:
+    static constexpr size_t stack_size = 64;
+    std::array<Float64, stack_size> stack_values;
+    VectorWithMemoryTracking<Float64> heap_values;
+};
+
+}
+
 void Nesterov::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(accumulated_gradient, buf, expected_size);
+    readVectorLittleEndian(accumulated_gradient, buf, expected_size);
     checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
 void Nesterov::write(WriteBuffer & buf) const
 {
-    writeBinary(accumulated_gradient, buf);
+    writeVectorLittleEndian(accumulated_gradient, buf);
 }
 
 void Nesterov::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
@@ -742,7 +861,8 @@ void Nesterov::addToBatch(
         accumulated_gradient.resize(batch_gradient.size(), Float64{0.0});
     }
 
-    VectorWithMemoryTracking<Float64> shifted_weights(weights.size());
+    RowValues row_values(weights.size());
+    const std::span<Float64> shifted_weights(row_values.data(), weights.size());
     for (size_t i = 0; i != shifted_weights.size(); ++i)
     {
         shifted_weights[i] = weights[i] + accumulated_gradient[i] * alpha;
@@ -754,13 +874,13 @@ void Nesterov::addToBatch(
 
 void Momentum::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(accumulated_gradient, buf, expected_size);
+    readVectorLittleEndian(accumulated_gradient, buf, expected_size);
     checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
 void Momentum::write(WriteBuffer & buf) const
 {
-    writeBinary(accumulated_gradient, buf);
+    writeVectorLittleEndian(accumulated_gradient, buf);
 }
 
 void Momentum::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
@@ -848,10 +968,7 @@ void LogisticRegression::predict(
         if (!isNativeNumber(cur_col.type))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prediction arguments must have numeric type");
 
-        const auto & features_column = cur_col.column;
-
-        for (size_t row_num = 0; row_num < limit; ++row_num)
-            results[row_num] += weights[i - 1] * features_column->getFloat64(offset + row_num);
+        addWeightedColumn(results, *cur_col.column, weights[i - 1], offset);
     }
 
     container.reserve(container.size() + limit);
@@ -861,7 +978,7 @@ void LogisticRegression::predict(
 
 void LogisticRegression::compute(
     VectorWithMemoryTracking<Float64> & batch_gradient,
-    const VectorWithMemoryTracking<Float64> & weights,
+    std::span<const Float64> weights,
     Float64 bias,
     Float64 l2_reg_coef,
     Float64 target,
@@ -870,7 +987,8 @@ void LogisticRegression::compute(
 {
     Float64 derivative = bias;
 
-    VectorWithMemoryTracking<Float64> values(weights.size());
+    RowValues row_values(weights.size());
+    Float64 * const values = row_values.data();
 
     for (size_t i = 0; i < weights.size(); ++i)
     {
@@ -926,8 +1044,7 @@ void LinearRegression::predict(
         if (!features_column)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpectedly cannot dynamically cast features column {}", i);
 
-        for (size_t row_num = 0; row_num < limit; ++row_num)
-            results[row_num] += weights[i - 1] * features_column->getFloat64(row_num + offset);
+        addWeightedColumn(results, *features_column, weights[i - 1], offset);
     }
 
     container.reserve(container.size() + limit);
@@ -937,7 +1054,7 @@ void LinearRegression::predict(
 
 void LinearRegression::compute(
     VectorWithMemoryTracking<Float64> & batch_gradient,
-    const VectorWithMemoryTracking<Float64> & weights,
+    std::span<const Float64> weights,
     Float64 bias,
     Float64 l2_reg_coef,
     Float64 target,
@@ -946,7 +1063,8 @@ void LinearRegression::compute(
 {
     Float64 derivative = (target - bias);
 
-    VectorWithMemoryTracking<Float64> values(weights.size());
+    RowValues row_values(weights.size());
+    Float64 * const values = row_values.data();
 
 
     for (size_t i = 0; i < weights.size(); ++i)

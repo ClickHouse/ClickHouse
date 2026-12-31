@@ -766,7 +766,6 @@ Dwarf::AttributeSpec Dwarf::readAttributeSpec(std::string_view & sp)
 
 Dwarf::CompilationUnit Dwarf::getCompilationUnit(uint64_t offset) const
 {
-    // SAFE_CHECK(offset < info_.size(), "unexpected offset");
     CompilationUnit cu;
     std::string_view chunk(info_);
     cu.offset = offset;
@@ -857,7 +856,6 @@ Dwarf::CompilationUnit Dwarf::getCompilationUnit(uint64_t offset) const
 // Finds the Compilation Unit starting at offset.
 Dwarf::CompilationUnit Dwarf::findCompilationUnit(uint64_t targetOffset) const
 {
-    // SAFE_CHECK(targetOffset < info_.size(), "unexpected target address");
     uint64_t offset = 0;
     while (offset < info_.size())
     {
@@ -2085,8 +2083,9 @@ bool Dwarf::LineNumberVM::nextDefineFile(std::string_view & program, FileName & 
         { // standard opcode
             // Skip, slurp the appropriate number of LEB arguments
             uint8_t arg_count = standardOpcodeLengths_[opcode - 1];
-            while (arg_count--)
+            while (arg_count != 0)
             {
+                --arg_count;
                 readULEB(program);
             }
             continue;
@@ -2194,8 +2193,9 @@ Dwarf::LineNumberVM::StepResult NO_SANITIZE_UNSIGNED_OVERFLOW Dwarf::LineNumberV
         // Unrecognized standard opcode, slurp the appropriate number of LEB
         // arguments.
         uint8_t arg_count = standardOpcodeLengths_[opcode - 1];
-        while (arg_count--)
+        while (arg_count != 0)
         {
+            --arg_count;
             readULEB(program);
         }
         return CONTINUE;

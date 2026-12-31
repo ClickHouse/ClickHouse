@@ -1,0 +1,24 @@
+-- tupleElement over the alias
+['b1','b2']
+['b3']
+-- an element of the alias by name
+[1,2]
+[3]
+-- ARRAY JOIN over the alias
+b1
+b2
+b3
+-- ARRAY JOIN over the alias, by index
+1
+2
+3
+-- ARRAY JOIN over the alias without a name
+b1
+b2
+b3
+-- only the row count
+3
+-- the column behind the alias is still denied
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED

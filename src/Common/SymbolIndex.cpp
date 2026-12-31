@@ -6,11 +6,13 @@
 #if defined(__ELF__)
 #include <Common/CompactSymbols.h>
 #endif
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUntrackedAllocationsBlockerInThread.h>
 #include <Common/SymbolIndex.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <atomic>
@@ -18,14 +20,13 @@
 #include <exception>
 #include <limits>
 #include <new>
-#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
 #include <filesystem>
 
-#include <lzma.h>
+#include <IO/LZMA/LZMA.h>
 
 #if defined(OS_DARWIN)
 #include <Common/MachO.h>
@@ -330,12 +331,14 @@ void collectSymbolsFromProgramHeaders(
                     sym_cnt -= hash[1];
                     hashval = buckets + hash[0] + sym_cnt;
 
-                    do
+                    while (true)
                     {
                         __msan_unpoison(hashval, sizeof(*hashval));
                         ++sym_cnt;
+                        if (*hashval & 1)
+                            break;
+                        ++hashval;
                     }
-                    while (!(*hashval++ & 1));
                 }
 
                 break;
@@ -492,7 +495,7 @@ void collectSymbolsFromELFSymbolTable(
         if (!symbol_table_entry->name
             || !symbol_table_entry->value
             || !symbolValueIsAddress(symbol_table_entry->info, symbol_table_entry->shndx)
-            || strings + symbol_table_entry->name >= elf.end())
+            || symbol_table_entry->name >= static_cast<size_t>(elf.end() - strings))
             continue;
 
         /// Find the name in strings table.
@@ -583,47 +586,12 @@ bool searchAndCollectCompactSymbols(const Elf & elf, SymbolIndex::Data & data)
 
 bool decompressGNUDebugData(const Elf::Section & section, std::vector<char> & decompressed)
 {
-    if (section.size() < 2 * LZMA_STREAM_HEADER_SIZE)
-        return false;
-
-    const auto * compressed = reinterpret_cast<const uint8_t *>(section.begin());
-    const size_t footer_offset = section.size() - LZMA_STREAM_HEADER_SIZE;
+    const auto * compressed = reinterpret_cast<const UInt8 *>(section.begin());
 
     /// The xz footer locates the Index, which records the uncompressed size
     /// across all blocks in this single stream.
-    lzma_stream_flags footer_flags{};
-    if (lzma_stream_footer_decode(&footer_flags, compressed + footer_offset) != LZMA_OK
-        || footer_flags.version != 0
-        || footer_flags.backward_size < LZMA_BACKWARD_SIZE_MIN
-        || !std::in_range<size_t>(footer_flags.backward_size))
-        return false;
-
-    const size_t index_size = static_cast<size_t>(footer_flags.backward_size);
-    if (index_size > footer_offset - LZMA_STREAM_HEADER_SIZE)
-        return false;
-
-    constexpr uint64_t memory_limit = 500ULL << 20;
-    uint64_t index_memory_limit = memory_limit;
-    lzma_index * index = nullptr;
-    size_t index_position = 0;
-    const lzma_ret index_result = lzma_index_buffer_decode(
-        &index,
-        &index_memory_limit,
-        nullptr,
-        compressed + footer_offset - index_size,
-        &index_position,
-        index_size);
-
-    if (index_result != LZMA_OK)
-        return false;
-
-    const lzma_vli uncompressed_size = lzma_index_uncompressed_size(index);
-    const bool valid_index = index_position == index_size
-        && lzma_index_size(index) == footer_flags.backward_size
-        && std::in_range<size_t>(uncompressed_size);
-    lzma_index_end(index, nullptr);
-
-    if (!valid_index)
+    UInt64 uncompressed_size = 0;
+    if (!LZMA::getStreamUncompressedSize(compressed, section.size(), uncompressed_size) || !std::in_range<size_t>(uncompressed_size))
         return false;
 
     constexpr size_t max_expansion_ratio = 1024;
@@ -637,26 +605,26 @@ bool decompressGNUDebugData(const Elf::Section & section, std::vector<char> & de
 
     decompressed.resize(decompressed_size);
 
-    uint64_t decoder_memory_limit = memory_limit;
-    size_t input_position = 0;
-    size_t output_position = 0;
-    const lzma_ret result = lzma_stream_buffer_decode(
-        &decoder_memory_limit,
-        LZMA_CONCATENATED,
-        nullptr,
-        compressed,
-        &input_position,
-        section.size(),
-        reinterpret_cast<uint8_t *>(decompressed.data()),
-        &output_position,
-        decompressed.size());
-
-    if (result != LZMA_OK || input_position != section.size())
+    constexpr UInt64 memory_limit = 500ULL << 20;
+    LZMA::Status status = LZMA::Status::Ok;
+    LZMA::CoderPtr decoder = LZMA::createStreamDecoder(memory_limit, LZMA::DECODER_CONCATENATED, status);
+    if (!decoder)
         return false;
 
-    if (output_position < decompressed.size())
+    /// Everything is in memory, so the whole section is decompressed with one call.
+    const UInt8 * input_pos = compressed;
+    const UInt8 * const input_end = compressed + section.size();
+    UInt8 * const output_begin = reinterpret_cast<UInt8 *>(decompressed.data());
+    UInt8 * output_pos = output_begin;
+    status = decoder->code(input_pos, input_end, output_pos, output_begin + decompressed.size(), LZMA::Action::Finish);
+
+    if (status != LZMA::Status::StreamEnd || input_pos != input_end)
+        return false;
+
+    const size_t output_size = static_cast<size_t>(output_pos - output_begin);
+    if (output_size < decompressed.size())
     {
-        decompressed.resize(output_position);
+        decompressed.resize(output_size);
         decompressed.shrink_to_fit();
     }
 
@@ -748,22 +716,38 @@ bool collectSymbolsFromELF(
     std::filesystem::path debug_info_path = std::filesystem::path("/usr/lib/debug") / canonical_path.relative_path();
     debug_info_path += ".debug";
 
+    SymbolIndex::Object object;
+
     /// NOTE: This is a workaround for current package system.
     ///
     /// Since nfpm cannot copy file only if it exists,
     /// and so in cmake empty .debug file is created instead,
     /// but if we will try to load empty Elf file, then the CANNOT_PARSE_ELF
     /// exception will be thrown from the Elf::Elf.
-    auto exists_not_empty = [](const std::filesystem::path & path)
+    ///
+    /// The debug info file is optional, so one that cannot be examined or read is the same as a missing one.
+    auto open_debug_info = [&](const std::filesystem::path & path)
     {
-        return std::filesystem::exists(path) && !std::filesystem::is_empty(path);
+        std::error_code error;
+        const auto size = std::filesystem::file_size(path, error);
+        if (error || size == 0)
+            return false;
+
+        try
+        {
+            object.elf = std::make_unique<Elf>(path);
+        }
+        catch (const ErrnoException &)
+        {
+            return false;
+        }
+
+        object_name = path;
+        return true;
     };
 
-    if (exists_not_empty(local_debug_info_path))
-        object_name = local_debug_info_path;
-    else if (exists_not_empty(debug_info_path))
-        object_name = debug_info_path;
-    else if (build_id.size() >= 2)
+    bool has_debug_info = open_debug_info(local_debug_info_path) || open_debug_info(debug_info_path);
+    if (!has_debug_info && build_id.size() >= 2)
     {
         // Check if there is a .debug file in .build-id folder. For example:
         // /usr/lib/debug/.build-id/e4/0526a12e9a8f3819a18694f6b798f10c624d5c.debug
@@ -779,18 +763,16 @@ bool collectSymbolsFromELF(
 
         std::filesystem::path build_id_debug_info_path(
             fmt::format("/usr/lib/debug/.build-id/{}/{}.debug", build_id_hex.substr(0, 2), build_id_hex.substr(2)));
-        if (exists_not_empty(build_id_debug_info_path))
-            object_name = build_id_debug_info_path;
-        else
-            object_name = canonical_path;
+        has_debug_info = open_debug_info(build_id_debug_info_path);
     }
-    else
+
+    if (!has_debug_info)
+    {
         object_name = canonical_path;
+        object.elf = std::make_unique<Elf>(object_name);
+    }
 
     /// But we have to compare Build ID to check that debug info corresponds to the same executable.
-
-    SymbolIndex::Object object;
-    object.elf = std::make_unique<Elf>(object_name);
 
     String file_build_id = object.elf->getBuildID();
 
@@ -1197,7 +1179,7 @@ void SymbolIndex::load()
             throw std::runtime_error("Too many symbols for SymbolIndex scan order");
 
         data.symbol_scan_order.resize(data.symbols.size());
-        std::iota(data.symbol_scan_order.begin(), data.symbol_scan_order.end(), 0);
+        iota(data.symbol_scan_order.data(), data.symbol_scan_order.size(), UInt32{0});
         std::sort(data.symbol_scan_order.begin(), data.symbol_scan_order.end(), [this](uint32_t lhs_index, uint32_t rhs_index)
         {
             const auto & lhs = data.symbols[lhs_index];

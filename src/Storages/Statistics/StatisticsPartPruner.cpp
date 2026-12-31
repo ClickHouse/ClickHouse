@@ -22,9 +22,6 @@
 namespace DB
 {
 
-namespace
-{
-
 /// Create a Range from statistics estimate for use in part pruning.
 /// MinMax statistics now store typed Field values, so we can directly construct Range
 /// without lossy Float64 conversions.
@@ -75,6 +72,9 @@ std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_
 
     return std::nullopt;
 }
+
+namespace
+{
 
 /// Returns true when a column's statistics description can produce a numeric min/max range for
 /// part pruning: an explicit `MinMax` statistic, or `Basic` on a numeric/temporal column.

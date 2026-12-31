@@ -1,0 +1,28 @@
+<!-- Merges of a table with and without a `UNIQUE KEY`: ten parts with interleaved keys, where newer parts overwrote a
+     quarter of the rows of the `UNIQUE KEY` table. The dry run discards its result, so no run changes the parts. -->
+<test iceberg="0">
+    <settings>
+        <enable_unique_key>1</enable_unique_key>
+        <optimize_dry_run_check_part>0</optimize_dry_run_check_part>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>table</name>
+            <values>
+                <value>no_unique_key</value>
+                <value>unique_key</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE merge_no_unique_key (id UInt64, value UInt64) ENGINE = MergeTree ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0</create_query>
+    <create_query>CREATE TABLE merge_unique_key (id UInt64, value UInt64) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 0</create_query>
+
+    <!-- One part per block; no key repeats within a part. -->
+    <fill_query>INSERT INTO merge_{table} SELECT number % 200000 * 16 + intHash64(number) % 16, number FROM numbers(2000000) SETTINGS max_insert_threads = 1, max_block_size = 200000, min_insert_block_size_rows = 200000</fill_query>
+
+    <query>OPTIMIZE TABLE merge_{table} DRY RUN PARTS 'all_1_1_0', 'all_2_2_0', 'all_3_3_0', 'all_4_4_0', 'all_5_5_0', 'all_6_6_0', 'all_7_7_0', 'all_8_8_0', 'all_9_9_0', 'all_10_10_0'</query>
+
+    <drop_query>DROP TABLE IF EXISTS merge_{table}</drop_query>
+</test>

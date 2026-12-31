@@ -4,6 +4,8 @@
 #include <Core/Types.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -22,7 +24,7 @@ ColumnPtr getOuterNullMap(const IColumn & column);
   * A NULL field inside a non-null tuple is part of the key value and does not make the key NULL.
   * Set `null_map` to the combined map and return the column that owns it.
   */
-ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, ConstNullMapPtr & null_map);
+ColumnPtr extractNestedColumnsAndNullMap(ColumnRawPtrs & key_columns, std::optional<NullMapView> & null_map);
 
 /** Returns whether `type` can be wrapped into `Nullable(...)` with current
   * `allow_nullable_tuple_in_extracted_subcolumns` setting value from global context.
@@ -57,7 +59,7 @@ DataTypePtr makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(const Da
   */
 void applyParentNullMapToExtractedSubcolumn(
     IColumn & column,
-    const NullMap & parent_null_map,
+    NullMapView parent_null_map,
     size_t column_offset,
     size_t parent_null_map_offset);
 
