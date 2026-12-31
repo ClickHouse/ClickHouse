@@ -3263,6 +3263,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto lambda_expression_clone = lambda_expression_untyped->clone();
 
             IdentifierResolveScope & lambda_scope = createIdentifierResolveScope(lambda_expression_clone, &scope /*parent_scope*/);
+            lambda_scope.inlined_call = node;
             lambda_scope.inlined_call_arguments_projection_names = arguments_projection_names;
             lambda_scope.inlines_sql_udf = inlines_sql_udf;
             lambda_scope.sql_udf_calls_not_substituted = inlines_sql_udf_by_name;
@@ -3331,12 +3332,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             result_projection_names.clear();
 
             /// When `untuple` is the body of an inlined lambda (SQL UDF), the alias of the call it replaces applies to it
-            /// and takes priority over an alias inside the body, as in the old analyzer. The call is the top of the parent
-            /// scope's expression stack; nested calls are walked the same way, so the outermost alias wins.
+            /// and takes priority over an alias inside the body, as in the old analyzer. The call is stored in the lambda
+            /// scope; nested calls are walked the same way, so the outermost alias wins.
             /// Without an alias, the outermost call of the contiguous chain of inlined calls is used instead if it inlines
             /// a SQL UDF call, which no stored view definition has.
             String untuple_alias = node->getAlias();
-            QueryTreeNodePtr outermost_inlined_call;
             const IdentifierResolveScope * outermost_inlined_call_scope = nullptr;
             bool through_inlined_calls = true;
             const auto * current_scope = &scope;
@@ -3352,7 +3352,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     break;
 
                 /// Only a call is inlined; the lambda of an `APPLY` transformer sits under the matcher it expands.
-                const auto & call_node = parent_expressions_stack.getTop();
+                /// A call built by a rewrite (`ARRAY[x]`, `NOT IN`) is not on the stack.
+                const auto & call_node = current_scope->inlined_call ? current_scope->inlined_call : parent_expressions_stack.getTop();
                 if (call_node->getNodeType() != QueryTreeNodeType::FUNCTION)
                     break;
 
@@ -3360,17 +3361,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     untuple_alias = call_node->getAlias();
                 through_inlined_calls = through_inlined_calls && current_scope->inlined_call_arguments_projection_names.has_value();
                 if (through_inlined_calls)
-                {
-                    outermost_inlined_call = call_node;
                     outermost_inlined_call_scope = current_scope;
-                }
                 current_node = call_node.get();
                 current_scope = current_scope->parent_scope;
             }
 
             if (untuple_alias.empty() && outermost_inlined_call_scope && outermost_inlined_call_scope->inlines_sql_udf)
                 untuple_alias = calculateInlinedCallProjectionName(
-                    outermost_inlined_call,
+                    outermost_inlined_call_scope->inlined_call,
                     *outermost_inlined_call_scope->inlined_call_arguments_projection_names,
                     *outermost_inlined_call_scope->parent_scope);
 
