@@ -2685,7 +2685,8 @@ private:
     /// Storage names of the columns a mutation command reads when it is executed with `metadata`.
     /// default_sources caches the source columns of the defaults of metadata. Writing a column of
     /// recalculated_columns from its default reads nothing. Every part stores the stored_columns, so their defaults are read
-    /// only if the mutation recalculates them. reads_table is set if the mutation reads a table or a dictionary.
+    /// only if the mutation recalculates them. reads_table is set if the mutation reads a table or a dictionary, with it
+    /// the result also has the ALIAS columns that a default reads.
     NameSet getColumnsReadByMutationCommand(
         const MutationCommand & command, const StorageInMemoryMetadata & metadata,
         std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr context,

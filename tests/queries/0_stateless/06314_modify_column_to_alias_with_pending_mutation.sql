@@ -3,7 +3,7 @@
 -- a default the part does not store, a MATERIALIZED column or TTL it computes, or a subquery or dictionary, also inside such
 -- an expression. A mutation that rewrites the part reads every default the part does not store. A stored column that uses the
 -- column is read as stored. A table-qualified name reads the column, a lambda argument or a tuple element with its name does
--- not, also when the tuple is an ALIAS column.
+-- not, also when the tuple is an ALIAS column. The same holds for a new expression of a column that is an ALIAS already.
 -- Every `b_*` column below is read in one way by the pending mutations, and no pending mutation reads a `free*` column.
 
 SET mutations_sync = 2;
@@ -28,6 +28,7 @@ CREATE TABLE t_pending
     b_cleared Int32, c_cleared Int32 DEFAULT b_cleared,
     b_materialized Int32, c_materialized Int32 MATERIALIZED b_materialized * 2,
     b_recalculated Int32, c_recalculated Int32 MATERIALIZED x + b_recalculated,
+    b_expanded Int32 ALIAS a, c_expanded Int32 MATERIALIZED x + b_expanded,
     b_assigned Int32, b_qualified Int32, t_pending Int32,
     free Int32,
     free_stored Int32, c_stored Int32 DEFAULT free_stored,
@@ -67,6 +68,7 @@ ALTER TABLE t_pending MODIFY COLUMN b_filled Int32 ALIAS a + 100; -- { serverErr
 ALTER TABLE t_pending MODIFY COLUMN b_cleared Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_materialized Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN b_recalculated Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_pending MODIFY COLUMN b_expanded Int32 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending MODIFY COLUMN free Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_pending
     MODIFY COLUMN free Int32 ALIAS a + 100, MODIFY COLUMN free_stored Int32 ALIAS a + 100, MODIFY COLUMN free_kept Int32 ALIAS a + 100,
@@ -75,7 +77,7 @@ ALTER TABLE t_pending
 SYSTEM START MERGES t_pending;
 -- Waits for the pending mutations as well.
 ALTER TABLE t_pending DELETE WHERE a = -1;
-SELECT a, x, y, b, c_alias, b_tuple.x, c_field.x, c_ttl, c_unstored, c_filled, c_cleared, c_materialized, c_recalculated FROM t_pending;
+SELECT a, x, y, b, c_alias, b_tuple.x, c_field.x, c_ttl, c_unstored, c_filled, c_cleared, c_materialized, c_recalculated, c_expanded FROM t_pending;
 SELECT a, free, free_stored, c_stored, free_kept, c_kept, free_computed, c_computed, free_lambda, c_lambda, free_field, tup.free_field, c_tup.free_field, free_index FROM t_pending;
 ALTER TABLE t_pending MODIFY COLUMN b Int64 ALIAS a + 100;
 SELECT a, b, toTypeName(b) FROM t_pending;
@@ -177,6 +179,9 @@ ALTER TABLE t_pending_lookup MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100; -- { 
 SYSTEM START MERGES t_pending_lookup;
 ALTER TABLE t_pending_lookup DELETE WHERE a = 0;
 SELECT a, b, x, y, z, c, c_direct, c_alias FROM t_pending_lookup ORDER BY a;
+-- The lambda argument `c` is not the column `c`, which reads the dictionary.
+SYSTEM STOP MERGES t_pending_lookup;
+ALTER TABLE t_pending_lookup DELETE WHERE arrayExists(c -> c = 1, [0]) SETTINGS mutations_sync = 0;
 ALTER TABLE t_pending_lookup MODIFY COLUMN b Int32 ALIAS toInt32(a) + 100;
 SELECT a, b FROM t_pending_lookup ORDER BY a;
 

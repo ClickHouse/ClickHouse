@@ -30,6 +30,7 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ColumnNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/MatcherNode.h>
@@ -39,6 +40,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackup.h>
@@ -7397,8 +7399,10 @@ void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataTy
 }
 
 /// Source columns an expression reads, resolved against `columns` via the query analyzer over a fake
-/// table. keep_alias_columns=false expands ALIAS chains to their base columns.
-Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context)
+/// table. keep_alias_columns=false expands ALIAS chains to their base columns, with_alias_columns also returns the
+/// ALIAS columns of the chains.
+Names expressionSourceColumns(
+    const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, bool with_alias_columns = false)
 {
     if (!ast)
         return {};
@@ -7417,6 +7421,17 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
     analyzer.resolve(expression, table_node, analysis_context);
 
+    Names result;
+    if (with_alias_columns)
+    {
+        traverseQueryTree(expression, Everything{}, [&](const QueryTreeNodePtr & node)
+        {
+            const auto * column_node = node->as<ColumnNode>();
+            if (column_node && column_node->hasExpression() && column_node->getColumnSourceOrNull() == table_node)
+                result.push_back(column_node->getColumnName());
+        });
+    }
+
     auto global_planner_context
         = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
     auto planner_context = std::make_shared<PlannerContext>(analysis_context, global_planner_context, SelectQueryOptions{});
@@ -7424,8 +7439,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
     /// ALIAS columns are inlined above, so the physical columns their expressions read are the dependencies.
     if (const auto * table_expression_data = planner_context->getTableExpressionDataOrNull(table_node))
-        return table_expression_data->getColumnNames();
-    return {};
+        result.append_range(table_expression_data->getColumnNames());
+    return result;
 }
 
 /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
@@ -7483,24 +7498,10 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
 }
 
 /// Whether an expression reads a table or a dictionary, which can read any column, for example through a view.
-static bool readsTable(const ASTPtr & ast, const ColumnsDescription & columns)
+static bool readsTable(const ASTPtr & ast)
 {
     if (ast->as<ASTSubquery>())
         return true;
-
-    /// An ALIAS column is replaced with its expression.
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        auto alias_reads_table = [&](const String & name)
-        {
-            const auto * column = columns.tryGet(name);
-            return column && column->default_desc.kind == ColumnDefaultKind::Alias && readsTable(column->default_desc.expression, columns);
-        };
-        return alias_reads_table(identifier->name())
-            || std::ranges::any_of(
-                   Nested::getAllColumnAndSubcolumnPairs(identifier->name()),
-                   [&](const auto & column_and_subcolumn) { return alias_reads_table(String(column_and_subcolumn.first)); });
-    }
 
     if (const auto * function = ast->as<ASTFunction>())
     {
@@ -7512,7 +7513,7 @@ static bool readsTable(const ASTPtr & ast, const ColumnsDescription & columns)
             return true;
     }
 
-    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return readsTable(child, columns); });
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsTable(child); });
 }
 
 static NameSet getUniqueKeyDependencies(const StorageInMemoryMetadata & metadata)
@@ -8950,8 +8951,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     if (!column.default_desc.expression || dependent_columns.contains(column.name))
                         continue;
 
-                    if (readsTable(column.default_desc.expression, old_columns)
-                        || reads_column(expressionSourceColumns(column.default_desc.expression->clone(), old_columns, local_context)))
+                    if (readsTable(column.default_desc.expression)
+                        || reads_column(expressionSourceColumns(
+                            column.default_desc.expression->clone(), old_columns, local_context, /*with_alias_columns=*/ true)))
                     {
                         dependent_columns.insert(column.name);
                         added = true;
@@ -18047,6 +18049,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
 {
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
+    const bool with_alias_columns = reads_table != nullptr;
 
     auto to_storage_names = [&](const String & name) -> NameSet
     {
@@ -18089,7 +18092,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         if (it == default_sources.end())
         {
             NameSet sources;
-            for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context))
+            for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context, with_alias_columns))
                 sources.merge(to_storage_names(name));
             it = default_sources.emplace(column_name, std::move(sources)).first;
         }
@@ -18113,7 +18116,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     auto add_expression = [&](const ASTPtr & expression)
     {
         if (reads_table && expression && !*reads_table)
-            *reads_table = readsTable(expression, columns);
+            *reads_table = readsTable(expression);
     };
 
     /// The names are compared with real column names: read them as written.
