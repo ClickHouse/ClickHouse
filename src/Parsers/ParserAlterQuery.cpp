@@ -942,7 +942,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 /// but it can parse
                 /// (1 AS x)
                 /// which we should not allow as well.
-                if (!command_predicate->tryGetAlias().empty())
+                if (command_predicate->hasAlias())
                     return false;
 
                 command->type = ASTAlterCommand::DELETE;
@@ -982,7 +982,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 /// but it can parse
                 /// (1 AS x)
                 /// which we should not allow as well.
-                if (!command_predicate->tryGetAlias().empty())
+                if (command_predicate->hasAlias())
                     return false;
 
                 command->type = ASTAlterCommand::UPDATE;
@@ -2506,6 +2506,8 @@ The command changes the [sorting key](/reference/engines/table-engines/mergetree
 The command is lightweight in a sense that it only changes metadata. To keep the property that data part rows are ordered by the sorting key expression you cannot add expressions containing existing columns to the sorting key (only columns added by the `ADD COLUMN` command in the same `ALTER` query, without default column value).
 
 For the same reason you cannot change the sort direction (`ASC` or `DESC`) of a sorting key column that `new_expression` keeps: the existing parts stay physically sorted in the direction the column had when they were written, and no regular data part records that direction. To use a different direction, create a new table with the desired `ORDER BY` and copy the data into it with `INSERT ... SELECT`.
+
+An array column added to a [`Nested`](/reference/data-types/nested-data-structures/index) structure takes its array sizes from the other array columns of the structure in the existing parts. So you cannot add it to the sorting key if the structure already had an array column, unless the table was created with `share_nested_offsets = 0`.
 
 <Note>
 It only works for tables in the [`MergeTree`](/reference/engines/table-engines/mergetree-family/mergetree) family (including [replicated](/reference/engines/table-engines/mergetree-family/replication) tables).

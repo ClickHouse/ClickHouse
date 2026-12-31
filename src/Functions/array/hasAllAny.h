@@ -157,7 +157,10 @@ public:
             }
 
             if (!needle_of_dictionary_index[dictionary_index])
-                needle_of_dictionary_index[dictionary_index] = static_cast<UInt8>(++distinct_needles);
+            {
+                ++distinct_needles;
+                needle_of_dictionary_index[dictionary_index] = static_cast<UInt8>(distinct_needles);
+            }
         }
 
         if (distinct_needles == 0)
