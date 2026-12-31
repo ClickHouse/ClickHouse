@@ -273,9 +273,9 @@ IMPLEMENT_SETTING_ENUM(SnappyMode, ErrorCodes::BAD_ARGUMENTS,
      {"framed", SnappyMode::Framed}})
 
 IMPLEMENT_SETTING_ENUM(TransactionsWaitCSNMode, ErrorCodes::BAD_ARGUMENTS,
-    {{"async",          TransactionsWaitCSNMode::ASYNC},
-     {"wait",           TransactionsWaitCSNMode::WAIT},
-     {"wait_unknown",   TransactionsWaitCSNMode::WAIT_UNKNOWN}})
+    {{"wait_commit",    TransactionsWaitCSNMode::WAIT_COMMIT},
+     {"wait_unknown",   TransactionsWaitCSNMode::WAIT_UNKNOWN},
+     {"wait_visible",   TransactionsWaitCSNMode::WAIT_VISIBLE}})
 
 IMPLEMENT_SETTING_ENUM(CapnProtoEnumComparingMode, ErrorCodes::BAD_ARGUMENTS,
     {{"by_names",   FormatSettings::CapnProtoEnumComparingMode::BY_NAMES},
@@ -382,7 +382,9 @@ IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
      {"line", FormatSettings::ChartType::Line},
      {"bar", FormatSettings::ChartType::Bar},
      {"scatter", FormatSettings::ChartType::Scatter},
-     {"heatmap", FormatSettings::ChartType::Heatmap}})
+     {"heatmap", FormatSettings::ChartType::Heatmap},
+     {"sparkline", FormatSettings::ChartType::Sparkline},
+     {"horizon", FormatSettings::ChartType::Horizon}})
 
 IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", FormatSettings::ChartOutput::Auto},
