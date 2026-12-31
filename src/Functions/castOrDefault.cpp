@@ -20,6 +20,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NullableUtils.h>
 
@@ -157,11 +158,15 @@ public:
         auto non_const_column_to_cast = column_to_cast.column->convertToFullColumnIfConst();
         ColumnWithTypeAndName column_to_cast_non_const{non_const_column_to_cast, column_to_cast.type, column_to_cast.name};
 
+        /// `return_type` does not tell how `SimpleAggregateFunction(f, Bool)` converts, see `removeSimpleAggregateFunction`.
+        const auto requested_type = DataTypeFactory::instance().get(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>());
+        const auto & target_type = isBool(getSimpleAggregateFunctionStorageType(requested_type)) ? requested_type : return_type;
+
         ColumnsWithTypeAndName cast_args
         {
             column_to_cast_non_const,
             {
-                DataTypeString().createColumnConst(non_const_column_to_cast->size(), return_type->getName()),
+                DataTypeString().createColumnConst(non_const_column_to_cast->size(), target_type->getName()),
                 make_intrusive<DataTypeString>(),
                 ""
             }

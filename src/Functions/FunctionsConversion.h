@@ -6519,7 +6519,8 @@ public:
             , const DataTypePtr & return_type_
             , std::optional<CastDiagnostic> diagnostic_
             , CastType cast_type_
-            , bool nulls_from_source_only_)
+            , bool nulls_from_source_only_
+            , bool parses_text_members_as_bool_)
         : settings(settings_)
         , cast_name(cast_name_)
         , monotonicity_for_range(std::move(monotonicity_for_range_))
@@ -6528,6 +6529,7 @@ public:
         , diagnostic(std::move(diagnostic_))
         , cast_type(cast_type_)
         , nulls_from_source_only(nulls_from_source_only_)
+        , parses_text_members_as_bool(parses_text_members_as_bool_)
     {
     }
 
@@ -6542,6 +6544,7 @@ public:
     {
         settings.updateHash(hash);
         hash.update(nulls_from_source_only);
+        hash.update(parses_text_members_as_bool);
     }
 
     bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const override
@@ -6580,6 +6583,8 @@ private:
     std::optional<CastDiagnostic> diagnostic;
     CastType cast_type;
     bool nulls_from_source_only;
+    /// The text members of a `Dynamic` or a `Variant` are parsed as `Bool` although `return_type` is `Nullable(UInt8)`.
+    bool parses_text_members_as_bool;
 
     static WrapperType createFunctionAdaptor(FunctionPtr function, const DataTypePtr & from_type)
     {
@@ -6697,6 +6702,9 @@ private:
     /// `prepareUnpackDictionaries`.
     WrapperType createWrapperIfCanConvert(const DataTypePtr & from, const DataTypePtr & to, bool report_failures_as_null) const;
 
+    /// The type to convert a member of a `Dynamic` or a `Variant` to; it has the same column as `to_type`.
+    DataTypePtr getMemberTargetType(const DataTypePtr & member_type, const DataTypePtr & to_type) const;
+
     WrapperType createVariantToColumnWrapper(const DataTypeVariant & from_variant, const DataTypePtr & to_type, bool report_failures_as_null) const;
 
     static ColumnPtr createVariantFromDescriptorsAndOneNonEmptyVariant(const DataTypes & variant_types, const ColumnPtr & discriminators, const ColumnPtr & variant, ColumnVariant::Discriminator variant_discr);
@@ -6798,6 +6806,7 @@ FunctionBasePtr createFunctionBaseCast(
     const DataTypePtr & return_type,
     const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
-    bool nulls_from_source_only);
+    bool nulls_from_source_only,
+    bool parses_text_members_as_bool);
 
 }

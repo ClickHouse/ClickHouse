@@ -26,6 +26,13 @@
 \N	Nullable(UInt64)
 \N	Nullable(UInt64)	\N	Nullable(UInt64)
 true	Nullable(Bool)	true	Nullable(Bool)
+1	Nullable(UInt8)	1	1
+2	Nullable(UInt8)	2	2
+\N	Nullable(UInt8)	\N	0
+\N	Nullable(UInt8)	\N	0
+1	1	1	Nullable(UInt8)	1	1
+2	2	2	Nullable(UInt8)	2	2
+\N	\N	\N	Nullable(UInt8)	\N	\N
 c	LowCardinality(String)
 0
 1

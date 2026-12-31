@@ -55,6 +55,9 @@ SELECT toNullable(m) AS x, toTypeName(x), arrayElementOrNull([m], 2) AS y, toTyp
 SELECT m, toTypeName(m) FROM t GROUP BY ROLLUP(m) ORDER BY m SETTINGS group_by_use_nulls = 1;
 SELECT maxOrNull(m) AS x, toTypeName(x), any(m) AS y, toTypeName(y) FROM t WHERE k > 5 SETTINGS aggregate_functions_null_for_empty = 1;
 SELECT accurateCastOrNull('true', 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, toTypeName(x), CAST(toNullable('true'), 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS y, toTypeName(y) SETTINGS cast_keep_nullable = 1;
+-- Text inside Dynamic or Variant is parsed as Bool, numbers are kept as UInt8.
+WITH arrayJoin([CAST('true', 'Dynamic'), CAST(2, 'Dynamic'), CAST('2', 'Dynamic'), NULL]) AS d SELECT accurateCastOrNull(d, 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, toTypeName(x), accurateCastOrNull(CAST(d, 'Dynamic(max_types=0)'), 'SimpleAggregateFunction(sumWithOverflow, Bool)'), accurateCastOrDefault(d, 'SimpleAggregateFunction(sumWithOverflow, Bool)');
+WITH arrayJoin([CAST('true', 'Variant(String, UInt64)'), CAST(toUInt64(2), 'Variant(String, UInt64)'), NULL]) AS v SELECT accurateCastOrNull(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), accurateCastOrDefault(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), CAST(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, toTypeName(x), accurateCast(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), CAST(CAST(v, 'Dynamic'), 'SimpleAggregateFunction(sumWithOverflow, Bool)') SETTINGS cast_keep_nullable = 1;
 SELECT toLowCardinality(CAST(s, 'SimpleAggregateFunction(max, String)')) AS x, toTypeName(x) FROM t;
 SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(toUInt8(1))) SETTINGS rewrite_in_to_join = 1;
 SELECT materialize(toUInt8(1)) IN (SELECT anySimpleState(true)) SETTINGS rewrite_in_to_join = 1;

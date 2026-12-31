@@ -124,7 +124,8 @@ FunctionBasePtr createFunctionBaseCast(
     const DataTypePtr & return_type,
     const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
-    bool nulls_from_source_only);
+    bool nulls_from_source_only,
+    bool parses_text_members_as_bool);
 
 /// If `target` is a `DateTime` or `DateTime64` (possibly wrapped in `Nullable` and/or `LowCardinality`)
 /// without an explicit time zone, return a copy of it with the given time zone substituted.
@@ -165,6 +166,13 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
     }
 
     return target;
+}
+
+/// True if `removeSimpleAggregateFunction` returns `Bool` for a text source and `UInt8` for others. A `Dynamic` or a `Variant`
+/// can hold both, so the choice is made for each of its members.
+static bool parsesTextMembersAsBool(const DataTypePtr & to)
+{
+    return isBool(getSimpleAggregateFunctionStorageType(to)) && !isBool(removeSimpleAggregateFunction(to));
 }
 
 /// Extract the explicit time zone of the source argument's `DateTime` or `DateTime64` type,
@@ -270,9 +278,11 @@ public:
         const InternalCastSettings & internal_settings,
         bool nulls_from_source_only)
     {
+        bool parses_text_members_as_bool = false;
         if (cast_type == CastType::accurateOrNull && !canContainNull(*to))
         {
             validateNestedTypesForAccurateCastOrNull(to);
+            parses_text_members_as_bool = parsesTextMembersAsBool(to);
             to = makeNullable(removeSimpleAggregateFunction(to, from.type));
         }
 
@@ -282,12 +292,16 @@ public:
 
         return createFunctionBaseCast(
             createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, internal_settings),
-            getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only);
+            getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only, parses_text_members_as_bool);
     }
 
 protected:
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
     {
+        const auto & from_type = arguments.front().type;
+        const bool parses_text_members_as_bool = return_type->isNullable() && (isDynamic(from_type) || isVariant(from_type))
+            && parsesTextMembersAsBool(getRequestedType(arguments));
+
         return createFunctionBaseCast(
             convert_settings,
             getNameImpl(cast_type, internal),
@@ -295,10 +309,11 @@ protected:
             return_type,
             diagnostic,
             cast_type,
-            /*nulls_from_source_only=*/ false);
+            /*nulls_from_source_only=*/ false,
+            parses_text_members_as_bool);
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getRequestedType(const ColumnsWithTypeAndName & arguments) const
     {
         const auto & column = arguments.back().column;
         if (!column)
@@ -312,7 +327,12 @@ protected:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument to {} must be a constant string describing type. "
                 "Instead there is a column with the following structure: {}", getName(), column->dumpStructure());
 
-        DataTypePtr type = DataTypeFactory::instance().get(type_col->getValue<String>());
+        return DataTypeFactory::instance().get(type_col->getValue<String>());
+    }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        DataTypePtr type = getRequestedType(arguments);
         validateDataType(type, data_type_validation_settings);
 
         /// CAST to `DateTime` or `DateTime64` without an explicit time zone should preserve
