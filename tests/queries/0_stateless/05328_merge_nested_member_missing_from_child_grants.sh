@@ -20,6 +20,10 @@ REVOKE SELECT(\`n.x\`) ON ${CLICKHOUSE_DATABASE}.t FROM ${user};
 "
 
 ${CLICKHOUSE_CLIENT} --user "${user}" --password password --query "SELECT k, n.b FROM m"
+# The row policy reads the member, so it is in the stream.
+${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY p_05328 ON ${CLICKHOUSE_DATABASE}.t USING NOT has(n.x.a, 9) TO ALL"
+${CLICKHOUSE_CLIENT} --user "${user}" --password password --query "SELECT k, n.b FROM m"
+${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY p_05328 ON ${CLICKHOUSE_DATABASE}.t"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(\`n.x\`) ON ${CLICKHOUSE_DATABASE}.t TO ${user}"
 ${CLICKHOUSE_CLIENT} --user "${user}" --password password --query "SELECT k, n.b FROM m"
 

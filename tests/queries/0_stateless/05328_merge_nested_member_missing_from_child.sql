@@ -1,6 +1,6 @@
 -- A member of a `Nested` that a child of a `Merge` table lacks has the array sizes of the members that the child stores.
 
-DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem;
+DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_conv, t_05328_mconv;
 
 CREATE TABLE t_05328_a (k UInt8, `n.a` Array(UInt8), `p.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_05328_a VALUES (1, [1, 2], [5]);
@@ -9,9 +9,14 @@ ALTER TABLE t_05328_a ADD COLUMN `n.d` Array(UInt8) DEFAULT [7] AFTER k;
 CREATE TABLE t_05328_b (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt8))) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_05328_b VALUES (2, [3], [7]);
 CREATE TABLE t_05328_m (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt8)), `p.b` Array(UInt8)) ENGINE = Merge(currentDatabase(), '^t_05328_[ab]$');
+CREATE TABLE t_05328_mn (k UInt8, `n.a` Array(Nullable(UInt8)), `n.b` Array(Nullable(UInt8))) ENGINE = Merge(currentDatabase(), '^t_05328_a$');
 
 SELECT 'members of two groups';
 SELECT k, n.b, p.b FROM t_05328_m ORDER BY k;
+SELECT 'a member with a default is read too';
+SELECT k, n.d, n.b FROM merge(currentDatabase(), '^t_05328_[ab]$') ORDER BY k;
+SELECT 'a subcolumn that only the type of the Merge table has';
+SELECT k, n.a.null, n.b FROM t_05328_mn;
 SELECT 'subcolumns';
 SELECT k, length(n.a), length(n.b), n.b.null FROM merge(currentDatabase(), '^t_05328_[ab]$') ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT 'ARRAY JOIN';
@@ -43,4 +48,19 @@ CREATE TABLE t_05328_mmem (k UInt8, `n.b` Array(Nullable(UInt8))) ENGINE = Merge
 SELECT 'Memory';
 SELECT k, n.b FROM t_05328_mmem;
 
-DROP TABLE t_05328_m, t_05328_mc, t_05328_mmem, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem;
+SET flatten_nested = 0;
+CREATE TABLE t_05328_nf (k UInt8, n Nested(a UInt8, c UInt8)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_05328_nf VALUES (6, [(1, 3), (2, 4)]);
+CREATE TABLE t_05328_mnf (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt8))) ENGINE = Merge(currentDatabase(), '^t_05328_nf$');
+
+SELECT 'the other member is a subcolumn of n';
+SELECT k, n.a, n.b FROM t_05328_mnf;
+
+CREATE TABLE t_05328_conv (k UInt8, `n.a` String, `n.d` Array(UInt8) DEFAULT [7], `p.a` Array(UInt8), `p.c` Array(UInt64)) ENGINE = Memory;
+INSERT INTO t_05328_conv (k, n.a, p.a, p.c) VALUES (7, '[1, 2]', [3], [4]);
+CREATE TABLE t_05328_mconv (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt8)), `p.a` String, `p.b` Array(Nullable(UInt8))) ENGINE = Merge(currentDatabase(), '^t_05328_conv$');
+
+SELECT 'the other member is an array only in the Merge table, or only in the child';
+SELECT k, n.a, n.b, p.a, p.b FROM t_05328_mconv;
+
+DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mconv, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem;

@@ -23,7 +23,8 @@ ActionsDAG addMissingDefaults(
     ContextPtr context,
     bool null_as_default,
     bool share_nested_offsets,
-    bool nested_sizes_from_defaults)
+    bool nested_sizes_from_defaults,
+    const NameSet * nested_sizes_sources_in_header)
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
     auto & index = actions.getOutputs();
@@ -39,6 +40,9 @@ ActionsDAG addMissingDefaults(
         for (size_t i = 0, size = header.columns(); i < size; ++i)
         {
             const auto & elem = header.getByPosition(i);
+
+            if (nested_sizes_sources_in_header && !nested_sizes_sources_in_header->contains(elem.name))
+                continue;
 
             if (typeid_cast<const ColumnArray *>(&*elem.column))
             {
