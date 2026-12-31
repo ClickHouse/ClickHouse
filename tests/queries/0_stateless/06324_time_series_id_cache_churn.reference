@@ -1,0 +1,12 @@
+86400	8576	8576	0
+172800	384	384	0
+10496
+id_churn_01_first	0	0	256	256
+id_churn_02_repeat	0	0	256	0
+id_churn_03_warm	256	0	0	0
+id_churn_04_storm	0	0	8192	8192
+id_churn_05_mixed	128	128	0	128
+id_churn_06_learn	0	0	128	0
+id_churn_07_midnight	384	0	0	0
+id_churn_08_new_day	0	384	0	384
+id_churn_09_refreshed	384	0	0	0
