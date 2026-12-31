@@ -131,7 +131,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const std::function<void()> & update_client = {});
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -166,7 +167,8 @@ public:
         const Settings & settings,
         LoggerPtr log,
         bool stop_at_first_match = false,
-        QueryStatus * query_status = nullptr);
+        QueryStatus * query_status = nullptr,
+        const std::function<void()> & update_client = {});
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
@@ -226,7 +228,8 @@ private:
         const KeyCondition & key_condition,
         const Settings & settings,
         LoggerPtr log,
-        QueryStatus * query_status);
+        QueryStatus * query_status,
+        const std::function<void()> & update_client);
 
     struct PartFilterCounters
     {
@@ -304,7 +307,7 @@ public:
         const StorageMetadataPtr & metadata_snapshot,
         const ConditionTemplate<KeyCondition>::Ptr & key_condition,
         size_t limit,
-        const Settings & settings,
+        const ContextPtr & context,
         LoggerPtr log,
         PrimaryKeyProbeCache * probe_cache = nullptr);
 
