@@ -30,6 +30,7 @@ class FunctionNode;
 class ITableFunction;
 class JoinNode;
 class ColumnNode;
+class IdentifierNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;

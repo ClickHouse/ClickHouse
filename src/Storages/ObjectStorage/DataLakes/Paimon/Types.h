@@ -244,9 +244,11 @@ struct DataType
             }
             else if (real_type.starts_with("CHAR"))
             {
-                size_t n = has_precision(type.raw_type) ? parse_precision(type.raw_type)[0] : 1;
-                type.clickhouse_data_type = make_intrusive<DataTypeFixedString>(n);
                 type.root_type = RootDataType::CHAR;
+                /// The length counts characters, not bytes, so it is only validated.
+                if (has_precision(type.raw_type))
+                    parse_precision(type.raw_type);
+                type.clickhouse_data_type = make_intrusive<DataTypeString>();
             }
             else if (real_type.starts_with("BINARY"))
             {

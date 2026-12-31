@@ -262,6 +262,21 @@ void StorageObjectStorageConfiguration::initialize(
     else
         configuration_to_initialize.fromAST(engine_args, local_context, with_table_structure);
 
+    /// A definition stored by an older version may have user information in its S3 URL, and must still load. A named collection
+    /// gives its URL at each load, so this also applies to a URL that `ALTER NAMED COLLECTION` set later.
+    /// The messages have no URL, because the user information is a secret.
+    if (configuration_to_initialize.isURLUserInfoIgnored())
+    {
+        if (!configuration_to_initialize.is_replayed_definition && !configuration_to_initialize.arguments_from_stored_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+
+        LOG_WARNING(
+            getLogger("StorageObjectStorageConfiguration"),
+            "The S3 URL of {} has user information. User information is not supported in an S3 URL, so it is ignored. "
+            "Remove it from the table definition or from its named collection.",
+            table_id ? "table " + table_id->getNameForLogs() : String("a stored table definition"));
+    }
+
     if (configuration_to_initialize.isNamespaceWithGlobs())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Expression can not have wildcards inside {} name", configuration_to_initialize.getNamespaceType());
