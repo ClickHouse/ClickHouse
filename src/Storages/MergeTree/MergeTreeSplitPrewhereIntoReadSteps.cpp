@@ -658,8 +658,9 @@ bool tryBuildPrewhereSteps(
     auto make_new_name = [&](const String & name)
     {
         String new_name = "__prewhere_" + name;
-        for (size_t suffix = 1; used_names.contains(new_name) || is_stored_column(new_name); ++suffix)
-            new_name = fmt::format("__prewhere_{}_{}", name, suffix);
+        /// The number precedes `name`: after it, every candidate could be a dynamic subcolumn of the same stored column.
+        for (size_t number = 1; used_names.contains(new_name) || is_stored_column(new_name); ++number)
+            new_name = fmt::format("__prewhere_{}_{}", number, name);
         used_names.insert(new_name);
         return new_name;
     };
