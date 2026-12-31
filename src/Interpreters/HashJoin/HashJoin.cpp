@@ -2101,6 +2101,7 @@ private:
     HashJoinTable::Cursor position;
     std::optional<size_t> nulls_position;
     std::optional<HashJoin::StoredBlocksList::const_iterator> used_position;
+    size_t used_row = 0;
 
     std::vector<GatherColumn> emit_gather;
     std::optional<size_t> emit_row_store_row_length;
@@ -2135,21 +2136,29 @@ private:
 
             auto end = parent.data->build_streams.front().columns.end();
 
-            for (auto & it = *used_position; it != end && rows_added < max_block_size; ++it)
+            for (auto & it = *used_position; it != end && rows_added < max_block_size;)
             {
                 const auto & mapped_block = *it;
                 if (!isBlockInRange(mapped_block.block_no))
-                    continue;
-
-                size_t rows = mapped_block.blockRows();
-
-                for (size_t row = 0; row < rows; ++row)
                 {
-                    if (!parent.isUsed(mapped_block.block_no, row))
+                    ++it;
+                    continue;
+                }
+
+                const size_t rows = mapped_block.blockRows();
+                for (; used_row < rows && rows_added < max_block_size; ++used_row)
+                {
+                    if (!parent.isUsed(mapped_block.block_no, used_row))
                     {
                         ++rows_added;
-                        words.push_back(RowRef(mapped_block.block_no, row).encode());
+                        words.push_back(RowRef(mapped_block.block_no, used_row).encode());
                     }
+                }
+
+                if (used_row == rows)
+                {
+                    used_row = 0;
+                    ++it;
                 }
             }
         }
@@ -2420,6 +2429,8 @@ bool HashJoin::isUsed(UInt32 block_no, size_t row_idx) const
 
 bool HashJoin::needUsedFlagsForPerRightTableRow() const
 {
+    if (all_join_was_promoted_to_right_any && isRightOrFull(kind))
+        return true;
     if (!parameters->spec->hasOneClause())
         return true;
     /// If it'a a all right join with inequal conditions, we need to mark each row
@@ -2717,17 +2728,32 @@ bool HashJoin::recordsRowRefsForStats() const
 void HashJoin::onBuildPhaseFinish()
 {
     freezeMapsForProbing();
-    reinitUsedFlags();
-
-    used_flags->finalizePerRowFlags(data->stored_columns_index->size());
     data->spliceBuildStreamLists();
 
-    if (all_values_unique && strictness == JoinStrictness::All && isInnerOrLeft(kind) && parameters->spec->hasOneClause())
+    if (all_values_unique && strictness == JoinStrictness::All && parameters->spec->hasOneClause()
+        && (isInnerOrLeft(kind) || (isRightOrFull(kind) && !parameters->spec->mixed)))
     {
         strictness = JoinStrictness::RightAny;
         all_join_was_promoted_to_right_any = true;
         LOG_DEBUG(log, "Promoting join strictness to RightAny, because all values in the right table are unique");
+
+        if (isRightOrFull(kind))
+        {
+            /// With unique right keys a left row matches at most one right row, so the used flags can be kept per row.
+            std::vector<size_t> rows_per_block(data->stored_columns_index->size());
+            for (const auto & stored : data->build_streams.front().columns)
+            {
+                /// The scan after the probe emits every unmarked row of a stored block, so it must hold only rows of this join.
+                chassert(stored.selector.size() == stored.blockRows());
+                rows_per_block[stored.block_no] = stored.blockRows();
+            }
+            used_flags->reinitPerRowFlags(rows_per_block);
+            used_flags->marks_rows_of_keys = true;
+        }
     }
+
+    reinitUsedFlags();
+    used_flags->finalizePerRowFlags(data->stored_columns_index->size());
 
     build_phase_finished = true;
 
