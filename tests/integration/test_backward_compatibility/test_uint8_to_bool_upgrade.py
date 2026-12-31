@@ -25,6 +25,15 @@ def started_cluster():
         cluster.shutdown()
 
 
+def check_both_ways(query, expected):
+    for use_projections in (0, 1):
+        settings = {
+            "optimize_use_projections": use_projections,
+            "force_optimize_projection": use_projections,
+        }
+        assert node.query(query, settings=settings) == expected
+
+
 def test_parts_with_uint8_after_upgrade(started_cluster):
     node.query(
         f"""
@@ -32,48 +41,54 @@ def test_parts_with_uint8_after_upgrade(started_cluster):
         CREATE TABLE key (id UInt32, b UInt8) ENGINE = MergeTree ORDER BY (b, id) {SETTINGS};
         CREATE TABLE proj (id UInt32, b UInt8, PROJECTION s (SELECT sum(b)), PROJECTION o (SELECT id, b ORDER BY b, id))
             ENGINE = MergeTree ORDER BY id {SETTINGS};
-        CREATE TABLE plain (id UInt32, b UInt8) ENGINE = MergeTree ORDER BY id {SETTINGS};
+        CREATE TABLE plain (id UInt32, b UInt8, c UInt8) ENGINE = MergeTree ORDER BY id {SETTINGS};
         """
     )
     for table in ("ver", "key", "proj", "plain"):
         node.query(f"SYSTEM STOP MERGES {table}")
     node.query("INSERT INTO ver VALUES (1, 2, 'new')")
     node.query("INSERT INTO ver VALUES (1, 1, 'old')")
-    for table in ("key", "proj", "plain"):
+    for table in ("key", "proj"):
         node.query(f"INSERT INTO {table} VALUES (100, 1), (1, 2), (2, 255)")
+    node.query("INSERT INTO plain VALUES (100, 1, 2), (1, 2, 2), (2, 255, 2)")
     for table in ("ver", "key", "proj", "plain"):
         node.query(f"ALTER TABLE {table} MODIFY COLUMN b Bool")
     assert node.query("SELECT count() FROM system.mutations") == "0\n"
 
     node.restart_with_latest_version()
 
+    # The stored values are kept, so no result depends on a merge, on the projections or on the table that has the part.
     def check():
         assert node.query("SELECT p FROM ver FINAL") == "new\n"
         for in_order in (0, 1):
             query = f"SELECT id FROM key ORDER BY b, id LIMIT 1 SETTINGS optimize_read_in_order = {in_order}"
             assert node.query(query) == "100\n"
-        for use_projections in (0, 1):
-            settings = {
-                "optimize_use_projections": use_projections,
-                "force_optimize_projection": use_projections,
-            }
-            assert node.query("SELECT sum(b) FROM proj", settings=settings) == "258\n"
-            assert node.query("SELECT id FROM proj ORDER BY b, id LIMIT 1", settings=settings) == "100\n"
-        assert node.query("SELECT count() FROM plain WHERE b = true AND toUInt8(b) = 1") == "3\n"
+        check_both_ways("SELECT sum(b) FROM proj", "258\n")
+        check_both_ways("SELECT id FROM proj ORDER BY b, id LIMIT 1", "100\n")
 
     check()
 
-    # The mutation that builds the projection from the converted values stores them in the column too.
     node.query("ALTER TABLE plain ADD PROJECTION s (SELECT sum(b))")
     node.query("ALTER TABLE plain MATERIALIZE PROJECTION s SETTINGS mutations_sync = 2")
-    for use_projections in (0, 1):
-        settings = {
-            "optimize_use_projections": use_projections,
-            "force_optimize_projection": use_projections,
-        }
-        assert node.query("SELECT sum(b) FROM plain", settings=settings) == "3\n"
+    check_both_ways("SELECT sum(b) FROM plain", "258\n")
 
     for table in ("ver", "key", "proj", "plain"):
         node.query(f"OPTIMIZE TABLE {table} FINAL")
     assert node.query("SELECT p FROM ver") == "new\n"
     check()
+    check_both_ways("SELECT sum(b) FROM plain", "258\n")
+
+    node.query("ALTER TABLE proj CLEAR PROJECTION s SETTINGS mutations_sync = 2")
+    assert node.query("SELECT sum(b) FROM proj") == "258\n"
+    node.query("ALTER TABLE proj DROP PROJECTION s, DROP PROJECTION o SETTINGS mutations_sync = 2")
+    assert node.query("SELECT sum(b) FROM proj") == "258\n"
+
+    node.query(f"CREATE TABLE moved (id UInt32, b Bool) ENGINE = ReplacingMergeTree(b) ORDER BY id {SETTINGS}")
+    node.query("ALTER TABLE proj MOVE PARTITION tuple() TO TABLE moved")
+    assert node.query("SELECT sum(b) FROM moved") == "258\n"
+
+    # The mutation of another column leaves an old `Bool` as it is, and an `UPDATE` converts it.
+    node.query("ALTER TABLE plain MODIFY COLUMN c Bool SETTINGS mutations_sync = 2")
+    assert node.query("SELECT sum(b), sum(c) FROM plain SETTINGS optimize_use_projections = 0") == "258\t3\n"
+    node.query("ALTER TABLE plain UPDATE b = toUInt8(b) WHERE 1 SETTINGS mutations_sync = 2")
+    check_both_ways("SELECT sum(b) FROM plain", "3\n")

@@ -49,6 +49,9 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
 /// `JSON` typed path, a `Variant` alternative or an `AggregateFunction` state.
 bool convertsToBool(const IDataType & from, const IDataType & to);
 
+/// `type` with `UInt8` in place of every `Bool` that `convertsToBool` counts.
+DataTypePtr replaceBoolWithUInt8(const DataTypePtr & type);
+
 /// Whether a conversion from `from` to `to` can be skipped: `from.equals(to)`, which compares only the representation
 /// that `Bool` shares with `UInt8`, and not `convertsToBool(from, to)`.
 bool isIdentityConversion(const IDataType & from, const IDataType & to);

@@ -7357,6 +7357,13 @@ bool readsColumn(const Names & names, const String & column_name, const ColumnsD
     });
 }
 
+/// Whether `projection` is sorted, filtered or aggregated by the values of the column rather than only stores a copy of them.
+bool isProjectionComputedFromColumn(const ProjectionDescription & projection, const String & column_name, const ColumnsDescription & columns)
+{
+    const bool stores_only_copies = projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
+    return readsColumn(stores_only_copies ? projection.metadata->getColumnsRequiredForSortingKey() : projection.required_columns, column_name, columns);
+}
+
 /// Comma-separated list of backquoted identifiers, for exception messages.
 String backQuotedList(const std::vector<String> & identifiers)
 {
@@ -8813,8 +8820,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "ALTER of key column {} is forbidden",
                     backQuoteIfNeed(command.column_name));
 
-            /// Until the mutation runs, a projection keeps the order and the results made from the old values, and the mutation
-            /// rebuilds only a projection that has the column in its primary key.
+            /// Until the mutation runs, a projection keeps the results computed from the old type. When the representation changes
+            /// too, the mutation rebuilds only a projection that has the column in its primary key.
             if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
             {
                 const auto old_type = old_types.find(command.column_name);
@@ -15344,76 +15351,11 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
     return true;
 }
 
-bool MergeTreeData::isProjectionComputedFromColumn(
-    const ProjectionDescription & projection, const String & column_name, const ColumnsDescription & table_columns)
-{
-    const bool stores_only_copies = projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
-    return readsColumn(
-        stores_only_copies ? projection.metadata->getColumnsRequiredForSortingKey() : projection.required_columns, column_name, table_columns);
-}
-
-bool MergeTreeData::dependsOnStoredValues(
-    const IMergeTreeDataPart & part, const String & column_name, const StorageInMemoryMetadata & metadata) const
-{
-    const auto & columns = metadata.getColumns();
-    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-    if (!column)
-        return false;
-
-    const String & name = column->getNameInStorage();
-    if (readsColumn(metadata.getColumnsRequiredForSortingKey(), name, columns))
-        return true;
-
-    /// A column that only the projection has, such as `any(b)`, is computed from the values stored in the parent part.
-    if (const auto * parent_part = part.getParentPart())
-    {
-        const auto table_metadata = getInMemoryMetadataPtr(getContext(), false);
-        return !table_metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name)
-            || dependsOnStoredValues(*parent_part, column_name, *table_metadata);
-    }
-
-    return readsColumn(metadata.getColumnsRequiredForPartitionKey(), name, columns)
-        || readsColumn({merging_params.version_column}, name, columns)
-        || std::ranges::any_of(metadata.getProjections(), [&](const auto & projection)
-           {
-               return part.hasProjection(projection.name) && isProjectionComputedFromColumn(projection, name, columns);
-           });
-}
-
 void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
-    const DataPartsVector & parts,
-    const StorageMetadataPtr & metadata_snapshot,
-    const StorageMetadataPtr & dest_metadata_snapshot,
-    std::string_view command) const
+    const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot, std::string_view command) const
 {
     if (parts.empty())
         return;
-
-    /// A reader converts a part's column to the type of its own table, so a part not yet converted to `Bool` reads
-    /// the same values only where the destination has `Bool` too.
-    const auto & columns = metadata_snapshot->getColumns();
-    const auto & dest_columns = dest_metadata_snapshot->getColumns();
-    for (const auto & part : parts)
-    {
-        for (const auto & part_column : part->getColumns())
-        {
-            const auto column = columns.tryGetPhysical(part_column.name);
-            const auto dest_column = dest_columns.tryGetPhysical(part_column.name);
-            if (!column || !dest_column || !convertsToBool(*part_column.type, *column->type)
-                || isIdentityConversion(*dest_column->type, *column->type) || dependsOnStoredValues(*part, part_column.name, *metadata_snapshot))
-                continue;
-
-            auto table_name = getStorageID().getFullTableName();
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Cannot execute command \"{}\" because column {} of part {} of table {} has type {}, which that table converts "
-                "to {} on read, while the destination table would read it as {} without converting it to Bool.\n"
-                "To execute it you need to:\n"
-                "1. Run query \"OPTIMIZE TABLE {} PARTITION ID '{}' FINAL\" to write the converted values into the parts.\n"
-                "2. Retry command \"{}\"",
-                command, backQuoteIfNeed(part_column.name), part->name, table_name, part_column.type->getName(),
-                column->type->getName(), dest_column->type->getName(), table_name, part->info.getPartitionId(), command);
-        }
-    }
 
     std::vector<MutationsSnapshotPtr> mutations_snapshots{getMutationsSnapshotForParts(parts, metadata_snapshot)};
 

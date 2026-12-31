@@ -11,7 +11,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/Utils.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
@@ -142,7 +141,7 @@ bool isRepresentationPreservingConversion(const IDataType * from, const IDataTyp
 {
     while (true)
     {
-        if (isIdentityConversion(*from, *to))
+        if (from->equals(*to))
             return true;
 
         /// Extending an enum's value set leaves the bytes alone. Shrinking it does not: a value on

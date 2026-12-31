@@ -50,7 +50,6 @@
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/Utils.h>
 #include <Interpreters/PreparedSets.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Processors/Sources/ThrowingExceptionSource.h>
@@ -1362,6 +1361,11 @@ void MutationsInterpreter::prepare(bool dry_run)
     all_affected_materialized.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
     all_affected_materialized.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
 
+    /// Everything that depends on the converted column is rebuilt, except MATERIALIZED columns: MODIFY COLUMN does not recompute them.
+    for (const auto & command : commands)
+        if (command.convert_from_type)
+            updated_columns.insert(command.column_name);
+
     columns_changed_by_commands = updated_columns;
     columns_changed_by_commands.insert(patch_updated_columns.begin(), patch_updated_columns.end());
     columns_changed_by_commands.insert(clear_column_names.begin(), clear_column_names.end());
@@ -1866,6 +1870,14 @@ void MutationsInterpreter::prepare(bool dry_run)
         else if (command.type == MutationCommand::READ_COLUMN)
         {
             mutation_kind.set(MutationKind::MUTATE_OTHER);
+            if (command.convert_from_type)
+            {
+                addStageIfNeeded(command.mutation_version, false);
+                ASTPtr converted = make_intrusive<ASTIdentifier>(command.column_name);
+                for (const auto & type : {command.convert_from_type, command.data_type, columns_desc.getPhysical(command.column_name).type})
+                    converted = makeASTFunction("_CAST", std::move(converted), make_intrusive<ASTLiteral>(type->getName()));
+                stages.back().column_to_updated.emplace(command.column_name, std::move(converted));
+            }
             read_columns.emplace_back(command.column_name);
             materialized_statistics.insert(command.column_name);
 
@@ -1889,7 +1901,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                         old_type = getStoredDataType(missing->type_name);
                 }
 
-                if (old_type && command.data_type && !isIdentityConversion(*old_type, *command.data_type))
+                if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 {
                     for (const auto & projection : metadata_snapshot->getProjections())
                     {

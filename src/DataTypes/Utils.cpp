@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/transformTypesRecursively.h>
 #include <Formats/FormatSettings.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -501,6 +502,25 @@ bool convertsToBool(const IDataType & from, const IDataType & to)
         if (convertsToBool(*from.getChild(i), *to.getChild(i)))
             return true;
     return false;
+}
+
+DataTypePtr replaceBoolWithUInt8(const DataTypePtr & type)
+{
+    DataTypes types{type};
+    transformTypesRecursively(
+        types,
+        [](DataTypes & leaf_types, TypeIndexesSet &)
+        {
+            for (auto & leaf : leaf_types)
+            {
+                if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(leaf.get()))
+                    leaf = make_intrusive<DataTypeLowCardinality>(replaceBoolWithUInt8(low_cardinality->getDictionaryType()));
+                else if (isBoolNode(*leaf))
+                    leaf = make_intrusive<DataTypeUInt8>();
+            }
+        },
+        {});
+    return types.front();
 }
 
 bool isIdentityConversion(const IDataType & from, const IDataType & to)

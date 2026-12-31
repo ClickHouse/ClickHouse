@@ -70,15 +70,19 @@ CREATE TABLE m_dist (id UInt32, active Bool) ENGINE = Merge(currentDatabase(), '
 SELECT active, count() FROM m_dist GROUP BY active ORDER BY active SETTINGS prefer_localhost_replica = 1;
 
 SELECT 'MODIFY COLUMN, pending mutation';
-CREATE TABLE pending (id UInt32, active UInt8, INDEX ix active TYPE set(0) GRANULARITY 1)
+CREATE TABLE pending (id UInt32, id2 UInt32 DEFAULT 0, active UInt8, INDEX ix active TYPE set(0) GRANULARITY 1)
     ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
-INSERT INTO pending SELECT id, active FROM legacy;
+INSERT INTO pending (id, active) SELECT id, active FROM legacy;
 SYSTEM STOP MERGES pending;
 ALTER TABLE pending MODIFY COLUMN active Bool SETTINGS alter_sync = 0;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'pending' AND NOT is_done;
+-- The stored values are read until the mutation runs.
 SELECT groupArray(toUInt8(active)) FROM (SELECT active FROM pending ORDER BY id);
 SELECT count() FROM pending WHERE active = true;
 SELECT count() FROM pending WHERE active = true SETTINGS use_skip_indexes = 0;
+SYSTEM START MERGES pending;
+ALTER TABLE pending UPDATE id2 = 1 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT groupArray(toUInt8(active)) FROM (SELECT active FROM pending ORDER BY id);
 
 SELECT 'MODIFY COLUMN';
 CREATE TABLE flags (id UInt32, active UInt8, a Array(UInt8), w UInt8, INDEX ix active TYPE set(0) GRANULARITY 1)
@@ -125,14 +129,16 @@ CREATE TABLE src_pending (p UInt8, active UInt8) ENGINE = MergeTree PARTITION BY
 INSERT INTO src_pending VALUES (3, 2);
 SYSTEM STOP MERGES src_pending;
 ALTER TABLE src_pending MODIFY COLUMN active Bool SETTINGS alter_sync = 0;
-ALTER TABLE src ATTACH PARTITION 3 FROM src_pending; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE src REPLACE PARTITION 3 FROM src_pending; -- { serverError SUPPORT_IS_DISABLED }
-ALTER TABLE src_pending MOVE PARTITION 3 TO TABLE src; -- { serverError SUPPORT_IS_DISABLED }
+SELECT p, toUInt8(active) FROM src_pending;
+-- The same value is read before and after the move, whatever the destination uses the column for.
+CREATE TABLE dst_ver (p UInt8, active Bool) ENGINE = ReplacingMergeTree(active) PARTITION BY p ORDER BY tuple();
 ALTER TABLE dst ATTACH PARTITION 3 FROM src_pending;
-SELECT p, toUInt8(active) FROM dst WHERE p = 3;
 CREATE TABLE dst_saf (p UInt8, active SimpleAggregateFunction(any, Bool)) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
 ALTER TABLE dst_saf ATTACH PARTITION 3 FROM src_pending;
+ALTER TABLE src_pending MOVE PARTITION 3 TO TABLE dst_ver;
+SELECT p, toUInt8(active) FROM dst WHERE p = 3;
 SELECT p, toUInt8(active) FROM dst_saf;
+SELECT p, toUInt8(active) FROM dst_ver;
 
 SELECT 'Variant';
 -- CAST matches Variant alternatives by name, so a Bool inside one is left as is rather than failing the conversion.
@@ -176,5 +182,5 @@ SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT material
 
 DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
 DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, m_dist, legacy;
-DROP TABLE pending, flags, flags_saf, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, vsrc, vdst;
+DROP TABLE pending, flags, flags_saf, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
 DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;

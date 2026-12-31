@@ -121,7 +121,8 @@ ALTER TABLE t_keep_agg MODIFY COLUMN v AggregateFunction(max, DateTime('UTC'));
 SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_keep_agg WHERE toHour(finalizeAggregation(v)) = 5) WHERE explain ILIKE '%Granules: 3/16%';
 
 SELECT '-- 17. custom type name over the same underlying type: UInt8 -> Bool';
--- UInt8 -> Bool is a rewriting conversion, so the ALTER creates a mutation, left pending by STOP MERGES.
+-- Bool is a custom name plus a custom serialization over DataTypeNumber<UInt8>, whose equals()
+-- compares only typeid, while toString(v) changes '1' to 'true'. The mutation stays pending here.
 DROP TABLE IF EXISTS t_stale_bool;
 CREATE TABLE t_stale_bool (k UInt64, v UInt8, INDEX idx toString(v) TYPE set(100) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 4;
@@ -131,7 +132,7 @@ ALTER TABLE t_stale_bool MODIFY COLUMN v Bool;
 SELECT count() FROM system.mutations WHERE table = 't_stale_bool' AND database = currentDatabase();
 SELECT count() FROM t_stale_bool WHERE toString(v) = 'true' SETTINGS use_query_condition_cache = 0;
 SELECT count() FROM t_stale_bool WHERE toString(v) = 'true' SETTINGS use_skip_indexes = 0, use_query_condition_cache = 0;
--- The pending part is converted on read, so its granules over the bare column are not used either.
+-- While the mutation is pending, an index over the bare column does not prune either.
 DROP TABLE IF EXISTS t_keep_bool;
 CREATE TABLE t_keep_bool (k UInt64, v UInt8, INDEX idx v TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 4;
