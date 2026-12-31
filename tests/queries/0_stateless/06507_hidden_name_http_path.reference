@@ -14,4 +14,11 @@
 -- A request with its own query does not read the table of the path
 0  200 
 0  200 
+-- A temporary table is read instead of a table of the current database
+Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{table}. (ACCESS_DENIED)  403 
+7  200 
+Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{table}. (ACCESS_DENIED)  403 
+Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{table}. (ACCESS_DENIED)  403 
+7  200 
+Code: 497. {user}: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON {db}.{table}. (ACCESS_DENIED)  403 
 hid_table

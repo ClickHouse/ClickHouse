@@ -29,6 +29,7 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE USER $u_none, $u_show IDENTIFIED WITH no_password;
     GRANT SHOW TABLES ON $hid.* TO $u_show;
     GRANT SHOW TABLES ON $absent_db.* TO $u_show;
+    GRANT CREATE TEMPORARY TABLE, TABLE ENGINE ON *.* TO $u_none;
 "
 
 # Prints the HTTP code and the message, without the names.
@@ -72,6 +73,16 @@ echo "-- A request with its own query does not read the table of the path"
 for name in "$hid.hid_table" "$hid.absent_table"
 do
     request "$u_none" "$name" "$url/${name/.//}.CSV?user=$u_none&query=SELECT+dummy+FROM+system.one"
+done
+
+echo "-- A temporary table is read instead of a table of the current database"
+for table in hid_table absent_table
+do
+    session="user=$u_none&database=$hid&session_id=${CLICKHOUSE_TEST_UNIQUE_NAME}_$table"
+    request "$u_none" "$hid.$table" "$url/$table?$session"
+    ${CLICKHOUSE_CURL} -sS "$url/?$session" -d "CREATE TEMPORARY TABLE $table AS SELECT 7"
+    request "$u_none" "$hid.$table" "$url/$table?$session"
+    request "$u_none" "$hid.$table" "$url/$hid/$table?$session"
 done
 
 ${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '$hid'"
