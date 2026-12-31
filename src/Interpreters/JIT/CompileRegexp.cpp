@@ -1257,7 +1257,10 @@ bool isSeenEnough(const UInt128 & key, size_t min_count_to_compile)
     /// Resetting the counts only delays compilation of the patterns in flight, which is harmless.
     if (regexp_seen_counter.size() >= MAX_SEEN_COUNTER_ENTRIES && !regexp_seen_counter.contains(key))
         regexp_seen_counter.clear();
-    return regexp_seen_counter[key]++ >= min_count_to_compile;
+    UInt64 & seen_count = regexp_seen_counter[key];
+    const UInt64 old_seen_count = seen_count;
+    ++seen_count;
+    return old_seen_count >= min_count_to_compile;
 }
 
 bool isBitstreamRejected(const UInt128 & key)

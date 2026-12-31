@@ -1,5 +1,4 @@
 ---
-slug: /best-practices/minimize-optimize-joins
 sidebarTitle: 'Minimize and optimize JOINs'
 title: 'Minimize and optimize JOINs'
 description: 'Document describing best practices for using JOINs in ClickHouse'
@@ -170,6 +169,8 @@ If you want to optimize a join for the lowest memory usage instead of the fastes
 
 ## JOIN optimization examples {#join-optimization-examples}
 
+Run the examples on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). The timings below come from the original benchmark and will vary on Play.
+
 The following examples use the [Stack Overflow dataset](/getting-started/example-datasets/stackoverflow) and apply the recommendations progressively.
 The measurements below are medians from five runs on a ClickHouse Cloud service running ClickHouse 26.8.1 with `max_threads = 4`. Each query was warmed once, the query order was alternated, and `use_query_cache` and `use_query_condition_cache` were disabled.
 
@@ -180,8 +181,8 @@ This query counts posts that do not mention ClickHouse but have at least one com
 
 ```sql
 SELECT count()
-FROM stackoverflow.posts AS p
-ANY INNER JOIN stackoverflow.comments AS c ON p.Id = c.PostId
+FROM datasets.stackoverflow_posts AS p
+ANY INNER JOIN datasets.stackoverflow_comments AS c ON p.Id = c.PostId
 WHERE
     p.Title != ''
     AND p.Title NOT ILIKE '%clickhouse%'
@@ -195,7 +196,7 @@ The query needs only the existence of a matching comment. An `IN` subquery avoid
 
 ```sql
 SELECT count()
-FROM stackoverflow.posts
+FROM datasets.stackoverflow_posts
 WHERE
     Title != ''
     AND Title NOT ILIKE '%clickhouse%'
@@ -203,7 +204,7 @@ WHERE
     AND Id IN
     (
         SELECT PostId
-        FROM stackoverflow.comments
+        FROM datasets.stackoverflow_comments
         WHERE Text ILIKE '%clickhouse%'
     )
 ```
@@ -219,8 +220,8 @@ This query counts up-votes for Java-related posts created since 2020. The date c
 
 ```sql
 SELECT countIf(v.VoteTypeId = 2) AS upvotes
-FROM stackoverflow.posts AS p
-INNER JOIN stackoverflow.votes AS v ON p.Id = v.PostId
+FROM datasets.stackoverflow_posts AS p
+INNER JOIN datasets.stackoverflow_votes AS v ON p.Id = v.PostId
 WHERE
     p.CreationDate >= '2020-01-01'
     AND v.CreationDate >= '2020-01-01'
@@ -233,14 +234,14 @@ Only the existence of a matching post is required for each vote, so the JOIN can
 
 ```sql
 SELECT count() AS upvotes
-FROM stackoverflow.votes
+FROM datasets.stackoverflow_votes
 WHERE
     VoteTypeId = 2
     AND CreationDate >= '2020-01-01'
     AND PostId IN
     (
         SELECT Id
-        FROM stackoverflow.posts
+        FROM datasets.stackoverflow_posts
         WHERE
             CreationDate >= '2020-01-01'
             AND has(arrayFilter(t -> t != '', splitByChar('|', Tags)), 'java')

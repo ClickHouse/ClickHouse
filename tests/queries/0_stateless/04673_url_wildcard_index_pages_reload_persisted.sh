@@ -10,14 +10,17 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WORKING_FOLDER="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${WORKING_FOLDER}"
 
+# Start with wildcards disabled so reloading a table tests the setting in the metadata loading context.
+CLICKHOUSE_LOCAL+=" --allow_url_wildcard_from_index_pages=0"
+
 GLOB_URL="http://127.0.0.1:1/**/"
 
 # The arms that get past the gate reach the unreachable host, where the default 10 attempts with
 # backoff would cost minutes. One attempt reports the same refusal.
 NO_RETRY="SET http_max_tries = 1;"
 
-# Prints the tables the reload produced, then whether the experimental gate refused anything.
-# Counting the gate rather than echoing the error keeps the reference free of connection wording.
+# Print the reloaded tables and count how often the setting blocked wildcard expansion.
+# Counting `SUPPORT_IS_DISABLED` keeps connection error messages out of the reference.
 run_local() {
     local out
     out=$(${CLICKHOUSE_LOCAL} --path="$1" --query "${NO_RETRY} $2" \

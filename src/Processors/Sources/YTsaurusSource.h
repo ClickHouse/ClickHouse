@@ -1,8 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_YTSAURUS
 #include <Interpreters/Context_fwd.h>
 #include <Processors/ISource.h>
 #include <Core/YTsaurus/YTsaurusClient.h>
@@ -155,4 +152,3 @@ struct YTsaurusSourceFactory
 };
 
 }
-#endif
