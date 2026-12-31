@@ -3,7 +3,6 @@ from praktika import Workflow
 from ci.defs.defs import (
     BASE_BRANCH,
     DOCKERS,
-    GH_AUTH_TRUSTED_LAMBDA_NAME,
     LOOM_SECRETS,
     SECRETS,
     ArtifactConfigs,
@@ -158,9 +157,10 @@ workflow = Workflow.Config(
     ],
     workflow_filter_hooks=[should_skip_job],
     post_hooks=[],
-    # merge_sync_pr.py needs a token with a broader permission scope - mint it
-    # from the dedicated lambda.
-    gh_auth_lambda_name=GH_AUTH_TRUSTED_LAMBDA_NAME,
+    # Use the default gh-token lambda (Settings.GH_AUTH_LAMBDA_NAME): the native
+    # engine's runner pools are only granted invoke on it, not on the trusted
+    # lambda. The trusted (broader-scope) token is only needed by merge_sync_pr.py
+    # to touch ClickHouse/clickhouse-private, which no-ops off real master.
 )
 
 WORKFLOWS = [
