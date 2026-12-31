@@ -14,6 +14,8 @@ grouping sets of a one-granule probe	4	1
 ties of an index-derived count	4	1
 EXCEPT of an index-derived count, estimated	1
 EXCEPT of an index-derived count	4	1
+UNION ALL of an index-derived count and an EXCEPT, estimated	1
+UNION ALL of an index-derived count and an EXCEPT	4	1
 exact count	1	1
 exact count, smaller blocks	4	1
 exact count, Memory	1	1

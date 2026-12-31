@@ -1,8 +1,10 @@
 HAVING, 10 rows	o ⋈ i
+HAVING, half of the groups	1
 10
 EXCEPT ALL, 10 rows	o ⋈ i
 10
 INTERSECT ALL, 10 rows	o ⋈ i
+INTERSECT ALL, half of the smallest input	50000
 10
 EXCEPT ALL, 10 rows, subquery first	o ⋈ i
 UNION ALL and GROUP BY above EXCEPT ALL, 20 rows	o ⋈ i
@@ -20,3 +22,12 @@ UNION ALL	i ⋈ o
 not measured	o ⋈ i
 80000
 measured	i ⋈ o
+80000
+80000
+79990
+HAVING, measured	i ⋈ o
+HAVING above INTERSECT ALL, measured	i ⋈ o
+HAVING, measured before the data shrank	o ⋈ i
+HAVING above INTERSECT ALL, measured before the data shrank	o ⋈ i
+EXCEPT ALL, measured before the data shrank	o ⋈ i
+9990

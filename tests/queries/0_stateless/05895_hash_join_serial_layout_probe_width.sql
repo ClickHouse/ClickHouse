@@ -107,6 +107,10 @@ SELECT 'EXCEPT of an index-derived count, estimated', countIf(explain LIKE '%l[n
 FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats EXCEPT ALL SELECT k, v FROM t_probe_width_no_stats) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
 SELECT 'EXCEPT of an index-derived count', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats EXCEPT ALL SELECT k, v FROM t_probe_width_no_stats) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+SELECT 'UNION ALL of an index-derived count and an EXCEPT, estimated', countIf(toUInt64OrZero(extract(explain, 'l\\[no_stats~(\\d+)\\] ⋈ ')) BETWEEN 50000 AND 65409)
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM (SELECT k, v FROM (SELECT k, v FROM t_probe_width_no_stats WHERE k = 5 UNION ALL (SELECT k, v FROM t_probe_width_no_stats EXCEPT ALL SELECT k, v FROM t_probe_width_no_stats)) ORDER BY k LIMIT 1000000) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+SELECT 'UNION ALL of an index-derived count and an EXCEPT', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM (SELECT k, v FROM t_probe_width_no_stats WHERE k = 5 UNION ALL (SELECT k, v FROM t_probe_width_no_stats EXCEPT ALL SELECT k, v FROM t_probe_width_no_stats)) ORDER BY k LIMIT 1000000) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
 
 -- An exact row count bounds the probe, up to `max_block_size`.
 SELECT 'exact count', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')

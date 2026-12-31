@@ -21,21 +21,27 @@ DROP TABLE IF EXISTS other;
 DROP TABLE IF EXISTS tiny;
 DROP TABLE IF EXISTS minus10;
 DROP TABLE IF EXISTS offsets;
+DROP TABLE IF EXISTS shrunk;
 
 CREATE TABLE big (item UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE other (item UInt64, category UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE tiny (item UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE minus10 (item UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
 CREATE TABLE offsets (item UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
+CREATE TABLE shrunk (item UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = 'basic, uniq_v2';
 
 INSERT INTO big SELECT number FROM numbers(100000);
 INSERT INTO other SELECT number, number % 100 FROM numbers(80000);
 INSERT INTO tiny SELECT number FROM numbers(10);
 INSERT INTO minus10 SELECT number FROM numbers(10, 99990);
 INSERT INTO offsets SELECT if(number < 10, number, number + 100000) FROM numbers(100000);
+INSERT INTO shrunk SELECT number FROM numbers(100000);
 
 -- The subquery has between 0 and 100 thousand rows, in fact 10, and `other` has 80 thousand.
 SELECT 'HAVING, 10 rows', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT 'HAVING, half of the groups', toUInt64OrZero(extract(explain, '\\bi\\[[^\\]]*?(\\d+)\\]')) BETWEEN 45000 AND 55000
 FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item;
@@ -46,6 +52,9 @@ WHERE explain LIKE '%⋈%' LIMIT 1;
 SELECT count() FROM other AS o, (SELECT item FROM big EXCEPT ALL SELECT item FROM minus10) AS i WHERE o.item = i.item;
 
 SELECT 'INTERSECT ALL, 10 rows', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM big INTERSECT ALL SELECT item FROM offsets) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT 'INTERSECT ALL, half of the smallest input', toUInt64OrZero(extract(explain, '\\bi\\[[^\\]]*?(\\d+)\\]'))
 FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM big INTERSECT ALL SELECT item FROM offsets) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 SELECT count() FROM other AS o, (SELECT item FROM big INTERSECT ALL SELECT item FROM offsets) AS i WHERE o.item = i.item;
@@ -105,8 +114,32 @@ SELECT 'measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), 
 FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM (SELECT item FROM big INTERSECT ALL SELECT item FROM big) UNION ALL SELECT item FROM tiny) GROUP BY item) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
+-- A row count that was measured before the data shrank counts up to the most possible rows of now.
+SELECT count() FROM other AS o, (SELECT item FROM shrunk GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item SETTINGS query_plan_join_swap_table = 'false';
+SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM shrunk INTERSECT ALL SELECT item FROM big) GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item SETTINGS query_plan_join_swap_table = 'false';
+SELECT count() FROM other AS o, (SELECT item FROM shrunk EXCEPT ALL SELECT item FROM tiny) AS i WHERE o.item = i.item SETTINGS query_plan_join_swap_table = 'false';
+SELECT 'HAVING, measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT 'HAVING above INTERSECT ALL, measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM shrunk INTERSECT ALL SELECT item FROM big) GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+TRUNCATE TABLE shrunk;
+INSERT INTO shrunk SELECT number FROM numbers(10000);
+SELECT 'HAVING, measured before the data shrank', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT 'HAVING above INTERSECT ALL, measured before the data shrank', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM shrunk INTERSECT ALL SELECT item FROM big) GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT 'EXCEPT ALL, measured before the data shrank', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk EXCEPT ALL SELECT item FROM tiny) AS i WHERE o.item = i.item)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT count() FROM other AS o, (SELECT item FROM shrunk EXCEPT ALL SELECT item FROM tiny) AS i WHERE o.item = i.item SETTINGS max_rows_in_join = 50000;
+
 DROP TABLE big;
 DROP TABLE other;
 DROP TABLE tiny;
 DROP TABLE minus10;
 DROP TABLE offsets;
+DROP TABLE shrunk;
