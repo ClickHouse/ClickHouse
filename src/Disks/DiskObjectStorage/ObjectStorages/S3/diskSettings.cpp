@@ -253,7 +253,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     String access_key_id = auth_settings[S3AuthSetting::access_key_id];
     SecretString secret_access_key = auth_settings[S3AuthSetting::secret_access_key];
     SecretString session_token = auth_settings[S3AuthSetting::session_token];
-    /// Under the restriction, parsing already dropped the server's own headers and encryption keys: these are the user's.
+    /// Under the restriction, parsing already dropped the server's own headers and encryption keys.
     auto headers = auth_settings.getHeaders();
     SecretString server_side_encryption_customer_key_base64 = auth_settings[S3AuthSetting::server_side_encryption_customer_key_base64];
     auto server_side_encryption_kms_config = auth_settings.server_side_encryption_kms_config;
