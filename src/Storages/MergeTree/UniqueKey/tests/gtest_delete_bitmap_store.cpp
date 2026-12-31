@@ -142,11 +142,6 @@ struct TableFixture
     }
 };
 
-IDataPartStorage & partStorage(const IMergeTreeDataPart & part)
-{
-    return const_cast<IDataPartStorage &>(part.getDataPartStorage());
-}
-
 DeleteBitmap bitmapWithRow(UInt64 row)
 {
     DeleteBitmap bitmap;
@@ -171,12 +166,10 @@ TEST(DeleteBitmapStoreTest, LoadPartIndexesEveryVersionOneHolderHas)
     const auto holder = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
     const auto target_name = target->info.getPartNameV1();
 
-    writeCarried(
-        partStorage(*holder), /*version=*/12, target_name, bitmapWithRow(1));
-    writeCarried(
-        partStorage(*holder), /*version=*/7, target_name, bitmapWithRow(2));
+    writeBitmap(*holder, {/*version=*/ 12, target_name}, bitmapWithRow(1));
+    writeBitmap(*holder, {/*version=*/ 7, target_name}, bitmapWithRow(2));
 
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    store.loadPart(*holder);
 
     EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
 
@@ -191,9 +184,9 @@ TEST(DeleteBitmapStoreTest, LoadPartRegistersStagedTargets)
 
     const auto holder = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
     const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 200, /*rows=*/ 1);
-    DeleteBitmapFileOps::stageBitmap(partStorage(*holder), {0, target->name}, bitmapWithRow(3), /*sync=*/ false);
+    writeBitmap(*holder, {0, target->name}, bitmapWithRow(3));
 
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    store.loadPart(*holder);
     EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
 }
 
@@ -224,13 +217,12 @@ TEST(DeleteBitmapStoreTest, AStagedVersionTakesItsPlaceAmongTheCarriedOnes)
     const auto stager = tbl.addPart("all_5_5_0", /*first_id=*/ 100, /*rows=*/ 1);
     const auto carrier = tbl.addPart("all_9_9_0", /*first_id=*/ 200, /*rows=*/ 1);
 
-    writeCarried(
-        partStorage(*carrier), /*version=*/ 7, target->info.getPartNameV1(), bitmapWithRow(5));
-    store.loadPart(carrier->info, carrier->getDataPartStorage());
+    writeBitmap(*carrier, {/*version=*/ 7, target->info.getPartNameV1()}, bitmapWithRow(5));
+    store.loadPart(*carrier);
 
     /// Indexed after the higher carried one, so only the order decides which a snapshot reads.
-    DeleteBitmapFileOps::stageBitmap(partStorage(*stager), {0, target->name}, bitmapWithRow(3), /*sync=*/ false);
-    store.loadPart(stager->info, stager->getDataPartStorage());
+    writeBitmap(*stager, {0, target->name}, bitmapWithRow(3));
+    store.loadPart(*stager);
 
     const auto [newest, newest_csn] = store.readBitmap(target->info, UNBOUNDED_CSN);
     EXPECT_EQ(newest_csn, 7u);
@@ -253,10 +245,10 @@ TEST(DeleteBitmapStoreTest, ABitmapNamingAnUnparseableTargetRefusesTheLoad)
     /// The kills in this file apply to a part nobody can name, so indexing it and carrying on
     /// would serve rows it says are deleted. `CORRUPTED_DATA` rather than `LOGICAL_ERROR`: the
     /// caller detaches the part on it, which an aborting code would never let it do.
-    DeleteBitmapFileOps::stageBitmap(partStorage(*holder), {0, "not_a_part_name"}, bitmapWithRow(1), /*sync=*/ false);
+    writeBitmap(*holder, {0, "not_a_part_name"}, bitmapWithRow(1));
 
     EXPECT_THROW(
-        store.loadPart(holder->info, holder->getDataPartStorage()), Exception);
+        store.loadPart(*holder), Exception);
 }
 
 TEST(DeleteBitmapStoreTest, AStagedVersionResolvesIntoTheMiddleOfTheOrder)
@@ -271,13 +263,13 @@ TEST(DeleteBitmapStoreTest, AStagedVersionResolvesIntoTheMiddleOfTheOrder)
 
     /// Three carried versions straddling the staged one, so the resolve lands between two
     /// existing entries rather than at either end -- the case two entries cannot show.
-    writeCarried(partStorage(*carrier), /*version=*/ 3, target_name, bitmapWithRow(3));
-    writeCarried(partStorage(*carrier), /*version=*/ 7, target_name, bitmapWithRow(7));
-    writeCarried(partStorage(*carrier), /*version=*/ 12, target_name, bitmapWithRow(12));
-    store.loadPart(carrier->info, carrier->getDataPartStorage());
+    writeBitmap(*carrier, {/*version=*/ 3, target_name}, bitmapWithRow(3));
+    writeBitmap(*carrier, {/*version=*/ 7, target_name}, bitmapWithRow(7));
+    writeBitmap(*carrier, {/*version=*/ 12, target_name}, bitmapWithRow(12));
+    store.loadPart(*carrier);
 
-    DeleteBitmapFileOps::stageBitmap(partStorage(*stager), {0, target->name}, bitmapWithRow(5), /*sync=*/ false);
-    store.loadPart(stager->info, stager->getDataPartStorage());
+    writeBitmap(*stager, {0, target->name}, bitmapWithRow(5));
+    store.loadPart(*stager);
 
     /// The staged holder is prehistoric, so its version sorts below 3 and every carried read
     /// has to be unaffected by the insertion.
@@ -297,14 +289,14 @@ TEST(DeleteBitmapStoreTest, AStagedVersionJoinsTheUnionOnceItResolves)
     const auto carrier = tbl.addPart("all_9_9_0", /*first_id=*/ 200, /*rows=*/ 1);
     const auto target_name = target->info.getPartNameV1();
 
-    writeCarried(partStorage(*carrier), /*version=*/ 7, target_name, bitmapWithRow(7));
-    writeCarried(partStorage(*carrier), /*version=*/ 12, target_name, bitmapWithRow(12));
-    store.loadPart(carrier->info, carrier->getDataPartStorage());
+    writeBitmap(*carrier, {/*version=*/ 7, target_name}, bitmapWithRow(7));
+    writeBitmap(*carrier, {/*version=*/ 12, target_name}, bitmapWithRow(12));
+    store.loadPart(*carrier);
 
     /// Staged and never read, so it is still unordered when the read starts. The read resolves
     /// it into place, and the union has to pick it up there rather than at the top of the order.
-    DeleteBitmapFileOps::stageBitmap(partStorage(*stager), {0, target->name}, bitmapWithRow(5), /*sync=*/ false);
-    store.loadPart(stager->info, stager->getDataPartStorage());
+    writeBitmap(*stager, {0, target->name}, bitmapWithRow(5));
+    store.loadPart(*stager);
 
     const auto [all, newest] = store.readBitmap(target->info, UNBOUNDED_CSN);
     EXPECT_EQ(newest, 12u);
@@ -324,13 +316,11 @@ TEST(DeleteBitmapStoreTest, VersionsOfOnePartInterleaveAcrossTheHoldersOfThem)
     const auto older = tbl.addPart("all_8_8_0", /*first_id=*/100, /*rows=*/1);
     const auto newer = tbl.addPart("all_9_9_0", /*first_id=*/200, /*rows=*/1);
 
-    writeCarried(
-        partStorage(*newer), /*version=*/9, target->info.getPartNameV1(), bitmapWithRow(3));
-    store.loadPart(newer->info, newer->getDataPartStorage());
+    writeBitmap(*newer, {/*version=*/ 9, target->info.getPartNameV1()}, bitmapWithRow(3));
+    store.loadPart(*newer);
 
-    writeCarried(
-        partStorage(*older), /*version=*/5, target->info.getPartNameV1(), bitmapWithRow(1));
-    store.loadPart(older->info, older->getDataPartStorage());
+    writeBitmap(*older, {/*version=*/ 5, target->info.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(*older);
 
     const auto [at_five, five_csn] = store.readBitmap(target->info, /*snapshot_csn=*/5);
     EXPECT_EQ(five_csn, 5u);
@@ -352,9 +342,8 @@ DataPartPtr carryVersionsOfOneTarget(
     {
         const auto holder = tbl.addPart(
             fmt::format("all_{}_{}_0", block, block), /*first_id=*/ 100 * block, /*rows=*/ 1);
-        writeCarried(
-        partStorage(*holder), version, target->info.getPartNameV1(), bitmapWithRow(version));
-        store.loadPart(holder->info, holder->getDataPartStorage());
+        writeBitmap(*holder, {version, target->info.getPartNameV1()}, bitmapWithRow(version));
+        store.loadPart(*holder);
         ++block;
     }
     return target;
@@ -425,8 +414,8 @@ TEST(DeleteBitmapStoreTest, AVersionLandingBelowACachedUnionIsStillRead)
     auto hold = [&](const std::string & name, UInt64 version)
     {
         const auto holder = tbl.addPart(name, /*first_id=*/ 100 * version, /*rows=*/ 1);
-        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(version));
-        store.loadPart(holder->info, holder->getDataPartStorage());
+        writeBitmap(*holder, {version, target_name}, bitmapWithRow(version));
+        store.loadPart(*holder);
     };
 
     hold("all_30_30_0", 3);
@@ -465,8 +454,8 @@ TEST(DeleteBitmapStoreTest, AReadReadsOnlyTheVersionsAboveTheLongestCachedUnion)
     auto hold = [&](UInt64 version)
     {
         const auto holder = tbl.addPart(fmt::format("all_{0}_{0}_0", version * 10), /*first_id=*/ 100 * version, /*rows=*/ 1);
-        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(version));
-        store.loadPart(holder->info, holder->getDataPartStorage());
+        writeBitmap(*holder, {version, target_name}, bitmapWithRow(version));
+        store.loadPart(*holder);
         holders.emplace_back(version, holder);
     };
 
@@ -483,11 +472,7 @@ TEST(DeleteBitmapStoreTest, AReadReadsOnlyTheVersionsAboveTheLongestCachedUnion)
     /// Rewrite the cached versions on disk to kill other rows: a read that re-reads them returns those rows.
     /// Starting from the shorter cached union would re-read 9.
     for (const auto & [version, holder] : std::span(holders).first(3))
-    {
-        const DeleteBitmapFileOps::BitmapFile file{version, target_name};
-        partStorage(*holder).removeFile(file.fileName());
-        writeCarried(partStorage(*holder), version, target_name, bitmapWithRow(1000 + version));
-    }
+        writeBitmap(*holder, {version, target_name}, bitmapWithRow(1000 + version));
 
     const auto [all, newest] = store.readBitmap(target->info, UNBOUNDED_CSN);
     EXPECT_EQ(newest, 15u);
@@ -590,8 +575,7 @@ void carryInto(
     std::vector<DeleteBitmapStore::BitmapLink> links;
     for (const auto & bitmap : carried)
     {
-        DeleteBitmapFileOps::stageBitmap(
-            partStorage(merged), {bitmap.link.csn, bitmap.link.target.getPartNameV1()}, bitmap.readUnion(), /*sync=*/ false);
+        writeBitmap(merged, {bitmap.link.csn, bitmap.link.target.getPartNameV1()}, bitmap.readUnion());
         links.push_back(bitmap.link);
     }
     store.registerLinks(merged.info, links);
@@ -635,9 +619,8 @@ TEST(DeleteBitmapStoreTest, ACarriedBitmapOutlivesTheOwnerThatWroteIt)
     /// holds the file, not whether its name covers the sources.
     const auto merged = tbl.addPart("all_20_20_0", /*first_id=*/ 300, /*rows=*/ 2);
 
-    DeleteBitmapFileOps::stageBitmap(
-        partStorage(*holder), {0, target->info.getPartNameV1()}, bitmapWithRow(1), /*sync=*/ false);
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    writeBitmap(*holder, {0, target->info.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(*holder);
     ASSERT_TRUE(store.readBitmap(target->info, UNBOUNDED_CSN).first->contains(1));
 
     const auto carried = store.selectCarriedBitmaps({holder->info, co_source->info});
@@ -649,7 +632,8 @@ TEST(DeleteBitmapStoreTest, ACarriedBitmapOutlivesTheOwnerThatWroteIt)
     ASSERT_NE(carried[0].files[0].held_in, nullptr);
     EXPECT_EQ(carried[0].files[0].held_in->info, holder->info);
     const auto at_source = DeleteBitmapFileOps::tryReadBitmap(
-        carried[0].files[0].held_in->getDataPartStorage(), carried[0].files[0].file);
+        carried[0].files[0].held_in->getDataPartStorage(), carried[0].files[0].held_in->getDeleteBitmapsPackReader(),
+        carried[0].files[0].file);
     ASSERT_NE(at_source, nullptr);
     EXPECT_TRUE(at_source->contains(1));
 
@@ -671,8 +655,8 @@ TEST(DeleteBitmapStoreTest, AReadSkipsAHolderNotYetInThePartSet)
 
     /// A part still loading lists its links before it joins the part set; `merged` already carries
     /// the version-7 kill, so the read skips that holder.
-    writeCarried(partStorage(*merged), /*version=*/ 7, target->info.getPartNameV1(), bitmapWithRow(7));
-    store.loadPart(merged->info, merged->getDataPartStorage());
+    writeBitmap(*merged, {/*version=*/ 7, target->info.getPartNameV1()}, bitmapWithRow(7));
+    store.loadPart(*merged);
     store.registerStagedBitmaps(tbl.partInfo("all_9_9_0"), {target->info});
 
     const auto [bitmap, csn] = store.readBitmap(target->info, UNBOUNDED_CSN);
@@ -696,8 +680,8 @@ TEST(DeleteBitmapStoreTest, AReadSkipsAHolderThatCleanupIsDeleting)
 
     outdate(tbl, holder);
     const auto merged = tbl.addPart("all_4_9_1", /*first_id=*/ 300, /*rows=*/ 1);
-    writeCarried(partStorage(*merged), version, target->info.getPartNameV1(), bitmapWithRow(2));
-    store.loadPart(merged->info, merged->getDataPartStorage());
+    writeBitmap(*merged, {version, target->info.getPartNameV1()}, bitmapWithRow(2));
+    store.loadPart(*merged);
 
     /// Deleting, with its link still listed: the window before cleanup erases it and drops the link.
     holder.reset();
@@ -721,9 +705,8 @@ TEST(DeleteBitmapStoreTest, ACarriedBitmapKeepsTheVersionItWasCreatedWith)
     const auto carrier = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
     ASSERT_EQ(carrier->version->getInfo().creation_csn, Tx::NonTransactionalCSN);
 
-    writeCarried(
-        partStorage(*carrier), /*version=*/ 5, target.getPartNameV1(), bitmapWithRow(1));
-    store.loadPart(carrier->info, carrier->getDataPartStorage());
+    writeBitmap(*carrier, {/*version=*/ 5, target.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(*carrier);
 
     EXPECT_EQ(store.readBitmap(target, /*snapshot_csn=*/ 4).second, 0u);
 
@@ -744,10 +727,10 @@ TEST(DeleteBitmapStoreTest, TheCarryTakesOneFileHoldingEveryVersionAcrossTheSour
     const auto newer = tbl.addPart("all_9_9_0", /*first_id=*/ 200, /*rows=*/ 1);
     const auto target_name = target->info.getPartNameV1();
 
-    writeCarried(partStorage(*older), /*version=*/ 5, target_name, bitmapWithRow(1));
-    store.loadPart(older->info, older->getDataPartStorage());
-    writeCarried(partStorage(*newer), /*version=*/ 9, target_name, bitmapWithRow(3));
-    store.loadPart(newer->info, newer->getDataPartStorage());
+    writeBitmap(*older, {/*version=*/ 5, target_name}, bitmapWithRow(1));
+    store.loadPart(*older);
+    writeBitmap(*newer, {/*version=*/ 9, target_name}, bitmapWithRow(3));
+    store.loadPart(*newer);
 
     /// Both orders: a delta is not subsumed by a newer one, so both come back whichever order the
     /// merge hands its sources over in. Taking only the newest would drop row 1. They come back as
@@ -780,10 +763,10 @@ struct CarriedUnion
         , holder_of_5(tbl.addPart("all_8_8_0", /*first_id=*/ 200, /*rows=*/ 1))
     {
         const auto target_name = target->info.getPartNameV1();
-        writeCarried(partStorage(*holder_of_9), /*version=*/ 9, target_name, bitmapWithRow(3));
-        store.loadPart(holder_of_9->info, holder_of_9->getDataPartStorage());
-        writeCarried(partStorage(*holder_of_5), /*version=*/ 5, target_name, bitmapWithRow(1));
-        store.loadPart(holder_of_5->info, holder_of_5->getDataPartStorage());
+        writeBitmap(*holder_of_9, {/*version=*/ 9, target_name}, bitmapWithRow(3));
+        store.loadPart(*holder_of_9);
+        writeBitmap(*holder_of_5, {/*version=*/ 5, target_name}, bitmapWithRow(1));
+        store.loadPart(*holder_of_5);
 
         const auto carried = store.selectCarriedBitmaps({holder_of_9->info, holder_of_5->info});
         outdate(tbl, holder_of_9);
@@ -820,8 +803,8 @@ TEST(DeleteBitmapStoreTest, AReadSkipsAVersionWhoseHolderLeftThePartSetOutsideTh
     const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
     const auto merged = tbl.addPart("all_2_4_1", /*first_id=*/ 300, /*rows=*/ 2);
     ASSERT_FALSE(merged->info.contains(tbl.partInfo("all_2_3_1")));
-    writeCarried(partStorage(*merged), /*version=*/ 9, target->info.getPartNameV1(), bitmapWithRows1And3());
-    store.loadPart(merged->info, merged->getDataPartStorage());
+    writeBitmap(*merged, {/*version=*/ 9, target->info.getPartNameV1()}, bitmapWithRows1And3());
+    store.loadPart(*merged);
     store.registerLinks(tbl.partInfo("all_2_3_1"), {{target->info, 5}});
 
     const auto [bitmap, csn] = store.readBitmap(target->info, /*snapshot_csn=*/ 9);
@@ -854,13 +837,13 @@ TEST(DeleteBitmapStoreTest, AReadTakesAVersionUnderANewerPartThatContainsItsHold
     const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
     const auto target_name = target->info.getPartNameV1();
     const auto holder = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
-    writeCarried(partStorage(*holder), /*version=*/ 5, target_name, bitmapWithRow(1));
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    writeBitmap(*holder, {/*version=*/ 5, target_name}, bitmapWithRow(1));
+    store.loadPart(*holder);
 
     outdate(tbl, holder);
     const auto merged = tbl.addPart("all_2_3_2", /*first_id=*/ 200, /*rows=*/ 1);
-    writeCarried(partStorage(*merged), /*version=*/ 7, target_name, bitmapWithRow(2));
-    store.loadPart(merged->info, merged->getDataPartStorage());
+    writeBitmap(*merged, {/*version=*/ 7, target_name}, bitmapWithRow(2));
+    store.loadPart(*merged);
 
     const auto [bitmap, csn] = store.readBitmap(target->info, UNBOUNDED_CSN);
     EXPECT_EQ(csn, 7u);
@@ -877,8 +860,8 @@ DataPartPtr addRolledBackMergeResult(
     TableFixture & tbl, DeleteBitmapStore & store, const String & name, UInt64 version, const String & target_name, const DeleteBitmap & bitmap)
 {
     auto merged = tbl.addPart(name, /*first_id=*/ 100, /*rows=*/ 1);
-    writeCarried(partStorage(*merged), version, target_name, bitmap);
-    store.loadPart(merged->info, merged->getDataPartStorage());
+    writeBitmap(*merged, {version, target_name}, bitmap);
+    store.loadPart(*merged);
     merged->version->setAndStoreCreationCSN(Tx::RolledBackCSN);
     outdate(tbl, merged);
     return merged;
@@ -898,8 +881,8 @@ TEST(DeleteBitmapStoreTest, AReadSkipsAVersionOnlyARolledBackHolderHas)
     const auto rolled_back = addRolledBackMergeResult(tbl, store, "all_2_3_1", /*version=*/ 5, target_name, bitmapWithRow(2));
     const auto merged = tbl.addPart("all_2_4_1", /*first_id=*/ 200, /*rows=*/ 1);
     ASSERT_FALSE(merged->info.contains(rolled_back->info));
-    writeCarried(partStorage(*merged), /*version=*/ 9, target_name, bitmapWithRows1And3());
-    store.loadPart(merged->info, merged->getDataPartStorage());
+    writeBitmap(*merged, {/*version=*/ 9, target_name}, bitmapWithRows1And3());
+    store.loadPart(*merged);
 
     const auto [bitmap, csn] = store.readBitmap(target->info, /*snapshot_csn=*/ 9);
     EXPECT_EQ(csn, 9u);
@@ -922,10 +905,10 @@ TEST(DeleteBitmapStoreTest, AnIncompleteUnionIsNotCached)
     const auto target_name = target->info.getPartNameV1();
     auto older = tbl.addPart("all_5_5_0", /*first_id=*/ 100, /*rows=*/ 1);
     const auto newer = tbl.addPart("all_9_9_0", /*first_id=*/ 200, /*rows=*/ 1);
-    writeCarried(partStorage(*older), /*version=*/ 5, target_name, bitmapWithRow(5));
-    store.loadPart(older->info, older->getDataPartStorage());
-    writeCarried(partStorage(*newer), /*version=*/ 9, target_name, bitmapWithRow(9));
-    store.loadPart(newer->info, newer->getDataPartStorage());
+    writeBitmap(*older, {/*version=*/ 5, target_name}, bitmapWithRow(5));
+    store.loadPart(*older);
+    writeBitmap(*newer, {/*version=*/ 9, target_name}, bitmapWithRow(9));
+    store.loadPart(*newer);
 
     /// A write that has staged its kills and is not in the part set yet: its version has no csn.
     /// The read is of versions 5 and 9 (cache key: csn 9, count 2) and misses the staged one.
@@ -934,7 +917,7 @@ TEST(DeleteBitmapStoreTest, AnIncompleteUnionIsNotCached)
 
     /// It commits below version 5, and a merge carries the union of the two: versions 5 and 9 again, the same cache key.
     auto staged = tbl.addPart("all_7_7_0", /*first_id=*/ 300, /*rows=*/ 1);
-    DeleteBitmapFileOps::stageBitmap(partStorage(*staged), {0, target_name}, bitmapWithRow(7), /*sync=*/ false);
+    writeBitmap(*staged, {0, target_name}, bitmapWithRow(7));
 
     const auto carried = store.selectCarriedBitmaps({older->info, staged->info});
     outdate(tbl, older);
@@ -958,9 +941,8 @@ TEST(DeleteBitmapStoreTest, AKillAgainstAnotherSourceIsAbsorbedNotCarried)
     const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
     const auto holder = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
 
-    DeleteBitmapFileOps::stageBitmap(
-        partStorage(*holder), {0, target->info.getPartNameV1()}, bitmapWithRow(1), /*sync=*/ false);
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    writeBitmap(*holder, {0, target->info.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(*holder);
 
     EXPECT_TRUE(store.selectCarriedBitmaps({holder->info, target->info}).empty());
 }
@@ -973,9 +955,8 @@ TEST(DeleteBitmapStoreTest, ABitmapForAVanishedTargetIsNotCarried)
     const auto holder = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
     const auto vanished = tbl.partInfo("all_1_1_0");
 
-    DeleteBitmapFileOps::stageBitmap(
-        partStorage(*holder), {0, vanished.getPartNameV1()}, bitmapWithRow(1), /*sync=*/ false);
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    writeBitmap(*holder, {0, vanished.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(*holder);
 
     EXPECT_FALSE(isPinned(store, *tbl.table, *holder));
     EXPECT_TRUE(store.selectCarriedBitmaps({holder->info}).empty());
@@ -1082,9 +1063,8 @@ namespace
 DataPartPtr addHolderOf(const TableFixture & tbl, DeleteBitmapStore & store, const IMergeTreeDataPart & target)
 {
     auto holder = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
-    DeleteBitmapFileOps::stageBitmap(
-        partStorage(*holder), {0, target.info.getPartNameV1()}, bitmapWithRow(1), /*sync=*/ false);
-    store.loadPart(holder->info, holder->getDataPartStorage());
+    writeBitmap(*holder, {0, target.info.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(*holder);
     return holder;
 }
 

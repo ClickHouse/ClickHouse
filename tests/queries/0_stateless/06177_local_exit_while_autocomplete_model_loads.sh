@@ -9,8 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # the application shuts its context down: otherwise it runs the query on databases that are being
 # destroyed. `clickhouse-local` does not load the suggestions when the dialect is not `clickhouse`,
 # so with another dialect nothing else delays the cleanup: every such run ended with a segmentation
-# fault in the thread of the loader or did not end at all (`02833_local_with_dialect` showed it
-# with the PRQL dialect).
+# fault in the thread of the loader or did not end at all (`02833_local_with_dialect` showed it).
 
 for _ in {1..3}
 do
