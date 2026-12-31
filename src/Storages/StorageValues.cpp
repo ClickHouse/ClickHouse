@@ -156,7 +156,11 @@ Pipe StorageValues::read(
         block.insert(res_block.getColumnOrSubcolumnByName(name));
 
     Chunk chunk(block.getColumns(), block.rows());
-    auto header = std::make_shared<const Block>(block.cloneEmpty());
+    /// The header is compared with the headers of other parts of the query, so it must not have replicated columns.
+    auto header_block = block.cloneEmpty();
+    for (auto & column : header_block)
+        column.column = column.column->convertToFullColumnIfReplicated();
+    auto header = std::make_shared<const Block>(std::move(header_block));
 
     /// What the rows stand for is a property of the table expression that is read, not of the storage:
     /// the identical calls of a table function in a query share one storage (see `Context::executeTableFunction`),
