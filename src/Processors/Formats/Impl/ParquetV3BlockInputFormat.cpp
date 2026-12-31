@@ -1065,14 +1065,15 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitToBucket
 }
 
 VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParallelReading(
-    size_t max_buckets,
+    size_t num_readers,
+    bool has_filter,
     ReadBuffer & buf,
     const FormatSettings & format_settings_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata,
     const ContextPtr & context)
 {
     /// Each bucket is read by its own reader, and they deliver rows in no particular order.
-    if (max_buckets < 2 || format_settings_.parquet.preserve_order)
+    if (num_readers < 2 || format_settings_.parquet.preserve_order)
         return {};
 
     /// Without seeks, every reader would read the whole file into its own buffer.
@@ -1109,14 +1110,13 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
         if (metadata.row_groups[i].num_rows > 0)
             row_groups.push_back(i);
 
-    size_t num_buckets = std::min(max_buckets, row_groups.size());
+    /// Several buckets per reader, so that a reader that finishes early takes more: the buckets can take
+    /// very different times to read.
+    static constexpr size_t buckets_per_reader = 4;
+    const size_t num_buckets = std::min(num_readers * buckets_per_reader, row_groups.size());
     if (num_buckets < 2)
         return {};
 
-    /// Interleave the row groups between the buckets, rather than giving each bucket a contiguous
-    /// range: rows with similar values tend to be close to each other in the file, so the row groups
-    /// that survive filtering by min/max statistics, or that contain most of the rows passing the
-    /// filter, are spread across all readers instead of falling to one of them.
     VectorWithMemoryTracking<std::shared_ptr<ParquetFileBucketInfo>> buckets(num_buckets);
     for (auto & bucket : buckets)
     {
@@ -1128,18 +1128,52 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
     }
     VectorWithMemoryTracking<double> bucket_rows(num_buckets);
     VectorWithMemoryTracking<double> bucket_bytes(num_buckets);
+
+    const auto get_rows = [&](size_t i) { return static_cast<double>(metadata.row_groups[row_groups[i]].num_rows); };
+    const auto get_bytes = [&](size_t i)
+    {
+        return static_cast<double>(std::max<Int64>(metadata.row_groups[row_groups[i]].total_byte_size, 0));
+    };
     double total_rows = 0;
     double total_bytes = 0;
     for (size_t i = 0; i < row_groups.size(); ++i)
     {
-        const auto & row_group = metadata.row_groups[row_groups[i]];
-        const double rows = static_cast<double>(row_group.num_rows);
-        const double bytes = static_cast<double>(std::max<Int64>(row_group.total_byte_size, 0));
-        buckets[i % num_buckets]->row_group_ids.push_back(row_groups[i]);
-        bucket_rows[i % num_buckets] += rows;
-        bucket_bytes[i % num_buckets] += bytes;
-        total_rows += rows;
-        total_bytes += bytes;
+        total_rows += get_rows(i);
+        total_bytes += get_bytes(i);
+    }
+
+    size_t current_bucket = 0;
+    double rows_before = 0;
+    double bytes_before = 0;
+    for (size_t i = 0; i < row_groups.size(); ++i)
+    {
+        const double rows = get_rows(i);
+        const double bytes = get_bytes(i);
+        if (has_filter)
+        {
+            /// Interleave the row groups between the buckets, rather than giving each bucket a contiguous
+            /// range: rows with similar values tend to be close to each other in the file, so the row groups
+            /// that survive filtering by min/max statistics, or that contain most of the rows passing the
+            /// filter, are spread across all readers instead of falling to one of them.
+            current_bucket = i % num_buckets;
+        }
+        else if (i > 0 && current_bucket + 1 < num_buckets)
+        {
+            /// Every row group is read, so give each bucket a contiguous range with an equal share of the file:
+            /// rows that are close in the file stay close in the output, e.g. in the parts of an `INSERT SELECT`.
+            const double rows_share = (rows_before + rows / 2) / total_rows;
+            const double bytes_share = total_bytes > 0 ? (bytes_before + bytes / 2) / total_bytes : rows_share;
+            const bool bucket_is_full
+                = (rows_share + bytes_share) / 2 * static_cast<double>(num_buckets) >= static_cast<double>(current_bucket + 1);
+            /// Every bucket gets a row group.
+            if (bucket_is_full || row_groups.size() - i < num_buckets - current_bucket)
+                ++current_bucket;
+        }
+        buckets[current_bucket]->row_group_ids.push_back(row_groups[i]);
+        bucket_rows[current_bucket] += rows;
+        bucket_bytes[current_bucket] += bytes;
+        rows_before += rows;
+        bytes_before += bytes;
     }
 
     VectorWithMemoryTracking<double> bucket_sizes(num_buckets);
@@ -1147,7 +1181,12 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
         bucket_sizes[b] = std::max(bucket_rows[b] / total_rows, total_bytes > 0 ? bucket_bytes[b] / total_bytes : 0.0);
     VectorWithMemoryTracking<size_t> order(num_buckets);
     iota(order.data(), order.size(), size_t{0});
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bucket_sizes[a] > bucket_sizes[b]; });
+    const auto larger_first = [&](size_t a, size_t b) { return bucket_sizes[a] > bucket_sizes[b]; };
+    /// The largest go first, so that the smallest are taken last. Without a filter, only within each group of
+    /// `num_readers` consecutive buckets, which are read at about the same time.
+    const size_t group_size = has_filter ? num_buckets : num_readers;
+    for (size_t end = num_buckets; end > 0; end -= std::min(group_size, end))
+        std::stable_sort(order.begin() + (end - std::min(group_size, end)), order.begin() + end, larger_first);
 
     VectorWithMemoryTracking<FileBucketInfoPtr> result;
     result.reserve(num_buckets);

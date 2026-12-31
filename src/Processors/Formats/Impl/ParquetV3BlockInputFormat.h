@@ -62,7 +62,8 @@ struct ParquetBucketSplitter : public IBucketSplitter
         const FormatSettings & format_settings_,
         const ContextPtr & context) override;
     VectorWithMemoryTracking<FileBucketInfoPtr> splitForParallelReading(
-        size_t max_buckets,
+        size_t num_readers,
+        bool has_filter,
         ReadBuffer & buf,
         const FormatSettings & format_settings_,
         const std::optional<RelativePathWithMetadata> & object_with_metadata,

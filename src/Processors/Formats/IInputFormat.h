@@ -92,14 +92,16 @@ struct IBucketSplitter
         const FormatSettings & format_settings_,
         const ContextPtr & context) = 0;
 
-    /// Splits a file into at most `max_buckets` buckets of similar size, to be read in parallel by
-    /// separate input formats within one query. Unlike `splitToBuckets`, the buckets may carry state
+    /// Splits a file into buckets, to be read in parallel by `num_readers` input formats within one
+    /// query. The readers take the buckets one at a time, in the returned order. With `has_filter`, some
+    /// row groups may be skipped or give few rows. Unlike `splitToBuckets`, the buckets may carry state
     /// that is not serialized, e.g. the parsed file metadata, so that their readers don't have to
     /// read it again. `object_with_metadata` identifies the version of the file for the format's
     /// metadata cache, as in `FormatFactory::getInputWithMetadata`. Returns less than two buckets if
-    /// the file can't be split. The buckets are ordered from the largest.
+    /// the file can't be split.
     virtual VectorWithMemoryTracking<FileBucketInfoPtr> splitForParallelReading(
-        size_t max_buckets,
+        size_t num_readers,
+        bool has_filter,
         ReadBuffer & buf,
         const FormatSettings & format_settings_,
         const std::optional<RelativePathWithMetadata> & object_with_metadata,
