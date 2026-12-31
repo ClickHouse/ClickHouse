@@ -7,8 +7,10 @@
 #include <Common/PODArray.h>
 
 #include <atomic>
+#include <concepts>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <boost/noncopyable.hpp>
 
 
@@ -656,9 +658,10 @@ struct AggregatedDataVariants : private boost::noncopyable
     AggregationCellIndex & cellIndex() { return *cell_index; }
     /// Drops the cell index before an insertion into the table, which may move the cells it points to.
     void dropCellIndex() { cell_index.reset(); }
-    /// Replaces an empty two-level table with an empty single-level table of the same method: the reverse of
-    /// `convertToTwoLevel` for a table whose data was written to disk.
-    void resetToSingleLevel();
+    /// Replaces the table and its arenas with an empty table of the same type and a fresh arena, which frees the
+    /// memory of a table that was written to disk. The caller guarantees that the table has no states left to
+    /// destroy.
+    void replaceWithEmpty();
     bool isLowCardinality() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.
@@ -691,10 +694,10 @@ private:
 template <typename PartitionOf>
 void AggregatedDataVariants::indexCells(size_t num_partitions, PartitionOf && partition_of)
 {
-    auto index_table = [&]<typename TwoLevelTable>(std::type_identity<TwoLevelTable>, auto & table)
+    auto index_table = [&]<typename TwoLevelTable, typename Table>(std::type_identity<TwoLevelTable>, Table & table)
     {
-        /// The merges read the cells of either kind of table as the cells of a bucket of the two-level table.
-        static_assert(cellsReadableAs<std::decay_t<decltype(table)>, typename TwoLevelTable::Impl>());
+        /// Spills and merges read the indexed cells as cells of a two-level bucket.
+        static_assert(std::same_as<typename Table::CellsByKeyClass, typename TwoLevelTable::Impl::CellsByKeyClass>);
         setCellIndex(AggregationCellIndex(table, num_partitions, partition_of));
     };
 
@@ -716,6 +719,10 @@ void AggregatedDataVariants::indexCells(size_t num_partitions, PartitionOf && pa
 using AggregatedDataVariantsPtr = std::shared_ptr<AggregatedDataVariants>;
 using ManyAggregatedDataVariants = std::vector<AggregatedDataVariantsPtr>;
 using ManyAggregatedDataVariantsPtr = std::shared_ptr<ManyAggregatedDataVariants>;
+
+/// Whether a merge can iterate the table's cells directly, as it can for `HashTable`.
+template <typename Table>
+concept IterableCells = requires (Table & table) { table.begin(); table.end(); };
 
 /// The dispatch over the variants is generated for every variant, so a code path is compiled even for the variants
 /// that never take it. These concepts name such variants: the code path gets an overload or a branch for them that

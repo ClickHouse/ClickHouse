@@ -46,7 +46,10 @@ HostsByShard makeHosts(size_t shards, size_t replicas_per_shard)
     {
         Strings replicas;
         for (size_t j = 0; j < replicas_per_shard; ++j)
-            replicas.push_back("127.0.0." + std::to_string(host++));
+        {
+            replicas.push_back("127.0.0." + std::to_string(host));
+            ++host;
+        }
         hosts.push_back(std::move(replicas));
     }
     return hosts;

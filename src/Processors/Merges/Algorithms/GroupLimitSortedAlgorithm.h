@@ -92,6 +92,8 @@ private:
     {
         /// The header of the input, with the appended columns of the merge order that it lacks.
         SharedHeader header;
+        /// The order of the inputs, `inputSortDescription` followed by `precedence_description`, in `header`.
+        PositionalSortDescription description;
         /// The columns of the merge order that the input lacks, which the merge appends with default values.
         VectorWithMemoryTracking<NameAndTypePair> missing_sort_columns;
         /// Whether the input holds seen rows, which its header shows by carrying the seen-rows column.
@@ -112,8 +114,6 @@ private:
     /// The columns of `precedence_description`, which the merge adds with default values to the seen inputs that
     /// omit them.
     VectorWithMemoryTracking<NameAndTypePair> precedence_columns;
-    /// The order of the inputs: `inputSortDescription`, followed by `precedence_description`.
-    SortDescription description;
     const size_t num_key_columns;
     const UInt64 group_offset;
     const UInt64 group_limit_end;

@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <iostream>
 
 #include <boost/program_options.hpp>
@@ -15,13 +16,23 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 
 
+namespace DB
+{
+namespace ErrorCodes
+{
+    extern const int SEEK_POSITION_OUT_OF_BOUND;
+}
+}
+
 /** This program checks correctness of .mrk/.mrk2 (marks) file for corresponding compressed .bin file.
   */
 
 static void checkByCompressedReadBuffer(const std::string & mrk_path, const std::string & bin_path)
 {
     DB::ReadBufferFromFile mrk_in(mrk_path);
-    DB::CompressedReadBufferFromFile bin_in(DB::createReadBufferFromFileBase(bin_path, /* settings= */ {}));
+    DB::CompressedReadBufferFromFile bin_in(
+        DB::createReadBufferFromFileBase(bin_path, /* settings= */ {}), /* allow_different_codecs */ true);
+    const size_t bin_size = std::filesystem::file_size(bin_path);
 
     DB::WriteBufferFromFileDescriptor out(STDOUT_FILENO);
     bool mrk2_format = mrk_path.ends_with(".mrk2");
@@ -44,7 +55,14 @@ static void checkByCompressedReadBuffer(const std::string & mrk_path, const std:
             out << ", has rows after " << index_granularity_rows;
         }
 
+        if (offset_in_compressed_file > bin_size || (offset_in_compressed_file == bin_size && offset_in_decompressed_block != 0))
+            throw DB::Exception(DB::ErrorCodes::SEEK_POSITION_OUT_OF_BOUND,
+                "Mark {} points beyond the end of the compressed file (offset: {}, {}, file size: {})",
+                mark_num, offset_in_compressed_file, offset_in_decompressed_block, bin_size);
+
         bin_in.seek(offset_in_compressed_file, offset_in_decompressed_block);
+        /// The seek is lazy, reading triggers it and validates the offset in the decompressed block.
+        bin_in.nextIfAtEnd();
         out << ", decompressed size " << bin_in.available();
 
         out << ".\n" << DB::flush;

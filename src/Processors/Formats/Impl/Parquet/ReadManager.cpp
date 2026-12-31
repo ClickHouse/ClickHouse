@@ -204,7 +204,8 @@ void ReadManager::admitTopKRowGroups(MemoryUsageDiff & diff)
             size_t allowance = std::max(top_k_admission.min_outstanding, top_k_admission.admitted / 2);
             if (top_k_admission.next_row_group == reader.row_groups.size() || top_k_admission.outstanding >= allowance)
                 return;
-            row_group_idx = top_k_admission.next_row_group++;
+            row_group_idx = top_k_admission.next_row_group;
+            ++top_k_admission.next_row_group;
             ++top_k_admission.outstanding;
         }
 
@@ -232,6 +233,19 @@ void ReadManager::admitTopKRowGroups(MemoryUsageDiff & diff)
         row_group.holds_top_k_admission.store(true);
         finishRowGroupStage(row_group_idx, ReadStage::NotStarted, diff);
     }
+}
+
+void ReadManager::skipIfExcludedByTopK(const Task & task)
+{
+    RowGroup & row_group = reader.row_groups[task.row_group_idx];
+    RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
+    if (row_subgroup.filter.rows_pass == 0 || !reader.topKShouldSkipRowGroup(row_group))
+        return;
+    row_subgroup.filter.rows_pass = 0;
+    row_group.skipped_by_top_k.store(true);
+    const size_t first_step = row_subgroup.file_steps->steps.empty() ? 0 : 1;
+    if (task.row_subgroup_idx == 0 && task.step_idx == first_step)
+        ProfileEvents::increment(ProfileEvents::ParquetTopKSkippedRowGroups);
 }
 
 void ReadManager::releaseTopKAdmission(size_t row_group_idx, MemoryUsageDiff & diff)
@@ -1087,7 +1101,10 @@ void ReadManager::readAheadColumnData()
         if (!charged)
             return false;
         if (*charged == 0)
-            return ++skipped != depth;
+        {
+            ++skipped;
+            return skipped != depth;
+        }
 
         for (size_t i : run)
         {
@@ -1136,7 +1153,10 @@ void ReadManager::readAheadColumnData()
                 return task.column_idx != UINT64_MAX && !reader.row_groups[i].columns.at(task.column_idx).offset_index.page_locations.empty();
             }))
         {
-            if (!start_run() || ++skipped == depth)
+            if (!start_run())
+                break;
+            ++skipped;
+            if (skipped == depth)
                 break;
             continue;
         }
@@ -1146,7 +1166,10 @@ void ReadManager::readAheadColumnData()
             addColumnDataPrefetches(task, prefetches);
         if (prefetches.empty())
         {
-            if (!start_run() || ++skipped == depth)
+            if (!start_run())
+                break;
+            ++skipped;
+            if (skipped == depth)
                 break;
             continue;
         }
@@ -1241,6 +1264,11 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
     VectorWithMemoryTracking<PrefetchHandle *> prefetches;
     RowGroup & row_group = reader.row_groups[task.row_group_idx];
     ssize_t memory_before = diff.by_stage[size_t(diff.cur_stage)];
+
+    /// The top-K threshold may have tightened while this batch waited to be scheduled.
+    if (task.stage == ReadStage::ColumnData && is_first_in_group)
+        skipIfExcludedByTopK(task);
+
     if (task.column_idx != UINT64_MAX)
     {
         ColumnChunk & column = row_group.columns.at(task.column_idx);
@@ -1484,6 +1512,9 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
             case ReadStage::ColumnData:
             {
                 RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
+                /// The other tasks of this step have finished, so no other thread reads the filter.
+                if (row_subgroup.stage_tasks_remaining.load() == 1)
+                    skipIfExcludedByTopK(task);
                 if (row_subgroup.filter.rows_pass == 0)
                     break;
                 const bool measured = task.step_idx != 0 && !row_group.filter_passes_all_rows
