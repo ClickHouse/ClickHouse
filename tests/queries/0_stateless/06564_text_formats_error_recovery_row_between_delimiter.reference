@@ -13,7 +13,8 @@ Row 3:
 Column 0,   name: a, type: UInt64, ERROR: text "y,3<LINE FEED>" is not like UInt64
 3	3
 2
-is not like UInt64
+2
+0
 3	3
 4	4
 1

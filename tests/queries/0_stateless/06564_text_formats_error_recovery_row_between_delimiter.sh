@@ -53,7 +53,8 @@ printf 'x,1\n;y,2\n;3,3\n' | ${CLICKHOUSE_LOCAL} --input-format CustomSeparated 
     --structure 'a UInt64, b UInt64' \
     --input_format_record_errors_file_path "$ERRORS" -q 'SELECT * FROM table'
 grep -c '^"' "$ERRORS"
-grep -m1 -o 'is not like UInt64' "$ERRORS"
+grep -c 'is not like UInt64' "$ERRORS"
+grep -c 'There is no delimiter between rows' "$ERRORS" || true
 
 # 5. `CustomSeparatedWithNames`: a bad first data row after the header must not drop the valid
 # following rows, and the recorded error must report the failing column.
