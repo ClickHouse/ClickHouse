@@ -1143,16 +1143,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
-    const auto & table_expression = table_expression_query_info.table_expression;
-    const auto * table_node = table_expression->as<TableNode>();
-    const auto & storage_snapshot
-        = table_node ? table_node->getStorageSnapshot() : table_expression->as<TableFunctionNode &>().getStorageSnapshot();
-
-    ContextPtr row_policy_context;
-    if (rowPolicyMayReadTables(row_policy_filter->expression, storage_snapshot->metadata->getColumns()))
-        row_policy_context = planner_context->getRowPolicyContext();
-
-    auto policy_context = row_policy_context ? row_policy_context : makeContextForRowPolicyFilter(query_context);
+    auto policy_context = planner_context->getRowPolicyContext();
     query_plan.addInterpreterContext(policy_context);
 
     /// A row policy is a stored definition: read table names in it as written.
@@ -1169,7 +1160,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         table_expression_query_info.table_expression,
         planner_context,
         std::move(required_names_without_filter),
-        row_policy_context);
+        policy_context);
 }
 
 /// `getCustomKeyFilterForParallelReplica` validates the custom key on the AST, resolving `ALIAS` columns by
@@ -3593,6 +3584,12 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
             auto subquery_options = select_query_options.subquery();
 
+            /// A query with the context of a row policy around the inlined body of a view, which has the context of the reader:
+            /// the settings of the policy are not for the body.
+            const auto & subquery_context = query_node ? query_node->getContext() : union_node->getContext();
+            const bool is_view_body_with_row_policy
+                = isRestrictedForRowPolicySubquery(*query_context) && !isRestrictedForRowPolicySubquery(*subquery_context);
+
             /// When `parallel_replicas_for_queries_with_multiple_tables` is disabled, the outer query
             /// has already turned off parallel replicas in the planner context (see `buildJoinTreeQueryPlan`).
             /// A subquery is planned by an independent `Planner` using its own context, so this decision
@@ -3600,14 +3597,19 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// with parallel replicas. Propagate only the parallel replicas switch (not the whole context,
             /// which would clobber the subquery's own settings and bound resources) to the subquery.
             if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
-                && !settings[Setting::allow_experimental_parallel_reading_from_replicas])
+                && !settings[Setting::allow_experimental_parallel_reading_from_replicas]
+                && !is_view_body_with_row_policy)
             {
                 disableParallelReplicasForSubqueries(table_expression);
             }
 
             Planner subquery_planner(table_expression, subquery_options, subquery_planner_context);
             /// Propagate storage limits to subquery
-            subquery_planner.addStorageLimits(*select_query_info.storage_limits);
+            auto subquery_storage_limits = *select_query_info.storage_limits;
+            /// The last ones are the limits of this query.
+            if (is_view_body_with_row_policy)
+                subquery_storage_limits.pop_back();
+            subquery_planner.addStorageLimits(subquery_storage_limits);
             subquery_planner.buildQueryPlanIfNeeded();
             const auto & mapping = subquery_planner.getQueryNodeToPlanStepMapping();
             query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());

@@ -119,11 +119,7 @@ void StorageFromMergeTreeProjection::read(
             if (context->hasQueryContext())
                 context->getQueryContext()->addUsedRowPolicy(policy->getFullName().toString());
 
-        ContextPtr row_policy_context;
-        if (rowPolicyMayReadTables(row_policy_filter->expression, parent_metadata->getColumns()))
-            row_policy_context = query_info.planner_context->getRowPolicyContext();
-        auto policy_context
-            = row_policy_context ? row_policy_context : makeContextForRowPolicyFilter(query_info.planner_context->getQueryContext());
+        auto policy_context = query_info.planner_context->getRowPolicyContext();
         query_plan.addInterpreterContext(policy_context);
 
         FilterDAGInfo filter_info;
@@ -139,7 +135,7 @@ void StorageFromMergeTreeProjection::read(
                 /*check_access_rights=*/ false,
                 /*allow_compound_table_identifier_qualification=*/ false);
             filter_info = buildFilterInfo(
-                std::move(filter_query_tree), query_info.table_expression, query_info.planner_context, {}, row_policy_context);
+                std::move(filter_query_tree), query_info.table_expression, query_info.planner_context, {}, policy_context);
 
             /// the step that builds the sets of the query is already planned, so a set from a subquery would not be built
             if (usesSetFromSubquery(filter_info.actions))

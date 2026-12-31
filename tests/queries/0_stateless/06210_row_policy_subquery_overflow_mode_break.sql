@@ -46,6 +46,10 @@ DROP TABLE IF EXISTS rp_transfer;
 DROP TABLE IF EXISTS rp_hint;
 DROP VIEW IF EXISTS rp_view_set;
 DROP VIEW IF EXISTS rp_view_distinct;
+DROP VIEW IF EXISTS rp_view_read;
+DROP VIEW IF EXISTS rp_view_read_policy;
+DROP VIEW IF EXISTS rp_view_in_table;
+DROP VIEW IF EXISTS rp_denied_view;
 DROP VIEW IF EXISTS rp_dv_definer;
 DROP VIEW IF EXISTS rp_dv_invoker;
 
@@ -148,6 +152,10 @@ CREATE TABLE rp_merge_distinct (id UInt64, payload String) ENGINE = Merge(curren
 
 CREATE VIEW rp_view_set AS SELECT id, payload FROM rp_base;
 CREATE VIEW rp_view_distinct AS SELECT id, payload FROM rp_base;
+CREATE VIEW rp_view_read AS SELECT number + 1 AS id FROM numbers(7);
+CREATE VIEW rp_view_read_policy AS SELECT number + 1 AS id FROM numbers(7);
+CREATE VIEW rp_view_in_table AS SELECT number + 1 AS id FROM numbers(7);
+CREATE VIEW rp_denied_view AS SELECT number + 2 AS id FROM numbers(4);
 
 CREATE VIEW rp_dv_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER
     AS SELECT DISTINCT id FROM rp_denied SETTINGS distinct_overflow_mode = 'break';
@@ -156,7 +164,7 @@ CREATE VIEW rp_dv_invoker SQL SECURITY INVOKER
 
 -- Row policies are keyed on {name, database, table}, so DROP TABLE does not remove them.
 DROP ROW POLICY IF EXISTS rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
-    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
+    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_view_read, rp_view_read_policy, rp_view_in_table, rp_read, rp_pr, rp_pr_nested,
     rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_proj_lambda, rp_proj_lambda_const, rp_in_table, rp_alias, rp_alias_qualified, rp_alias_quoted, rp_transfer, rp_hint;
 
 CREATE ROW POLICY rp_p ON rp_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
@@ -175,15 +183,19 @@ CREATE ROW POLICY rp_p ON rp_definer USING id NOT IN (SELECT id FROM rp_dv_defin
 CREATE ROW POLICY rp_p ON rp_invoker USING id NOT IN (SELECT id FROM rp_dv_invoker) TO ALL;
 CREATE ROW POLICY rp_p ON rp_view_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
 CREATE ROW POLICY rp_p ON rp_view_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_read USING id NOT IN (SELECT 2) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_read_policy USING id NOT IN (SELECT number + 2 FROM numbers(4)) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_in_table USING id NOT IN rp_denied_view TO ALL;
 CREATE ROW POLICY rp_p ON rp_read USING id NOT IN (SELECT number + 2 FROM numbers(4)) TO ALL;
 CREATE ROW POLICY rp_p ON rp_pr USING id NOT IN (SELECT id FROM rp_denied_mt) TO ALL;
 CREATE ROW POLICY rp_p ON rp_pr_nested USING id NOT IN (SELECT id FROM rp_denied_mt SETTINGS enable_parallel_replicas = 1) TO ALL;
 CREATE ROW POLICY rp_p ON rp_view_scalar_inv USING NOT has((SELECT groupArray(id) FROM rp_dv_invoker), id) TO ALL;
 CREATE ROW POLICY rp_p ON rp_view_scalar_def USING NOT has((SELECT groupArray(id) FROM rp_dv_definer), id) TO ALL;
-CREATE ROW POLICY rp_p ON rp_proj USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
-CREATE ROW POLICY rp_p ON rp_proj_scalar USING NOT has((SELECT groupArray(id) FROM (SELECT DISTINCT id FROM rp_denied)), id) TO ALL;
-CREATE ROW POLICY rp_p ON rp_proj_lambda USING NOT arrayExists(x -> x IN (SELECT id FROM rp_denied), [id]) TO ALL;
-CREATE ROW POLICY rp_p ON rp_proj_lambda_const USING NOT arrayExists(x -> x IN (SELECT id FROM rp_denied), [2]) TO ALL;
+-- A replica that filters these `MergeTree` tables itself looks up an unqualified name in its own current database.
+CREATE ROW POLICY rp_p ON rp_proj USING id NOT IN (SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_proj_scalar USING NOT has((SELECT groupArray(id) FROM (SELECT DISTINCT id FROM {CLICKHOUSE_DATABASE:Identifier}.rp_denied)), id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_proj_lambda USING NOT arrayExists(x -> x IN (SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.rp_denied), [id]) TO ALL;
+CREATE ROW POLICY rp_p ON rp_proj_lambda_const USING NOT arrayExists(x -> x IN (SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.rp_denied), [2]) TO ALL;
 CREATE ROW POLICY rp_p ON rp_in_table USING id NOT IN rp_denied TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias USING NOT hidden TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias_qualified USING NOT rp_alias_qualified.hidden TO ALL;
@@ -204,6 +216,7 @@ SELECT groupArray(id) FROM (SELECT id FROM rp_definer ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_invoker ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_merge_set ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_view_set ORDER BY id) SETTINGS analyzer_inline_views = 1;
+SELECT groupArray(id) FROM (SELECT id FROM rp_view_in_table ORDER BY id) SETTINGS analyzer_inline_views = 1;
 SELECT groupArray(id) FROM (SELECT id FROM rp_read ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_pr ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_pr_nested ORDER BY id);
@@ -312,6 +325,12 @@ SELECT id FROM rp_view_distinct ORDER BY id
     SETTINGS analyzer_inline_views = 1, max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_view_set ORDER BY id SETTINGS analyzer_inline_views = 0, max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
+-- A read limit of the reader stops the read of the view body, with 6 allowed rows, but not the read of the policy.
+SELECT count() < 6 FROM rp_view_read SETTINGS analyzer_inline_views = 1, max_threads = 1, max_block_size = 1, max_rows_to_read = 3, read_overflow_mode = 'break';
+SELECT count() < 6 FROM rp_view_read SETTINGS analyzer_inline_views = 0, max_threads = 1, max_block_size = 1, max_rows_to_read = 3, read_overflow_mode = 'break';
+SELECT id FROM rp_view_read_policy SETTINGS analyzer_inline_views = 1, max_threads = 1, max_block_size = 1, max_rows_to_read = 2, read_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS }
+SELECT id FROM rp_view_in_table SETTINGS analyzer_inline_views = 1, max_threads = 1, max_block_size = 1, max_rows_to_read = 2, read_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS }
+
 SELECT '-- mergeTreeProjection';
 SELECT id FROM mergeTreeProjection(currentDatabase(), 'rp_proj', 'by_payload') WHERE id NOT IN (SELECT id FROM rp_denied) ORDER BY id
     SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError ACCESS_DENIED }
@@ -323,11 +342,15 @@ SELECT id FROM mergeTreeProjection(currentDatabase(), 'rp_proj_lambda', 'by_payl
 SELECT count() FROM mergeTreeProjection(currentDatabase(), 'rp_proj_lambda_const', 'by_payload'); -- { serverError ACCESS_DENIED }
 
 DROP ROW POLICY rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
-    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
+    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_view_read, rp_view_read_policy, rp_view_in_table, rp_read, rp_pr, rp_pr_nested,
     rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_proj_lambda, rp_proj_lambda_const, rp_in_table, rp_alias, rp_alias_qualified, rp_alias_quoted, rp_transfer, rp_hint;
 
 DROP VIEW rp_view_set;
 DROP VIEW rp_view_distinct;
+DROP VIEW rp_view_read;
+DROP VIEW rp_view_read_policy;
+DROP VIEW rp_view_in_table;
+DROP VIEW rp_denied_view;
 DROP VIEW rp_dv_definer;
 DROP VIEW rp_dv_invoker;
 DROP TABLE rp_merge_set;

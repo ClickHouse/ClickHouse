@@ -6,9 +6,6 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTAsterisk.h>
-#include <Parsers/ASTColumnsMatcher.h>
-#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTStreamSettings.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
@@ -55,7 +52,6 @@
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
-#include <base/find_symbols.h>
 #include <base/unit.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -64,16 +60,13 @@
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/getOrdinaryFunction.h>
 
-#include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageView.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/misc.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Interpreters/castColumn.h>
 
@@ -1415,49 +1408,6 @@ void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context)
     mutable_context->setSettings(subquery_settings);
 }
 
-bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names)
-{
-    checkStackSize();
-
-    if (const auto * function = ast.as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().has(function->name))
-        return false;
-
-    if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>()
-        || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
-        || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>())
-        return false;
-
-    if (const auto * identifier = ast.as<ASTIdentifier>())
-    {
-        if (identifier->isParam())
-            return false;
-
-        std::vector<String> parts;
-        for (const auto & name_part : identifier->name_parts)
-            splitInto<'.'>(parts, name_part);
-
-        for (size_t begin = 0; begin < parts.size(); ++begin)
-        {
-            String name;
-            for (size_t end = begin; end < parts.size(); ++end)
-            {
-                if (end != begin)
-                    name += '.';
-                name += parts[end];
-                prefixes.insert(name);
-            }
-            full_names.insert(name);
-        }
-        return true;
-    }
-
-    for (const auto & child : ast.children)
-        if (!collectReferencedNames(*child, prefixes, full_names))
-            return false;
-
-    return true;
-}
-
 namespace
 {
 
@@ -1485,56 +1435,6 @@ const Settings & getBuiltinDefaultSettings()
 {
     static const Settings default_settings;
     return default_settings;
-}
-
-bool expressionMayReadTables(const IAST & ast)
-{
-    if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>())
-        return true;
-
-    if (const auto * function = ast.as<ASTFunction>())
-    {
-        if (UserDefinedSQLFunctionFactory::instance().has(function->name))
-            return true;
-
-        if (functionIsInOrGlobalInOperator(function->name))
-        {
-            const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
-            if (!arguments || arguments->children.size() != 2)
-                return true;
-
-            const auto & set = arguments->children[1];
-            const auto * set_function = set->as<ASTFunction>();
-            if (!set->as<ASTLiteral>() && !(set_function && set_function->name == "tuple"))
-                return true;
-        }
-
-        const auto & function_factory = FunctionFactory::instance();
-        if (function->name != "lambda" && !function_factory.hasNameOrAlias(function->name)
-            && !function_factory.isCaseInsensitive(function->name)
-            && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
-            return true;
-    }
-
-    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return expressionMayReadTables(*child); });
-}
-
-void collectReferencedAliasColumns(const IAST & ast, const ColumnsDescription & columns, Names & aliases)
-{
-    NameSet prefixes;
-    NameSet full_names;
-    if (!collectReferencedNames(ast, prefixes, full_names))
-    {
-        /// A matcher or a query parameter may use any column.
-        for (const auto & column : columns)
-            if (column.default_desc.kind == ColumnDefaultKind::Alias)
-                aliases.push_back(column.name);
-        return;
-    }
-
-    for (const auto & name : prefixes)
-        if (columns.hasAlias(name))
-            aliases.push_back(name);
 }
 
 }
@@ -1584,35 +1484,6 @@ bool isRestrictedForRowPolicySubquery(const Context & context)
 String scalarSubqueryKeySuffix(const Context & context)
 {
     return isRestrictedForRowPolicySubquery(context) ? "_row_policy" : "";
-}
-
-bool referencedAliasColumnsMayReadTables(const ASTPtr & expression, const ColumnsDescription & columns)
-{
-    Names to_check;
-    collectReferencedAliasColumns(*expression, columns, to_check);
-
-    NameSet visited;
-    while (!to_check.empty())
-    {
-        String name = std::move(to_check.back());
-        to_check.pop_back();
-        if (!visited.insert(name).second)
-            continue;
-
-        const auto & alias_expression = columns.get(name).default_desc.expression;
-        if (!alias_expression)
-            continue;
-        if (expressionMayReadTables(*alias_expression))
-            return true;
-        collectReferencedAliasColumns(*alias_expression, columns, to_check);
-    }
-
-    return false;
-}
-
-bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns)
-{
-    return expressionMayReadTables(*filter_expression) || referencedAliasColumnsMayReadTables(filter_expression, columns);
 }
 
 TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAndTypes & columns,

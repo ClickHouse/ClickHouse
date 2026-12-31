@@ -19,6 +19,7 @@
 [1,6,7]
 [1,6,7]
 [1,6,7]
+[1,6,7]
 0
 [1,6,7]
 [1,6,7]
@@ -56,5 +57,7 @@
 -- Merge
 [1,6,7]
 -- a policy on an inlined view
+1
+1
 -- mergeTreeProjection
 [1,6,7]

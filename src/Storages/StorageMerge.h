@@ -357,7 +357,7 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
-        /// Null if the policy reads no table (`rowPolicyMayReadTables`). Its functions may keep it weakly, so the plan must keep it.
+        /// The functions of the policy may keep it weakly, so the plan must keep it.
         [[nodiscard]] const ContextPtr & getRowPolicyContext() const { return row_policy_context; }
 
     private:
