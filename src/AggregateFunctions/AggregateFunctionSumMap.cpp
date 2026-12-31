@@ -19,6 +19,7 @@
 #include <Common/assert_cast.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 
 namespace DB
@@ -223,6 +224,7 @@ public:
 
         // Columns 1..n contain arrays of numeric values to sum
         auto & merged_maps = this->data(place).merged_maps;
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t col = 0, size = values_types.size(); col < size; ++col)
         {
             const auto & array_column = assert_cast<const ColumnArray &>(*columns[col + 1]);
@@ -241,7 +243,7 @@ public:
                 Field value = value_column[values_vec_offset + i];
                 Field key = key_column[keys_vec_offset + i];
 
-                if (!keepKey(key))
+                if (!derived.keepKey(key))
                     continue;
 
                 auto [it, inserted] = merged_maps.emplace(key, Array());
@@ -502,7 +504,6 @@ public:
         }
     }
 
-    [[nodiscard]] bool keepKey(const Field & key) const { return static_cast<const Derived &>(*this).keepKey(key); }
     [[nodiscard]] String getName() const override { return Derived::getNameImpl(); }
 };
 
@@ -537,7 +538,7 @@ public:
         }
     }
 
-    [[nodiscard]] bool keepKey(const Field &) const { return true; }
+    [[nodiscard]] static bool keepKey(const Field &) { return true; }
 };
 
 
@@ -747,7 +748,7 @@ public:
 
     static String getNameImpl() { return "minMap"; }
 
-    [[nodiscard]] bool keepKey(const Field &) const { return true; }
+    [[nodiscard]] static bool keepKey(const Field &) { return true; }
 };
 
 template <bool tuple_argument, typename Compare>
@@ -771,7 +772,7 @@ public:
 
     static String getNameImpl() { return "maxMap"; }
 
-    [[nodiscard]] bool keepKey(const Field &) const { return true; }
+    [[nodiscard]] static bool keepKey(const Field &) { return true; }
 };
 
 

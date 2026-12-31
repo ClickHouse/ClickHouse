@@ -744,13 +744,13 @@ auto func(const E<G> & e) // auto return type (C++14)
 
 Mais, toutes choses égales par ailleurs, le code multiplateforme ou portable est préférable.
 
-**2.** Langage : C++20 (voir la liste des [fonctionnalités C++20 disponibles](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features)).
+**2.** Langage : C++23 (voir la liste des [caractéristiques C++23 disponibles](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features)).
 
-**3.** Compilateur : `clang`. Au moment de la rédaction (mars 2025), le code est compilé avec clang version &gt;= 19.
+**3.** Compilateur : `clang`, version &gt;= 22 (imposée par `CLANG_MINIMUM_VERSION` dans `cmake/tools.cmake`). L&#39;intégration continue compile avec clang 23.
 
 La bibliothèque standard est utilisée (`libc++`).
 
-**4.** OS : Ubuntu Linux, version non antérieure à Precise.
+**4.** OS : Ubuntu Linux, version non antérieure à Precise.
 
 **5.** Le code est écrit pour l&#39;architecture CPU x86&#95;64.
 
@@ -792,9 +792,9 @@ Si votre code dans la branche `master` ne peut pas encore être compilé, exclue
 
 ## Bibliothèques {#libraries}
 
-**1.** La bibliothèque standard C++20 est utilisée (les extensions expérimentales sont autorisées), ainsi que les frameworks `boost` et `Poco`.
+**1.** La bibliothèque standard C++23 est utilisée (les extensions expérimentales sont autorisées), ainsi que les frameworks `boost` et `Poco`.
 
-**2.** L&#39;utilisation de bibliothèques issues de paquets du système d&#39;exploitation est interdite. L&#39;utilisation de bibliothèques préinstallées l&#39;est également. Toutes les bibliothèques doivent être placées sous forme de code source dans le répertoire `contrib` et compilées avec ClickHouse. Voir [Directives pour l&#39;ajout de nouvelles bibliothèques tierces](/fr/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) pour plus de détails.
+**2.** L&#39;utilisation de bibliothèques issues de paquets de l&#39;OS est interdite. L&#39;utilisation de bibliothèques préinstallées l&#39;est également. Toutes les bibliothèques doivent être placées sous forme de code source dans le répertoire `contrib` et compilées avec ClickHouse. Voir [Directives pour l&#39;ajout de nouvelles bibliothèques tierces](/fr/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) pour plus de détails.
 
 **3.** La préférence est toujours donnée aux bibliothèques déjà utilisées.
 

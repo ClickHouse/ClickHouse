@@ -53,7 +53,11 @@ $CLIENT -q "RESTORE TABLE ts AS ts_restored FROM Disk('backups', '$BACKUP_NAME')
 
 echo '--- the restored table has the same definition ---'
 get_create_query ts_restored | grep -c "version = [0-9]*"
-diff <(get_create_query_without_name ts) <(get_create_query_without_name ts_restored) && echo 'definitions are equal'
+# The queries run one after the other: before a query runs, it can detach and attach back any table of the
+# database (`reattach_tables_before_query_execution_probability`), and a concurrent query would miss that table.
+create_query=$(get_create_query_without_name ts)
+restored_create_query=$(get_create_query_without_name ts_restored)
+diff <(echo "$create_query") <(echo "$restored_create_query") && echo 'definitions are equal'
 
 echo '--- the restored table has its own inner tables ---'
 count_inner_tables

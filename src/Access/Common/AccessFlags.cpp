@@ -214,7 +214,10 @@ namespace
             node->node_type = node_type;
             node->aliases = splitAliases(aliases);
             if (node_type != GROUP)
-                node->setFlag(next_flag++);
+            {
+                node->setFlag(next_flag);
+                ++next_flag;
+            }
 
             bool has_parent_group = (parent_group_name != std::string_view{"NONE"});
             if (!has_parent_group)
@@ -265,6 +268,12 @@ namespace
 
 #           undef MAKE_ACCESS_FLAGS_NODE
 
+            /// Every access type except the groups takes a flag.
+            static_assert(
+                std::ranges::count_if(node_descriptors, [](const auto & descriptor) { return descriptor.node_type != GROUP; })
+                    <= static_cast<ptrdiff_t>(AccessFlags::SIZE),
+                "Too many access types, increase `AccessFlags::SIZE`");
+
             for (const auto & descriptor : node_descriptors)
                 makeNode(
                     descriptor.access_type, descriptor.name, descriptor.aliases, descriptor.node_type,
@@ -300,8 +309,13 @@ namespace
             start_node->aliases.emplace_back(start_node->keyword);
             for (auto & alias : start_node->aliases)
             {
+                /// An access type declared without aliases has one empty alias.
+                if (alias.empty())
+                    continue;
                 toUpperASCII(alias);
-                keyword_to_flags_map[alias] = start_node->flags;
+                auto [it, inserted] = keyword_to_flags_map.emplace(alias, start_node->flags);
+                if (!inserted && it->second != start_node->flags)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Alias '{}' is declared for two different access types", alias);
             }
 
             for (auto & child : start_node->children)
@@ -506,6 +520,20 @@ AccessFlags AccessFlags::allUserNameFlags() { return Helper::instance().getUserN
 AccessFlags AccessFlags::allDefinerFlags() { return Helper::instance().getDefinerFlags(); }
 AccessFlags AccessFlags::allTableEngineFlags() { return Helper::instance().getTableEngineFlags(); }
 AccessFlags AccessFlags::allSourceFlags() { return Helper::instance().getSourceFlags(); }
+
+AccessFlags AccessFlags::allDeprecatedSourceFlags()
+{
+    static const AccessFlags res = []
+    {
+        AccessFlags flags = AccessType::SOURCES;
+#define ADD_DEPRECATED_SOURCE_FLAG(name, alias) flags |= AccessType::name;
+        APPLY_FOR_SOURCE(ADD_DEPRECATED_SOURCE_FLAG)
+#undef ADD_DEPRECATED_SOURCE_FLAG
+        return flags;
+    }();
+    return res;
+}
+
 AccessFlags AccessFlags::allFlagsGrantableOnGlobalLevel() { return Helper::instance().getAllFlagsGrantableOnGlobalLevel(); }
 AccessFlags AccessFlags::allFlagsGrantableOnGlobalWithParameterLevel() { return Helper::instance().getAllFlagsGrantableOnGlobalWithParameterLevel(); }
 AccessFlags AccessFlags::allFlagsGrantableOnDatabaseLevel() { return Helper::instance().getAllFlagsGrantableOnDatabaseLevel(); }

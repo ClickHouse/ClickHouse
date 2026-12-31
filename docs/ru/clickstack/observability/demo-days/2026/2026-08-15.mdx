@@ -51,7 +51,11 @@ keywords: ['ClickStack', 'Демо-дни']
 
 Страница по-прежнему доступна только при включённом `NEXT_PUBLIC_ENABLE_ALERT_DETAILS`.
 
-**Связанные запросы на слияние:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) модель чтения оценок оповещений и `GET /alerts/:id/evaluations`, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) сохранение ошибок оценки оповещений и аналитики в AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) страница сведений об оповещении с историей оценок, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) выравнивание маркеров чарта оповещения по началу оцениваемого бакета, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) возможность изменять и удалять оповещения со страницы сведений об оповещении
+<Note>
+  История оценок доступна на странице сведений об оповещении. Конечная точка `GET /alerts/:id/evaluations` предназначена только для внутреннего использования интерфейсом: она не входит в публичный API ClickStack (`/api/v2`) и недоступна через ClickHouse Cloud API. Получить историю оценок через эту конечную точку с помощью ключа API нельзя.
+</Note>
+
+**Связанные запросы на слияние:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) модель чтения оценок оповещений и внутренняя конечная точка интерфейса, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) сохранение ошибок оценки оповещений и аналитики в AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) страница сведений об оповещении с историей оценок, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) выравнивание маркеров чарта оповещения по началу оцениваемого бакета, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) возможность изменять и удалять оповещения со страницы сведений об оповещении
 
 ## Расследование оповещений и аннотации инструментов MCP {#investigating-alerts-and-mcp-tool-annotations}
 

@@ -104,6 +104,18 @@ Taille maximale de l&#39;arbre de syntaxe d&#39;une requête, en nombre de nœud
 
 Cette même limite s&#39;applique également au nombre de nœuds créés lors de la substitution des éléments `WITH` (expressions de table communes et expressions avec alias) dans la requête. Elle vaut partout où des éléments `WITH` sont substitués, notamment dans les requêtes `SELECT`, `CREATE VIEW` et `CREATE MATERIALIZED VIEW`, `ATTACH` avec une définition complète, `ALTER TABLE ... MODIFY QUERY`, les expressions de mutation dans `ALTER TABLE ... UPDATE/DELETE` et l&#39;`UPDATE` léger, les `INSERT ... SELECT` distribués, ainsi que lors de la propagation des éléments `WITH` à toutes les parties d&#39;une `UNION`. En cas de dépassement de la limite, la requête échoue avec l&#39;erreur `TOO_BIG_AST`.
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "Nouveau paramètre permettant de limiter le nombre de fichiers temporaires fusionnés simultanément lors du tri externe, y compris le tri pour les jointures `full_sorting_merge`, le `DISTINCT` externe et le `LIMIT BY` externe. Toute séquence in-memory restante ne participe qu'à la fusion finale et n'est pas prise en compte dans cette limite. La valeur `0` conserve un fan-in illimité."}]}]} />
+
+Limite le nombre de fichiers temporaires fusionnés simultanément lors du tri externe, y compris le tri pour les jointures `full_sorting_merge`, le `DISTINCT` externe et le `LIMIT BY` externe. Toute séquence in-memory restante ne participe qu&#39;à la fusion finale et n&#39;est pas prise en compte dans cette limite. Les ensembles de fichiers plus importants sont réduits par des fusions intermédiaires sur disque, qui combinent d&#39;abord les plus petits fichiers afin de minimiser la quantité de données réécrites.
+
+Des valeurs non nulles plus faibles réduisent le nombre de lecteurs actifs, mais peuvent entraîner davantage d&#39;E/S disque. Ce paramètre ne modifie pas le seuil de déversement sur disque et ne borne pas la mémoire totale de la requête.
+
+Les valeurs possibles sont `0` pour un fan-in illimité, ou des entiers à partir de `2`. Avec `0`, tous les fichiers temporaires participent directement à la fusion finale, sans fusion intermédiaire.
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />

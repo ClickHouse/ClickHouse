@@ -13,6 +13,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 missing_topic=$(echo "${name}_missing" | tr '_' '-')
 insert_id="${name}_insert"
+select_error_id="${name}_select_error"
+timeout_id="${name}_timeout"
 
 cleanup()
 {
@@ -67,11 +69,20 @@ echo "no broker: $($CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_no_broker VALUES (
 echo "no broker, offsets in Keeper: $($CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_no_broker_keeper VALUES (1)" 2>&1 | grep -m1 -c "Failed to deliver messages to Kafka topic 'topic': Cannot deliver 1 record(s) to topic 'topic' in 1000 ms: Cannot connect to 127.0.0.1:1")"
 # Each message is a batch of its own, so the failure of message 1 is seen while the INSERT still produces, and the INSERT stops there.
 echo "small batches: $($CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_small_batches SELECT number FROM numbers(5)" 2>&1 | grep -m1 -c "Failed to deliver messages to Kafka topic 'topic': Cannot deliver 1 record(s) to topic 'topic' in 1000 ms: Cannot connect to 127.0.0.1:1")"
+# Whether the INSERT took less than 60 s on the server. The client's own start does not count, and 60 s is half of the shortest
+# message timeout (120 s) that an INSERT which waits for its messages would wait out.
+within_60_s()
+{
+    $CLICKHOUSE_CLIENT -q "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT query_duration_ms < 60000 FROM system.query_log
+        WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query_id = '$1' AND type = 'ExceptionWhileProcessing'"
+}
+
 # The rows produced before the error of the SELECT wait in a batch. The INSERT reports the error at once, without waiting the default
 # 300 s message timeout for them.
-SECONDS=0
-select_out=$($CLICKHOUSE_CLIENT -q "INSERT INTO ${name}_select_error SELECT throwIf(number = 3) FROM numbers(10) SETTINGS max_block_size = 1" 2>&1)
-echo "select error: $(grep -m1 -c FUNCTION_THROW_IF_VALUE_IS_NON_ZERO <<< "$select_out"), within 15 s: $((SECONDS < 15))"
+select_out=$($CLICKHOUSE_CLIENT --query_id "$select_error_id" -q "INSERT INTO ${name}_select_error SELECT throwIf(number = 3) FROM numbers(10) SETTINGS max_block_size = 1" 2>&1)
+echo "select error: $(grep -m1 -c FUNCTION_THROW_IF_VALUE_IS_NON_ZERO <<< "$select_out"), within 60 s: $(within_60_s "$select_error_id")"
 
 # The messages wait for the broker in the final flush: with a `linger.ms` of a minute both of them stay in a batch until then,
 # however slow the server is. With the default 5 ms, a server that spends longer than that on the first message sends it alone,
@@ -92,6 +103,5 @@ wait
 echo "cancelled: $(grep -m1 -c QUERY_WAS_CANCELLED "${CLICKHOUSE_TMP}/${name}_kill.out")"
 
 # The INSERT waits in the final flush as well.
-SECONDS=0
-timeout_out=$($CLICKHOUSE_CLIENT --max_execution_time 1 --timeout_overflow_mode throw -q "INSERT INTO ${name}_kill VALUES (1)" 2>&1)
-echo "timeout: $(grep -m1 -c TIMEOUT_EXCEEDED <<< "$timeout_out"), within 15 s: $((SECONDS < 15))"
+timeout_out=$($CLICKHOUSE_CLIENT --query_id "$timeout_id" --max_execution_time 1 --timeout_overflow_mode throw -q "INSERT INTO ${name}_kill VALUES (1)" 2>&1)
+echo "timeout: $(grep -m1 -c TIMEOUT_EXCEEDED <<< "$timeout_out"), within 60 s: $(within_60_s "$timeout_id")"

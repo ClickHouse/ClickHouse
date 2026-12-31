@@ -171,8 +171,8 @@ UInt64 countPhraseInPart(
     const auto & analyzer = granule.getAnalyzer();
     const auto & query_builder = analyzer.getQueryBuilder(search_query);
 
-    auto positions_stream = makeTextIndexPositionsStream(index, index_format, part_info, reader_settings);
-    if (!positions_stream || query_builder.is_failed)
+    const auto positions_file = TextIndexPositionsFile::find(index, index_format, part_info, reader_settings);
+    if (!positions_file || query_builder.is_failed)
         return 0;
 
     auto phrase = TextIndexPhraseTokens::resolve(analyzer.getAllTokenInfos(), search_query.getPhraseTokens());
@@ -187,7 +187,8 @@ UInt64 countPhraseInPart(
     TextIndexPostingsStreams postings_streams;
     auto postings_serialization = PostingsSerialization(
         PostingListCodecFactory::createPostingListCodec(granule.getPostingsCodecType()),
-        granule.getSerializationVersion());
+        granule.getSerializationVersion(),
+        granule.getScoringKind());
 
     const TextIndexPhraseSources sources
     {
@@ -195,18 +196,11 @@ UInt64 countPhraseInPart(
         .postings_streams = postings_streams,
         .make_postings_stream = [&](const TokenPostingsInfo & token_info)
         {
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            return makeTextIndexInputStream(
-                part_info,
-                index.getFileName(),
-                substreams[2],
-                reader_settings,
-                estimatePostingListBufferSize(token_info),
-                /*use_page_cache_lookahead=*/ false);
+            return makeTextIndexPostingsStream(part_info, index.getFileName(), substreams[2], reader_settings, token_info);
         },
         .postings_serialization = postings_serialization,
         .postings_cache = resolved.condition->postingsCache().get(),
-        .positions_stream = *positions_stream,
+        .positions_file = *positions_file,
     };
 
     std::shared_ptr<TextIndexPhraseStream> stream;
@@ -355,18 +349,13 @@ UInt64 computeCountForPart(
             if (!(token_info->header & PostingsSerialization::Flags::IsCompressed))
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected uncompressed multi-block posting list in text index {}", index.index->index.name);
 
-            /// use_page_cache_lookahead: the cursor can skip segments forward.
-            cursor_streams.push_back(makeTextIndexInputStream(
-                part_info,
-                index.index->getFileName(),
-                substreams[2],
-                reader_settings,
-                estimatePostingListBufferSize(*token_info),
-                /*use_page_cache_lookahead=*/ false));
+            cursor_streams.push_back(
+                makeTextIndexPostingsStream(part_info, index.index->getFileName(), substreams[2], reader_settings, *token_info));
 
             cursors.push_back(std::make_shared<PostingListCursor>(
                 *cursor_streams.back(),
                 *token_info,
+                granule->getScoringKind(),
                 resolved.condition->postingsCache().get(),
                 granule->getIndexIdForCaches()));
         }
@@ -383,7 +372,8 @@ UInt64 computeCountForPart(
 
     auto postings_serialization = PostingsSerialization(
         PostingListCodecFactory::createPostingListCodec(granule->getPostingsCodecType()),
-        granule->getSerializationVersion());
+        granule->getSerializationVersion(),
+        granule->getScoringKind());
 
     /// The blocks of a list are read one by one after a seek each, so the buffer fits the largest segment among the lists.
     size_t largest_segment_bytes = 0;
@@ -515,8 +505,8 @@ private:
     QueryStatusPtr query_status;
 };
 
-/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
-constexpr size_t phrase_slice_rows = 64 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 16 chunks of phrase results.
+constexpr size_t phrase_slice_rows = 16 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
 
 SharedHeader makeCountHeader(const String & count_column_name)
 {

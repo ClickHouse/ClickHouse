@@ -373,14 +373,14 @@ public:
                 if (depth_current_argument != 2)
                     throw Exception(
                         ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "{} must be a array of arrays of tuples because an array of arrays of"
+                        "{} must be an array of arrays of tuples because an array of arrays of"
                         " tuples of first polygon indicates that it is part of MultiPolygon.",
                         getMessagePrefix(i));
             }
             else /// Polygon with holes case
             {
                 if (depth_current_argument != 1)
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} must be a array of tuples.", getMessagePrefix(i));
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} must be an array of tuples.", getMessagePrefix(i));
             }
         }
 
@@ -700,6 +700,9 @@ private:
         const auto & array_col = static_cast<const ColumnArray &>(polygon_column);
         size_t rings_begin = array_col.getOffsets()[static_cast<ssize_t>(i) - 1];
         size_t rings_end = array_col.getOffsets()[i];
+
+        if (rings_begin == rings_end)
+            return false;
 
         const auto & nested_array_col = static_cast<const ColumnArray &>(array_col.getData());
         const auto & tuple_columns = static_cast<const ColumnTuple &>(nested_array_col.getData()).getColumns();

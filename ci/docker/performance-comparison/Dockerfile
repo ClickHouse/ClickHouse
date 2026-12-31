@@ -57,9 +57,14 @@ ARG TARGETARCH
 
 # SeaweedFS - the job-local S3 server for the S3 performance tests (ci/jobs/scripts/perf/s3_service.py).
 # Baked into the image (mirroring ci/docker/stateless-test) so CI jobs fetch nothing external at runtime.
+# Retried until the archive unpacks: GitHub's release CDN sometimes returns an error page with a 2xx status.
 RUN arch=${TARGETARCH:-amd64} \
-    && curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 60 --max-time 600 \
-        "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
-    && tar -xzf /tmp/seaweedfs.tar.gz -C / weed \
+    && for attempt in 1 2 3 4 5; do \
+        curl -fL --connect-timeout 60 --max-time 600 \
+            "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
+        && tar -xzf /tmp/seaweedfs.tar.gz -C / weed && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
     && rm /tmp/seaweedfs.tar.gz \
     && chmod +x /weed

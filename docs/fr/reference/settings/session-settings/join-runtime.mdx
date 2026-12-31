@@ -17,25 +17,31 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 <SettingsInfoBlock type="UInt64" default_value="524288" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "Les filtres runtime JOIN sont devenus une fonctionnalité de niveau Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "524288"},{"label": "Les filtres JOIN à l’exécution sont devenus une fonctionnalité de niveau Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "524288"},{"label": "Nouveau paramètre"}]}]} />
 
-Taille, en octets, d’un filtre de Bloom utilisé comme filtre runtime pour JOIN (voir le paramètre enable&#95;join&#95;runtime&#95;filters).
+Taille, en octets, d’un filtre de Bloom utilisé comme Filtre d'exécution JOIN (voir le paramètre enable&#95;join&#95;runtime&#95;filters).
+
+Pour un Filtre Dynamique qui n’est pas envoyé entre serveurs, la taille est arrondie au multiple de 32 octets inférieur, sans descendre en dessous de 32 octets.
 
 ## join_runtime_bloom_filter_hash_functions {#join_runtime_bloom_filter_hash_functions}
 
 <SettingsInfoBlock type="UInt64" default_value="3" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "Les filtres runtime JOIN sont devenus une fonctionnalité de niveau Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "3"},{"label": "Les filtres JOIN à l’exécution sont devenus une fonctionnalité de niveau Production."}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "3"},{"label": "Nouveau paramètre"}]}]} />
 
-Nombre de fonctions de hachage d’un filtre de Bloom utilisé comme filtre runtime pour JOIN (voir le paramètre enable&#95;join&#95;runtime&#95;filters).
+Nombre de fonctions de hachage d’un filtre de Bloom utilisé comme Filtre d'exécution JOIN (voir le paramètre enable&#95;join&#95;runtime&#95;filters).
+
+Ne s’applique qu’aux Filtres Dynamiques envoyés entre serveurs (voir `distributed_plan_join_runtime_filters`). Tout autre Filtre Dynamique positionne un bit dans chacun des 8 mots d’un bloc de 32 octets.
 
 ## join_runtime_bloom_filter_max_ratio_of_set_bits {#join_runtime_bloom_filter_max_ratio_of_set_bits}
 
 <SettingsInfoBlock type="Double" default_value="0.7" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "Les filtres runtime JOIN sont devenus une fonctionnalité de niveau Production."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0.7"},{"label": "Les filtres JOIN à l’exécution sont devenus une fonctionnalité de niveau Production."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0.7"},{"label": "Nouveau paramètre"}]}]} />
 
 Si le nombre de bits à 1 dans un filtre de Bloom à l’exécution dépasse ce ratio, le filtre est entièrement désactivé afin de réduire le surcoût.
+
+Un Filtre Dynamique qui n’est pas transmis entre serveurs positionne 8 bits par clé ; il est donc désactivé à un taux de faux positifs à peu près équivalent, à savoir lorsque sa proportion de bits à 1 dépasse ce ratio élevé à la puissance `join_runtime_bloom_filter_hash_functions` / 8 (0.875 avec les paramètres par défaut).
 
 ## join_runtime_filter_blocks_to_skip_before_reenabling {#join_runtime_filter_blocks_to_skip_before_reenabling}
 

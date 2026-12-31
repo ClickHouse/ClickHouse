@@ -2,6 +2,7 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -202,15 +203,19 @@ public:
                 QueryTreeNodes new_arguments{2};
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
-                if (if_arguments_nodes[1]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
+                if (!isSameType(*if_arguments_nodes[1]->getResultType(), *if_node->getResultType()) && lower_name != "count")
                 {
                     /// For constant arguments, directly convert to Nullable instead of
                     /// wrapping in _CAST. This avoids column name mismatches in distributed
                     /// queries where the _CAST FunctionNode (on initiator) vs folded
                     /// ConstantNode (on remote) produce different type annotations.
-                    if (if_arguments_nodes[1]->as<ConstantNode>())
+                    if (const auto * constant = if_arguments_nodes[1]->as<ConstantNode>())
                     {
                         auto converted = if_arguments_nodes[1]->clone();
+                        /// `if` gives a `SimpleAggregateFunction` its storage type, which has the same column.
+                        if (auto storage_type = removeSimpleAggregateFunction(constant->getResultType()); storage_type != constant->getResultType())
+                            converted = std::make_shared<ConstantNode>(
+                                ConstantValue(constant->getColumn(), storage_type), constant->getSourceExpression(), constant->isDeterministic());
                         converted->as<ConstantNode &>().convertToNullable();
                         new_arguments[0] = std::move(converted);
                     }
@@ -251,7 +256,7 @@ public:
                 QueryTreeNodes new_arguments{2};
 
                 /// We need to preserve the output type from if(). Notice that the return type of count() is the same either way
-                if (if_arguments_nodes[2]->getResultType()->getName() != if_node->getResultType()->getName() && lower_name != "count")
+                if (!isSameType(*if_arguments_nodes[2]->getResultType(), *if_node->getResultType()) && lower_name != "count")
                 {
                     if (if_arguments_nodes[2]->as<ConstantNode>())
                     {

@@ -75,46 +75,21 @@ String DataTypeObject::getCombinedSubcolumnName(const String & key)
 DataTypeObject::DataTypeObject(
     const SchemaFormat & schema_format_,
     TypedPathsMap typed_paths_,
-    std::unordered_set<String> paths_to_skip_,
-    std::vector<String> path_regexps_to_skip_,
+    PathsToSkipPtr paths_to_skip_,
     size_t max_dynamic_paths_,
     size_t max_dynamic_types_,
     std::unordered_set<String> shared_typed_paths_)
     : schema_format(schema_format_)
     , typed_paths(std::move(typed_paths_))
     , shared_typed_paths(std::move(shared_typed_paths_))
-    , paths_to_skip(std::move(paths_to_skip_))
-    , path_regexps_to_skip(std::move(path_regexps_to_skip_))
+    , paths_to_skip(paths_to_skip_ ? std::move(paths_to_skip_) : std::make_shared<const PathsToSkip>(PathsToSkip::Paths{}, std::vector<String>{}))
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
 {
-    /// Check if regular expressions are valid.
-    std::vector<std::unique_ptr<re2::RE2>> compiled_regexps_to_skip;
-    compiled_regexps_to_skip.reserve(path_regexps_to_skip.size());
-    for (const auto & regexp_str : path_regexps_to_skip)
-    {
-        re2::RE2::Options options;
-        /// Don't log errors to stderr.
-        options.set_log_errors(false);
-        auto regexp = std::make_unique<re2::RE2>(regexp_str, options);
-        if (!regexp->ok())
-            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Invalid regexp '{}': {}", regexp_str, regexp->error());
-        compiled_regexps_to_skip.push_back(std::move(regexp));
-    }
-
     for (const auto & [typed_path, type] : typed_paths)
     {
-        for (const auto & path_to_skip : paths_to_skip)
-        {
-            if (typed_path.starts_with(path_to_skip))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and matches the SKIP path prefix '{}'", typed_path, type->getName(), path_to_skip);
-        }
-
-        for (size_t i = 0; i != compiled_regexps_to_skip.size(); ++i)
-        {
-            if (re2::RE2::FullMatch(typed_path, *compiled_regexps_to_skip[i]))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and matches the SKIP REGEXP '{}'", typed_path, type->getName(), path_regexps_to_skip[i]);
-        }
+        if (paths_to_skip->conflictsWithTypedPath(typed_path))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and is skipped by the SKIP or SKIP REGEXP clauses", typed_path, type->getName());
     }
 
     /// The parser marks a typed path as SHARED, so only a programmatic construction can break this.
@@ -132,9 +107,85 @@ DataTypeObject::DataTypeObject(
 
 DataTypeObject::DataTypeObject(const DB::DataTypeObject::SchemaFormat & schema_format_, size_t max_dynamic_paths_, size_t max_dynamic_types_)
     : schema_format(schema_format_)
+    , paths_to_skip(std::make_shared<const PathsToSkip>(PathsToSkip::Paths{}, std::vector<String>{}))
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
 {
+}
+
+DataTypeObject::PathsToSkip::PathsToSkip(Paths paths_, std::vector<String> regexps_)
+    : paths(std::move(paths_))
+    , regexps(std::move(regexps_))
+{
+    compiled_regexps.reserve(regexps.size());
+    for (const auto & regexp_str : regexps)
+    {
+        re2::RE2::Options options;
+        /// Don't log errors to stderr.
+        options.set_log_errors(false);
+        auto regexp = std::make_unique<re2::RE2>(regexp_str, options);
+        if (!regexp->ok())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Invalid regexp '{}': {}", regexp_str, regexp->error());
+        compiled_regexps.push_back(std::move(regexp));
+    }
+}
+
+DataTypeObject::PathsToSkip::~PathsToSkip() = default;
+
+bool DataTypeObject::PathsToSkip::matchesRegexp(std::string_view path, bool partial_match_regexps) const
+{
+    for (const auto & regexp : compiled_regexps)
+    {
+        if (partial_match_regexps ? re2::RE2::PartialMatch(path, *regexp) : re2::RE2::FullMatch(path, *regexp))
+            return true;
+    }
+    return false;
+}
+
+bool DataTypeObject::PathsToSkip::shouldSkip(std::string_view path, bool partial_match_regexps) const
+{
+    if (paths.empty() && compiled_regexps.empty())
+        return false;
+
+    return matchesRegexp({}, partial_match_regexps) || shouldSkipKey(path, 0, partial_match_regexps);
+}
+
+bool DataTypeObject::PathsToSkip::shouldSkipKey(std::string_view path, size_t key_start, bool partial_match_regexps) const
+{
+    if (paths.empty() && compiled_regexps.empty())
+        return false;
+
+    /// Descending readers already checked the parents. A key can itself contain
+    /// dots, so check each new prefix, including the complete path.
+    size_t end = path.find('.', key_start);
+    while (true)
+    {
+        auto prefix = path.substr(0, end);
+        if (paths.contains(prefix) || matchesRegexp(prefix, partial_match_regexps))
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        end = path.find('.', end + 1);
+    }
+}
+
+bool DataTypeObject::PathsToSkip::conflictsWithTypedPath(std::string_view path) const
+{
+    /// A typed path may be inside an object skipped by a regexp, but an explicit
+    /// `SKIP` on any of its ancestors is a conflicting declaration.
+    if (matchesRegexp(path, /*partial_match_regexps=*/ false))
+        return true;
+    if (paths.empty())
+        return false;
+    while (true)
+    {
+        if (paths.contains(path))
+            return true;
+        const size_t dot = path.rfind('.');
+        if (dot == std::string_view::npos)
+            return false;
+        path = path.substr(0, dot);
+    }
 }
 
 void DataTypeObject::insertDefaultInto(IColumn & column) const
@@ -218,7 +269,7 @@ bool DataTypeObject::equalsIgnoringSharedTypedPaths(const DataTypeObject & rhs) 
             return false;
     }
 
-    return schema_format == rhs.schema_format && paths_to_skip == rhs.paths_to_skip && path_regexps_to_skip == rhs.path_regexps_to_skip
+    return schema_format == rhs.schema_format && *paths_to_skip == *rhs.paths_to_skip
         && max_dynamic_types == rhs.max_dynamic_types && max_dynamic_paths == rhs.max_dynamic_paths;
 }
 
@@ -246,7 +297,6 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                     typed_paths_serializations,
                     shared_typed_paths,
                     paths_to_skip,
-                    path_regexps_to_skip,
                     getDynamicType(),
                     dynamic_serialization,
                     buildJSONExtractTree<SimdJSONParser>(getPtr(), "JSON serialization"));
@@ -258,7 +308,6 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                 typed_paths_serializations,
                 shared_typed_paths,
                 paths_to_skip,
-                path_regexps_to_skip,
                 getDynamicType(),
                 dynamic_serialization,
                 buildJSONExtractTree<RapidJSONParser>(getPtr(), "JSON serialization"));
@@ -268,7 +317,6 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                 typed_paths_serializations,
                 shared_typed_paths,
                 paths_to_skip,
-                path_regexps_to_skip,
                 getDynamicType(),
                 dynamic_serialization,
                 buildJSONExtractTree<DummyJSONParser>(getPtr(), "JSON serialization"));
@@ -324,10 +372,7 @@ String DataTypeObject::doGetName() const
             out << backQuoteIfNeed(path) << " " << type->getName();
     }
 
-    std::vector<String> sorted_skip_paths;
-    sorted_skip_paths.reserve(paths_to_skip.size());
-    for (const auto & skip_path : paths_to_skip)
-        sorted_skip_paths.push_back(skip_path);
+    std::vector<String> sorted_skip_paths(paths_to_skip->getPaths().begin(), paths_to_skip->getPaths().end());
     std::sort(sorted_skip_paths.begin(), sorted_skip_paths.end());
     for (const auto & skip_path : sorted_skip_paths)
     {
@@ -335,7 +380,7 @@ String DataTypeObject::doGetName() const
         out << "SKIP " << backQuoteIfNeed(skip_path);
     }
 
-    for (const auto & skip_regexp : path_regexps_to_skip)
+    for (const auto & skip_regexp : paths_to_skip->getRegexps())
     {
         write_separator();
         out << "SKIP REGEXP " << quoteString(skip_regexp);
@@ -365,7 +410,7 @@ DataTypePtr DataTypeObject::doCloneWithChildren(const DataTypes & new_children) 
         new_typed_paths.emplace(sorted_typed_paths[i].first, new_children[i]);
 
     return make_intrusive<DataTypeObject>(
-        schema_format, std::move(new_typed_paths), paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
+        schema_format, std::move(new_typed_paths), paths_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
 }
 
 namespace
@@ -628,7 +673,11 @@ ColumnPtr extractCombinedColumn(
 
 /// The reader of a SHARED path, or of a subcolumn of it, over the typed shared data of the part.
 SerializationPtr createSharedTypedPathSerialization(
-    const SerializationObject & object_serialization, const String & path, const SerializationPtr & nested, const String & path_subcolumn)
+    const SerializationObject & object_serialization,
+    const String & path,
+    const SerializationPtr & nested,
+    const String & path_subcolumn,
+    size_t path_subcolumn_array_level)
 {
     const auto & all_shared_typed_paths = object_serialization.getSharedTypedPaths();
     auto shared_it = std::lower_bound(
@@ -639,7 +688,7 @@ SerializationPtr createSharedTypedPathSerialization(
     if (shared_it == all_shared_typed_paths.end() || shared_it->name != path)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "SHARED path {} is missing in the serialization of the type", path);
     return SerializationObjectTypedSharedDataPath::create(
-        nested, *shared_it, shared_it - all_shared_typed_paths.begin(), all_shared_typed_paths.size(), path_subcolumn);
+        nested, *shared_it, shared_it - all_shared_typed_paths.begin(), all_shared_typed_paths.size(), path_subcolumn, path_subcolumn_array_level);
 }
 
 /// Skip rules are not inherited: they act only while parsing input, and they refer to paths of the root object.
@@ -664,7 +713,7 @@ DataTypePtr createSubObjectType(
         typed_sub_paths.emplace(std::move(sub_path), type);
     }
     return make_intrusive<DataTypeObject>(
-        schema_format, std::move(typed_sub_paths), std::unordered_set<String>{}, std::vector<String>{},
+        schema_format, std::move(typed_sub_paths), /*paths_to_skip_=*/ nullptr,
         max_dynamic_paths, max_dynamic_types, std::move(shared_typed_sub_paths));
 }
 
@@ -716,6 +765,21 @@ std::pair<DataTypePtr, SerializationPtr> buildSubObjectTypeAndSerialization(
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
+    return resolveSubcolumn(subcolumn_name, data, initial_array_level, throw_if_null, /*allow_dynamic_subcolumns=*/ true);
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getKnownDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const
+{
+    return resolveSubcolumn(subcolumn_name, data, initial_array_level, /*throw_if_null=*/ false, /*allow_dynamic_subcolumns=*/ false);
+}
+
+std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
+    std::string_view subcolumn_name,
+    const SubstreamData & data,
+    size_t initial_array_level,
+    bool throw_if_null,
+    bool allow_dynamic_subcolumns) const
+{
     const auto & object_serialization = removeNamedSerializationAndCast<SerializationObject>(data.serialization);
     const auto & typed_paths_serializations = object_serialization.getTypedPathsSerializations();
     const auto & dynamic_path_serialization = object_serialization.getDynamicPathSerialization();
@@ -741,7 +805,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
         /// If there is a type hint subcolumn and it matches the typed path's type
         /// (after normalizing JSON parameters), the hint is redundant — strip it.
         if (!split.type_hint.empty())
+        {
+            /// The type knows the typed path by its name alone, not by a spelling with a hint.
+            if (!allow_dynamic_subcolumns)
+                return nullptr;
             path_subcolumn = removeJSONTypeParameters(split.type_hint) == removeJSONTypeParameters(typed_it->second->getName()) ? split.remaining : split.fullSubcolumn();
+        }
     }
     else
     {
@@ -758,7 +827,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
             auto candidate_data = SubstreamData(typed_paths_serializations.at(candidate->first)).withType(candidate->second);
             if (data.column)
                 candidate_data.column = extractLiteralColumn(assert_cast<const ColumnObject &>(*data.column), candidate->first, max_dynamic_types);
-            nested_info = IDataType::getSubcolumnInfo(candidate_subcolumn, candidate_data, initial_array_level, false);
+            nested_info = IDataType::getSubcolumnInfo(candidate_subcolumn, candidate_data, initial_array_level, false, allow_dynamic_subcolumns);
             if (!nested_info)
                 continue;
 
@@ -768,6 +837,10 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
             break;
         }
     }
+
+    /// Without a typed path every reading of the name comes from the data.
+    if (typed_it == typed_paths.end() && !allow_dynamic_subcolumns)
+        return nullptr;
 
     /// A typed path wins over the other readings of its name: the special subcolumn of the distinct paths, and a
     /// sub-object or a combined subcolumn whose prefixed name coincides with a path.
@@ -795,8 +868,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
                     auto & result_paths_column = assert_cast<ColumnString &>(result_array_column.getData());
                     for (const auto & typed_path : typed_path_names)
                         result_paths_column.insertData(typed_path.data(), typed_path.size());
-                    for (const auto & [dynamic_path, _] : object_column.getDynamicPaths())
-                        result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
+                    for (const auto & [dynamic_path, dynamic_column] : object_column.getDynamicPaths())
+                    {
+                        /// A dynamic path stays in the structure when all its values are NULL.
+                        if (dynamic_column->getNumberOfDefaultRows() != dynamic_column->size())
+                            result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
+                    }
                     const auto [shared_data_paths, _] = object_column.getSharedDataPathsAndValues();
                     result_paths_column.insertRangeFrom(*shared_data_paths, 0, shared_data_paths->size());
                     result_array_column.getOffsets().push_back(result_paths_column.size());
@@ -857,7 +934,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
                     res->data.column = object_column.getTypedPaths().at(combined_path);
                 }
                 if (shared_typed_paths.contains(combined_path))
-                    res->data.serialization = createSharedTypedPathSerialization(object_serialization, combined_path, res->data.serialization, "");
+                    res->data.serialization = createSharedTypedPathSerialization(
+                        object_serialization, combined_path, res->data.serialization, /*path_subcolumn=*/ "", initial_array_level);
                 else
                     res->data.serialization = SerializationObjectTypedPath::create(res->data.serialization, combined_path);
                 res->substreams_path.emplace_back(ISerialization::Substream::ObjectCombinedPath);
@@ -872,7 +950,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
                 prefix, typed_paths, shared_typed_paths, typed_paths_serializations, object_serialization.getSharedTypedPaths(), schema_format,
                 max_dynamic_paths, max_dynamic_types, dynamic_result_type, dynamic_path_serialization);
 
-            auto literal_serialization = SerializationObjectDynamicPath::create(dynamic_path_serialization, combined_path, /*path_subcolumn=*/"", dynamic_result_type, dynamic_path_serialization, dynamic_result_type);
+            auto literal_serialization = SerializationObjectDynamicPath::create(
+                dynamic_path_serialization, combined_path, /*path_subcolumn=*/"", initial_array_level, dynamic_result_type, dynamic_path_serialization, dynamic_result_type);
 
             auto res = std::make_unique<SubcolumnInfo>();
             res->data = SubstreamData(SerializationObjectCombinedPath::create(
@@ -925,23 +1004,21 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
     if (!path_subcolumn.empty())
     {
         if (!nested_info)
-            nested_info = DB::IDataType::getSubcolumnInfo(path_subcolumn, res->data, initial_array_level, throw_if_null);
+            nested_info = DB::IDataType::getSubcolumnInfo(path_subcolumn, res->data, initial_array_level, throw_if_null, allow_dynamic_subcolumns);
         if (!nested_info)
             return nullptr;
-
-        /// The dynamic and the shared path readers resolve this name again against the path's type alone, at array
-        /// level zero, to extract the subcolumn from a path read from the shared data; an own typed path has streams
-        /// of its own and does not use it.
-        path_subcolumn = getSubcolumnNameForZeroArrayLevel(path_subcolumn, nested_info->substreams_path);
 
         res->data = std::move(nested_info->data);
         res->substreams_path.insert(
             res->substreams_path.end(), nested_info->substreams_path.begin(), nested_info->substreams_path.end());
     }
 
+    /// The dynamic and the shared path readers resolve the subcolumn name again against the path's type alone, at the
+    /// same array level, to extract it from a path read from the shared data; an own typed path has streams of its own.
     if (shared_typed_paths.contains(path))
     {
-        res->data.serialization = createSharedTypedPathSerialization(object_serialization, path, res->data.serialization, path_subcolumn);
+        res->data.serialization = createSharedTypedPathSerialization(
+            object_serialization, path, res->data.serialization, path_subcolumn, initial_array_level);
     }
     else if (typed_paths.contains(path))
     {
@@ -949,10 +1026,61 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getDynamicSubcolumnInf
     }
     else
     {
-        res->data.serialization = SerializationObjectDynamicPath::create(res->data.serialization, path, path_subcolumn, getDynamicType(), dynamic_path_serialization, res->data.type);
+        res->data.serialization = SerializationObjectDynamicPath::create(
+            res->data.serialization, path, path_subcolumn, initial_array_level, getDynamicType(), dynamic_path_serialization, res->data.type);
     }
 
     return res;
+}
+
+namespace
+{
+
+/// The same type read from the same substreams. Two names of one subcolumn resolve to the same substreams path.
+bool isSameSubcolumn(const IDataType::SubcolumnInfo & lhs, const IDataType::SubcolumnInfo & rhs)
+{
+    auto is_same_substream = [](const ISerialization::Substream & lhs_substream, const ISerialization::Substream & rhs_substream)
+    {
+        return lhs_substream.type == rhs_substream.type && lhs_substream.name_of_substream == rhs_substream.name_of_substream
+            && lhs_substream.variant_element_name == rhs_substream.variant_element_name
+            && lhs_substream.object_path_name == rhs_substream.object_path_name && lhs_substream.bucket == rhs_substream.bucket;
+    };
+
+    return lhs.data.type->equals(*rhs.data.type) && std::ranges::equal(lhs.substreams_path, rhs.substreams_path, is_same_substream);
+}
+
+}
+
+String DataTypeObject::removeRedundantTypeHints(const IDataType & type, std::string_view subcolumn_name)
+{
+    String result(subcolumn_name);
+    std::optional<SubcolumnInfo> subcolumn_info;
+    for (size_t pos = result.find(".:`"); pos != String::npos; pos = result.find(".:`", pos))
+    {
+        ReadBufferFromMemory buf(std::string_view(result).substr(pos + 2));
+        String type_hint;
+        if (!tryReadBackQuotedString(type_hint, buf))
+            break;
+
+        /// The dot before the remaining subcolumn, if any, follows the hint and is kept.
+        size_t hint_end = pos + 2 + buf.count();
+        String candidate = result.substr(0, pos) + result.substr(hint_end);
+
+        if (!subcolumn_info)
+            subcolumn_info = type.tryGetSubcolumnInfo(result);
+        if (!subcolumn_info)
+            break;
+
+        /// Without the hint the name can resolve to another path: with typed paths `a Array(JSON)` and `a.b`,
+        /// ``a.:`Array(JSON)`.b`` reads `b` inside `a`, while `a.b` reads the typed path `a.b`.
+        auto candidate_info = type.tryGetSubcolumnInfo(candidate);
+        if (candidate_info && isSameSubcolumn(*subcolumn_info, *candidate_info))
+            result = std::move(candidate);
+        else
+            pos = hint_end;
+    }
+
+    return result;
 }
 
 static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::SchemaFormat & schema_format)
@@ -962,7 +1090,7 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
 
     DataTypeObject::TypedPathsMap typed_paths;
     std::unordered_set<String> shared_typed_paths;
-    std::unordered_set<String> paths_to_skip;
+    DataTypeObject::PathsToSkip::Paths paths_to_skip;
     std::vector<String> path_regexps_to_skip;
 
     size_t max_dynamic_types = DataTypeDynamic::DEFAULT_MAX_DYNAMIC_TYPES;
@@ -998,7 +1126,7 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
             auto * literal = function->arguments->children[1]->as<ASTLiteral>();
             size_t max_value = identifier_name == "max_dynamic_types" ? ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT : DataTypeObject::MAX_DYNAMIC_PATHS_LIMIT;
             if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > max_value)
-                throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'{}' parameter for {} type should be a positive integer between 0 and {}. Got {}", identifier_name, magic_enum::enum_name(schema_format), max_value, function->arguments->children[1]->formatForErrorMessage());
+                throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'{}' parameter for {} type should be an integer between 0 and {}. Got {}", identifier_name, magic_enum::enum_name(schema_format), max_value, function->arguments->children[1]->formatForErrorMessage());
 
             if (identifier_name == "max_dynamic_types")
                 max_dynamic_types = literal->value.safeGet<UInt64>();
@@ -1039,7 +1167,8 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
     }
 
     std::sort(path_regexps_to_skip.begin(), path_regexps_to_skip.end());
-    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
+    auto skip = std::make_shared<const DataTypeObject::PathsToSkip>(std::move(paths_to_skip), std::move(path_regexps_to_skip));
+    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
 }
 
 const DataTypePtr & DataTypeObject::getTypeOfSharedData()
@@ -1070,13 +1199,13 @@ void DataTypeObject::updateHashImpl(SipHash & hash) const
     }
 
     // Include paths to skip in the hash
-    hash.update(paths_to_skip.size());
-    for (const auto & path : paths_to_skip)
+    hash.update(paths_to_skip->getPaths().size());
+    for (const auto & path : paths_to_skip->getPaths())
         hash.update(path);
 
     // Include path regexps to skip in the hash
-    hash.update(path_regexps_to_skip.size());
-    for (const auto & regexp : path_regexps_to_skip)
+    hash.update(paths_to_skip->getRegexps().size());
+    for (const auto & regexp : paths_to_skip->getRegexps())
         hash.update(regexp);
 }
 
@@ -1156,7 +1285,7 @@ Where the parameters in the syntax above are defined as:
 | Parameter                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Default Value |
 |-----------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------|
 | `max_dynamic_paths`         | An optional parameter indicating how many paths can be stored separately as sub-columns across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all other paths will be stored together in a single structure called [shared data](#shared-data-structure).<br/><br/>There are also [ways](#controlling-the-number-of-dynamic-paths) how to change the limit on dynamic paths without changing this parameter. | `1024`        |
-| `max_dynamic_types`         | An optional parameter between `1` and `255` indicating how many different data types can be stored separately inside a single path column with type `Dynamic` across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all new types will be stored together in a single structure called `shared variant`.                                                                                    | `32`          |
+| `max_dynamic_types`         | An optional parameter between `0` and `254` indicating how many different data types can be stored separately inside a single path column with type `Dynamic` across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all new types will be stored together in a single structure called `shared variant`.                                                                                    | `32`          |
 | `some.path TypeName`        | An optional type hint for particular path in the JSON. Such paths will be always stored as sub-columns with specified type.                                                                                                                                                                                                                                                                                                                                                                                  |               |
 | `SHARED some.path TypeName` | A type hint whose path is stored in a MergeTree part together with the other `SHARED` paths of the column, in a constant number of files, instead of files of its own. See [`SHARED` typed paths](#shared-typed-paths). |
 | `SKIP path.to.skip`         | An optional hint for particular path that should be skipped during JSON parsing. Such paths will never be stored in the JSON column. If specified path is a nested JSON object, the whole nested object will be skipped.                                                                                                                                                                                                                                                                                     |               |
@@ -1734,7 +1863,9 @@ Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path fo
 
 If you want to keep keys with dots and avoid formatting them as nested objects, you can enable
 setting [json_type_escape_dots_in_keys](/reference/settings/formats/other#json_type_escape_dots_in_keys) (available starting from version `25.8`). In this case during parsing all dots in JSON keys will be
-escaped into `%2E` and unescaped back during formatting.
+escaped into `%2E` and unescaped back during formatting. Since version 27.1, a `%` followed by `2E` or `25` is also escaped, as `%25`
+(the key `a%2Eb` is stored as the path `a%252Eb`). Other keys with `%` keep their paths (the key `a%b` is stored as `a%b`).
+Earlier versions keep `%` as is, so a key that contains `%2E` is read back with a dot.
 
 ```sql title="Query"
 SET json_type_escape_dots_in_keys=1;
@@ -2059,7 +2190,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 With [Lazy Type Hints](#lazy-type-hints) enabled this is a metadata-only change, and existing parts keep their layout until they are merged; otherwise the parts are rewritten. Parts of both layouts are read together.
 
-The on-disk format of the typed shared data is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
+A Compact part has a single data file, so there the file count does not matter. A Compact part whose column has at most `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 by default) `SHARED` paths stores each of them like a typed path of its own, and a read of one path decompresses only its data. Every path then adds marks and an entry to the part's list of substreams, which is why the number of paths is limited. With the setting at `0` the paths are stored together in Compact parts too, the layout versions before 26.12 read.
+
+The on-disk format of the typed shared data in other parts is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`. `v1`, the default, stores the data of all `SHARED` paths of each granule together; `v2` additionally stores, in Wide parts, the data of each `SHARED` path separately for the whole part, so that reading a few paths reads only their bytes. This costs two more files per column, about twice the space of the `SHARED` data, and buffering the data while a part is written. Compact parts are written as `v1`. In both versions, reads of the whole column, merges and mutations read the data stored per granule.
 
 ## Controlling the number of dynamic paths inside JSON in MergeTree parts {#controlling-the-number-of-dynamic-paths}
 

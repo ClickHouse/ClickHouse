@@ -71,7 +71,8 @@ echo "$page" | grep -q -F 'image_mime: stateData.image_mime ?? null,' && echo 't
 [ "$(echo "$page" | grep -c -E 'renderEventStreamText\(.*\.truncated, (snap|result)\.image_mime\);')" -eq 2 ] && echo 'both restore sites replay it: OK'
 
 echo '--- a vector picture takes the whole width and keeps its proportions'
-echo "$page" | grep -o -F "this._image.classList.toggle('vector', blob.type.startsWith('image/svg+xml'));" | head -n1
+echo "$page" | grep -o -F "const is_vector = mime.startsWith('image/svg+xml');" | head -n1
+echo "$page" | grep -o -F "this._image.classList.toggle('vector', is_vector);" | head -n1
 echo "$page" | grep -A4 -E '^ *#image\.vector$' | grep -oE '(width: 100%|height: auto);$'
 
 echo '--- the page asks for the width of the result when the query names the format'

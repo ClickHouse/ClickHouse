@@ -614,8 +614,14 @@ static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const Col
             }
         }
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(arg.column.get()))
-            null_maps.push_back(nullable->getNullMapData());
+        {
+            if (auto null_map = nullable->tryGetNullMapData())
+                null_maps.push_back(*null_map);
+        }
     }
+
+    if (null_maps.empty())
+        return result;
 
     auto is_null_row = [&](size_t row)
     {
@@ -856,7 +862,7 @@ public:
         hash.update(allow_simdjson);
         hash.update(format_settings.date_time_input_format);
         hash.update(format_settings.json.extract_named_tuples_as_objects);
-        hash.update(getFormatSettingsHash(context->getSettingsRef()));
+        hash.update(format_settings.source_settings_hash.value());
         settings_hash = hash.get64();
     }
 
@@ -912,9 +918,12 @@ public:
 
     FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
-        DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
-        NullPresence null_presence = getNullPresense(arguments);
-        DataTypePtr return_type = wrapReturnType(arguments, json_return_type, null_presence);
+        const ColumnsWithTypeAndName arguments_without_low_cardinality = removeLowCardinalityFromArguments(arguments);
+
+        DataTypePtr json_return_type
+            = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments_without_low_cardinality));
+        NullPresence null_presence = getNullPresense(arguments_without_low_cardinality);
+        DataTypePtr return_type = wrapReturnType(arguments_without_low_cardinality, json_return_type, null_presence);
 
         DataTypes argument_types;
         argument_types.reserve(arguments.size());
@@ -925,6 +934,28 @@ public:
     }
 
 private:
+    /// `LowCardinality` arguments are unwrapped by the default implementation before `executeImpl` runs,
+    /// so the null presence and the result type must be computed from the types without it. A
+    /// `LowCardinality(Nullable(T))` argument otherwise reports no nullable argument, because
+    /// `DataTypeLowCardinality::isNullable` is false, and `executeImpl` then skips
+    /// `createBlockWithNestedColumns` and receives a `Nullable` column it does not accept.
+    static ColumnsWithTypeAndName removeLowCardinalityFromArguments(const ColumnsWithTypeAndName & arguments)
+    {
+        ColumnsWithTypeAndName res = arguments;
+        for (auto & column : res)
+        {
+            /// The column has to be converted together with the type: `createBlockWithNestedColumns` reads
+            /// the type to decide how to unwrap the column, so a `Nullable` type over a `LowCardinality`
+            /// column would make it unwrap the wrong thing.
+            /// `getReturnTypeImpl(const DataTypes &)` builds arguments that carry no column at all, so
+            /// convert a column only when one is present.
+            if (column.column)
+                column.column = recursiveRemoveLowCardinality(column.column);
+            column.type = recursiveRemoveLowCardinality(column.type);
+        }
+        return res;
+    }
+
     /// Applies the `Nothing` / `Nullable` handling on top of the type `Impl` computed.
     static DataTypePtr wrapReturnType(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & json_return_type, const NullPresence & null_presence)
@@ -946,8 +977,12 @@ private:
 
     static DataTypePtr calculateResultType(const ColumnsWithTypeAndName & arguments)
     {
-        DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
-        return wrapReturnType(arguments, json_return_type, getNullPresense(arguments));
+        const ColumnsWithTypeAndName arguments_without_low_cardinality = removeLowCardinalityFromArguments(arguments);
+
+        DataTypePtr json_return_type
+            = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments_without_low_cardinality));
+        return wrapReturnType(
+            arguments_without_low_cardinality, json_return_type, getNullPresense(arguments_without_low_cardinality));
     }
 
     const bool allow_simdjson;
@@ -1180,11 +1215,11 @@ public:
         static const std::unique_ptr<JSONExtractTreeNode<JSONParser>> node = buildJSONExtractTree<JSONParser>(make_intrusive<DataTypeNumber<NumberType>>());
     }
 
-    static bool insertResultToColumn(IColumn & dest, const Element & element, std::string_view, const FormatSettings & format_settings, String & error)
+    static bool insertResultToColumn(IColumn & dest, const Element & element, std::string_view, const FormatSettings & format_settings, String &)
     {
         NumberType value;
 
-        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/false, /*allow_type_conversion=*/true, /*no_int_truncation_from_double=*/false, format_settings.precise_float_parsing, error))
+        if (!tryGetNumericValueFromJSONElement<JSONParser, NumberType>(value, element, /*convert_bool_to_number=*/false, /*allow_type_conversion=*/true, /*no_int_truncation_from_double=*/false, format_settings.precise_float_parsing, /*error=*/ nullptr))
             return false;
         auto & col_vec = assert_cast<ColumnVector<NumberType> &>(dest);
         col_vec.insertValue(value);
@@ -1306,6 +1341,7 @@ public:
     {
         extract_tree = buildJSONExtractTree<JSONParser>(result_type, function_name);
         insert_settings.insert_default_on_invalid_elements_in_complex_types = true;
+        insert_settings.build_error_messages = false;
     }
 
     bool insertResultToColumn(IColumn & dest, const Element & element, std::string_view, const FormatSettings & format_settings, String & error)
@@ -1358,6 +1394,7 @@ public:
         const auto value_type = typeid_cast<const DataTypeTuple *>(tuple_type.get())->getElements()[1];
         extract_tree = buildJSONExtractTree<JSONParser>(value_type, function_name);
         insert_settings.insert_default_on_invalid_elements_in_complex_types = true;
+        insert_settings.build_error_messages = false;
     }
 
     bool insertResultToColumn(IColumn & dest, const Element & element, std::string_view, const FormatSettings & format_settings, String & error)
@@ -1736,7 +1773,8 @@ private:
                     if (build_paths)
                     {
                         path += '[';
-                        path += std::to_string(index++);
+                        path += std::to_string(index);
+                        ++index;
                         path += ']';
                     }
                     walkValue(array_element, path, dest, format_settings);
@@ -1819,6 +1857,25 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 1
             )"
+        },
+        {
+            "Using integers to access both JSON arrays and JSON objects",
+            R"(
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+            )",
+            R"(
+0
+1
+1
+1
+1
+0
+            )"
         }
         };
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
@@ -1846,25 +1903,6 @@ SELECT isValidJSON('not JSON') = 0;
             R"(
 1
 1
-            )"
-        },
-        {
-            "Using integers to access both JSON arrays and JSON objects",
-            R"(
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-            )",
-            R"(
-0
-1
-1
-1
-1
-0
             )"
         }
         };

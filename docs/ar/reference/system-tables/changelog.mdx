@@ -21,6 +21,7 @@ doc_type: 'reference'
 * `description` ([String](/ar/reference/data-types/string)) — نص الإدخال في سجل التغييرات.
 * `pull_requests` ([Array(UInt32)](/ar/reference/data-types/array)) — أرقام طلبات السحب التي يشير إليها الإدخال.
 * `authors` ([Array(String)](/ar/reference/data-types/array)) — مؤلفو طلبات السحب المشار إليها.
+* `merged_by` ([Array(String)](/ar/reference/data-types/array)) — الأشخاص الذين دمجوا طلبات السحب المشار إليها التي كتبها وكلاء الذكاء الاصطناعي، وهم أعضاء مؤسسة ClickHouse الذين وافقوا على طلب السحب، أو الشخص الذي دمجه إن لم يوافق عليه أحد. يكون العمود فارغًا في الإدخالات الأخرى.
 
 ## مثال {#example}
 

@@ -109,6 +109,26 @@ query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER on)")
 query("COPY copy_header TO STDOUT WITH (HEADER csv)")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER DELIMITER ',')")
 query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false)")
+# A second HEADER is invalid even when the first explicitly disables it.
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER, HEADER false)")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER false, HEADER true)")
+# Repeated options cannot override an earlier value.
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER, FORMAT text)")
+query("COPY copy_header TO STDOUT WITH (FORMAT binary, HEADER, FORMAT csv)")
+query("COPY copy_header TO STDOUT CSV HEADER TEXT")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, DELIMITER ';', HEADER, DELIMITER ',')")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, NULL '', HEADER, NULL '')")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, QUOTE '|', HEADER, QUOTE '\"')")
+# Parenthesized lists cannot contain empty entries.
+query("COPY copy_header TO STDOUT WITH (,HEADER)")
+query("COPY copy_header TO STDOUT WITH (HEADER,, FORMAT csv)")
+query("COPY copy_header TO STDOUT WITH (HEADER,)")
+# A comma ends a bare `HEADER` but cannot supply a required value.
+query("COPY copy_header TO STDOUT WITH (DELIMITER, FORMAT csv)")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER, DELIMITER, ',')")
+query("COPY copy_header TO STDOUT WITH (FORMAT csv, HEADER, NULL, '')")
+query("COPY copy_header TO STDOUT WITH (HEADER, FORMAT csv)")
+query("COPY copy_header TO STDOUT (FORMAT csv, HEADER, DELIMITER ',')")
 # The legacy grammar: `HEADER` takes no value and may be followed by another option.
 query("COPY copy_header TO STDOUT HEADER CSV")
 query("COPY copy_header TO STDOUT CSV HEADER DELIMITER ','")

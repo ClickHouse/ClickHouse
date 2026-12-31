@@ -24,6 +24,7 @@
 #include <Common/quoteString.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Settings.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <filesystem>
@@ -175,8 +176,24 @@ DatabaseTablesIteratorPtr DatabasePostgreSQL::getTablesIterator(ContextPtr local
         /// Apply the filter before `fetchTable`: it queries the remote structure of one table, so
         /// a query that names the tables it wants must not pay for the whole schema.
         for (const auto & table_name : table_names)
-            if (!detached_or_dropped.contains(table_name) && (!filter_by_table_name || filter_by_table_name(table_name)))
+        {
+            if (detached_or_dropped.contains(table_name) || (filter_by_table_name && !filter_by_table_name(table_name)))
+                continue;
+
+            /// A table whose structure cannot be fetched is skipped, but a connection failure stops the
+            /// enumeration, so an unreachable server does not cost one connection attempt per table.
+            try
+            {
                 tables[table_name] = fetchTable(table_name, local_context, true);
+            }
+            catch (...)
+            {
+                if (toleratedConnectionFailureLogLevel() == LogsLevel::warning)
+                    throw;
+                tryLogCurrentException(
+                    __PRETTY_FUNCTION__, fmt::format("Cannot fetch structure of table {}", getTableNameForLogs(table_name)));
+            }
+        }
     }
     catch (...)
     {
@@ -195,6 +212,7 @@ DatabaseTablesIteratorPtr DatabasePostgreSQL::getTablesIterator(ContextPtr local
 DatabaseDetachedTablesSnapshotIteratorPtr DatabasePostgreSQL::getDetachedTablesIterator(
     ContextPtr /* context */, const FilterByNameFunction & filter_by_table_name, bool /* skip_not_loaded */) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabasePostgreSQL::getDetachedTablesIterator");
     SnapshotDetachedTables snapshot;
     std::lock_guard lock(mutex);
     for (const auto & table_name : detached_or_dropped)
@@ -519,6 +537,7 @@ void DatabasePostgreSQL::loadStoredObjects(ContextMutablePtr /* context */, Load
 
 void DatabasePostgreSQL::removeOutdatedTables()
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabasePostgreSQL::removeOutdatedTables");
     std::lock_guard lock{mutex};
 
     std::set<std::string> actual_tables;
@@ -729,12 +748,12 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         PostgreSQLSettings postgresql_settings;
         postgresql_settings.loadFromQueryContext(*args.context);
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             configuration = StoragePostgreSQL::processNamedCollectionResult(
                 *named_collection, &postgresql_settings, args.context,
                 globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
-            use_table_cache = named_collection->getOrDefault<UInt64>("use_table_cache", 0);
+            use_table_cache = named_collection->getOrDefault<bool>("use_table_cache", false);
         }
         else
         {
@@ -867,11 +886,16 @@ TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named
 | SERIAL           | [UInt32](/reference/data-types/int-uint)         |
 | BIGSERIAL        | [UInt64](/reference/data-types/int-uint)         |
 | TEXT, CHAR       | [String](/reference/data-types/string)           |
+| BYTEA            | [String](/reference/data-types/string) (see note below) |
 | INTEGER          | Nullable([Int32](/reference/data-types/int-uint))|
 | ARRAY            | [Array](/reference/data-types/array)             |
 
 <Note>
 PostgreSQL `numeric(p, 0)` with a precision `p` greater than 76 (the maximum supported by `Decimal256`) — for example `numeric(78, 0)`, commonly used to store 256-bit integers — is mapped to [`Int256`](/reference/data-types/int-uint) instead of `Decimal`. Values that do not fit into the `Int256` range are rejected with an error.
+</Note>
+
+<Note>
+A `bytea` value is read as its bytes, and a `String` is written into a `bytea` column as its bytes. Conditions on `bytea` columns are evaluated by ClickHouse and are not sent to PostgreSQL. To read and write the text form of the values (`\x...`) instead, as in versions before 27.1, disable the `postgresql_decode_bytea` setting.
 </Note>
 
 ## Examples of use {#examples-of-use}

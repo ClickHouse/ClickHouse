@@ -117,9 +117,16 @@ lectura hasta que se ejecuta `OPTIMIZE TABLE ... MANIFEST`.
 El nuevo archivo de manifiesto de una partición absorbe las entradas de los archivos de manifiesto más recientes de la instantánea anterior que tengan la
 misma partición única, hasta un máximo de [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) bytes
 de estos, siempre que haya al menos [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
-archivos de manifiesto contando el nuevo. Solo se fusionan los archivos de manifiesto que comparten la especificación de particionamiento, el esquema y el formato de archivo de la
-inserción, y solo los de una única partición, para que `ALTER TABLE ... DROP PARTITION` siga funcionando. No se fusiona nada
-con [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
+archivos de manifiesto contando el nuevo. De esta forma solo se fusionan los archivos de manifiesto que comparten la especificación de particionamiento, el esquema y el formato de archivo de la
+inserción, y solo los de una única partición, y no cuando se usa
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/es/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
+
+Los archivos de manifiesto de datos pequeños que quedan de la instantánea anterior, cualesquiera que sean sus particiones, especificaciones de particionamiento y
+esquemas, se fusionan después en menos archivos si la nueva instantánea fuera a tener más de
+[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/es/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact), o más que el valor de la propiedad de tabla Iceberg
+`commit.manifest.min-count-to-merge` si está definida. Un archivo de manifiesto fusionado de esta forma puede listar archivos de datos de varias
+particiones, y `ALTER TABLE ... DROP PARTITION` lo reescribe sin los archivos de la partición eliminada. La propiedad de tabla
+Iceberg `commit.manifest-merge.enabled` = `false` deshabilita únicamente esta segunda fusión.
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 
@@ -131,7 +138,7 @@ Un `INSERT` en una tabla Iceberg particionada escribe un único archivo de manif
 y PyIceberg, en lugar de un archivo de manifiesto por partición. Los streams de inserción hacen commit de forma conjunta, por lo que se escribe un manifiesto
 por cada instantánea de la que el `INSERT` hace commit; consulte `iceberg_insert_snapshot_interval_minutes`.
 Además, `OPTIMIZE TABLE ... MANIFEST` fusiona en uno solo los manifiestos de distintas particiones.
-`ALTER TABLE ... DROP PARTITION` no puede eliminar una partición cuyo manifiesto se comparte con otras particiones.
+`ALTER TABLE ... DROP PARTITION` reescribe dicho manifiesto sin los archivos de la partición eliminada.
 
 ## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
 

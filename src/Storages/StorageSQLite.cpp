@@ -22,6 +22,7 @@
 #include <Core/Settings.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSubquery.h>
 #include <Processors/Formats/Impl/SQLiteCommon.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/SelectQueryInfo.h>
@@ -778,6 +779,9 @@ void registerStorageSQLite(StorageFactory & factory)
     {
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::SQLITE,
+        /// A query sent to SQLite as text.
+        .is_expression_argument_fn = [](const ASTs & arguments, size_t position)
+        { return position == 1 && arguments[1]->as<ASTSubquery>(); },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -944,7 +948,7 @@ ColumnsDescription doQueryResultStructure(sqlite3 * sqlite_db, const String & qu
     /// are no evidence against the declared type, so both keep it. This only ever widens the inferred type
     /// (to `Float64`, or to `String`), never narrows it. Later rows are covered by the read path, which is
     /// fail-closed for every column of a query-backed read.
-    const auto wrapped = "SELECT * FROM (" + query + ") AS __subquery";
+    const auto wrapped = buildQueryForExternalDatabaseSubquery(query, {}, IdentifierQuotingStyle::BackticksSQLite);
 
     /// Preparing loads the database schema and needs a shared lock; retry instead of failing while a
     /// concurrent writer holds an exclusive lock, like the scan paths do.

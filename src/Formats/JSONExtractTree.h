@@ -45,6 +45,8 @@ struct JSONExtractInsertSettings
     /// If true, `Bool` accepts only JSON booleans, not numbers or numeric strings.
     /// Used inside `VariantNode` so that `Variant(Bool, IntT)` keeps `2` as `IntT` instead of `true`.
     bool no_number_to_bool_conversion = false;
+    /// If false, the caller ignores `error` when an insertion fails, so a node need not set it.
+    bool build_error_messages = true;
 };
 
 /// The insert settings the `JSON` data type parses its text with.
@@ -73,7 +75,8 @@ std::unique_ptr<JSONExtractTreeNode<JSONParser>> buildJSONExtractTreeForDynamicP
 template <typename JSONParser>
 bool jsonElementToString(const typename JSONParser::Element & element, WriteBuffer & buf, const FormatSettings & format_settings, size_t max_depth = 0);
 
+/// `error` may be nullptr if the caller does not need the reason of a failure.
 template <typename JSONParser, typename NumberType>
-bool tryGetNumericValueFromJSONElement(NumberType & value, const typename JSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String & error);
+bool tryGetNumericValueFromJSONElement(NumberType & value, const typename JSONParser::Element & element, bool convert_bool_to_number, bool allow_type_conversion, bool no_int_truncation_from_double, bool precise_float_parsing, String * error);
 
 }

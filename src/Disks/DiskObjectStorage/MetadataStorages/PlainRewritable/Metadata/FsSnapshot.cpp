@@ -434,6 +434,23 @@ std::optional<FileRemoteInfo> FsSnapshot::getFileRemoteInfo(const std::string & 
     return directory_remote_info->files.at(pathToGenericString(normalized_path.filename()));
 }
 
+std::optional<std::pair<std::string, FileRemoteInfo>> FsSnapshot::getFileBlobKeyAndRemoteInfo(const std::string & path) const
+{
+    UniqueLock lock(mutex);
+    const auto normalized_path = normalizePath(path);
+    const auto node = walk(root, normalized_path.parent_path());
+
+    if (!node || isVirtual(node))
+        return std::nullopt;
+
+    const auto file_name = pathToGenericString(normalized_path.filename());
+    const auto it = node->info->files.find(file_name);
+    if (it == node->info->files.end())
+        return std::nullopt;
+
+    return std::pair{getBlobKey(*node->info, file_name, it->second), it->second};
+}
+
 bool FsSnapshot::existsFile(const std::string & path) const
 {
     UniqueLock lock(mutex);

@@ -100,7 +100,9 @@ select a, count() from dist_t_different_dbs group by a, b order by a limit 5 off
 504	2000
 1000000
 -- { echoOn } --
-explain pipeline select a from pr_t group by a order by a limit 5 offset 500 settings parallel_replicas_local_plan=0;
+-- The step that reads from the other replicas is named `ReadFromRemoteParallelReplicas` with query-based parallel replicas and
+-- `ReadFromParallelReplicas` with plan-based ones; the pipelines are otherwise the same.
+select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) settings parallel_replicas_local_plan=0;
 (Expression)
 ExpressionTransform
   (Limit)
@@ -117,8 +119,8 @@ ExpressionTransform
                 MergingAggregatedBucketTransform × 4
                   Resize 1 → 4
                     GroupingAggregatedTransform 3 → 1
-                      (ReadFromRemoteParallelReplicas)
-explain pipeline select a from pr_t group by a order by a limit 5 offset 500 SETTINGS parallel_replicas_local_plan=1;
+                      (ReadFromParallelReplicas)
+select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) SETTINGS parallel_replicas_local_plan=1;
 (Expression)
 ExpressionTransform
   (Limit)
@@ -145,7 +147,7 @@ ExpressionTransform
                                 ExpressionTransform × 4
                                   (ReadFromMergeTree)
                                   MergeTreeSelect(pool: ReadPoolParallelReplicasInOrder, algorithm: InOrder) × 4 0 → 1
-                      (ReadFromRemoteParallelReplicas)
+                      (ReadFromParallelReplicas)
 select a, count() from pr_t group by a order by a limit 5 offset 500;
 500	1000
 501	1000

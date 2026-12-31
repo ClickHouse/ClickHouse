@@ -328,6 +328,8 @@ struct TestBatch {
 struct TestConsumer {
     schema: Mutex<Option<SchemaRef>>,
     chunks: Mutex<Vec<(u64, TestBatch)>>,
+    /// The rows of the file of each delivered split, by split index.
+    split_rows: Mutex<Vec<(u64, std::ops::Range<u64>)>>,
     finished: Mutex<Option<Option<String>>>,
     condvar: Condvar,
     /// Rejects this one split.
@@ -352,6 +354,7 @@ impl TestConsumer {
         Arc::new(Self {
             schema: Mutex::new(None),
             chunks: Mutex::new(Vec::new()),
+            split_rows: Mutex::new(Vec::new()),
             finished: Mutex::new(None),
             condvar: Condvar::new(),
             fail_on_split,
@@ -420,6 +423,8 @@ unsafe extern "C" fn test_on_chunk(
     context: *mut c_void,
     split: *mut FFI_VortexSplit,
     split_index: u64,
+    row_begin: u64,
+    row_end: u64,
 ) -> i32 {
     let split = unsafe { split.as_mut() };
     let consumer = unsafe { &*(context as *const TestConsumer) };
@@ -451,6 +456,11 @@ unsafe extern "C" fn test_on_chunk(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((split_index, batch));
+    consumer
+        .split_rows
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((split_index, row_begin..row_end));
     0
 }
 
@@ -524,6 +534,9 @@ fn scan_options() -> FFI_VortexScanOptions {
         max_splits_in_flight: 0,
         // The tests below assert on the split sequence, so they ask for the empty ones too.
         report_empty_splits: true,
+        bucket_rows: 0,
+        buckets: ptr::null(),
+        num_buckets: 0,
     }
 }
 
@@ -533,6 +546,7 @@ fn reader_options(io_concurrency: u32, coalesce: Option<(u64, u64)>) -> FFI_Vort
         io_concurrency,
         coalesce_max_gap_bytes,
         coalesce_max_read_bytes,
+        footer: ptr::null(),
     }
 }
 
@@ -1322,6 +1336,148 @@ fn ffi_scan_on_host_threads() {
     }
 }
 
+/// The row indices of the delivered splits, sorted, after checking that each split has only rows
+/// of the range it was delivered with, and that the range is inside one of `buckets`.
+fn check_split_rows(consumer: &TestConsumer, bucket_rows: u64, buckets: &[u64]) -> Vec<u64> {
+    let split_rows: std::collections::HashMap<u64, std::ops::Range<u64>> = consumer
+        .split_rows
+        .lock()
+        .expect("lock")
+        .iter()
+        .cloned()
+        .collect();
+    let mut rows = Vec::new();
+    for (split_index, batch) in consumer.chunks.lock().expect("lock").iter() {
+        let range = &split_rows[split_index];
+        assert!(range.start < range.end, "split {split_index}: {range:?}");
+        for bucket in range.start / bucket_rows..=(range.end - 1) / bucket_rows {
+            assert!(buckets.contains(&bucket), "split {split_index}: {range:?}");
+        }
+        for row in batch.columns[0].integers() {
+            assert!(
+                range.contains(&(row as u64)),
+                "row {row} of split {split_index}: {range:?}"
+            );
+            rows.push(row as u64);
+        }
+    }
+    rows.sort_unstable();
+    rows
+}
+
+/// A scan with buckets reads the buckets it is given, every row of them once, and delivers each
+/// split with the rows it covers - also when the buckets do not follow the chunks of the file.
+#[test]
+fn ffi_scan_buckets() {
+    let batches: Vec<RecordBatch> = (0..64)
+        .map(|batch| {
+            let ids: Vec<i64> = (0..10_000).map(|i| batch * 10_000 + i).collect();
+            let names: Vec<Option<&str>> = ids.iter().map(|_| Some("x")).collect();
+            test_batch(ids, names)
+        })
+        .collect();
+    let total_rows = 640_000u64;
+    let bucket_rows = 50_000u64;
+    let all_buckets: Vec<u64> = (0..13).collect();
+    let mut file = TestFile::new(unsafe { write_file(batches) });
+
+    let host = TestHost::new(4);
+    unsafe {
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(4, None));
+        let id = CString::new("id").expect("valid name");
+        let columns = [id.as_ptr()];
+        let mut options = scan_options();
+        options.columns = columns.as_ptr();
+        options.num_columns = 1;
+        options.row_index_column = true;
+        options.bucket_rows = bucket_rows;
+
+        let consumer = run_scan(reader, &options, None, true);
+        assert_eq!(consumer.wait(), None);
+        let rows = check_split_rows(&consumer, bucket_rows, &all_buckets);
+        assert_eq!(rows, (0..total_rows).collect::<Vec<_>>());
+
+        // The runs of buckets cut the splits at their ends.
+        let buckets = [1u64, 2, 5, 12];
+        options.buckets = buckets.as_ptr();
+        options.num_buckets = buckets.len() as u64;
+        let consumer = run_scan(reader, &options, None, true);
+        assert_eq!(consumer.wait(), None);
+        let rows = check_split_rows(&consumer, bucket_rows, &buckets);
+        let expected: Vec<u64> = buckets
+            .iter()
+            .flat_map(|bucket| {
+                bucket * bucket_rows..std::cmp::min((bucket + 1) * bucket_rows, total_rows)
+            })
+            .collect();
+        assert_eq!(rows, expected);
+        // The split indices stay consecutive over the runs of buckets.
+        let indices = consumer.split_indices();
+        assert!(indices
+            .iter()
+            .enumerate()
+            .all(|(i, index)| *index == i as u64));
+
+        // Only the splits with rows of the filter deliver rows.
+        options.buckets = ptr::null();
+        options.num_buckets = 0;
+        let column = vortex_ffi_expr_column(id.as_ptr(), std::ptr::null_mut());
+        let literal = vortex_ffi_expr_literal_int(
+            FFI_VortexPrimitiveType::I64,
+            120_000,
+            std::ptr::null_mut(),
+        );
+        let filter = vortex_ffi_expr_compare(
+            FFI_VortexComparisonOperator::Lt,
+            column,
+            literal,
+            std::ptr::null_mut(),
+        );
+        options.filter = filter;
+        options.report_empty_splits = false;
+        let consumer = run_scan(reader, &options, None, true);
+        assert_eq!(consumer.wait(), None);
+        let rows = check_split_rows(&consumer, bucket_rows, &all_buckets);
+        assert_eq!(rows, (0..120_000).collect::<Vec<_>>());
+        let first_rows: Vec<u64> = consumer
+            .split_rows
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(_, range)| range.start)
+            .collect();
+        assert!(first_rows.iter().all(|&row| row < 120_000));
+        vortex_ffi_expr_free(filter);
+        vortex_ffi_expr_free(literal);
+        vortex_ffi_expr_free(column);
+        options.filter = std::ptr::null();
+
+        // Wrong buckets, and buckets with a row range, fail to create the scan.
+        let consumer = TestConsumer::new(None);
+        let callbacks = consumer.scan_callbacks();
+        for buckets in [&[2u64, 1][..], &[1, 1][..], &[13][..]] {
+            options.buckets = buckets.as_ptr();
+            options.num_buckets = buckets.len() as u64;
+            let mut error: *mut c_char = std::ptr::null_mut();
+            let scan = vortex_ffi_scan_create(reader, &options, &callbacks, &mut error);
+            assert!(scan.is_null());
+            assert!(!error.is_null());
+            vortex_ffi_free_string(error);
+        }
+        options.buckets = ptr::null();
+        options.num_buckets = 0;
+        options.row_range_begin = 10;
+        options.row_range_end = 20;
+        let mut error: *mut c_char = std::ptr::null_mut();
+        let scan = vortex_ffi_scan_create(reader, &options, &callbacks, &mut error);
+        assert!(scan.is_null());
+        assert!(!error.is_null());
+        vortex_ffi_free_string(error);
+
+        vortex_ffi_reader_free(reader);
+    }
+}
+
 /// A cancelled scan stops without announcing an end.
 #[test]
 fn ffi_scan_cancel() {
@@ -1493,6 +1649,72 @@ fn ffi_read_coalescing() {
         coalesced < plain,
         "coalesced {coalesced} reads, plain {plain} reads"
     );
+}
+
+/// The footer of an earlier reader opens the file without a read and scans the same rows. A reader
+/// opened with a footer and a small file give no footer, and a footer does not open a file too
+/// short for its segments.
+#[test]
+fn ffi_open_with_footer() {
+    let batches: Vec<RecordBatch> = (0..8)
+        .map(|batch| {
+            let ids: Vec<i64> = (0..10_000).map(|i| batch * 10_000 + i).collect();
+            let names: Vec<String> = ids.iter().map(|id| format!("{:016x}", id * 7919)).collect();
+            test_batch(ids, names.iter().map(|name| Some(name.as_str())).collect())
+        })
+        .collect();
+    let data = unsafe { write_file(batches) };
+    let host = TestHost::new(2);
+    unsafe {
+        let mut file = TestFile::new(data.clone());
+        let reader = open_reader(host.runtime(), &mut file, &reader_options(1, None));
+        let footer = vortex_ffi_reader_footer(reader);
+        assert!(!footer.is_null());
+        assert!(vortex_ffi_footer_memory_estimate(footer) > 0);
+        vortex_ffi_reader_free(reader);
+
+        let mut file = TestFile::new(data.clone());
+        let mut options = reader_options(1, None);
+        options.footer = footer;
+        let reader = open_reader(host.runtime(), &mut file, &options);
+        assert_eq!(file.reads(), 0);
+        assert!(vortex_ffi_reader_footer(reader).is_null());
+        assert_eq!(vortex_ffi_reader_row_count(reader), 80_000);
+        let consumer = run_scan(reader, &scan_options(), None, true);
+        assert_eq!(consumer.rows(), 80_000);
+        let mut chunks = consumer.chunks.lock().expect("lock");
+        chunks.sort_by_key(|(index, _)| *index);
+        let ids: Vec<i64> = chunks
+            .iter()
+            .flat_map(|(_, batch)| batch.columns[0].integers().collect::<Vec<_>>())
+            .collect();
+        assert_eq!(ids, (0..80_000).collect::<Vec<_>>());
+        drop(chunks);
+        vortex_ffi_reader_free(reader);
+
+        let mut short_file = TestFile::new(data[..data.len() / 2].to_vec());
+        let mut error: *mut c_char = ptr::null_mut();
+        let short_reader = vortex_ffi_reader_open(
+            host.runtime(),
+            short_file.context(),
+            read_from_vec,
+            short_file.data.len() as u64,
+            &options,
+            &mut error,
+        );
+        assert!(short_reader.is_null());
+        assert!(!error.is_null());
+        vortex_ffi_free_string(error);
+        vortex_ffi_footer_free(footer);
+
+        let mut small_file = TestFile::new(write_file(vec![test_batch(
+            vec![1, 2, 3],
+            vec![None, Some("a"), Some("b")],
+        )]));
+        let small_reader = open_reader(host.runtime(), &mut small_file, &reader_options(1, None));
+        assert!(vortex_ffi_reader_footer(small_reader).is_null());
+        vortex_ffi_reader_free(small_reader);
+    }
 }
 
 /// Nothing in here owns a thread: no reactor and no blocking pool may be left standing.

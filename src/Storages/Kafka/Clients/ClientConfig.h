@@ -160,6 +160,13 @@ struct ClientConfig
     /// when an expression matches a part of it; `^` and `$` anchor the expression.
     std::vector<String> excluded_topics;
 
+    /// Called with the address of every connection before the client makes it. The addresses come from
+    /// `bootstrap_brokers` and also from the brokers themselves (the brokers of a `Metadata` response,
+    /// the coordinator of a `FindCoordinator` response), so this is where the user of the client decides
+    /// which of them it may connect to. It throws to refuse the address, and then nothing is sent to it.
+    /// Empty: every address is allowed.
+    std::function<void(const String & host, UInt16 port)> connection_validator;
+
     std::chrono::milliseconds connect_timeout{10'000};
     /// Default per-operation deadline when the caller passes none.
     std::chrono::milliseconds request_timeout{30'000};

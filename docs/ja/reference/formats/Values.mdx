@@ -85,15 +85,27 @@ SELECT * FROM prices ORDER BY total;
 式は、クエリを実行するユーザーのアクセス権で評価されます。これは、その式がクエリ自体に記述されている場合と同じです。たとえば、データ内のサブクエリは、
 そのユーザーが読み取り可能なテーブルしか読み取れません。
 
-ストリーミングテーブルエンジン ([Kafka](/ja/reference/engines/table-engines/integrations/kafka)、
-[RabbitMQ](/ja/reference/engines/table-engines/integrations/rabbitmq)、
-[NATS](/ja/reference/engines/table-engines/integrations/nats)、
-[S3Queue](/ja/reference/engines/table-engines/integrations/s3queue)、
-[FileLog](/ja/reference/engines/table-engines/special/filelog) など) は、materialized view にデータを供給する際に
-自らデータを消費するため、アクセス権を適用できるユーザーが存在しません。[Dictionary](/ja/reference/statements/create/dictionary) のソース
-(ファイル、HTTPサーバーの応答、コマンドの出力) についても同様です。このようなデータでは、
-設定にかかわらず式が解釈されることはありません。受け付けられるのはリテラルのみで、
-リテラル以外の値は構文解析エラーになります。
+サーバーがデータを読み取る際、式が解釈されるのは、ユーザーのアクセス権が適用される場合に限られます。
+いずれのアクセス権も適用されない場合は、設定にかかわらず、受け付けられるのはリテラルのみです。
+その場合、リテラル以外の値は構文解析エラーになります。
+
+たとえば、次のものが読み取るデータには、どのユーザーのアクセス権も適用されません。
+
+* materialized view にデータを供給する際のストリーミングテーブルエンジン ([Kafka](/ja/reference/engines/table-engines/integrations/kafka)、
+  [RabbitMQ](/ja/reference/engines/table-engines/integrations/rabbitmq)、
+  [NATS](/ja/reference/engines/table-engines/integrations/nats)、
+  [S3Queue](/ja/reference/engines/table-engines/integrations/s3queue)、
+  [FileLog](/ja/reference/engines/table-engines/special/filelog) など)
+* [Dictionary](/ja/reference/statements/create/dictionary) のソース (ファイル、
+  HTTPサーバーの応答、コマンドの出力)
+* ミューテーション
+* イニシエーターとして実行されない分散DDLクエリ (サーバー設定
+  `distributed_ddl_use_initial_user_and_roles` を参照)
+* ユーザーが指定されていない起動スクリプト
+* `SQL SECURITY NONE` が指定されたビューやその他のオブジェクト
+
+`clickhouse-client` と `clickhouse-local` は、自身でパースするデータ内の式を自ら解釈します
+(例: インラインの `INSERT ... VALUES`)。
 
 ### データの選択 {#selecting-data}
 

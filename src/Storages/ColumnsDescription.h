@@ -64,6 +64,7 @@ struct GetColumnsOptions
         OrdinaryAndAliases = Ordinary | Aliases,
         AllPhysical = Ordinary | Materialized,
         AllPhysicalAndAliases = AllPhysical | Aliases,
+        AllPhysicalAndEphemeral = AllPhysical | Ephemeral,
         All = AllPhysical | Aliases | Ephemeral,
     };
 
@@ -185,6 +186,9 @@ public:
     NamesAndTypesList getEphemeral() const;
     NamesAndTypesList getAllPhysical() const; /// ordinary + materialized.
     NamesAndTypesList getAll() const; /// ordinary + materialized + aliases + ephemeral
+    /// A copy with the `EPHEMERAL` columns made ordinary. A `StorageSnapshot` does not resolve `EPHEMERAL` columns, so an
+    /// expression evaluated on insert (`DEFAULT`, `MATERIALIZED`), which can read them, is analyzed over a `StorageDummy` of these.
+    ColumnsDescription withEphemeralColumnsAsOrdinary() const;
     /// Returns .size0/.null/...
     NamesAndTypesList getSubcolumns(const String & name_in_storage) const;
     /// Returns column_name.*
@@ -192,8 +196,11 @@ public:
 
     using ColumnTTLs = std::unordered_map<String, ASTPtr>;
     ColumnTTLs getColumnTTLs() const;
+    /// Only what a definition without a column list stores: names, types re-created from their names, and defaults.
+    ColumnsDescription cloneNamesTypesAndDefaults() const;
     /// Drops every column TTL, leaving the rest of each column as it is.
     void clearColumnTTLs();
+    void clearSubcolumnCodecs();
     /// Drops every column TTL and puts each column back through the checks that `add` runs.
     void resetColumnTTLs();
 
@@ -239,9 +246,16 @@ public:
     /// first-matching-prefix logic as identifier resolution, so the check authorizes exactly the column the query
     /// reads from. A grant or revoke on the exact subcolumn name takes precedence over its column, so such a
     /// subcolumn is returned unchanged. Names that are not subcolumns (real columns, including columns literally
-    /// containing a dot, or unknown names such as virtual columns) are returned unchanged. The result is deduplicated
-    /// while preserving the order of first appearance.
+    /// containing a dot, or unknown names such as virtual columns) are returned unchanged. A column of a flattened
+    /// `Nested` structure without a grant or revoke of its own is checked as the structure name when that name is
+    /// denied, so `REVOKE SELECT(n)` applies to its columns. The result is deduplicated while preserving the order of
+    /// first appearance.
     Names getColumnNamesForSelectAccessCheck(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const;
+
+    /// Returns the names `n` of the flattened `Nested` structures the column `n.x` may belong to: every prefix of its
+    /// name ending before a dot that is not itself a column, as the name of a `Nested` column may contain a dot. None
+    /// for a column whose type is not `Array`; a name that is not a column here may belong to any of them.
+    Names getFlattenedNestedNames(const String & column_name) const;
 
     /// Returns the names of the real subcolumns of the column `column_name` that have a grant of `flags` on their exact
     /// name which they do not inherit from the column (e.g. ``GRANT SELECT(`json.a`)`` without a grant on `json`).
@@ -269,6 +283,12 @@ public:
     std::optional<NameAndTypePair> tryGetPhysical(const String & column_name) const;
     std::optional<NameAndTypePair> tryGetColumnOrSubcolumn(GetColumnsOptions::Kind kind, const String & column_name) const;
     std::optional<NameAndTypePair> tryGetColumn(const GetColumnsOptions & options, const String & column_name) const;
+
+    /// A subcolumn that an expression over the columns of the table requires, extracted from a block of these columns.
+    /// The name is resolved as the table resolves it, not by the first column of the block that offers such a
+    /// subcolumn: next to a `JSON` column `a` and a `Tuple` column `a.x`, the subcolumn `a.x.y` is the element of
+    /// `a.x`, not the path `x.y` of `a`. A name that the table does not resolve is looked up in the block.
+    ColumnWithTypeAndName getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const;
 
     /// A subcolumn of any column by its full name (`payload.ts`). Nothing for the name of a column or for an unknown name.
     std::optional<NameAndTypePair> tryGetSubcolumn(const String & subcolumn_name) const;
@@ -394,8 +414,15 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// arrayJoin function.
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
+/// With `reject_always_failing_defaults`, `validateColumnsDefaultsAndGetSampleBlock` also rejects the defaults that fail
+/// every time they are computed.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
+Block validateColumnsDefaultsAndGetSampleBlock(
+    ASTPtr default_expr_list,
+    const NamesAndTypesList & all_columns,
+    ContextPtr context,
+    const NameSet & insert_time_default_columns = {},
+    bool reject_always_failing_defaults = false);
 
 /// Whether a PREWHERE contract (`IStorage::supportedPrewhereColumns`, a set of top-level names)
 /// admits `column_name`: directly, or - when `include_subcolumns` is set

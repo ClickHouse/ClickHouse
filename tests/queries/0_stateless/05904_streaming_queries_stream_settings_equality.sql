@@ -13,7 +13,8 @@
 -- `single_join_prefer_left_table` (default 1, docs/reference/settings/session-settings/other.mdx:1733)
 -- is turned off, because it resolves such an ambiguity by preferring the left table before it is
 -- reported. Each pair of modifier sets below stops the comparison at a different field: subscription,
--- ordering, cursor presence, cursor content, watermark presence, watermark expression.
+-- ordering, cursor presence, cursor content, watermark presence, watermark expression, window presence,
+-- window intervals.
 
 SET enable_streaming_queries = 1;
 SET single_join_prefer_left_table = 0;
@@ -45,10 +46,11 @@ SELECT 'equal cursors', count(k)
 FROM t_stream_settings_eq AS a STREAM BOUNDED CURSOR {'all': {'block_number': 0}},
      t_stream_settings_eq AS b STREAM BOUNDED CURSOR {'all': {'block_number': 0}};
 
--- Equal watermarks: the time attribute and the watermark expression match.
+-- Equal watermarks: the time attribute and the watermark expression match, so `k` is not ambiguous.
+-- The query is rejected later, as a join over an unbounded stream.
 SELECT 'equal watermarks', count(k)
-FROM t_stream_settings_eq AS a STREAM BOUNDED WATERMARK FOR ts AS ts,
-     t_stream_settings_eq AS b STREAM BOUNDED WATERMARK FOR ts AS ts;
+FROM t_stream_settings_eq AS a STREAM WATERMARK FOR ts AS ts,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
 
 -- The subscription differs: a bounded stream delivers one snapshot, an unbounded one never ends.
 SELECT 'subscription', count(k)
@@ -72,12 +74,22 @@ FROM t_stream_settings_eq AS a STREAM BOUNDED CURSOR {'all': {'block_number': 0}
 
 -- A watermark on one side only.
 SELECT 'watermark presence', count(k)
-FROM t_stream_settings_eq AS a STREAM BOUNDED,
-     t_stream_settings_eq AS b STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError AMBIGUOUS_IDENTIFIER }
+FROM t_stream_settings_eq AS a STREAM,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 -- Two watermarks with different expressions over the same time attribute.
 SELECT 'watermark expression', count(k)
-FROM t_stream_settings_eq AS a STREAM BOUNDED WATERMARK FOR ts AS ts,
-     t_stream_settings_eq AS b STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 1 SECOND; -- { serverError AMBIGUOUS_IDENTIFIER }
+FROM t_stream_settings_eq AS a STREAM WATERMARK FOR ts AS ts,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts - INTERVAL 1 SECOND; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+-- A window on one side only.
+SELECT 'window presence', count(k)
+FROM t_stream_settings_eq AS a STREAM WATERMARK FOR ts AS ts,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+-- Two windows of different lengths.
+SELECT 'window intervals', count(k)
+FROM t_stream_settings_eq AS a STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE,
+     t_stream_settings_eq AS b STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 2 MINUTE; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 DROP TABLE t_stream_settings_eq;
