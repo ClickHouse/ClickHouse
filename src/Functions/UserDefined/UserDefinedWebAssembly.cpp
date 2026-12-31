@@ -576,6 +576,9 @@ public:
     /// returns a plain ColumnVector which the Analyzer does not fold.
     bool useDefaultImplementationForConstants() const override { return user_defined_function->getIsDeterministic(); }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {}; }
+    /// The function can fail on a value that no row uses: one that stays in the dictionary of a `LowCardinality` argument,
+    /// or one behind a NULL.
+    bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     bool isSuitableForConstantFolding() const override { return user_defined_function->getIsDeterministic(); }
 
