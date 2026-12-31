@@ -1,0 +1,32 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+        <max_insert_threads>8</max_insert_threads>
+    </settings>
+
+    <!-- Benchmarks PromQL `count_values` with few values (the usual case, such as `up`) and with many values, and over a long grid. -->
+
+    <create_query>
+        CREATE TABLE promql_count_values_ts ENGINE = TimeSeries
+    </create_query>
+
+    <!-- 4000 series, a sample every 10s over [100, 1290]: 120 grid points. -->
+    <fill_query>
+        INSERT INTO promql_count_values_ts (metric_name, tags, samples)
+        SELECT
+            metric,
+            map('instance', toString(number), 'job', toString(number % 10), 'namespace', toString(number % 100)),
+            arrayMap(
+                step -> (toDateTime64(100 + step * 10, 3), if(metric = 'up', sipHash64(number, step) % 50 != 0, sipHash64(number, step) % 10000)),
+                range(120))
+        FROM numbers_mt(4000)
+        ARRAY JOIN ['up', 'load'] AS metric
+    </fill_query>
+
+    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values("value", up)', 100, 1290, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values by (namespace) ("value", up)', 100, 1290, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values("value", load)', 100, 1290, 10) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_count_values_ts', 'count_values("value", up)', 100, 1290, 2) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS promql_count_values_ts</drop_query>
+</test>

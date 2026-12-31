@@ -8,12 +8,14 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <Common/Exception.h>
 #include <Common/isValidUTF8.h>
 #include <Common/quoteString.h>
 
 #include <algorithm>
+#include <limits>
 
 
 namespace DB::ErrorCodes
@@ -29,55 +31,8 @@ namespace
 {
 constexpr const char * SAMPLE = "sample";
 constexpr const char * TIME_INDEX = "time_index";
-constexpr const char * LABEL_VALUE = "label_value";
-constexpr const char * SET_GROUP = "set_group";
+constexpr const char * VALUE_BITS = "value_bits";
 constexpr const char * VALUE_COUNT = "value_count";
-constexpr const char * COUNT_PAIRS = "count_pairs";
-constexpr const char * COUNTS = "counts";
-
-ASTPtr setValueLabel(ASTPtr group, const String & label_name)
-{
-    auto tags_without_value_label = makeASTFunction(
-        "timeSeriesGroupToTags", makeASTFunction("timeSeriesRemoveTag", std::move(group), make_intrusive<ASTLiteral>(label_name)));
-
-    return makeASTFunction(
-        "timeSeriesTagsToGroup",
-        std::move(tags_without_value_label),
-        make_intrusive<ASTLiteral>(label_name),
-        make_intrusive<ASTIdentifier>(LABEL_VALUE));
-}
-
-ASTPtr transformGroup(
-    const PrometheusQueryTree::AggregationOperator * operator_node,
-    ASTPtr group,
-    const String & label_name,
-    MetricNameCount & metric_name_count)
-{
-    if (operator_node->without)
-    {
-        std::vector<std::string_view> tags_to_remove{operator_node->labels.begin(), operator_node->labels.end()};
-        tags_to_remove.push_back(kMetricName);
-        std::sort(tags_to_remove.begin(), tags_to_remove.end());
-        tags_to_remove.erase(std::unique(tags_to_remove.begin(), tags_to_remove.end()), tags_to_remove.end());
-
-        metric_name_count = MetricNameCount::ZERO;
-        return makeASTFunction(
-            "timeSeriesRemoveTags", std::move(group), make_intrusive<ASTLiteral>(Array{tags_to_remove.begin(), tags_to_remove.end()}));
-    }
-
-    std::vector<std::string_view> tags_to_keep;
-    if (operator_node->by)
-        tags_to_keep.assign(operator_node->labels.begin(), operator_node->labels.end());
-    tags_to_keep.push_back(label_name);
-    std::sort(tags_to_keep.begin(), tags_to_keep.end());
-    tags_to_keep.erase(std::unique(tags_to_keep.begin(), tags_to_keep.end()), tags_to_keep.end());
-
-    if (!std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
-        metric_name_count = MetricNameCount::ZERO;
-
-    return makeASTFunction(
-        "timeSeriesRemoveAllTagsExcept", std::move(group), make_intrusive<ASTLiteral>(Array{tags_to_keep.begin(), tags_to_keep.end()}));
-}
 }
 
 
@@ -108,19 +63,45 @@ SQLQueryPiece applyAggregationOperatorCountValues(
 
     SQLQueryPiece res = vector_argument;
     res.node = operator_node;
-    if (label_name == kMetricName)
-        res.metric_name_count = MetricNameCount::UNKNOWN;
 
-    /// Step 1: unroll each per-series values array into one row per non-null grid point.
-    ASTPtr unrolled_query;
+    /// `without` removes the value label if it lists the label, and it always removes the metric name.
+    const bool has_value_label = !operator_node->without
+        || (label_name != kMetricName && std::ranges::find(operator_node->labels, label_name) == operator_node->labels.end());
+
+    /// Step 1: get the group of the result for each series, without the value label.
+    ASTPtr regrouped_query;
     {
         SelectQueryBuilder builder;
         context.subqueries.emplace_back(
             SQLSubquery{context.subqueries.size(), std::move(vector_argument.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-        builder.select_list.back()->setAlias(ColumnNames::OriginalGroup);
+        ASTPtr new_group = transformGroupASTForAggregationOperator(
+            operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
+
+        if (has_value_label)
+        {
+            /// The value replaces a label with the same name, so series that differ only in that label are counted together.
+            new_group = makeASTFunction("timeSeriesRemoveTag", std::move(new_group), make_intrusive<ASTLiteral>(label_name));
+            if (label_name == kMetricName)
+                res.metric_name_count = MetricNameCount::UNKNOWN;
+        }
+
+        builder.select_list.push_back(std::move(new_group));
+        builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
+
+        regrouped_query = builder.getSelectQuery();
+    }
+
+    /// Step 2: unroll each per-series values array into one row per non-null grid point.
+    ASTPtr unrolled_query;
+    {
+        SelectQueryBuilder builder;
+        context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(regrouped_query), SQLSubqueryType::TABLE});
+        builder.from_table = context.subqueries.back().name;
+
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
         auto array_join = makeASTFunction(
             "arrayJoin",
@@ -134,108 +115,84 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         builder.select_list.back()->setAlias(TIME_INDEX);
 
         auto sample_value = makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(SAMPLE), make_intrusive<ASTLiteral>(2u));
-        builder.select_list.push_back(
-            makeASTFunction("timeSeriesPrometheusValueToString", makeASTFunction("assumeNotNull", sample_value->clone())));
-        builder.select_list.back()->setAlias(LABEL_VALUE);
+
+        if (has_value_label)
+        {
+            /// The key is the bits of the value because `0` and `-0` are different label values. All NaNs are the same label value.
+            auto value = makeASTFunction("assumeNotNull", sample_value->clone());
+            auto is_nan = makeASTFunction("isNaN", value->clone());
+            builder.select_list.push_back(makeASTFunction(
+                "reinterpretAsUInt64",
+                makeASTFunction(
+                    "if", std::move(is_nan), timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN()), std::move(value))));
+            builder.select_list.back()->setAlias(VALUE_BITS);
+        }
 
         builder.where = makeASTFunction("isNotNull", std::move(sample_value));
         unrolled_query = builder.getSelectQuery();
     }
 
-    /// Step 2: set (or overwrite) the requested value label before applying grouping.
-    ASTPtr relabeled_query;
+    /// Step 3: count the samples of each group with the same value at each grid point.
+    ASTPtr counted_query;
     {
         SelectQueryBuilder builder;
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(unrolled_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(setValueLabel(make_intrusive<ASTIdentifier>(ColumnNames::OriginalGroup), label_name));
-        builder.select_list.back()->setAlias(SET_GROUP);
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+        if (has_value_label)
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(VALUE_BITS));
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
 
-        relabeled_query = builder.getSelectQuery();
-    }
+        for (const auto & key : builder.select_list)
+            builder.group_by.push_back(key->clone());
 
-    /// Step 3: count rows independently for every resulting group and grid point.
-    ASTPtr counted_query;
-    {
-        SelectQueryBuilder builder;
-        context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(relabeled_query), SQLSubqueryType::TABLE});
-        builder.from_table = context.subqueries.back().name;
-
-        builder.select_list.push_back(
-            transformGroup(operator_node, make_intrusive<ASTIdentifier>(SET_GROUP), label_name, res.metric_name_count));
-        builder.select_list.back()->setAlias(ColumnNames::NewGroup);
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
         builder.select_list.push_back(makeASTFunction("count"));
         builder.select_list.back()->setAlias(VALUE_COUNT);
-
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
 
         counted_query = builder.getSelectQuery();
     }
 
-    /// Step 4: collect each group's sparse per-grid counts as index/count pairs.
-    ASTPtr paired_query;
+    /// Step 4: collect the counts of each group and value into a grid, and add the value label.
     {
         SelectQueryBuilder builder;
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(counted_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.push_back(makeASTFunction(
-            "groupArray", makeASTFunction("tuple", make_intrusive<ASTIdentifier>(TIME_INDEX), make_intrusive<ASTIdentifier>(VALUE_COUNT))));
-        builder.select_list.back()->setAlias(COUNT_PAIRS);
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
-        paired_query = builder.getSelectQuery();
-    }
-
-    /// Step 5: turn the paired arrays into maps keyed by the 1-based grid index.
-    ASTPtr packed_query;
-    {
-        SelectQueryBuilder builder;
-        context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(paired_query), SQLSubqueryType::TABLE});
-        builder.from_table = context.subqueries.back().name;
-
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.push_back(makeASTFunction(
-            "mapFromArrays",
-            makeASTFunction(
-                "arrayMap",
-                makeASTLambda(
-                    {"pair"}, makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("pair"), make_intrusive<ASTLiteral>(1u))),
-                make_intrusive<ASTIdentifier>(COUNT_PAIRS)),
-            makeASTFunction(
-                "arrayMap",
-                makeASTLambda(
-                    {"pair"}, makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("pair"), make_intrusive<ASTLiteral>(2u))),
-                make_intrusive<ASTIdentifier>(COUNT_PAIRS))));
-        builder.select_list.back()->setAlias(COUNTS);
-
-        packed_query = builder.getSelectQuery();
-    }
-
-    /// Step 6: expand the sparse map back to a fixed nullable values array.
-    {
-        SelectQueryBuilder builder;
-        context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(packed_query), SQLSubqueryType::TABLE});
-        builder.from_table = context.subqueries.back().name;
-
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
+        ASTPtr group = make_intrusive<ASTIdentifier>(ColumnNames::NewGroup);
+        if (has_value_label)
+        {
+            builder.group_by.push_back(make_intrusive<ASTIdentifier>(VALUE_BITS));
+            group = makeASTFunction(
+                "timeSeriesTagsToGroup",
+                makeASTFunction("timeSeriesGroupToTags", std::move(group)),
+                make_intrusive<ASTLiteral>(label_name),
+                makeASTFunction(
+                    "timeSeriesPrometheusValueToString",
+                    makeASTFunction("reinterpretAsFloat64", make_intrusive<ASTIdentifier>(VALUE_BITS))));
+        }
+        builder.select_list.push_back(std::move(group));
         builder.select_list.back()->setAlias(ColumnNames::Group);
 
+        /// `mapPopulateSeries` fills the gaps between the first index and the last step with zeros, and `arrayResize` adds the zeros
+        /// before the first index.
         const size_t num_steps = stepsInTimeSeriesRange(res.start_time, res.end_time, res.step);
-        auto grid_indices = makeASTFunction("range", make_intrusive<ASTLiteral>(1u), make_intrusive<ASTLiteral>(num_steps + 1));
-        auto count_at_index = makeASTFunction("arrayElement", make_intrusive<ASTIdentifier>(COUNTS), make_intrusive<ASTIdentifier>("i"));
+        auto counts_from_first_index = makeASTFunction(
+            "tupleElement",
+            makeASTFunction(
+                "mapPopulateSeries",
+                makeASTFunction("groupArray", make_intrusive<ASTIdentifier>(TIME_INDEX)),
+                makeASTFunction("groupArray", make_intrusive<ASTIdentifier>(VALUE_COUNT)),
+                make_intrusive<ASTLiteral>(num_steps)),
+            make_intrusive<ASTLiteral>(2u));
+        auto counts = makeASTFunction(
+            "arrayResize", std::move(counts_from_first_index), make_intrusive<ASTLiteral>(-static_cast<Int64>(num_steps)));
         auto nullable_count = makeASTFunction(
-            "nullIf",
-            timeSeriesScalarASTCast(std::move(count_at_index)),
-            timeSeriesScalarToAST(0));
+            "nullIf", timeSeriesScalarASTCast(make_intrusive<ASTIdentifier>("x")), timeSeriesScalarToAST(0));
 
-        builder.select_list.push_back(
-            makeASTFunction("arrayMap", makeASTLambda({"i"}, std::move(nullable_count)), std::move(grid_indices)));
+        builder.select_list.push_back(makeASTFunction("arrayMap", makeASTLambda({"x"}, std::move(nullable_count)), std::move(counts)));
         builder.select_list.back()->setAlias(ColumnNames::Values);
 
         res.select_query = builder.getSelectQuery();
