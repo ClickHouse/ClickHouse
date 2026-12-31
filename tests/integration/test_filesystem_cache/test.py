@@ -77,6 +77,9 @@ def cluster():
                 "config.d/storage_conf.xml",
                 "config.d/filesystem_caches_path.xml",
             ],
+            user_configs=[
+                "users.d/no_columns_cache.xml",
+            ],
             stay_alive=True,
         )
 
