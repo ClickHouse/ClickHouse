@@ -545,7 +545,30 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             if (overcommit_result == OvercommitResult::NONE)
             {
                 if (auto * overcommit_tracker_ptr = overcommit_tracker.load(std::memory_order_relaxed); overcommit_tracker_ptr && query_tracker != nullptr)
+                {
+                    /// The allocations of other threads being refused now are not memory in use.
+                    auto is_limit_exceeded = [&]
+                    {
+                        const Int64 refused_by_others = refusing_amount.load(std::memory_order_relaxed) - size;
+                        return amount.load(std::memory_order_relaxed) - refused_by_others > current_hard_limit
+                            || (level == VariableContext::Global
+                                && rss.load(std::memory_order_relaxed) - refused_by_others > current_hard_limit);
+                    };
+
+                    const auto wait_start = std::chrono::steady_clock::now();
                     overcommit_result = overcommit_tracker_ptr->needToStopQuery(query_tracker, size);
+
+                    /// `MEMORY_FREED` means that as much memory was freed as the waiting threads asked for. It says nothing about
+                    /// the limit: a thread that only checks it asks for zero bytes, and any `free` releases it.
+                    while (overcommit_result == OvercommitResult::MEMORY_FREED && is_limit_exceeded())
+                    {
+                        const auto waited = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - wait_start);
+                        if (waited >= query_tracker->getOvercommitWaitingTime())
+                            overcommit_result = OvercommitResult::TIMEOUTED;
+                        else
+                            overcommit_result = overcommit_tracker_ptr->needToStopQuery(query_tracker, size, waited);
+                    }
+                }
             }
 
             if (overcommit_result != OvercommitResult::MEMORY_FREED)
@@ -596,7 +619,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
                 }
             }
 
-            // If OvercommitTracker::needToStopQuery returned false, it guarantees that enough memory is freed.
+            // Enough memory is freed.
             // This memory is already counted in variable `amount` in the moment of `will_be` initialization.
             // Now we just need to update value stored in `will_be`, because it should have changed.
             will_be = amount.load(std::memory_order_relaxed);

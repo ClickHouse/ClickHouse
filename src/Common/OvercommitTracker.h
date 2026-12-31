@@ -70,7 +70,8 @@ enum class QueryCancellationState : uint8_t
 // is killed to free memory.
 struct OvercommitTracker : boost::noncopyable
 {
-    OvercommitResult needToStopQuery(MemoryTracker * tracker, Int64 amount);
+    /// `already_waited` is subtracted from the waiting time of the query, for a caller that waits several times for one allocation.
+    OvercommitResult needToStopQuery(MemoryTracker * tracker, Int64 amount, std::chrono::microseconds already_waited = {});
 
     void tryContinueQueryExecutionAfterFree(Int64 amount);
 

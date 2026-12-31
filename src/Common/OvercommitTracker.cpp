@@ -37,7 +37,7 @@ OvercommitTracker::OvercommitTracker(DB::ProcessList * process_list_)
     , allow_release(true)
 {}
 
-OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int64 amount)
+OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int64 amount, std::chrono::microseconds already_waited)
 {
     DENY_ALLOCATIONS_IN_SCOPE;
 
@@ -94,7 +94,7 @@ OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int
         return id < id_to_release || cancellation_state == QueryCancellationState::NONE;
     };
     bool satisfied = false;
-    for (auto remaining = max_wait_time; remaining > ZERO_MICROSEC;)
+    for (auto remaining = max_wait_time - already_waited; remaining > ZERO_MICROSEC;)
     {
         const auto slice = std::min(remaining, MAX_WAIT_SLICE);
         if (cv.wait_for(lk, slice, released))

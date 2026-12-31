@@ -5,8 +5,11 @@
 #include <thread>
 #include <vector>
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/OvercommitTracker.h>
+#include <Common/ThreadStatus.h>
 #include <Interpreters/ProcessList.h>
 
 using namespace std::chrono_literals;
@@ -585,4 +588,97 @@ TEST(OvercommitTracker, WaitHonoursDurationAboveNanosecondRange)
 TEST(OvercommitTracker, WaitHonoursDurationAboveSignedRange)
 {
     out_of_range_waiting_time_test(std::numeric_limits<UInt64>::max());
+}
+
+namespace
+{
+
+constexpr Int64 MEBIBYTE = 1024 * 1024;
+
+/// A user over the limit: `picked` holds 150 MiB of 100 MiB, and `waiting` asks for more.
+struct UserOverLimit
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list{&process_list};
+    UserOvercommitTrackerForTest overcommit_tracker{&process_list, &user_process_list};
+    MemoryTracker user{nullptr, VariableContext::User, /*log_peak_memory_usage_in_destructor_=*/ false};
+    MemoryTracker picked{&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false};
+    MemoryTracker waiting{&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false};
+
+    explicit UserOverLimit(UInt64 waiting_time)
+    {
+        user.setHardLimit(100 * MEBIBYTE);
+        user.setOvercommitTracker(&overcommit_tracker);
+        picked.setOvercommitWaitingTime(waiting_time);
+        waiting.setOvercommitWaitingTime(waiting_time);
+        overcommit_tracker.setCandidate(&picked);
+        picked.adjustWithUntrackedMemory(150 * MEBIBYTE);
+    }
+
+    /// Returns whether the allocation was allowed. Zero bytes only check the limit.
+    std::future<bool> allocate(Int64 size)
+    {
+        return std::async(std::launch::async, [this, size]
+        {
+            ThreadStatus thread_status;
+            MemoryTrackerSwitcher switcher(&waiting);
+            try
+            {
+                if (!size)
+                {
+                    CurrentMemoryTracker::check();
+                    return true;
+                }
+                std::ignore = CurrentMemoryTracker::alloc(size);
+                std::ignore = CurrentMemoryTracker::free(size);
+                return true;
+            }
+            catch (const DB::Exception &)
+            {
+                return false;
+            }
+        });
+    }
+};
+
+/// Memory freed while the user stays above the limit must not let the allocation through.
+void free_above_limit_test(Int64 size)
+{
+    UserOverLimit test(WAIT_TIME);
+
+    auto selected = test.overcommit_tracker.getSelectionFuture();
+    auto allowed = test.allocate(size);
+    selected.wait();
+
+    auto selected_again = test.overcommit_tracker.getSelectionFuture();
+    test.picked.adjustWithUntrackedMemory(-20 * MEBIBYTE);
+    ASSERT_EQ(selected_again.wait_for(10s), std::future_status::ready) << "the allocation did not wait again";
+
+    test.picked.adjustWithUntrackedMemory(-130 * MEBIBYTE);
+    EXPECT_TRUE(allowed.get());
+}
+
+}
+
+TEST(OvercommitTracker, FreeAboveLimitKeepsWaiting)
+{
+    free_above_limit_test(10 * MEBIBYTE);
+}
+
+TEST(OvercommitTracker, FreeAboveLimitKeepsWaitingForZeroBytes)
+{
+    free_above_limit_test(0);
+}
+
+TEST(OvercommitTracker, WaitingTimeCoversAllWaitsOfAllocation)
+{
+    UserOverLimit test(/*waiting_time=*/ 1'000'000);
+    auto allowed = test.allocate(0);
+
+    /// Each `free` starts the wait again, and the user stays above the limit.
+    for (size_t i = 0; i < 40 && allowed.wait_for(100ms) != std::future_status::ready; ++i)
+        test.picked.adjustWithUntrackedMemory(-MEBIBYTE);
+
+    ASSERT_EQ(allowed.wait_for(0s), std::future_status::ready);
+    EXPECT_FALSE(allowed.get());
 }
