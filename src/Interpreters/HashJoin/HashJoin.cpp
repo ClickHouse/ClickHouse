@@ -2987,10 +2987,10 @@ bool HashJoin::repeatedRoundDue() const
     const size_t rows = taken + state.rows_at_refresh.load(std::memory_order_relaxed);
     const size_t keys = state.estimated_keys.load(std::memory_order_relaxed);
     const size_t waiting_bytes = state.waiting_block_bytes.load(std::memory_order_relaxed);
-    /// The waiting blocks take half of the memory that the query had for them, or a `GraceHashJoin` bucket would split at
-    /// `max_bytes_in_join`. Even a few repeated keys can free a block. The margin covers the error of the key estimate.
+    /// A `GraceHashJoin` bucket would split at `max_bytes_in_join`. Even a few repeated keys can free a block. The margin covers
+    /// the error of the key estimate.
     const size_t split_bytes = parameters->settings.legacy_join_size_limits_trigger_spilling ? parameters->getSizeLimits().max_bytes : 0;
-    if (waiting_bytes >= getQueryRoom() || (split_bytes && getByteCountEstimate() >= split_bytes))
+    if (split_bytes && getByteCountEstimate() >= split_bytes)
         return rows > keys + keys / 16;
     if (rows < 4 * keys)
         return false;
