@@ -27,7 +27,8 @@ MergingSortedTransform::MergingSortedTransform(
     bool use_average_block_sizes,
     bool apply_virtual_row_conversions,
     size_t virtual_row_prefetch_window,
-    bool have_all_inputs_)
+    bool have_all_inputs_,
+    UInt64 first_block_size)
     : IMergingTransform(
         num_inputs,
         header,
@@ -46,7 +47,8 @@ MergingSortedTransform::MergingSortedTransform(
         out_row_sources_buf_,
         use_average_block_sizes,
         apply_virtual_row_conversions,
-        virtual_row_prefetch_window)
+        virtual_row_prefetch_window,
+        first_block_size)
 {
 }
 

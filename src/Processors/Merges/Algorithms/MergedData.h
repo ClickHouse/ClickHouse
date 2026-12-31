@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 
 #include <Common/VectorWithMemoryTracking.h>
@@ -60,6 +61,13 @@ public:
     [[nodiscard]] UInt64 totalAllocatedBytes() const { return total_allocated_bytes; }
     [[nodiscard]] UInt64 maxBlockSize() const { return max_block_size; }
 
+    /// Return the first block after `rows` rows and double the size of every next one up to the maximum. 0 keeps the maximum.
+    void setFirstBlockSize(UInt64 rows)
+    {
+        if (rows)
+            current_block_size = std::min(rows, max_block_size);
+    }
+
     [[nodiscard]] IMergingAlgorithm::MergedStats getMergedStats() const { return {.bytes = total_allocated_bytes, .rows = total_merged_rows, .blocks = total_chunks}; }
 
     /// Hint for the row-by-row insertion fast path. When the merge cannot receive any
@@ -90,6 +98,9 @@ protected:
     const UInt64 max_block_size_bytes = 0;
     const bool use_average_block_size = false;
     const std::optional<size_t> max_dynamic_subcolumns;
+
+    /// See `setFirstBlockSize`.
+    UInt64 current_block_size = max_block_size;
 
     bool need_flush = false;
 
