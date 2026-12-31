@@ -40,7 +40,8 @@ struct ExponentiallySmoothedAverage
     /// Also useful analogy is the exponential representation of a number: x = a * exp(b) = a * e (where e = exp(b))
     /// a number x is represented by a curve in 2d plane that can be parameterized by coordinates (a, b) or (a, e).
 
-    double time = 0;
+    /// An empty counter has its point of reference in the infinite past, so any point is newer and it adds 0 to it.
+    double time = -std::numeric_limits<double>::infinity();
 
 
     ExponentiallySmoothedAverage() = default;
@@ -66,7 +67,11 @@ struct ExponentiallySmoothedAverage
     /// Obtain the same counter in another point of reference.
     [[nodiscard]] ExponentiallySmoothedAverage remap(double current_time, double half_decay_time) const
     {
-        return ExponentiallySmoothedAverage(value * scale(current_time - time, half_decay_time), current_time);
+        const double k = scale(current_time - time, half_decay_time);
+        /// exp2 rounds a positive scale to 0 for a large time difference, and an infinite value times a positive scale stays infinite.
+        if (k == 0 && std::isinf(value))
+            return ExponentiallySmoothedAverage(value, current_time);
+        return ExponentiallySmoothedAverage(value * k, current_time);
     }
 
     /// Merge two counters. It is done by moving to the same point of reference and summing the values.

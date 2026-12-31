@@ -1,14 +1,14 @@
 -- `optimize_uniq_to_count` "rewrite[s] uniq and its variants(except uniqUpTo) to count if subquery
 -- has distinct or group by clause" (the description of the setting, src/Core/Settings.cpp). The
--- rewrite must not change the value, so `expressionEquals` of RewriteUniqToCountVisitor has to
--- recognise the argument of `uniq` in the expressions the subquery makes distinct - plainly, through
--- a compound name, through an alias - and has to leave the query alone when two names only look
--- alike because one of them stands for something that is not a column.
+-- rewrite must not change the value: it has to recognise the argument of `uniq` in the expressions
+-- the subquery makes distinct - plainly, through a compound name, through an alias - and has to
+-- leave the query alone when two names only look alike because one of them stands for something
+-- that is not a column.
 --
--- That AST rewrite runs when a projection is analysed. A projection whose `WHERE` compares against
--- such a scalar subquery therefore stores exactly as many of the rows 0..7 as the value of the
--- subquery, and that value is also what the same subquery returns on its own: the two numbers of
--- every row below are the one value, counted once by the projection and once by a plain query.
+-- A projection whose `WHERE` compares against such a scalar subquery stores exactly as many of the
+-- rows 0..7 as the value of the subquery, and that value is also what the same subquery returns on
+-- its own: the two numbers of every row below are the one value, counted once by the projection and
+-- once by a plain query.
 
 SET optimize_uniq_to_count = 1;
 

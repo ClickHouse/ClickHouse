@@ -12,6 +12,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Access/ContextAccess.h>
 #include <Common/typeid_cast.h>
 #include <Databases/IDatabase.h>
@@ -56,7 +57,11 @@ ColumnsDescription StorageSystemReplicationQueue::getColumnsDescription()
         /// Processing status of item.
         { "is_currently_executing",  make_intrusive<DataTypeUInt8>(), "The flag indicates whether a specific task is being performed right now."},
         { "num_tries",               make_intrusive<DataTypeUInt32>(), "The number of failed attempts to complete the task."},
-        { "last_exception",          make_intrusive<DataTypeString>(), "Text message about the last error that occurred (if any)."},
+        { "last_exception",          make_intrusive<DataTypeString>(),
+            "Text message about the last error that occurred (if any). "
+            "Empty without the `SELECT` privilege on the table, or when a row policy or masking policy restricts the table for the user, "
+            "because the message can contain the table's values."
+        },
         { "last_exception_time",     make_intrusive<DataTypeDateTime>(), "Date and time when the last error occurred."},
         { "last_attempt_time",       make_intrusive<DataTypeDateTime>(), "Date and time when the task was last attempted."},
         { "num_postponed",           make_intrusive<DataTypeUInt32>(), "The number of times the action was postponed."},
@@ -151,7 +156,15 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
         String table = (*col_table_to_filter)[i].safeGet<String>();
 
         /// NOLINT(storage-cast): `replicated_tables` is filled with already resolved storages.
-        dynamic_cast<StorageReplicatedMergeTree &>(*replicated_tables[database][table]).getQueue(queue, replica_name);
+        auto & replicated_table = dynamic_cast<StorageReplicatedMergeTree &>(*replicated_tables[database][table]);
+        replicated_table.getQueue(queue, replica_name);
+
+        /// The message of an exception can quote values of the table's rows.
+        /// Reads apply masking policies by the table's current name, so both names are checked.
+        const bool can_read_exception = !queue.empty() && access->isGranted(AccessType::SELECT, database, table)
+            && !isReadRestrictedByRowPolicies(replicated_table, StorageID(database, table), context)
+            && !MergeTreeData::hasEnabledMaskingPolicies(StorageID(database, table), context)
+            && !replicated_table.hasEnabledMaskingPolicies(context);
 
         for (size_t j = 0, queue_size = queue.size(); j < queue_size; ++j)
         {
@@ -163,31 +176,57 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
                 parts_to_merge.push_back(part_name);
 
             size_t col_num = 0;
-            res_columns[col_num++]->insert(database);
-            res_columns[col_num++]->insert(table);
-            res_columns[col_num++]->insert(replica_name);
-            res_columns[col_num++]->insert(j);
-            res_columns[col_num++]->insert(entry.znode_name);
-            res_columns[col_num++]->insert(entry.typeToString());
-            res_columns[col_num++]->insert(entry.create_time);
-            res_columns[col_num++]->insert(entry.quorum);
-            res_columns[col_num++]->insert(entry.source_replica);
-            res_columns[col_num++]->insert(entry.new_part_name);
-            res_columns[col_num++]->insert(parts_to_merge);
-            res_columns[col_num++]->insert(entry.detach);
-            res_columns[col_num++]->insert(entry.currently_executing);
-            res_columns[col_num++]->insert(entry.num_tries);
-            res_columns[col_num++]->insert(entry.exception ? getExceptionMessage(entry.exception, true) : "");
-            res_columns[col_num++]->insert(entry.last_exception_time_ms / 1000ull);
-            res_columns[col_num++]->insert(UInt64(entry.last_attempt_time));
-            res_columns[col_num++]->insert(entry.num_postponed);
-            res_columns[col_num++]->insert(entry.postpone_reason);
-            res_columns[col_num++]->insert(UInt64(entry.last_postpone_time));
+            res_columns[col_num]->insert(database);
+            ++col_num;
+            res_columns[col_num]->insert(table);
+            ++col_num;
+            res_columns[col_num]->insert(replica_name);
+            ++col_num;
+            res_columns[col_num]->insert(j);
+            ++col_num;
+            res_columns[col_num]->insert(entry.znode_name);
+            ++col_num;
+            res_columns[col_num]->insert(entry.typeToString());
+            ++col_num;
+            res_columns[col_num]->insert(entry.create_time);
+            ++col_num;
+            res_columns[col_num]->insert(entry.quorum);
+            ++col_num;
+            res_columns[col_num]->insert(entry.source_replica);
+            ++col_num;
+            res_columns[col_num]->insert(entry.new_part_name);
+            ++col_num;
+            res_columns[col_num]->insert(parts_to_merge);
+            ++col_num;
+            res_columns[col_num]->insert(entry.detach);
+            ++col_num;
+            res_columns[col_num]->insert(entry.currently_executing);
+            ++col_num;
+            res_columns[col_num]->insert(entry.num_tries);
+            ++col_num;
+            res_columns[col_num]->insert(can_read_exception && entry.exception ? getExceptionMessage(entry.exception, true) : "");
+            ++col_num;
+            res_columns[col_num]->insert(entry.last_exception_time_ms / 1000ull);
+            ++col_num;
+            res_columns[col_num]->insert(UInt64(entry.last_attempt_time));
+            ++col_num;
+            res_columns[col_num]->insert(entry.num_postponed);
+            ++col_num;
+            res_columns[col_num]->insert(entry.postpone_reason);
+            ++col_num;
+            res_columns[col_num]->insert(UInt64(entry.last_postpone_time));
+            ++col_num;
 
             if (entry.type == ReplicatedMergeTreeLogEntryData::Type::MERGE_PARTS)
-                res_columns[col_num++]->insert(toString(entry.merge_type));
+            {
+                res_columns[col_num]->insert(toString(entry.merge_type));
+                ++col_num;
+            }
             else
-                res_columns[col_num++]->insertDefault();
+            {
+                res_columns[col_num]->insertDefault();
+                ++col_num;
+            }
         }
     }
 }

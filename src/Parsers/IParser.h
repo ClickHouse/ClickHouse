@@ -6,7 +6,7 @@
 
 #include <Core/Defines.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/InlineVector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Parsers/TokenIterator.h>
 #include <base/types.h>
 #include <Common/Exception.h>
@@ -22,6 +22,8 @@ struct LiteralTokenMap;
 struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
+struct FailedDataTypeReadings;
+struct FailedEvalQueryReadings;
 
 namespace ErrorCodes
 {
@@ -80,7 +82,9 @@ VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryT
   */
 struct Expected
 {
-    InlineVector<const char *, 7> variants;
+    /// Descriptions of what the parser could accept at `max_parsed_pos`, the rightmost position it reached;
+    /// a syntax error lists them as "Expected one of: ...".
+    InlinedVectorWithMemoryTracking<const char *, 7> variants;
     const char * max_parsed_pos = nullptr;
 
     bool enable_highlighting = false;
@@ -92,7 +96,8 @@ struct Expected
     /// The caller must allocate and manage the map's lifetime.
     LiteralTokenMap * literal_token_map = nullptr;
 
-    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse; copies share it.
+    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse, and of brackets after SOME and ALL
+    /// whose array reading failed; copies share it.
     std::shared_ptr<FailedKeywordReadings> failed_keyword_readings;
 
     /// Positions of opening brackets where `ParserSubquery` failed in this parse; copies share it.
@@ -100,6 +105,29 @@ struct Expected
 
     /// Opening brackets where reading a literal failed in this parse; copies share it.
     std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
+
+    /// Positions where reading a data type for a cast failed in this parse; copies share it.
+    std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
+
+    /// Positions where the table function `eval` failed to read its argument as a query in this parse; copies share it, also during that reading.
+    std::shared_ptr<FailedEvalQueryReadings> failed_eval_query_readings;
+
+    /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
+    struct SavedState
+    {
+        InlinedVectorWithMemoryTracking<const char *, 7> variants;
+        const char * max_parsed_pos = nullptr;
+        LiteralTokenMap * literal_token_map = nullptr;
+    };
+
+    [[nodiscard]] SavedState save() const { return {variants, max_parsed_pos, literal_token_map}; }
+
+    void restore(const SavedState & state)
+    {
+        variants = state.variants;
+        max_parsed_pos = state.max_parsed_pos;
+        literal_token_map = state.literal_token_map;
+    }
 
     /// 'description' should be statically allocated string.
     ALWAYS_INLINE void add(const char * current_pos, const char * description)

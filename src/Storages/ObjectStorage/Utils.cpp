@@ -2,6 +2,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/Macros.h>
+#include <Common/parseGlobs.h>
+#include <Common/re2.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Core/LogsLevel.h>
@@ -20,9 +22,13 @@
 #include <Parsers/ASTFunction.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <IO/ReadBuffer.h>
+#include <IO/ConcatReadBuffer.h>
+#include <IO/ReadBufferFromString.h>
 #include <Poco/UUIDGenerator.h>
 #include <Common/ObjectStorageKey.h>
 #include <base/pathToString.h>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -40,6 +46,7 @@ namespace ErrorCodes
 {
     extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_COMPILE_REGEXP;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
@@ -95,7 +102,7 @@ void resolveSchemaAndFormat(
     std::string & format,
     ObjectStoragePtr object_storage,
     const StorageObjectStorageConfigurationPtr & configuration,
-    std::optional<FormatSettings> format_settings,
+    const std::optional<FormatSettings> & format_settings,
     std::string & sample_path,
     const ContextPtr & context)
 {
@@ -152,6 +159,82 @@ void validateSupportedColumns(
             "Special columns like MATERIALIZED, ALIAS or EPHEMERAL are not supported for {} storage.",
             configuration.getTypeName());
     }
+}
+
+CompressionMethod chooseCompressionMethodForRead(
+    RelativePathWithMetadata & object,
+    const IObjectStorage & object_storage,
+    std::unique_ptr<ReadBuffer> & read_buf,
+    const std::string & file_name,
+    const std::string & compression_hint)
+{
+    const auto compression_method = chooseCompressionMethod(file_name, compression_hint);
+
+    /// GCS decompressive transcoding removes only the `Content-Encoding: gzip` layer of an object, so only the `gzip`
+    /// implied by the file extension may be the one already undone by the server. Other compression of the file
+    /// (e.g. `data.csv.bz2` stored with `Content-Encoding: gzip`) stays, and an explicit `compression_hint` is always
+    /// applied, so the remaining compression can still be requested.
+    const bool is_inferred_from_file_name = compression_hint.empty() || boost::iequals(compression_hint, "auto");
+    if (compression_method != CompressionMethod::Gzip || !is_inferred_from_file_name)
+        return compression_method;
+
+    /// The `skip_object_metadata` placeholder says nothing about the object, so ask the storage.
+    if (object.metadata && !object.metadata->is_fetched && !object.metadata->is_from_table_records
+        && object_storage.getType() == ObjectStorageType::S3)
+        object.metadata = getObjectMetadataForRead(object_storage, object, /*with_tags=*/ false);
+
+    if (!object.metadata || !object.metadata->is_server_side_decompressed)
+        return compression_method;
+
+    /// The server already removed one `gzip` layer while serving the object. The file under it may be gzip-compressed
+    /// itself (stored as `gzip(gzip(data))`), and nothing in the headers says so, so look at the served bytes:
+    /// only a stream that starts with the gzip magic number is decompressed again.
+    /// https://cloud.google.com/storage/docs/transcoding#using_gzip_on_compressed_objects
+    if (read_buf->eof() || static_cast<unsigned char>(*read_buf->position()) != 0x1f)
+        return CompressionMethod::None;
+
+    if (read_buf->available() >= 2)
+        return static_cast<unsigned char>(read_buf->position()[1]) == 0x8b ? CompressionMethod::Gzip : CompressionMethod::None;
+
+    /// `eof` guarantees only one byte in the buffer, so the second byte of the magic number may be in the next one.
+    /// Consume the first byte to load it, and put the consumed byte back in front of the rest of the stream.
+    read_buf->ignore();
+    const bool is_gzip = !read_buf->eof() && static_cast<unsigned char>(*read_buf->position()) == 0x8b;
+    read_buf = std::make_unique<ConcatReadBuffer>(std::make_unique<ReadBufferFromOwnString>(std::string_view("\x1f", 1)), std::move(read_buf));
+    return is_gzip ? CompressionMethod::Gzip : CompressionMethod::None;
+}
+
+std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const StorageObjectStorageConfiguration & configuration)
+{
+    const auto path = configuration.getRawPath();
+    if (configuration.getType() == ObjectStorageType::Web
+        || path.hasPartitionWildcard() || path.hasSchemaHashWildcard() || containsOnlyEnumGlobs(path.path))
+        return std::nullopt;
+
+    auto matches_file_name_only = [](const String & pattern, size_t start)
+    {
+        /// In `makeRegexpPatternFromGlobs` a `*` that follows another `*`, with only `?` between them, matches '/'.
+        String globs = pattern.substr(start);
+        std::erase(globs, '?');
+        if (globs.contains('/') || globs.contains("**"))
+            return false;
+
+        re2::RE2 matcher(makeRegexpPatternFromGlobs(pattern));
+        if (!matcher.ok())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Cannot compile regex from glob ({}): {}", pattern, matcher.error());
+        return true;
+    };
+
+    const size_t first_glob_pos = path.path.find_first_of("*?{");
+    if (first_glob_pos == std::string::npos || !matches_file_name_only(path.path, first_glob_pos))
+        return std::nullopt;
+
+    /// In `*.zip :: *.csv` the entire suffix is part of the file name. A member in a subdirectory
+    /// can contribute partition keys, so keep sampling a real entry in that case.
+    if (configuration.isArchive() && !matches_file_name_only(configuration.getPathInArchive(), 0))
+        return std::nullopt;
+
+    return path.path;
 }
 
 void validateLakeSchemaColumnNames(const NamesAndTypesList & schema, std::string_view lake_name)
@@ -467,12 +550,14 @@ void checkSessionMayUseServerIdentity([[maybe_unused]] const IObjectStorage & ob
 }
 
 void checkSessionMayUseServerIdentityIgnoringSharedFlag(
-    [[maybe_unused]] const IObjectStorage & object_storage, [[maybe_unused]] const ContextPtr & context)
+    const IObjectStorage & object_storage, const ContextPtr & context)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (object_storage.getType() == ObjectStorageType::Azure)
         object_storage.getAzureBlobStorageConnectionParams()->checkSessionMayUseServerIdentityIgnoringSharedFlag(
             context->shouldRestrictUserQueryS3Credentials());
+#else
+    UNUSED(object_storage, context);
 #endif
 }
 

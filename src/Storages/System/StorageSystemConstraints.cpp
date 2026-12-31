@@ -65,7 +65,7 @@ public:
         ColumnPtr databases_,
         ContextPtr context_,
         IDatabase::FilterByNameFunction table_name_filter_)
-        : ISource(header)
+        : ISource(std::move(header))
         , column_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases_cursor(std::move(databases_))
@@ -83,10 +83,11 @@ protected:
 
         const auto access = context->getAccess();
         const bool check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
+        const bool check_access_for_columns = !access->isGranted(AccessType::SHOW_COLUMNS);
 
         size_t rows_count = 0;
 
-        auto add_constraints = [&](const String & db_name, const String & tbl_name, const StoragePtr & table)
+        auto add_constraints = [&](const String & db_name, const String & tbl_name, const StoragePtr & table, bool is_temporary)
         {
             if (const auto * alias = table->as<StorageAlias>();
                 alias && !alias->isTargetTableGranted(context, AccessType::SHOW_TABLES, {}))
@@ -99,6 +100,13 @@ protected:
             if (constraints.empty())
                 return;
 
+            /// A constraint's expression names the table's columns, so it needs `SHOW COLUMNS`, as `DESCRIBE` does.
+            /// The session owns its temporary tables, so only an `Alias` target is checked for them.
+            const auto * table_alias = table->as<StorageAlias>();
+            const bool can_show_columns = !check_access_for_columns
+                || ((is_temporary || access->isGranted(AccessType::SHOW_COLUMNS, db_name, tbl_name))
+                    && (!table_alias || table_alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {})));
+
             for (const auto & constraint_ast : constraints.getConstraints())
             {
                 const auto * decl = constraint_ast->as<ASTConstraintDeclaration>();
@@ -110,16 +118,44 @@ protected:
                 size_t src_index = 0;
                 size_t res_index = 0;
 
-                if (column_mask[src_index++])
-                    res_columns[res_index++]->insert(db_name);
-                if (column_mask[src_index++])
-                    res_columns[res_index++]->insert(tbl_name);
-                if (column_mask[src_index++])
-                    res_columns[res_index++]->insert(decl->name);
-                if (column_mask[src_index++])
-                    res_columns[res_index++]->insert(decl->type);
-                if (column_mask[src_index++])
-                    res_columns[res_index++]->insert(decl->expr->formatForLogging());
+                if (column_mask[src_index])
+                {
+                    res_columns[res_index]->insert(db_name);
+                    ++res_index;
+                }
+                ++src_index;
+                if (column_mask[src_index])
+                {
+                    res_columns[res_index]->insert(tbl_name);
+                    ++res_index;
+                }
+                ++src_index;
+                if (column_mask[src_index])
+                {
+                    res_columns[res_index]->insert(decl->name);
+                    ++res_index;
+                }
+                ++src_index;
+                if (column_mask[src_index])
+                {
+                    res_columns[res_index]->insert(decl->type);
+                    ++res_index;
+                }
+                ++src_index;
+                if (column_mask[src_index])
+                {
+                    if (can_show_columns)
+                    {
+                        res_columns[res_index]->insert(decl->expr->formatForLogging());
+                        ++res_index;
+                    }
+                    else
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
+                }
+                ++src_index;
             }
         };
 
@@ -148,7 +184,7 @@ protected:
                 if (!table)
                     continue;
 
-                add_constraints(database_name, table_name, table);
+                add_constraints(database_name, table_name, table, /* is_temporary */ false);
             }
         }
 
@@ -168,7 +204,7 @@ protected:
             {
                 if (table_name_filter && !table_name_filter(external_tables_it->first))
                     continue;
-                add_constraints("", external_tables_it->first, external_tables_it->second);
+                add_constraints("", external_tables_it->first, external_tables_it->second, /* is_temporary */ true);
             }
         }
 
@@ -281,6 +317,8 @@ void ReadFromSystemConstraints::initializePipeline(QueryPipelineBuilder & pipeli
 {
     MutableColumnPtr column = ColumnString::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
     for (const auto & [database_name, database] : databases)
     {
@@ -289,6 +327,9 @@ void ReadFromSystemConstraints::initializePipeline(QueryPipelineBuilder & pipeli
         if (database->isExternal())
             continue;
         if (database_name_filter && !database_name_filter(database_name))
+            continue;
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
         column->insert(database_name);
     }

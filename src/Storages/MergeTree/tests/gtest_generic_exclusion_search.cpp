@@ -721,3 +721,37 @@ TEST(GenericExclusionSearch, StopAtFirstMatch)
         }
     }
 }
+
+TEST(GenericExclusionSearch, StopRequested)
+{
+    /// Once the stop flag is set, the remaining ranges are accepted whole without checks and never as exact ranges.
+    std::vector<bool> matching(1000, false);
+    matching[3] = matching[500] = matching[997] = true;
+
+    for (size_t max_steps : {0, 1000})
+    {
+        bool stop = false;
+        size_t checks = 0;
+        auto oracle = oracleFromFlags(matching);
+        auto check = [&](const MarkRange & range)
+        {
+            ++checks;
+            if (checks == 5)
+            {
+                stop = true;
+                return BoolMask(true, true);
+            }
+            return oracle(range);
+        };
+
+        GenericExclusionSearchSettings settings{.coarse_index_granularity = 8, .max_steps = max_steps, .stop_requested = &stop};
+        auto result = genericExclusionSearch(makeRanges({{0, 400}, {450, 1000}}), check, settings, true);
+
+        EXPECT_TRUE(result.stopped);
+        EXPECT_EQ(result.num_steps, 5u);
+        EXPECT_TRUE(result.exact_ranges.empty());
+        for (size_t mark = 0; mark != matching.size(); ++mark)
+            if (matching[mark])
+                EXPECT_TRUE(covers(result.ranges, mark)) << mark;
+    }
+}

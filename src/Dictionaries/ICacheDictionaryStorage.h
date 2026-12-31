@@ -5,6 +5,8 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/PODArray.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -85,7 +87,8 @@ public:
         IColumn::Filter * default_mask) = 0;
 
     /// Fetch columns for keys, this method is not write thread safe
-    virtual void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) = 0;
+    /// `check_cancellation` is called before each write to disk, it throws to stop the insertion.
+    virtual void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns, const std::function<void()> & check_cancellation) = 0;
 
     /// Insert default keys
     virtual void insertDefaultKeys(PaddedSpan<const UInt64> keys) = 0;
@@ -103,7 +106,7 @@ public:
         IColumn::Filter * default_mask) = 0;
 
     /// Fetch columns for keys, this method is not write thread safe
-    virtual void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) = 0;
+    virtual void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns, const std::function<void()> & check_cancellation) = 0;
 
     /// Insert default keys
     virtual void insertDefaultKeys(PaddedSpan<const std::string_view> keys) = 0;

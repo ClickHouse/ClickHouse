@@ -854,7 +854,10 @@ void DiskObjectStorage::prepareRead(
         }
     }
 
-    const StoredObjects storage_objects = metadata_storage->getStorageObjects(path);
+    StoredObjects storage_objects = metadata_storage->getStorageObjects(path);
+
+    if (settings.remote_fs_settings.ignore_object_size && !metadata_storage->mayCacheByObjectPath() && storage_objects.size() == 1)
+        storage_objects.front().bytes_size = StoredObject::UnknownSize;
 
     auto read_settings = settings;
     auto global_context = Context::getGlobalContextInstance();
@@ -1024,7 +1027,12 @@ void DiskObjectStorage::applyNewSettings(const Poco::Util::AbstractConfiguration
     /// settings comparison in `applyNewSettings` does not cover (e.g. the proxy configuration).
     for (const auto & [location, info] : cluster->getConfiguration())
         object_storages->takePointingTo(location)->applyNewSettings(
-            config, info.config_prefix, context, IObjectStorage::ApplyNewSettingsOptions{.allow_client_change = true, .force_client_rebuild = true});
+            config, info.config_prefix, context,
+            IObjectStorage::ApplyNewSettingsOptions{
+                .allow_client_change = true,
+                .force_client_rebuild = true,
+                .server_disk_reload = true,
+            });
 
     {
         std::unique_lock lock(resource_mutex);
