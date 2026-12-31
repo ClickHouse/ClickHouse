@@ -30,6 +30,7 @@
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
+#include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/executeQuery.h>
@@ -147,15 +148,6 @@ namespace
         auto referenced_tables = getDependenciesFromCreateQuery(
             context, /*table_name=*/{}, select_copy, /*current_database=*/"").dependencies;
         return referenced_tables.contains(view_id.getQualifiedName());
-    }
-
-    bool selectReadsStream(const IAST & ast)
-    {
-        const auto * table_expression = ast.as<ASTTableExpression>();
-        if (table_expression && table_expression->stream_settings)
-            return true;
-
-        return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return selectReadsStream(*child); });
     }
 
     /// Returns nullptr instead of throwing when `can_throw` is false.
@@ -343,7 +335,7 @@ StorageMaterializedView::StorageMaterializedView(
     auto select = SelectQueryDescription::getSelectQueryFromASTForMatView(query.select->clone(), query.refresh_strategy != nullptr, mv_db_context);
     if (isFreshDefinition(mode) && !query.refresh_strategy && selectReadsView(table_id_, select.select_query, mv_db_context))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id_.getFullTableName());
-    if (isFreshDefinition(mode) && !query.refresh_strategy && selectReadsStream(*select.select_query))
+    if (isFreshDefinition(mode) && !query.refresh_strategy && queryReadsStream(select.select_query, mv_db_context, table_id_.database_name))
         throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "STREAM is not supported in the query of a materialized view that is filled by inserts");
     if (select.select_table_id)
     {
@@ -1123,7 +1115,7 @@ void StorageMaterializedView::alter(
     {
         if (selectReadsView(table_id, new_select.select_query, mv_db_context))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Materialized view {} cannot select from itself", table_id.getFullTableName());
-        if (selectReadsStream(*new_select.select_query))
+        if (queryReadsStream(new_select.select_query, mv_db_context, table_id.database_name))
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "STREAM is not supported in the query of a materialized view that is filled by inserts");
     }
     new_metadata.setSelectQuery(new_select);

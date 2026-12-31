@@ -37,6 +37,11 @@ Names collectWatermarkSourceColumns(
     const NamesAndTypesList & available_columns,
     const ContextPtr & context);
 
+/// Whether a query reads a stream, directly or through a plain view. A view that reads a stream
+/// hides the `STREAM` clause from the query that reads the view, so the definitions of referenced
+/// views are followed transitively. `current_database` resolves unqualified view names.
+bool queryReadsStream(const ASTPtr & ast, const ContextPtr & context, const String & current_database);
+
 /// The type of the time attribute of a stream, null when the stream has none.
 DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot);
 

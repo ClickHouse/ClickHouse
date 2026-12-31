@@ -21,6 +21,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
+#include <Interpreters/Streaming/Utils.h>
 
 #include <filesystem>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
@@ -28,7 +29,6 @@
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 
@@ -110,17 +110,7 @@ namespace
         }
     }
 
-    void validateSQLFunctionHasNoStream(const IAST & node)
-    {
-        const auto * table_expression = node.as<ASTTableExpression>();
-        if (table_expression && table_expression->stream_settings)
-            throw Exception(ErrorCodes::ILLEGAL_STREAM, "STREAM is not supported in a SQL user defined function");
-
-        for (const auto & child : node.children)
-            validateSQLFunctionHasNoStream(*child);
-    }
-
-    void validateSQLFunction(ASTPtr function, const String & name)
+    void validateSQLFunction(ASTPtr function, const String & name, const ContextPtr & context)
     {
         ASTFunction * lambda_function = function->as<ASTFunction>();
 
@@ -149,7 +139,8 @@ namespace
 
         validateNestedLambdaArgumentLists(*function_body);
         validateSQLFunctionRecursiveness(*function_body, name);
-        validateSQLFunctionHasNoStream(*function_body);
+        if (queryReadsStream(function_body, context, context->getCurrentDatabase()))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM, "STREAM is not supported in a SQL user defined function");
     }
 }
 
@@ -308,7 +299,7 @@ bool UserDefinedSQLFunctionFactory::registerFunction(const ContextMutablePtr & c
 bool UserDefinedSQLFunctionFactory::createFunction(const ContextMutablePtr & current_context, const String & function_name, ASTPtr create_function_query, bool throw_if_exists, bool replace_if_exists)
 {
     if (const auto * create_sql_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(create_function_query.get()))
-        validateSQLFunction(create_sql_function_query->function_core, function_name);
+        validateSQLFunction(create_sql_function_query->function_core, function_name, current_context);
 
     checkIsNotBuiltIn(function_name);
 

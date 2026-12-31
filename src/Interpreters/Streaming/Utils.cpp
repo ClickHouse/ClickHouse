@@ -1,7 +1,14 @@
 #include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/StorageID.h>
+#include <Storages/IStorage.h>
+
+#include <set>
+#include <utility>
 
 #include <Parsers/IAST.h>
 
@@ -23,6 +30,64 @@
 
 namespace DB
 {
+
+namespace
+{
+
+bool queryReadsStreamImpl(
+    const IAST & ast,
+    const ContextPtr & context,
+    const String & current_database,
+    std::set<std::pair<String, String>> & visited_views)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>())
+    {
+        if (table_expression->stream_settings)
+            return true;
+
+        if (table_expression->database_and_table_name)
+        {
+            if (const auto * table_identifier = table_expression->database_and_table_name->as<ASTTableIdentifier>())
+            {
+                String database = table_identifier->getDatabaseName();
+                if (database.empty())
+                    database = current_database;
+                const String table = table_identifier->getTableName();
+
+                /// Only a plain view hides its query from the reader: a materialized view is read
+                /// through its target table, so a stream in its own query does not reach the reader.
+                if (!database.empty() && visited_views.emplace(database, table).second)
+                {
+                    if (auto storage = DatabaseCatalog::instance().tryGetTable(StorageID(database, table), context);
+                        storage && storage->getName() == "View")
+                    {
+                        if (auto metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
+                            metadata && metadata->getSelectQuery().select_query
+                            && queryReadsStreamImpl(*metadata->getSelectQuery().select_query, context, database, visited_views))
+                            return true;
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto & child : ast.children)
+        if (queryReadsStreamImpl(*child, context, current_database, visited_views))
+            return true;
+
+    return false;
+}
+
+}
+
+bool queryReadsStream(const ASTPtr & ast, const ContextPtr & context, const String & current_database)
+{
+    if (!ast)
+        return false;
+
+    std::set<std::pair<String, String>> visited_views;
+    return queryReadsStreamImpl(*ast, context, current_database, visited_views);
+}
 
 bool isIdleExpired(
     const std::chrono::steady_clock::time_point & now,
