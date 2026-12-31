@@ -219,8 +219,6 @@ public:
     /// A chunk without columns is ignored, so `getTotals` has a value only when the totals have columns.
     virtual void setTotals(Chunk chunk);
     [[nodiscard]] virtual const std::optional<Chunk> & getTotals() const { return totals; }
-    /// The totals as a block of the right header of the join specification. An empty block without totals.
-    [[nodiscard]] Block getTotalsBlock() const;
 
     /// Number of rows/bytes stored in memory
     [[nodiscard]] virtual size_t getTotalRowCount() const = 0;
@@ -328,10 +326,6 @@ public:
 protected:
     /// The sources of a result that has every column of the left header and then every column of the right header.
     [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getConcatenatedResultSources() const;
-
-    /// A block of the left header or of the right header of the join specification with the columns of `chunk`.
-    [[nodiscard]] Block makeLeftBlock(Chunk chunk) const;
-    [[nodiscard]] Block makeRightBlock(Chunk chunk) const;
 
 private:
     std::optional<Chunk> totals;

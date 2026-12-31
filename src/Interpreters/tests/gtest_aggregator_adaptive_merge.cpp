@@ -6,6 +6,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_register.h>
+#include <Core/SortDescription.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -174,7 +175,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
         {
             auto params = makeAdaptiveParams({"k"}, aggregates);
             if (count_first)
-                params.bucket_top_k = 1;
+                params.bucket_top_k = BucketTopK::forAggregate(1, 0, aggregates.front(), SortColumnDescription("count", -1, -1));
 
             const auto type = DB::make_intrusive<DataTypeUInt64>();
             const Block header({{type->createColumn(), type, "k"}});
