@@ -1,0 +1,8 @@
+<clickhouse>
+    <prepare_system_log_tables_on_startup>true</prepare_system_log_tables_on_startup>
+    <error_log replace="1">
+        <database>system</database>
+        <table>error_log</table>
+        <engine>ENGINE = StripeLog</engine>
+    </error_log>
+</clickhouse>

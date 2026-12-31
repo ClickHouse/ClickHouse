@@ -932,8 +932,10 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
     if (!node.getArgumentAt(1).tryGetConstant(pattern, pattern_type) || pattern.getType() != Field::Types::String)
         return nullptr;
 
+    /// A non-string haystack (with `allow_implicit_string_conversion_in_like`) is matched by its
+    /// textual representation, which a range over the column's own values does not express.
     auto column = resolveColumn(node.getArgumentAt(0), TypeMatch::Required);
-    if (!column)
+    if (!column || !isString(column->cmp_type))
         return nullptr;
 
     /// `NOT LIKE` is exact only with a perfect prefix.
