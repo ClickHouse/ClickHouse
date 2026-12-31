@@ -1256,7 +1256,6 @@ catch (...)
 }
 
 
-#if USE_SSL
 TEST_F(DiskObjectStorageTest, ReadPipelineEncrypted)
 try
 {
@@ -1306,4 +1305,3 @@ catch (...)
 {
     FAIL() << DB::getCurrentExceptionMessage(true);
 }
-#endif

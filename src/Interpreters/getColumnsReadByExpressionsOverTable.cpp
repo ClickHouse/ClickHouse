@@ -17,6 +17,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <fmt/ranges.h>
 
@@ -341,18 +342,21 @@ bool hasBodyOutsideOfText(const ASTFunction & function, const ContextPtr & conte
 
 }
 
-bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context)
+bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context, bool in_subqueries)
 {
     return std::ranges::any_of(expressions, [&](const ASTPtr & ast)
     {
-        if (!ast || ast->as<ASTSubquery>())
+        if (!ast || (!in_subqueries && ast->as<ASTSubquery>()))
             return false;
+        /// The name of a table function is never the name of a SQL function.
+        if (const auto * table = ast->as<ASTTableExpression>(); table && table->table_function)
+            return mayReadAnyColumn(table->table_function->children, context, in_subqueries);
         if (const auto * function = ast->as<ASTFunction>(); function && hasBodyOutsideOfText(*function, context))
             return true;
         if (const auto * apply = ast->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty()
             && UserDefinedSQLFunctionFactory::instance().canHaveName(apply->func_name, context))
             return true;
-        return mayReadAnyColumn(ast->children, context);
+        return mayReadAnyColumn(ast->children, context, in_subqueries);
     });
 }
 
