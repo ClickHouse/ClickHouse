@@ -6,3 +6,8 @@ MERGE_PARTS
 1	999
 2	200
 0
+patch dropped on t_r1: 1
+MERGE_PARTS
+1	1000
+2	200
+3	300
