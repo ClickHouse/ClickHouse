@@ -393,7 +393,7 @@ StoragePtr TableFunctionURL::getStorage(
         auto engine_args = makeWebObjectStorageEngineArgs(source, format_, structure, compression_method_, configuration.headers);
         StorageObjectStorageConfiguration::initialize(*object_storage_configuration, engine_args, context, /* with_table_structure */ true);
 
-        ObjectStoragePtr object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, std::nullopt);
+        ObjectStoragePtr object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, /* credentials_provider */ nullptr);
 
         return std::make_shared<StorageObjectStorage>(
             object_storage_configuration,
@@ -457,7 +457,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
             StorageObjectStorageConfiguration::initialize(*object_storage_configuration, engine_args, context, /* with_table_structure */ true);
             object_storage_configuration->check(context);
 
-            auto object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, std::nullopt);
+            auto object_storage = object_storage_configuration->createObjectStorage(context, /* is_readonly */ true, /* credentials_provider */ nullptr);
             if (format == "auto")
             {
                 auto schema_and_format = StorageObjectStorage::resolveSchemaAndFormatFromData(

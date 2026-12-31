@@ -325,6 +325,47 @@ public:
                 static_cast<Float64>(i + 1) / static_cast<Float64>(size), SERIES_COLORS_RGB[ramp.series % std::size(SERIES_COLORS_RGB)]);
     }
 
+    void band(const ChartScene::Band & band)
+    {
+        /// Keep the highest part of the band in each cell, including peaks narrower than a cell.
+        auto left = static_cast<Int64>(std::floor(band.points.front().x));
+        auto right = static_cast<Int64>(std::ceil(band.points.back().x));
+        VectorWithMemoryTracking<Float64> tops(static_cast<size_t>(right - left), band.base);
+        for (size_t i = 1; i < band.points.size(); ++i)
+        {
+            const auto & a = band.points[i - 1];
+            const auto & b = band.points[i];
+            for (auto column = static_cast<Int64>(std::floor(a.x)); column < static_cast<Int64>(std::ceil(b.x)); ++column)
+            {
+                Float64 x = static_cast<Float64>(column) + (b.y < a.y ? 1 : 0);
+                Float64 y = b.x == a.x ? std::min(a.y, b.y) : std::lerp(a.y, b.y, std::clamp((x - a.x) / (b.x - a.x), 0.0, 1.0));
+                auto & top = tops[column - left];
+                top = std::min(top, y);
+            }
+        }
+
+        auto color = (band.negative ? DARK_BANDS.negative : DARK_BANDS.positive)[band.level];
+        const auto * shades = band.negative ? U"-=#" : (ascii ? U".+@" : U"░▒█");
+        for (Int64 column = std::max(left, Int64(0)); column < std::min(right, width); ++column)
+        {
+            Float64 top = tops[column - left];
+            auto first = std::max(static_cast<Int64>(std::floor(top)), Int64(0));
+            for (auto row = first; row < std::min(static_cast<Int64>(band.base), height); ++row)
+            {
+                if (!use_color)
+                    put(column, row, shades[band.level]);
+                else
+                {
+                    /// A cell at the edge shows some of the previous band through it.
+                    auto & cell = cells[row * width + column];
+                    Float64 coverage = std::min(1.0, static_cast<Float64>(row + 1) - top);
+                    cell.background = blendChartColors(cell.has_background ? cell.background : HEATMAP_SURFACE, color, coverage);
+                    cell.has_background = true;
+                }
+            }
+        }
+    }
+
     void text(const ChartScene::Text & text)
     {
         const auto * data = reinterpret_cast<const UInt8 *>(text.text.data());
@@ -565,6 +606,9 @@ void renderChartUnicode(const ChartScene & scene, bool color, bool ascii, WriteB
 
     for (const auto & tiles : scene.tiles)
         canvas.tiles(tiles);
+
+    for (const auto & band : scene.bands)
+        canvas.band(band);
 
     for (const auto & bar : scene.bars)
         canvas.bar(bar, colorOfSeries(bar.series));

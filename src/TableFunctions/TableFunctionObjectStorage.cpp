@@ -78,7 +78,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     {
         configuration->belongs_to_table = creates_table;
         configuration->is_loading_from_existing_metadata = isLoadingFromExistingMetadata(loading_mode);
-        object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
+        object_storage = configuration->createObjectStorage(context, create_readonly, /* credentials_provider */ nullptr);
         object_storage_is_readonly = create_readonly;
     }
     return object_storage;

@@ -29,6 +29,7 @@ use vortex::file::{Footer, OpenOptionsSessionExt, VortexFile, EOF_SIZE, MAX_POST
 use vortex::io::runtime::{Handle, Task};
 use vortex::io::{CoalesceConfig, VortexReadAt};
 use vortex::layout::layouts::row_idx::row_idx;
+use vortex::layout::scan::metrics::ScanUsage;
 use vortex::layout::scan::repeated_scan::RepeatedScan;
 use vortex::scan::selection::Selection;
 use vortex::scan::strict_sorted_buffer::StrictSortedBuffer;
@@ -519,8 +520,20 @@ pub struct FFI_VortexScanOptions {
     pub num_buckets: u64,
 }
 
-/// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
-/// time. The chunk callback can read its column exporters. Neither callback may call scan or
+/// What a scan skipped since the previous report.
+#[repr(C)]
+#[derive(Default)]
+pub struct FFI_VortexScanUsage {
+    /// 1 if the file statistics ruled out all rows, so the scan has no splits.
+    pub pruned_files: u64,
+    /// Splits without rows.
+    pub empty_splits: u64,
+    /// Splits that the zone statistics ruled out. They are also empty splits.
+    pub pruned_splits: u64,
+}
+
+/// The callbacks a scan reports to. They run on the caller's own threads, possibly several at a
+/// time. The chunk callback can read its column exporters. No callback may call scan or
 /// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
 /// so the chunk callback stops the scan by returning nonzero. The finish callback runs
 /// inside the scan's own driver task, which `vortex_ffi_scan_cancel` would drop from under itself.
@@ -542,6 +555,9 @@ pub struct FFI_VortexScanCallbacks {
         row_begin: u64,
         row_end: u64,
     ) -> i32,
+    /// Reports a pruned file inside `vortex_ffi_scan_create` and an empty split when its task ends,
+    /// also without `report_empty_splits`.
+    pub on_usage: unsafe extern "C" fn(context: *mut c_void, usage: FFI_VortexScanUsage),
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one
@@ -558,6 +574,7 @@ pub struct FFI_VortexScanCallbacks {
 struct ScanCallbacks {
     context: usize,
     on_chunk: unsafe extern "C" fn(*mut c_void, *mut FFI_VortexSplit, u64, u64, u64) -> i32,
+    on_usage: unsafe extern "C" fn(*mut c_void, FFI_VortexScanUsage),
     on_finish: unsafe extern "C" fn(*mut c_void, *const c_char),
     report_empty_splits: bool,
 }
@@ -595,6 +612,10 @@ impl ScanCallbacks {
         Ok(())
     }
 
+    fn report_usage(&self, usage: FFI_VortexScanUsage) {
+        unsafe { (self.on_usage)(self.context as *mut c_void, usage) };
+    }
+
     fn finish(&self, error: Option<String>) {
         match error {
             None => unsafe { (self.on_finish)(self.context as *mut c_void, std::ptr::null()) },
@@ -605,6 +626,42 @@ impl ScanCallbacks {
                 unsafe { (self.on_finish)(self.context as *mut c_void, message.as_ptr()) };
             }
         }
+    }
+}
+
+/// Reports what a scan skips as soon as it is known.
+struct UsageReporter {
+    callbacks: ScanCallbacks,
+    usage: Arc<ScanUsage>,
+    reported_pruned_splits: AtomicU64,
+}
+
+impl UsageReporter {
+    fn new(callbacks: ScanCallbacks, usage: Arc<ScanUsage>) -> Self {
+        Self {
+            callbacks,
+            usage,
+            reported_pruned_splits: AtomicU64::new(0),
+        }
+    }
+
+    fn file_pruned(&self) {
+        self.callbacks.report_usage(FFI_VortexScanUsage {
+            pruned_files: 1,
+            ..Default::default()
+        });
+    }
+
+    fn split_empty(&self) {
+        let pruned = self.usage.snapshot().splits_pruned;
+        let reported = self
+            .reported_pruned_splits
+            .fetch_max(pruned, Ordering::Relaxed);
+        self.callbacks.report_usage(FFI_VortexScanUsage {
+            empty_splits: 1,
+            pruned_splits: pruned.saturating_sub(reported),
+            ..Default::default()
+        });
     }
 }
 
@@ -741,6 +798,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
             // One scan per reader: everything that bounds the reads - the concurrency the read
             // callback was promised above all - is set up per scan, so a second one would double it.
             let scan_slot = ScanSlotGuard::take(&reader.scan_slot)?;
+            let usage = Arc::new(ScanUsage::default());
             let mut builder = reader.file.scan().map_err(|e| e.to_string())?;
 
             let mut schema = reader.schema.clone();
@@ -808,6 +866,8 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                             .bind(reader.file.dtype())
                             .map_err(|e| e.to_string())?,
                     );
+                    // Counting keeps every dictionary in memory, and only a filter skips splits.
+                    builder = builder.with_usage(usage.clone());
                 }
 
                 if options.row_range_begin != 0 || options.row_range_end != 0 {
@@ -874,6 +934,7 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 ScanCallbacks {
                     context: callbacks.context as usize,
                     on_chunk: callbacks.on_chunk,
+                    on_usage: callbacks.on_usage,
                     on_finish: callbacks.on_finish,
                     report_empty_splits,
                 }
@@ -927,6 +988,12 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
                 Some(plan) => bucket_tasks(&scan, plan, &split_boundaries, row_count)
                     .map_err(|e| e.to_string())?,
             };
+            // Vortex counts a pruned file once for each run of buckets.
+            let file_pruned = tasks.is_empty() && usage.snapshot().file_scans_pruned != 0;
+            let usage_reporter = Arc::new(UsageReporter::new(callbacks, usage));
+            if file_pruned {
+                usage_reporter.file_pruned();
+            }
 
             let max_splits_in_flight = std::cmp::max(max_splits_in_flight, 1);
             // Closing this channel is what cancels the scan.
@@ -972,10 +1039,12 @@ pub unsafe extern "C" fn vortex_ffi_scan_create(
 
                     let split_index = split_index as u64;
                     let permits = permits_for_tasks.clone();
+                    let usage_reporter = usage_reporter.clone();
                     let task = spawner.spawn(async move {
                         match task.await {
                             Ok(Some(array)) => callbacks.deliver(Some(array), split_index, rows),
                             Ok(None) => {
+                                usage_reporter.split_empty();
                                 // Nothing was delivered, so the permit is returned here.
                                 let result = callbacks.deliver(None, split_index, rows);
                                 let _ = permits.try_recv();
