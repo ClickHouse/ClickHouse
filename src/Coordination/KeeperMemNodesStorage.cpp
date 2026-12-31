@@ -50,7 +50,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
-    extern const int LOGICAL_ERROR;
 }
 
 namespace CoordinationSetting
@@ -504,6 +503,8 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         auto & stream = *streams[stream_idx];
         uint64_t digest = 0;
         size_t nodes_read = 0;
+        /// Each node is a child of at most one other node, so the counters of a correct snapshot add up to less than `node_count`.
+        size_t children_to_reserve = reader.node_count;
         size_t path_size = 0;
         const int exceptions_at_start = std::uncaught_exceptions();
         SCOPE_EXIT({
@@ -527,7 +528,11 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
             stream.readNodeDataAndStats(path, node.data.get(), data_size, node.stats);
 
             if (node.stats.getNumChildren() > 0)
-                node.getChildren().reserve(node.stats.getNumChildren());
+            {
+                const size_t num_reserved = std::min<size_t>(node.stats.getNumChildren(), children_to_reserve);
+                node.getChildren().reserve(num_reserved);
+                children_to_reserve -= num_reserved;
+            }
 
             if (out_digest)
                 addToDigest(digest, node.getDigest(path));
@@ -903,7 +908,7 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
                         itr.key);
 #else
                     throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
+                        ErrorCodes::CORRUPTED_DATA,
                         "Children counter in stat.numChildren {}"
                         " is different from actual children size {} for node {}",
                         itr.value.stats.getNumChildren(),

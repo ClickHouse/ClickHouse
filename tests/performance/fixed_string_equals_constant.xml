@@ -1,0 +1,22 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>
+        CREATE TABLE fixed_string_equals_constant (s3 FixedString(3), s10 FixedString(10), s16 FixedString(16), s25 FixedString(25))
+        ENGINE = Memory
+    </create_query>
+    <fill_query>
+        INSERT INTO fixed_string_equals_constant
+        SELECT toString(number % 900 + 100), hex(number % 7), toString(number % 9), 'abcdefghijklmnopqrst' || toString(number % 9)
+        FROM numbers(20000000)
+    </fill_query>
+
+    <query>SELECT count() FROM fixed_string_equals_constant WHERE NOT ignore(s3 = '123')</query>
+    <query>SELECT count() FROM fixed_string_equals_constant WHERE NOT ignore(s10 = '03')</query>
+    <query>SELECT count() FROM fixed_string_equals_constant WHERE NOT ignore(s16 = toFixedString('3', 16))</query>
+    <query>SELECT count() FROM fixed_string_equals_constant WHERE NOT ignore(s25 = 'abcdefghijklmnopqrst3')</query>
+
+    <drop_query>DROP TABLE fixed_string_equals_constant</drop_query>
+</test>

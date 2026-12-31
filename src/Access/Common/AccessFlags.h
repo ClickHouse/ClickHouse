@@ -169,9 +169,7 @@ public:
     /// The same as allColumnFlags().
     static AccessFlags allFlagsGrantableOnColumnLevel();
 
-    /// The number of bits for the access types that are not groups (`AccessType.h`). `Helper` throws
-    /// `std::out_of_range` at startup if there are more.
-    static constexpr size_t SIZE = 512;
+    static constexpr size_t SIZE = 320;
 private:
     using Flags = std::bitset<SIZE>;
     Flags flags;

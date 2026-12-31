@@ -2579,6 +2579,18 @@ private:
     String function_name;
 };
 
+/// The unit of `dateAdd(second, 1, d)` and `dateDiff(second, a, b)` is a bare interval kind followed by a comma.
+/// Otherwise the first argument is an ordinary expression, such as the column `d.x` of the table `d` or `s + 1`.
+static bool parseIntervalKindArgument(IParser::Pos & pos, Expected & expected, IntervalKind & interval_kind)
+{
+    IParser::Pos begin = pos;
+    if (parseIntervalKind(pos, expected, interval_kind) && ParserToken(TokenType::Comma).ignore(pos, expected))
+        return true;
+
+    pos = begin;
+    return false;
+}
+
 class DateAddLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2594,11 +2606,8 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
+            if (parseIntervalKindArgument(pos, expected, interval_kind))
             {
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-
                 action = Action::OPERAND;
                 parsed_interval_kind = true;
             }
@@ -2637,6 +2646,12 @@ private:
     bool parsed_interval_kind = false;
 };
 
+bool isDateDiffFunctionName(std::string_view name)
+{
+    return equalsCaseInsensitive(name, "datediff") || equalsCaseInsensitive(name, "date_diff")
+        || equalsCaseInsensitive(name, "timestampdiff") || equalsCaseInsensitive(name, "timestamp_diff");
+}
+
 class DateDiffLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2649,14 +2664,7 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
-            {
-                parsed_interval_kind = true;
-
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-            }
-
+            parsed_interval_kind = parseIntervalKindArgument(pos, expected, interval_kind);
             state = 1;
         }
 
@@ -3378,8 +3386,7 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name_lowercase == "datesub" || function_name_lowercase == "date_sub" || function_name_lowercase == "timestampsub"
         || function_name_lowercase == "timestamp_sub")
         return std::make_unique<DateAddLayer>("minus");
-    if (function_name_lowercase == "datediff" || function_name_lowercase == "date_diff" || function_name_lowercase == "timestampdiff"
-        || function_name_lowercase == "timestamp_diff")
+    if (isDateDiffFunctionName(function_name_lowercase))
         return std::make_unique<DateDiffLayer>();
     if (function_name_lowercase == "grouping")
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_);
@@ -3701,6 +3708,7 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
 struct FailedKeywordReadings
 {
     /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
+    /// The brackets after `SOME`/`ALL` are in the `false` set: `ParserExpression` always reads their contents.
     std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
 };
 
@@ -3958,7 +3966,8 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
             {
                 /// Existing subquery path: leave `is_subquery = true`.
             }
-            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket)
+            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket
+                && !hasFailedKeywordReading(expected, /*is_table_function=*/ false, pos->begin))
             {
                 auto pos_at_open = pos;
                 ++pos;
@@ -3970,14 +3979,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                 }
                 else
                 {
+                    addFailedKeywordReading(expected, /*is_table_function=*/ false, pos_at_open->begin);
                     pos = pos_at_open;
                     subquery_function_type = SubqueryFunctionType::NONE;
                 }
             }
             else
             {
-                /// `ANY(<non-subquery>)` is not a quantifier; rewind (below) so the
-                /// `any(...)` aggregate function call is parsed normally.
+                /// `ANY(<non-subquery>)` is not a quantifier, and neither is `SOME(...)`/`ALL(...)` that does not
+                /// hold one expression; rewind (below) so the function call is parsed normally.
                 subquery_function_type = SubqueryFunctionType::NONE;
             }
         }
@@ -4622,10 +4632,10 @@ SELECT
     avg(UserID IN
     (
         SELECT UserID
-        FROM test.hits
+        FROM datasets.metrica_hits
         WHERE EventDate = toDate('2014-03-17')
     )) AS ratio
-FROM test.hits
+FROM datasets.metrica_hits
 GROUP BY EventDate
 ORDER BY EventDate ASC
 ```

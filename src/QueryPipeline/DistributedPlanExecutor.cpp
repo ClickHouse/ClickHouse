@@ -247,13 +247,18 @@ private:
 
 /// Simple implementation of streaming exchange for local execution.
 /// It just holds a queue of chunks in memory.
+/// The exchange of the result of a common subplan is written completely before its readers start, and has several
+/// readers, so it keeps its chunks and each reader reads all of them from its own position.
 class InMemoryExchange : boost::noncopyable
 {
 public:
-    explicit InMemoryExchange(const String & name_)
+    InMemoryExchange(const String & name_, bool keeps_chunks_)
         : name(name_)
+        , keeps_chunks(keeps_chunks_)
     {
     }
+
+    [[nodiscard]] bool keepsChunks() const { return keeps_chunks; }
 
     /// Appends a data chunk. Throws if the exchange is cancelled, so the producer stops early.
     /// Drops the chunk if the reader is detached.
@@ -267,7 +272,7 @@ public:
         if (reader_detached)
             return;
         chunks.emplace_back(std::move(chunk));
-        has_data.notify_one();
+        has_data.notify_all();
     }
 
     /// Appends the end-of-data marker. Allowed after a cancel: the queued stream is complete,
@@ -278,7 +283,7 @@ public:
 
         std::lock_guard lock(mutex);
         chunks.emplace_back(Chunk{});
-        has_data.notify_one();
+        has_data.notify_all();
     }
 
     /// Wake any waiter. Consumers get `reason_` (or a generic cancellation error) instead of
@@ -297,6 +302,9 @@ public:
     /// this is not a failure: the producer stops this stream but finishes successfully.
     void detachReader()
     {
+        /// Other readers still need all chunks.
+        if (keeps_chunks)
+            return;
         std::lock_guard lock(mutex);
         reader_detached = true;
         has_data.notify_all();
@@ -336,6 +344,18 @@ public:
         return chunk;
     }
 
+    /// For an exchange that keeps its chunks: waits up to `timeout` for the chunk at `position` and returns a copy.
+    /// An empty chunk is the end-of-data marker. Throws the cancellation reason if cancelled before that chunk.
+    std::optional<Chunk> getChunkAt(size_t position, std::chrono::milliseconds timeout)
+    {
+        std::unique_lock lock(mutex);
+        if (!has_data.wait_for(lock, timeout, [&] { return position < chunks.size() || cancelled; }))
+            return std::nullopt;
+        if (position >= chunks.size())
+            throwCancelled();
+        return chunks[position].clone();
+    }
+
 private:
     [[noreturn]] void throwCancelled() const
     {
@@ -347,6 +367,7 @@ private:
 
     LoggerPtr log = getLogger("InMemoryExchange");
     String name;
+    const bool keeps_chunks;
     std::mutex mutex;
     std::condition_variable has_data;
     DequeWithMemoryTracking<Chunk> chunks;
@@ -363,13 +384,13 @@ using InMemoryExchangePtr = std::shared_ptr<InMemoryExchange>;
 class InMemoryExchanges : boost::noncopyable
 {
 public:
-    InMemoryExchangePtr getExchange(const String & query_id, const String & exchange_id)
+    InMemoryExchangePtr getExchange(const String & query_id, const String & exchange_id, bool keeps_chunks)
     {
         std::lock_guard lock(mutex);
         auto & element = exchanges_by_query_id[query_id][exchange_id];
         if (!element)
         {
-            element = std::make_shared<InMemoryExchange>(exchange_id);
+            element = std::make_shared<InMemoryExchange>(exchange_id, keeps_chunks);
             /// A task built concurrently with the cancellation may look up its exchange after
             /// cancelQuery already ran; hand it out pre-cancelled so its reads fail right away.
             if (auto cancelled_it = cancelled_queries.find(query_id); cancelled_it != cancelled_queries.end())
@@ -422,8 +443,9 @@ private:
 class ExchangeViaChunks : public IExchangeLookup
 {
 public:
-    explicit ExchangeViaChunks(const String & query_id_)
+    ExchangeViaChunks(const String & query_id_, NameSet shared_result_exchanges_)
         : query_id(query_id_)
+        , shared_result_exchanges(std::move(shared_result_exchanges_))
     {
     }
 
@@ -431,7 +453,7 @@ public:
     std::shared_ptr<ISink> createSink(SharedHeader input_header, const ExchangeStreamId & exchange_stream_id, bool /*advisory*/) override
     {
         auto file_name = exchange_stream_id.toString();
-        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name);
+        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name, shared_result_exchanges.contains(exchange_stream_id.exchange_id));
         return std::make_shared<SinkFromInMemoryExchange>(input_header, exchange);
     }
 
@@ -444,7 +466,7 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "In-memory exchange {} has no deserializer, its source gives data chunks", exchange_stream_id.toString());
 
         auto file_name = exchange_stream_id.toString();
-        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name);
+        auto exchange = InMemoryExchanges::instance()->getExchange(query_id, file_name, shared_result_exchanges.contains(exchange_stream_id.exchange_id));
         return std::make_shared<SourceFromInMemoryExchange>(output_header, exchange);
     }
 
@@ -532,11 +554,12 @@ private:
             /// timeout, push a chunk with no rows: a source that yields without producing output
             /// stays ready and gets rescheduled at once, monopolizing the thread, while pushed
             /// output makes the port full and lets other processors run.
-            auto chunk = exchange->getChunk(waitTimeout());
+            auto chunk = exchange->keepsChunks() ? exchange->getChunkAt(next_position, waitTimeout()) : exchange->getChunk(waitTimeout());
             if (!chunk)
                 return Chunk(getPort().getHeader().cloneEmptyColumns(), 0);
             if (chunk->empty())
                 return std::nullopt;   /// End-of-data marker.
+            ++next_position;
             return chunk;
         }
 
@@ -556,9 +579,11 @@ private:
 
         InMemoryExchangePtr exchange;
         bool detach_notified = false;
+        size_t next_position = 0;
     };
 
     const String query_id;
+    const NameSet shared_result_exchanges;
 };
 
 
@@ -735,7 +760,11 @@ ExchangeLookupPtr createExchangeLookup(
     if (execute_locally)
     {
         LOG_DEBUG(getLogger("createExchangeLookup"), "`distributed_plan_execute_locally` setting is enabled, using in-memory queues for all exchanges");
-        return std::make_shared<ExchangeViaChunks>(query_id);
+        NameSet shared_result_exchanges;
+        for (const auto & [exchange_id, exchange] : exchanges_)
+            if (exchange.exchange_step_name == "CommonBufferExchange")
+                shared_result_exchanges.insert(exchange_id);
+        return std::make_shared<ExchangeViaChunks>(query_id, std::move(shared_result_exchanges));
     }
 
     auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, formats.nativeRevision());
@@ -1033,8 +1062,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
             QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), delivered_filter_ids);
         }
 
-        /// The thread limit and the concurrency-control flag come from the task's settings, which for
-        /// a local task carry its stage's share of the plan's thread limit.
+        /// A deserialized plan carries neither the thread limit nor the concurrency-control flag,
+        /// so both come from the query's settings.
         query_plan.setMaxThreads(pipeline_settings.max_threads);
         query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
@@ -1273,7 +1302,6 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
         task_context->setClientInfo(client_info);
     }
 
-    task_context->applySettingsChanges(task.settings_changes);
     auto query_scope = QueryScope::create(task_context);
     setThreadName(ThreadName::DISTRIBUTED_QUERY_TASK);
 
@@ -1374,9 +1402,6 @@ protected:
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         /// The tasks take the formats of their data from the task, as on a worker.
         task_description.settings_changes = {SettingChange("distributed_execution_formats_version", distributed_query_plan.formats_version)};
-        /// A task's steps read `max_threads` from its context, some while the fragment is deserialized.
-        if (const UInt64 stamped_max_threads = stage.query_plan_fragment.getMaxThreads())
-            task_description.settings_changes.emplace_back("max_threads", stamped_max_threads);
 
         /// All tasks run in this process, as on one worker, so they share one set of payloads.
         if (!stage.worker_payload_builders.empty())
@@ -1899,6 +1924,10 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
             }
         }
 
+        for (const auto & dependency : dependencies_to_wait)
+            startFilterStagesReadingFrom(dependency, executed_stages);
+
+        /// Send the queued starts of the producers and of their filter stages before waiting for the producers.
         if (!dependencies_to_wait.empty())
             dispatchQueuedTasks();
 
@@ -1929,6 +1958,29 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
     /// The consumer is running now and can accept connections, so start its streaming producers.
     for (const auto & dependency : streaming_dependencies)
         startStageWithDependencies(dependency, executed_stages);
+}
+
+void DistributedQueryPlanExecutor::startFilterStagesReadingFrom(const String & producer, UnorderedSetWithMemoryTracking<String> & executed_stages)
+{
+    /// The stages that merge the runtime filters built in `producer` can read from it over a streaming exchange, and
+    /// then its tasks wait until they connect. Without this, a persisted producer would never finish when a runtime
+    /// filter is built inside it, because those stages start only after the stage that applies the filter. A merge
+    /// stage that reads over a persisted exchange starts and waits for `producer` itself, so it is not started here.
+    auto streams_from_producer = [&](const StageDependency & dependency)
+    {
+        return dependency.stage == producer
+            && distributed_query_plan.exchange_descriptions.at(dependency.exchange).kind == ExchangeDescription::Kind::Streaming;
+    };
+    for (const auto & [stage_name, dependencies] : distributed_query_plan.stage_depends_on)
+    {
+        if (executed_stages.contains(stage_name) || !distributed_query_plan.stages.at(stage_name).filter_only)
+            continue;
+        if (!std::ranges::any_of(dependencies, streams_from_producer))
+            continue;
+        startStageWithDependencies(stage_name, executed_stages);
+        /// The next level of the merge tree reads from this one.
+        startFilterStagesReadingFrom(stage_name, executed_stages);
+    }
 }
 
 void DistributedQueryPlanExecutor::start()
