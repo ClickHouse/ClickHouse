@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-fasttest, no-random-detach
 # no-shared-merge-tree: StorageSharedMergeTree has its own sink.
 # no-replicated-database: the table is created with an explicit replica name.
 # no-fasttest: waits for the background cleanup thread to prune the deduplication window.
+# no-random-detach: the in-memory cache of deduplication hashes is lost on reattach
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

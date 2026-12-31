@@ -1,3 +1,6 @@
+-- Tags: no-random-detach
+-- no-random-detach: the test counts the lookups of the statistics cache, which a reattach changes
+
 -- Join planning loads the column statistics only of the columns it uses: the join keys, the columns of the
 -- conditions of a read, the keys of an aggregation, and the `String` columns of the right side of a hash join.
 -- A read whose used columns have no statistics loads none: its estimated rows are the rows of its parts.

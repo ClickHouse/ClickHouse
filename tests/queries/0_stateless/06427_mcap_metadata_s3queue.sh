@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
+# Tags: no-fasttest, no-replicated-database, no-random-detach
 # Tag no-fasttest: depends on S3
 # Tag no-replicated-database: every replica would create the queue on the same Keeper path
+# no-random-detach: `system.s3queue_metadata_cache` is in-memory state of the queue table, lost on reattach
 
 # The catalog of recordings from the documentation of the format, which an `S3Queue` table fills.
 

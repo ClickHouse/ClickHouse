@@ -1,3 +1,6 @@
+-- Tags: no-random-detach
+-- no-random-detach: a refresh of the refreshable materialized view fails while its inner table is reattached
+
 -- Tests that a mutation addressed to a materialized view or an Alias table is checked against the
 -- table that runs it, as the same mutation run directly on that table.
 
