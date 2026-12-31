@@ -122,7 +122,7 @@ public:
     /// With `reject_type_specific_codecs`, a codec applicable only to some data types is rejected unless `allow_suspicious_codecs` is set.
     void validateCodecString(
         const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs,
-        bool reject_codecs_requiring_column_type) const;
+        bool reject_codecs_requiring_column_type = true) const;
 
     /// Get codec by AST and possible column_type. Some codecs can use
     /// information about type to improve inner settings, but every codec should
