@@ -12,6 +12,7 @@
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <memory>
+#include <optional>
 
 namespace DB
 {
@@ -82,45 +83,47 @@ static bool canAggregateAsStates(const IAggregateFunction & function)
     return std::ranges::none_of(function.getArgumentTypes(), [](const DataTypePtr & type) { return type->onlyNull(); });
 }
 
-/// The `uniqExact` of `step` that the rule computes in another way, or nullptr if the rule does not apply to `step`.
-static const AggregateDescription * findDistinctAggregateToSplit(const AggregatingStep & step, const Memo & memo)
+/// The index of the `uniqExact` of `step` that the rule computes in another way, or nothing if the rule does not apply to `step`.
+static std::optional<size_t> findDistinctAggregateToSplit(const AggregatingStep & step, const Memo & memo)
 {
     /// On one node the original step gives the same result with less work.
     if (!memo.getContext().cascades_distinct_aggregation_split || memo.getContext().cluster_node_count <= 1)
-        return nullptr;
+        return {};
 
     /// A final aggregation of rows without keys, with no contract on the order of its work or of its result.
-    const auto & params = step.getParams();
-    if (!step.isFinal() || !params.keys.empty() || step.isGroupingSets() || step.inOrder() || step.isMergingSkipped()
-        || params.only_merge || params.overflow_row || step.explicitSortingRequired() || step.hasUniqExactInOrder()
+    const auto & description = step.getDescription();
+    if (!step.isFinal() || !description.keys.empty() || step.isGroupingSets() || step.inOrder() || step.isMergingSkipped()
+        || description.only_merge || description.overflow_row || step.explicitSortingRequired() || step.hasUniqExactInOrder()
         || step.shouldProduceResultsInBucketOrder())
-        return nullptr;
+        return {};
 
     /// The limit would apply to the distinct values, which `uniqExact` does not limit.
-    if (params.max_rows_to_group_by != 0)
-        return nullptr;
+    if (step.getSettings().max_rows_to_group_by != 0)
+        return {};
 
-    const AggregateDescription * distinct_aggregate = nullptr;
-    for (const auto & aggregate : params.aggregates)
+    const AggregateDescriptions aggregates = step.getAggregateDescriptions();
+    std::optional<size_t> distinct_aggregate;
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
+        const auto & aggregate = aggregates[i];
         const bool is_uniq_exact_of_one_argument = aggregate.function->getName() == "uniqExact"
             && aggregate.parameters.empty() && aggregate.argument_names.size() == 1;
         if (is_uniq_exact_of_one_argument && !distinct_aggregate)
-            distinct_aggregate = &aggregate;
+            distinct_aggregate = i;
         else if (!canAggregateAsStates(*aggregate.function))
-            return nullptr;
+            return {};
     }
     if (!distinct_aggregate)
-        return nullptr;
+        return {};
 
     /// The aggregation by the argument has the states of the other aggregates under their column names.
-    const auto & argument = distinct_aggregate->argument_names.front();
-    for (const auto & aggregate : params.aggregates)
+    const auto & argument = aggregates[*distinct_aggregate].argument_names.front();
+    for (const auto & aggregate : aggregates)
         if (aggregate.column_name == argument)
-            return nullptr;
+            return {};
 
     const auto & argument_type = step.getInputHeaders().front()->getByName(argument).type;
-    return distinctValuesAreAggregationKeys(argument_type) ? distinct_aggregate : nullptr;
+    return distinctValuesAreAggregationKeys(argument_type) ? distinct_aggregate : std::nullopt;
 }
 
 /// `aggregate` with a combinator added to its function, over the columns `argument_names` of `header`.
@@ -167,47 +170,48 @@ static AggregateDescription makeCountOfDistinctValues(
 static std::unique_ptr<AggregatingStep> makeAggregation(
     const AggregatingStep & source_step, const SharedHeader & input_header, const Names & keys, const AggregateDescriptions & aggregates)
 {
-    auto params = source_step.getParams().cloneWithKeysAndAggregates(keys, aggregates);
+    AggregationDescription description = source_step.getDescription();
+    description.rebind(input_header, keys, aggregates);
+
+    AggregationSettings settings = source_step.getSettings();
     /// The key of the source step is for the size of its own hash table.
-    params.stats_collecting_params.setKey(0);
+    settings.stats_collecting_params.setKey(0);
 
     return std::make_unique<AggregatingStep>(
-        input_header,
-        std::move(params),
-        GroupingSetsParamsList{},
-        /*final_=*/true,
-        source_step.getMaxBlockSize(),
+        std::move(description),
+        std::move(settings),
         source_step.getMaxBlockSizeForAggregationInOrder(),
         source_step.getMergeThreads(),
         source_step.getTemporaryDataMergeThreads(),
         /*storage_has_evenly_distributed_read_=*/false,
-        source_step.isGroupByUseNulls(),
         SortDescription{},
         SortDescription{},
         /*should_produce_results_in_order_of_bucket_number_=*/false,
         source_step.usingMemoryBoundMerging(),
-        /*explicit_sorting_required_for_aggregation_in_order_=*/false);
+        /*explicit_sorting_required_for_aggregation_in_order_=*/false,
+        source_step.getHints().forAnotherInput());
 }
 
 bool DistinctAggregationSplit::checkPattern(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, const Memo & memo) const
 {
     const auto * agg_step = typeid_cast<const AggregatingStep *>(expression->getQueryPlanStep());
     return agg_step && expression->strategy == nullptr && expression->inputs.size() == 1
-        && findDistinctAggregateToSplit(*agg_step, memo) != nullptr;
+        && findDistinctAggregateToSplit(*agg_step, memo).has_value();
 }
 
 GroupExpressions DistinctAggregationSplit::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, Memo & memo) const
 {
     const auto & agg_step = *typeid_cast<const AggregatingStep *>(expression->getQueryPlanStep());
-    const auto & aggregates = agg_step.getParams().aggregates;
-    const auto & distinct_aggregate = *findDistinctAggregateToSplit(agg_step, memo);
+    const AggregateDescriptions aggregates = agg_step.getAggregateDescriptions();
+    const size_t distinct_aggregate_index = *findDistinctAggregateToSplit(agg_step, memo);
+    const auto & distinct_aggregate = aggregates[distinct_aggregate_index];
     const auto & argument = distinct_aggregate.argument_names.front();
     const auto & input_header = agg_step.getInputHeaders().front();
 
     AggregateDescriptions states;
-    for (const auto & aggregate : aggregates)
-        if (&aggregate != &distinct_aggregate)
-            states.push_back(withCombinator(aggregate, "State", *input_header, aggregate.argument_names));
+    for (size_t i = 0; i < aggregates.size(); ++i)
+        if (i != distinct_aggregate_index)
+            states.push_back(withCombinator(aggregates[i], "State", *input_header, aggregates[i].argument_names));
 
     auto distinct_values_step = makeAggregation(agg_step, input_header, {argument}, states);
     distinct_values_step->setStepDescription("Distinct values");
@@ -215,9 +219,10 @@ GroupExpressions DistinctAggregationSplit::applyImpl(GroupExpressionPtr expressi
 
     /// The aggregates of the source step in their order, each under its column name.
     AggregateDescriptions aggregates_of_distinct_values;
-    for (const auto & aggregate : aggregates)
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        if (&aggregate == &distinct_aggregate)
+        const auto & aggregate = aggregates[i];
+        if (i == distinct_aggregate_index)
             aggregates_of_distinct_values.push_back(
                 makeCountOfDistinctValues(distinct_aggregate, argument, distinct_values_header->getByName(argument).type));
         else

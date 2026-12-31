@@ -287,27 +287,24 @@ public:
         return supportParallelJoin() && num_streams > 1 ? HashJoinBuildLayout::twoLevel(num_streams) : HashJoinBuildLayout::oneBucket(1);
     }
 
-    bool addChunk(Chunk chunk, JoinBuildContext context) override;
-
-    /** Add block of data from right hand of JOIN to the map.
+    /** Add chunk of data from right hand of JOIN to the map.
       * Returns false, if some limit was exceeded and you should not insert more data.
       */
-    bool addBlockToJoin(const Block & source_block_, JoinBuildContext context);
-    /// The same for a block with the layout of `savedBlockSample`, as `prepareRightBlock` and `releaseJoinedBlocks` return it.
-    bool addSavedBlockToJoin(const Block & saved_block, JoinBuildContext context);
+    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    /// The same for a chunk with the layout of `savedBlockSample`, as `prepareRightColumns` and `releaseJoinedChunks` return it.
+    bool addSavedChunk(Chunk chunk, JoinBuildContext context);
 
-    JoinResultPtr joinChunk(Chunk chunk) override;
-
-    /** Join data from the map (that was previously built by calls to addBlockToJoin) to the block with data from "left" table.
+    /** Join data from the map (that was previously built by calls to addChunk) to the chunk with data from "left" table.
       * Could be called from different threads in parallel.
       */
-    JoinResultPtr joinBlock(Block block);
+    JoinResultPtr joinChunk(Chunk chunk) override;
 
     /// Check joinGet arguments and infer the return type.
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const;
 
     /// Used by joinGet function that turns StorageJoin into a dictionary.
-    ColumnWithTypeAndName joinGet(const Block & block, const Block & block_with_columns_to_add) const;
+    /// `keys` has the key arguments. `result_column` is the column of the table to read and the type of the result.
+    ColumnPtr joinGet(Chunk keys, const NameAndTypePair & result_column) const;
 
     /// A concurrent fill needs several slots. The planner fills a join with one slot, in either layout, from one
     /// stream, so its output row order stays reproducible.
@@ -369,7 +366,7 @@ public:
     ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
-    const ColumnWithTypeAndName & rightAsofKeyColumn() const;
+    const DataTypePtr & rightAsofKeyType() const;
     size_t rightAsofKeySavedPosition() const { return getSavedPosition(*rightAsofKey()); }
 
     /// Different types of keys for maps.
@@ -765,17 +762,18 @@ public:
     void reuseJoinedData(const HashJoin & join, const VectorWithMemoryTracking<size_t> & build_positions);
 
     RightTableDataPtr getJoinedData() const { return data; }
-    /// With `restructure`, the blocks have the layout and the nullability of the right header. Without it, they have
+    using ChunksList = std::list<Chunk>;
+    /// With `restructure`, the chunks have the layout and the nullability of the right header. Without it, they have
     /// the layout of `savedBlockSample`.
-    BlocksList releaseJoinedBlocks(bool restructure = false);
-    /// The blocks have the layout and the nullability of the right header.
-    BlocksList releaseBuildStreamBlocks(size_t stream);
+    ChunksList releaseJoinedChunks(bool restructure = false);
+    /// The chunks have the layout and the nullability of the right header.
+    ChunksList releaseBuildStreamChunks(size_t stream);
     void releaseJoinMaps();
 
-    /// Modify right block (update structure according to sample block) to save it in block list.
-    /// `saved_columns_positions[i]` is the position in `block` of column `i` of `saved_block_sample_`.
-    static Block prepareRightBlock(
-        const Block & block, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
+    /// Selects the columns to save from the columns of a right chunk, in the representation of `saved_block_sample_`.
+    /// `columns` has the columns of `header`. `saved_columns_positions[i]` is the position in it of column `i` of `saved_block_sample_`.
+    static Columns prepareRightColumns(
+        Columns columns, const Block & header, const Block & saved_block_sample_, const VectorWithMemoryTracking<size_t> & saved_columns_positions);
 
     const Block & savedBlockSample() const { return data->sample_block; }
     /// The position in `savedBlockSample` of a column of the right header.
@@ -786,16 +784,10 @@ public:
 
     bool isUsed(UInt32 block_no, size_t row_idx) const;
 
-    void debugKeys() const;
-
     void shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_optimize = false, size_t stream = 0);
 
-    void setMaxJoinedBlockRows(size_t value) { max_joined_block_rows = value; }
-    void setMaxJoinedBlockBytes(size_t value) { max_joined_block_bytes = value; }
+    void materializeColumnsFromLeftChunk(Chunk & chunk) const;
 
-    void materializeColumnsFromLeftBlock(Block & block) const;
-
-    bool enableLazyColumnsReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetch() const { return enable_prefetch; }
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
@@ -857,16 +849,17 @@ private:
 
     /// Block with columns from the right-side table.
     Block right_sample_block;
-    /// Block with columns from the right-side table except key columns.
-    Block sample_block_with_columns_to_add;
+    /// The columns of the right side that the join adds to the result: all except the keys, and the keys that must be read from
+    /// the right rows.
+    NamesAndTypes columns_to_add;
     /// Block with key columns in the same order they appear in the right-side table (duplicates appear once).
     Block right_table_keys;
-    /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `sample_block_with_columns_to_add`.
+    /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `columns_to_add`.
     VectorWithMemoryTracking<size_t> right_table_keys_positions;
     VectorWithMemoryTracking<size_t> columns_to_add_positions;
     /// The position in the saved sample of each column of `right_sample_block` that the data saves.
     VectorWithMemoryTracking<std::optional<size_t>> saved_positions;
-    /// The positions in the saved sample of the columns of `sample_block_with_columns_to_add`.
+    /// The positions in the saved sample of the columns of `columns_to_add`.
     VectorWithMemoryTracking<size_t> columns_to_add_saved_positions;
     /// Block with key columns right-side table keys that are needed in result (would be attached after joined columns).
     Block required_right_keys;
@@ -928,13 +921,15 @@ private:
     LoggerPtr log;
 
     /// Should be set via setLock to protect hash table from modification from StorageJoin
-    /// If set HashJoin instance is not available for modification (addBlockToJoin)
+    /// If set HashJoin instance is not available for modification (addChunk)
     TableLockHolder storage_join_lock = nullptr;
 
     void recomputeBucketBytes();
 
+    /// The position in `columns_to_add` of the column that `joinGet` reads.
+    size_t getPositionOfColumnToAdd(const String & column_name) const;
     void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
-    bool addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block);
+    bool addChunkImpl(Chunk chunk, JoinBuildContext context, bool is_saved_chunk);
     /// Fills `required_right_keys`: the keys of the result that have the values of their left keys.
     void initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_right_column_of_result);
     void moveKeysThatCannotBeRestoredFromLeft();
@@ -947,10 +942,10 @@ private:
     void bindSavedColumns(const VectorWithMemoryTracking<size_t> & build_positions);
     /// The same for every column of `right_sample_block`. The join saves all of them.
     VectorWithMemoryTracking<size_t> getSavedPositionsOfRightHeader() const;
-    /// A block of the right header from the columns of a stored block.
+    /// A chunk of the right header from a stored block.
     /// `positions[i]` is the position in the stored block of column `i` of the right header.
-    Block restoreRightBlock(
-        const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & positions) const;
+    Chunk restoreRightChunk(
+        const Block & saved_sample, const Chunk & saved_chunk, const VectorWithMemoryTracking<size_t> & positions) const;
     /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
     void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 
@@ -964,7 +959,7 @@ public:
     bool mustKeepRightBlocks() const;
 
     /// Called by the algorithm that wraps this join, before it feeds it anything, when it may take
-    /// the right blocks back out with `releaseJoinedBlocks`. Off by default: a join nobody wraps
+    /// the right blocks back out with `releaseJoinedChunks`. Off by default: a join nobody wraps
     /// keeps no block a set map does not need, and whether some algorithm merely appears in
     /// `join_algorithm` says nothing about what was instantiated.
     void keepRightBlocksForAnotherAlgorithm() { right_blocks_may_be_taken = true; }
@@ -1027,7 +1022,7 @@ private:
     void freezeMapsForProbing();
 
     /// Layout is from the sample block, before any fill thread.
-    void initRowStore(const Block & block);
+    void initRowStore();
 
     void reinitUsedFlags();
 

@@ -138,7 +138,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                 /// mostly-unique input the transform may abandon and pass rows through. It also frees its
                 /// table and passes rows through under the spill threshold of the set.
                 return std::make_shared<DistinctTransform>(
-                    header, SizeLimits{}, 0, Names{}, /*allow_abandoning_=*/true, skip_null_keys,
+                    header, SizeLimits{}, 0, ColumnNumbers{}, /*allow_abandoning_=*/true, skip_null_keys,
                     max_bytes_before_external_set, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 0,
                     /*allow_spilling_=*/ true);
             });

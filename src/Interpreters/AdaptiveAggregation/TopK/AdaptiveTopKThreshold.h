@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <optional>
@@ -12,17 +13,18 @@
 namespace DB
 {
 
-/// The threshold of a top-K that the merge threads of an adaptive aggregation share: the worst of the `limit`
-/// best ranks that the converted merge units have output, a floor for a descending order and a ceiling for an
-/// ascending one. The ranks are those of `Aggregator::Params::bucket_top_k`. Every group lives in one
-/// unit, which holds all records and source cells of its keys and outputs their exact ranks.
-/// A group ranked worse than the threshold has `limit` output groups ahead of it. Conversions and
-/// count-first units drop it, and the merge skips bins bounded below the floor (see `AdaptiveTopKPruning`).
+/// The merge threads of an adaptive aggregation share a top-K threshold in the order of
+/// `BucketTopK::ranks`. Each group lives in one merge unit, so the ranks that a converted unit
+/// offers are final. The worst of the `limit` best ranks is a floor for descending order and a ceiling for
+/// ascending order. A group ranked worse already has `limit` groups ahead of it.
 ///
-/// The initial threshold is the worst rank, which drops nothing, or for descending order a floor that
-/// at least `limit` groups reach. Without a floor each task merges its first unit in full before any
-/// task converts one. When partial ranks can only improve, each producer offers its table's ranks to
-/// a local threshold (see `Aggregator::accountAdaptiveTable`). The merge starts from the largest such floor.
+/// Two bounds can prune even the first units, before any thread has produced output.
+/// - In descending order a producer can find a floor that `limit` groups reach by offering the ranks of its
+///   table to a threshold of its own (see `Aggregator::accountAdaptiveTable`). The largest such floor seeds
+///   the merge threshold. Without one the threshold starts at the worst rank in the order.
+/// - A `HAVING` bound can reject groups even if fewer than `limit` groups qualify. It tightens the cutoff
+///   used by conversions, count-first units and bin pruning (see `AdaptiveTopKPruning`), independently of
+///   the ranks offered.
 ///
 /// Settling: when no group can rank better than `best_possible_rank`, a threshold that reaches it means that
 /// every group the merge has not converted can at best tie with `limit` output groups. `LIMIT` may return any
@@ -53,14 +55,23 @@ class AdaptiveTopKThreshold
 public:
     /// The caller guarantees that `limit_` is positive and, when `best_possible_rank_` is set, that no group
     /// ranks better than it. `known_floor_` is a rank that at least `limit_` groups reach, 0 when none is known,
-    /// and only a descending order takes one. The bounds of partial groups can underestimate their
-    /// final ranks by at most `rounding_allowance_` rank steps.
+    /// and only a descending order takes one. `having_rank_` is an inclusive bound in the same order.
+    /// Bounds on partial averages may underestimate the final rank by at most `rounding_allowance_` steps.
     AdaptiveTopKThreshold(
-        size_t limit_, bool ascending_, std::optional<UInt64> best_possible_rank_, UInt64 known_floor_ = 0, UInt64 rounding_allowance_ = 0);
+        size_t limit_,
+        bool ascending_,
+        std::optional<UInt64> best_possible_rank_,
+        UInt64 known_floor_ = 0,
+        UInt64 rounding_allowance_ = 0,
+        std::optional<UInt64> having_rank_ = std::nullopt);
 
-    /// The threshold of the last selection, or before the first one the known floor or the worst rank of the
-    /// order. The read takes no lock, so it can lag the offers of other threads, which only drops fewer groups.
-    [[nodiscard]] ALWAYS_INLINE UInt64 current() const { return threshold.load(std::memory_order_relaxed); }
+    /// Returns the tighter of the shared threshold and the `HAVING` bound. A lock-free read can lag
+    /// the offers of other threads, which only drops fewer groups.
+    [[nodiscard]] ALWAYS_INLINE UInt64 current() const
+    {
+        const UInt64 rank = threshold.load(std::memory_order_relaxed);
+        return ascending ? std::min(rank, having_rank) : std::max(rank, having_rank);
+    }
 
     /// Compares bounds of partial averages with a looser threshold. Final ranks always use `current`.
     [[nodiscard]] UInt64 forPruning() const
@@ -69,8 +80,12 @@ public:
         return rank > rounding_allowance ? rank - rounding_allowance : 0;
     }
 
-    /// Whether the threshold reached `best_possible_rank`, so that the merge can skip every unit left.
-    [[nodiscard]] bool settled() const { return best_possible_rank && current() == *best_possible_rank; }
+    /// Only actual groups can settle the merge. For example, `HAVING count() <= 1` sets the best
+    /// possible ascending rank before the merge has found even one group with that count.
+    [[nodiscard]] bool settled() const
+    {
+        return best_possible_rank && threshold.load(std::memory_order_relaxed) == *best_possible_rank;
+    }
 
     /// Offers the ranks of groups, each group at most once: the threshold is the worst of the `limit` best
     /// ranks offered. The merge offers the ranks of the groups that a converted unit output, and guarantees
@@ -81,7 +96,7 @@ public:
     /// (see `AdaptiveTopKNullKey`), with a rank no better than its final one, which the conversion of its
     /// unit replaces later (see `replaceOffer`). While the threshold keeps that rank, the threshold is no
     /// better than the NULL key's final rank, so neither the bound check of its unit nor a conversion drops
-    /// the NULL key, and the selection of its unit drops it only behind `limit` output groups that rank at
+    /// a qualifying NULL key. The selection of its unit drops it only behind `limit` output groups that rank at
     /// least as well. Once a selection drops the offered rank, the threshold no longer counts the NULL key.
     void offer(std::span<const UInt64> ranks);
 
@@ -106,6 +121,7 @@ private:
     const bool ascending;
     const std::optional<UInt64> best_possible_rank;
     const UInt64 rounding_allowance;
+    const UInt64 having_rank;
 
     /// How many ranks past `limit` the kept ranks reach before the next selection: an eighth of `limit`, at
     /// least one.

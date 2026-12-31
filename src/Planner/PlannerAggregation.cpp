@@ -104,7 +104,7 @@ AggregateDescriptions extractAggregateDescriptions(const QueryTreeNodes & aggreg
     return aggregate_descriptions;
 }
 
-Aggregator::Params getAggregatorParams(const ContextPtr & query_context, const Names & keys, const AggregateDescriptions & aggregates, bool overflow_row)
+AggregationSettings getAggregationSettings(const ContextPtr & query_context)
 {
     const auto & settings = query_context->getSettingsRef();
 
@@ -121,40 +121,45 @@ Aggregator::Params getAggregatorParams(const ContextPtr & query_context, const N
     if (tmp_data_scope)
         tmp_data_scope = tmp_data_scope->childScope(/* metrics */{}, settings[Setting::temporary_files_buffer_size], settings[Setting::temporary_files_codec]);
 
-    return Aggregator::Params(
-        keys,
-        aggregates,
-        overflow_row,
-        settings[Setting::max_rows_to_group_by],
-        settings[Setting::group_by_overflow_mode].value,
-        settings[Setting::group_by_two_level_threshold],
-        settings[Setting::group_by_two_level_threshold_bytes],
-        Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
+    return {
+        .max_block_size = settings[Setting::max_block_size],
+        .max_rows_to_group_by = settings[Setting::max_rows_to_group_by],
+        .group_by_overflow_mode = settings[Setting::group_by_overflow_mode].value,
+        .group_by_two_level_threshold = settings[Setting::group_by_two_level_threshold],
+        .group_by_two_level_threshold_bytes = settings[Setting::group_by_two_level_threshold_bytes],
+        .max_bytes_before_external_group_by = Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
             settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
-        settings[Setting::min_bytes_before_external_group_by],
-        settings[Setting::empty_result_for_aggregation_by_empty_set],
-        tmp_data_scope,
-        getEffectiveMaxThreads(*query_context),
-        settings[Setting::min_free_disk_space_for_temporary_data],
-        settings[Setting::compile_aggregate_expressions],
-        settings[Setting::min_count_to_compile_aggregate_expression],
-        settings[Setting::max_block_size],
-        settings[Setting::enable_software_prefetch_in_aggregation],
-        /* only_merge */ false,
-        settings[Setting::optimize_group_by_constant_keys],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        stats_collecting_params,
-        settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::enable_parallel_single_level_merge],
-        settings[Setting::enable_parallel_single_level_merge_by_index],
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
-        settings[Setting::enable_adaptive_aggregator],
-        settings[Setting::adaptive_aggregator_freeze_threshold],
-        settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
-        settings[Setting::adaptive_aggregator_disable_thaw],
-        settings[Setting::adaptive_aggregator_combine_rows],
-        settings[Setting::use_aggregation_memory_tracker]);
+        .min_bytes_before_external_group_by = settings[Setting::min_bytes_before_external_group_by],
+        .min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data],
+        .empty_result_for_aggregation_by_empty_set = settings[Setting::empty_result_for_aggregation_by_empty_set],
+        .compile_aggregate_expressions = settings[Setting::compile_aggregate_expressions],
+        .min_count_to_compile_aggregate_expression = settings[Setting::min_count_to_compile_aggregate_expression],
+        .enable_prefetch = settings[Setting::enable_software_prefetch_in_aggregation],
+        .optimize_group_by_constant_keys = settings[Setting::optimize_group_by_constant_keys],
+        .min_hit_rate_to_use_consecutive_keys_optimization = settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .stats_collecting_params = stats_collecting_params,
+        .enable_producing_buckets_out_of_order_in_aggregation
+        = settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
+        .enable_parallel_single_level_merge = settings[Setting::enable_parallel_single_level_merge],
+        .enable_parallel_single_level_merge_by_index = settings[Setting::enable_parallel_single_level_merge_by_index],
+        .enable_adaptive_aggregator = settings[Setting::enable_adaptive_aggregator],
+        .adaptive_aggregator_freeze_threshold = settings[Setting::adaptive_aggregator_freeze_threshold],
+        .adaptive_aggregator_freeze_threshold_bytes = settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
+        .adaptive_aggregator_disable_thaw = settings[Setting::adaptive_aggregator_disable_thaw],
+        .adaptive_aggregator_combine_rows = settings[Setting::adaptive_aggregator_combine_rows],
+        .use_aggregation_memory_tracker = settings[Setting::use_aggregation_memory_tracker],
+        .max_threads = getEffectiveMaxThreads(*query_context),
+        .tmp_data_scope = std::move(tmp_data_scope),
+    };
+}
+
+AggregationMethods getAggregationMethods(const Settings & settings)
+{
+    return {
+        .hash_version = AggregationHashVersion::Latest,
+        .enable_packed_string_keys = settings[Setting::enable_packed_string_keys_in_aggregation],
+        .enable_fixed_and_packed_string_keys = settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
+    };
 }
 
 }

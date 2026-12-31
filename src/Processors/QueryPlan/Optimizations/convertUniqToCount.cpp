@@ -61,7 +61,7 @@ size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & /
         return 0;
 
     bool converted = false;
-    const auto & aggregates = aggregating_step->getParams().aggregates;
+    const AggregateDescriptions aggregates = aggregating_step->getAggregateDescriptions();
 
     for (size_t i = 0; i < aggregates.size(); ++i)
     {
@@ -80,7 +80,7 @@ size_t tryConvertUniqToCount(QueryPlan::Node * parent_node, QueryPlan::Nodes & /
             continue;
 
         auto [count_function, count_arguments] = makeCountFunctionReplacement(aggregates[i]);
-        aggregating_step->replaceAggregateFunction(i, std::move(count_function), std::move(count_arguments));
+        aggregating_step->replaceAggregateFunction(i, std::move(count_function), count_arguments);
         converted = true;
     }
 
