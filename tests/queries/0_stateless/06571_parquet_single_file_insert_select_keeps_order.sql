@@ -5,6 +5,8 @@
 -- close in the file get into the same parts of an `INSERT SELECT`. With a filter, every stream reads from the whole file.
 
 SET max_threads = 2, max_threads_min_free_memory_per_thread = 0, max_insert_threads = 1, enable_parallel_replicas = 0;
+-- Otherwise an `INSERT SELECT` without a filter reads with `max_insert_threads` threads, and the file is not split.
+SET optimize_trivial_insert_select = 0;
 SET parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0;
 SET max_block_size = 1000, min_insert_block_size_rows = 4000, min_insert_block_size_bytes = 0;
 
