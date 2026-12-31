@@ -21,6 +21,8 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
+#include <Parsers/ParserCreateFunctionQuery.h>
+#include <Parsers/parseQuery.h>
 
 #include <filesystem>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
@@ -41,6 +43,8 @@ namespace Setting
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
     extern const SettingsBool log_queries;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
 }
 
 namespace ErrorCodes
@@ -176,6 +180,20 @@ ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const Co
     return ptr;
 }
 
+void checkFunctionDefinitionFromJSONAST(const IAST & create_function_query, const ContextPtr & context)
+{
+    if (!context->isQueryFromJSONAST())
+        return;
+
+    ParserCreateFunctionQuery parser;
+    reparseDefinition(
+        parser,
+        create_function_query,
+        "definition from a JSON AST",
+        context->getSettingsRef()[Setting::max_parser_depth],
+        context->getSettingsRef()[Setting::max_parser_backtracks]);
+}
+
 bool canBeUserDefinedSQLFunctionCall(const ASTFunction & function)
 {
     return !function.isOperator();
@@ -258,6 +276,7 @@ bool UserDefinedSQLFunctionFactory::registerFunction(const ContextMutablePtr & c
 {
     checkCanBeRegistered(current_context, function_name, *create_function_query, throw_if_exists);
     create_function_query = normalizeCreateFunctionQuery(*create_function_query, current_context);
+    checkFunctionDefinitionFromJSONAST(*create_function_query, current_context);
 
     try
     {

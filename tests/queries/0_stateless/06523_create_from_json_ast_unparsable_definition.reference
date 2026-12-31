@@ -10,6 +10,18 @@ Each element of a map setting must be a pair of strings
 Each element of a map setting must be a pair of strings
 Query parameter
 Each element of a map setting must be a pair of strings
-View
+Settings that CREATE does not apply
+Syntax error (definition from a JSON AST)
+Syntax error (definition from a JSON AST)
+Syntax error (definition from a JSON AST)
+Syntax error (definition from a JSON AST)
+Syntax error (definition from a JSON AST)
+Syntax error (definition from a JSON AST)
+Syntax error (definition from a JSON AST)
 0
+0
+0
+7	0
+Valid definitions
+1	1
 1

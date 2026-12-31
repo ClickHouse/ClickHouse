@@ -3045,6 +3045,7 @@ static BlockIO executeQueryImpl(
                     settings[Setting::max_ast_depth],
                     settings[Setting::max_ast_elements]);
                 checkASTSizeLimits(*out_ast, settings);
+                context->setQueryFromJSONAST(true);
             }
         }
         else if (settings[Setting::dialect] == Dialect::logsql && !internal)

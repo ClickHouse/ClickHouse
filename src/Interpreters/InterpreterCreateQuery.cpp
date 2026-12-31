@@ -60,6 +60,7 @@
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 
 #include <Storages/MaterializedView/RefreshSet.h>
@@ -116,6 +117,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseOrdinary.h>
+#include <Databases/DatabasesCommon.h>
 #include <Databases/TablesLoader.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Databases/DDLDependencyVisitor.h>
@@ -2883,6 +2885,24 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
 namespace
 {
 
+/// The server does not start with a stored definition that cannot be parsed. A definition from SQL was read by the parser, and
+/// one from a JSON AST was not.
+void checkDefinitionFromJSONAST(const ASTPtr & query, const ContextPtr & context)
+{
+    if (!context->isQueryFromJSONAST())
+        return;
+
+    auto definition = query->clone();
+    cleanupObjectDefinitionFromTemporaryFlags(definition->as<ASTCreateQuery &>());
+    ParserCreateQuery parser;
+    reparseDefinition(
+        parser,
+        *definition,
+        "definition from a JSON AST",
+        context->getSettingsRef()[Setting::max_parser_depth],
+        context->getSettingsRef()[Setting::max_parser_backtracks]);
+}
+
 void addTableDependencies(const ASTCreateQuery & create, const ASTPtr & query_ptr, const ContextPtr & context)
 {
     QualifiedTableName qualified_name{create.getDatabase(), create.getTable()};
@@ -3426,6 +3446,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "CREATE CLONE AS is not supported with Replicated databases. Consider using separate CREATE and INSERT queries.");
     }
+
+    /// Before the query is enqueued, before `CREATE OR REPLACE VIEW` drops the old view, and before the storage creates its data
+    /// and inner tables. A short `ATTACH` has the definition from the metadata file and does not store it.
+    if (!create.isTemporary() && !create.attach_short_syntax)
+        checkDefinitionFromJSONAST(query_ptr, getContext());
 
     if (database && database->shouldReplicateQuery(getContext(), query_ptr))
     {
@@ -5114,6 +5139,10 @@ BlockIO InterpreterCreateQuery::execute()
     create.if_not_exists |= getContext()->getSettingsRef()[Setting::create_if_not_exists];
 
     bool is_create_database = create.database && !create.table;
+
+    /// Here because ON CLUSTER can send the query to other hosts before `createDatabase` runs.
+    if (is_create_database)
+        checkDefinitionFromJSONAST(query_ptr, getContext());
 
     /// In Cloud, a user query can attach a detached table, but cannot create a table from a definition.
     /// Checked here because ON CLUSTER can send the query to other hosts before `createTable` runs.
