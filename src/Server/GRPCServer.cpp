@@ -2415,7 +2415,12 @@ private:
     void rearmAccepts() noexcept
     {
         if (should_stop)
+        {
+            /// No more accepts after `stop`: drop a pending retry, otherwise `run` would keep passing its expired
+            /// deadline to `AsyncNext` and busy-poll until the completion queue shuts down.
+            rearm_retry_time.reset();
             return;
+        }
 
         for (CallType call_type : collections::range(CALL_MAX))
         {
