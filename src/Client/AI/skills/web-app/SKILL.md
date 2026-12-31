@@ -224,12 +224,18 @@ function table(container, rows, columns) {
   container.append(html('table', {}, html('thead', {}, head), html('tbody', {}, ...body)));
 }
 
+// Counts the calls of `load`: a response that comes after a newer call started is dropped, so that
+// a slow request for the previous selection does not overwrite what the page shows for the current one.
+let generation = 0;
+
 async function load() {
+  const current = ++generation;
   $('status').textContent = 'Loading…';
   $('error').hidden = true;
   try {
     const country = $('country').value;
     const [daily, countries] = await Promise.all([api('daily', { country }), api('countries')]);
+    if (current !== generation) return;
     $('total-orders').textContent = number(daily.reduce((sum, row) => sum + Number(row.orders), 0));
     $('total-revenue').textContent = number(daily.reduce((sum, row) => sum + Number(row.revenue), 0));
     chart($('chart-daily'), daily, { x: 'day', y: 'revenue', type: 'line' });
@@ -237,9 +243,9 @@ async function load() {
     table($('table-countries'), countries, [['country', 'Country'], ['orders', 'Orders', true], ['revenue', 'Revenue', true]]);
     if ($('country').options.length === 1) $('country').append(...countries.map((row) => html('option', {}, row.country)));
   } catch (error) {
-    showError(error);
+    if (current === generation) showError(error);
   } finally {
-    $('status').textContent = '';
+    if (current === generation) $('status').textContent = '';
   }
 }
 
@@ -256,6 +262,7 @@ Rules for the script, which the reference follows:
 - Every request goes through `api`, which reports a response that is not a success, and the text that came instead of JSON. Every failure ends up in `showError`, on the page, where the user can read it and tell you. Never leave an error only in the console, and never swallow one.
 - The page is built with `html` and `svg`, which make elements, and with `textContent`. Do not assign `innerHTML` and do not build markup out of strings: a value with `<` or `&` in it breaks the page.
 - Charts are SVG drawn by the script, with a `viewBox`, so that they scale with the page. A `<title>` inside a mark is its tooltip. A chart has to draw whatever a query returns: no rows ("No data"), one row, equal values, zeros, values below zero, and a value that is not a number. `chart` does, and a chart function that you write must too: check for these before `Math.max` and before a division, because a `NaN` in a coordinate leaves the chart empty without an error.
+- A change of a control starts a new `load` while the previous one may still wait for its response, and the responses can come in any order. Only the latest `load` may update the page, the error and the status: `load` numbers its calls with `generation` and drops what comes after a newer call started. Keep that in every function that fetches data on a change.
 - The addresses of the endpoints are paths from the root (`/orders/api/daily`), never with a host or a port.
 - Use what every current browser has: `fetch`, `async`/`await`, `URLSearchParams`, template literals. No modules, no TypeScript, no JSX.
 - The colors are CSS variables with a set for the dark scheme. Keep both, and use the variables in what you add.
