@@ -15,6 +15,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <IO/SeekableReadBuffer.h>
+#include <base/scope_guard.h>
 #include <base/sleep.h>
 
 #include <algorithm>
@@ -26,6 +27,7 @@ namespace ProfileEvents
     extern const Event ReadBufferFromAzureMicroseconds;
     extern const Event ReadBufferFromAzureBytes;
     extern const Event ReadBufferFromAzureRequestsErrors;
+    extern const Event ReadBufferFromAzureRequestsFailed;
     extern const Event AzureGetObject;
     extern const Event DiskAzureGetObject;
     extern const Event ReadBufferFromAzureInitMicroseconds;
@@ -174,6 +176,9 @@ bool ReadBufferFromAzureBlobStorage::nextImpl()
                 offset,
                 static_cast<off_t>(*read_until_position) - 1);
     }
+
+    /// Count a failed read once, even if `initialize` exhausted its own retries while reopening the stream.
+    SCOPE_FAIL({ ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsFailed); });
 
     if (!initialized)
         initialize(/* attempt */ 0);
@@ -564,6 +569,8 @@ const AzureBlobStorage::BlobClient & ReadBufferFromAzureBlobStorage::getBlobClie
 
 size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t range_begin, const std::function<bool(size_t)> & /*progress_callback*/) const
 {
+    SCOPE_FAIL({ ProfileEvents::increment(ProfileEvents::ReadBufferFromAzureRequestsFailed); });
+
     size_t initial_n = n;
     size_t sleep_time_with_backoff_milliseconds = 100;
 

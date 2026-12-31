@@ -156,6 +156,7 @@ public:
     [[nodiscard]] std::string getPathInArchive() const override;
 
     void check(ContextPtr context) override;
+    void checkHeaders(ContextPtr context, IObjectStorage & object_storage) const override;
     void validateNamespace(const String & name) const override;
     [[nodiscard]] bool isStaticConfiguration() const override { return static_configuration; }
 
