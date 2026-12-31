@@ -36,7 +36,7 @@ The product is calculated exactly, and then the excessive digits of the fraction
 <Note>
 The multiplication operator ([multiply](#multiply)) returns the exact product of two decimals, with the scale of the sum of the scales of the arguments,
 and it is the same implementation. Use `multiplyDecimal` when you need the result with another scale:
-`multiplyDecimal(a, b, s)` is the same as `CAST(a * b AS Decimal(76, s))`, and it also works when the exact product does not fit into any `Decimal` type.
+`multiplyDecimal(a, b, s)` is the same as `CAST(a * b AS Decimal(76, s))` (or `CAST(a * b AS Decimal(153, s))` if one of the arguments is a `Decimal512`), and it also works when the exact product does not fit into any `Decimal` type.
 </Note>
     )";
     FunctionDocumentation::Syntax syntax = "multiplyDecimal(a, b[, result_scale])";

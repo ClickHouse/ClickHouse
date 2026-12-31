@@ -43,7 +43,7 @@
             toDecimal64(number % 20000003, 2),
             toDecimal128(number % 1000000007, 4), toDecimal128(number % 1000003, 10),
             toDecimal128(number % 1000000007 + 20, 18), toDecimal128(number % 1000003 + 20, 18),
-            toDecimal256(number % 1000000007, 10), toDecimal256(number % 997, 18),
+            toDecimal256(number % 900000007, 10), toDecimal256(number % 997, 18) / 1000,
             toDecimal256(number % 1000000007 + 20, 18)
         FROM numbers_mt(10000000) SETTINGS max_threads = 8
     </fill_query>

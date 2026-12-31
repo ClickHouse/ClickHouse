@@ -5774,8 +5774,9 @@ Check overflow of decimal arithmetic/comparison operations
 )", 0) \
     DECLARE(Bool, decimal_multiplication_extends_precision, true, R"(
 The result of the multiplication of two `Decimal` values has the precision of the sum of the precisions of the arguments: `Decimal(P1, S1) * Decimal(P2, S2)` is `Decimal(P1 + P2, S1 + S2)`.
-Every product fits into this type, so the result is exact. For example, `Decimal(18, 9) * Decimal(18, 9)` is `Decimal(36, 18)`, a 128-bit type.
-The precision is limited by 153, the maximum for `Decimal`, so only a product with a `Decimal512` can overflow.
+Every product of the values within the declared precisions of the arguments fits into this type, so the result is exact. For example, `Decimal(18, 9) * Decimal(18, 9)` is `Decimal(36, 18)`, a 128-bit type.
+The precision is limited by 153, the maximum for `Decimal`, so for such values only a product with a `Decimal512` can overflow.
+A value can exceed the declared precision of its type (for example, `CAST(200000 AS Decimal(4, 0))`), and then the product can overflow the result type and throw `DECIMAL_OVERFLOW`.
 
 If disabled, the result has the type of the widest argument with its maximum precision and the scale `S1 + S2`, as it was before version 27.1:
 `Decimal(18, 9) * Decimal(18, 9)` is `Decimal(18, 18)`, where a product of ten or more does not fit and throws an exception.
