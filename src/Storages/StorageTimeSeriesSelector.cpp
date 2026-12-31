@@ -86,6 +86,7 @@ namespace TimeSeriesSetting
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool time_series_prefer_recent_samples_table;
 }
 
@@ -1251,6 +1252,37 @@ namespace
         return makeASTForLogicalAnd(std::move(conditions));
     }
 
+    /// Makes `NOT (id NOT IN <select_query_from_tags_table> OR max_time < <min_time> OR min_time > <max_time>)`.
+    /// PREWHERE is split into read steps by AND only, so this condition is one step.
+    ASTPtr makePrewhereFilterForSamplesTable(
+        ASTPtr select_query_from_tags_table,
+        const TableTimeRange & time_range_to_filter_samples,
+        const DataTypePtr & table_timestamp_type)
+    {
+        ASTs rejects;
+
+        auto select_as_subquery = make_intrusive<ASTSubquery>(std::move(select_query_from_tags_table));
+        rejects.push_back(makeASTFunction("notIn", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), std::move(select_as_subquery)));
+
+        if (time_range_to_filter_samples.min_time)
+        {
+            rejects.push_back(makeASTFunction(
+                "less",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MaxTime),
+                timeSeriesTimestampToAST(*time_range_to_filter_samples.min_time, table_timestamp_type)));
+        }
+
+        if (time_range_to_filter_samples.max_time)
+        {
+            rejects.push_back(makeASTFunction(
+                "greater",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MinTime),
+                timeSeriesTimestampToAST(*time_range_to_filter_samples.max_time, table_timestamp_type)));
+        }
+
+        return makeASTFunction("not", makeASTForLogicalOr(std::move(rejects)));
+    }
+
     /// Makes the query reading the samples of the selected time series from the samples table: `id` and the `select_columns`
     /// (see SamplesColumnToRead). For a table with buckets of samples:
     ///
@@ -1261,6 +1293,8 @@ namespace
     ///       AND (id IN <select_query_from_tags_table>)
     ///
     /// with the arrays of the `select_columns` (`samples`, `histograms` or both), each cut to [min_time, max_time].
+    ///
+    /// With `filter_in_prewhere` it has PREWHERE (see makePrewhereFilterForSamplesTable), and WHERE is only an indexHint() on `bucket`.
     ///
     /// For a table of an earlier version storing one sample per row (`samples_bucket_step_seconds` is zero):
     ///
@@ -1276,8 +1310,10 @@ namespace
                                            UInt64 samples_bucket_step_seconds,
                                            bool end_inclusive_buckets,
                                            ASTPtr whole_metric_id_range_condition,
-                                           const DataTypePtr & table_timestamp_type)
+                                           const DataTypePtr & table_timestamp_type,
+                                           bool filter_in_prewhere)
     {
+        chassert(!filter_in_prewhere || (samples_bucket_step_seconds && !whole_metric_id_range_condition));
         auto select_query = make_intrusive<ASTSelectQuery>();
 
         /// The columns are read as is, without casts to the data types declared by this storage. A cast aliased
@@ -1335,6 +1371,16 @@ namespace
         ///
         /// where <select_query_from_tags_table> is roughly `SELECT id FROM tags_table WHERE <matchers>`
         /// with the time ranges table joined to filter the time series by time (see makeSelectQueryFromTagsTable).
+        if (filter_in_prewhere)
+        {
+            select_query->setExpression(ASTSelectQuery::Expression::PREWHERE, makePrewhereFilterForSamplesTable(
+                select_query_from_tags_table, time_range_to_filter_samples, table_timestamp_type));
+
+            /// All the samples of a row are in its bucket, so the conditions on `bucket` filter out no more rows: only the index needs them.
+            select_query->setExpression(ASTSelectQuery::Expression::WHERE, makeASTFunction("indexHint", makeASTForLogicalAnd(makeBucketConditions(
+                time_range_to_filter_samples, samples_bucket_step_seconds, end_inclusive_buckets, table_timestamp_type))));
+        }
+        else
         {
             auto where_filter = makeWhereFilterForSamplesTable(
                 select_query_from_tags_table, time_range_to_filter_samples, samples_bucket_step_seconds, end_inclusive_buckets,
@@ -1740,12 +1786,15 @@ void StorageTimeSeriesSelector::readImpl(
         : StorageID::createEmpty();
     const TableTimeRange time_range_to_filter_ids = getTimeRangeToFilterIDs(table_time_range, time_ranges_table_id, *time_series_settings);
 
-    auto samples_table_metadata = time_series_storage->getTargetTable(samples_table_kind, context)->getInMemoryMetadataPtr(context, false);
+    auto samples_table = time_series_storage->getTargetTable(samples_table_kind, context);
+    auto samples_table_metadata = samples_table->getInMemoryMetadataPtr(context, false);
     auto tags_table_metadata = time_series_storage->getTargetTable(ViewTarget::Tags, context)->getInMemoryMetadataPtr(context, false);
 
     auto modified_context = Context::createCopy(context);
     /// The generated query names resolved tables: they are read as written.
     modified_context->setAllowCompoundTableIdentifierQualification(false);
+    if (modified_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        modified_context->setSetting("enable_case_insensitive_syntax", false);
     ContextPtr interpreter_context = modified_context;
     applySettingsForSelectFromTagsTable(*modified_context);
 
@@ -1837,6 +1886,11 @@ void StorageTimeSeriesSelector::readImpl(
                       toStringForLog(config.selectors));
         }
 
+        /// The recent samples table has many small parts, where a read step per condition costs more than it saves.
+        const bool filter_in_prewhere = (samples_table_kind == ViewTarget::RecentSamples) && samples_bucket_step_seconds
+            && (time_range_to_filter_samples.min_time || time_range_to_filter_samples.max_time)
+            && !context->getSettingsRef().isChanged("optimize_move_to_prewhere") && samples_table->supportsPrewhere();
+
         select_query = makeSelectQueryFromSamplesTable(
             samples_table_id,
             columns_to_read,
@@ -1845,7 +1899,8 @@ void StorageTimeSeriesSelector::readImpl(
             samples_bucket_step_seconds,
             end_inclusive_buckets,
             std::move(whole_metric_id_range_condition),
-            config.table_timestamp_type);
+            config.table_timestamp_type,
+            filter_in_prewhere);
     }
 
     select_query = convertToReturnColumns(
