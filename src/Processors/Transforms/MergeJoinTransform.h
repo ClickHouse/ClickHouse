@@ -207,7 +207,7 @@ public:
     constexpr static bool has_null_maps = true;
 
     FullMergeJoinCursor() = default;
-    explicit FullMergeJoinCursor(VectorWithMemoryTracking<size_t> key_indices_, bool is_asof_);
+    FullMergeJoinCursor(VectorWithMemoryTracking<size_t> key_indices_, bool is_asof_, bool equal_keys_have_equal_bytes_);
 
     FullMergeJoinCursor(FullMergeJoinCursor &&) = default;
     FullMergeJoinCursor & operator=(FullMergeJoinCursor &&) noexcept = default;
@@ -221,6 +221,15 @@ public:
 
     InlinedVectorWithMemoryTracking<ColumnPtr, 4> sort_columns;
     InlinedVectorWithMemoryTracking<ColumnPtr, 4> null_maps;
+
+    struct FixedKey
+    {
+        const char * data;
+        size_t value_size;
+    };
+    /// The values of every key column, empty when the keys cannot be compared by bytes.
+    InlinedVectorWithMemoryTracking<FixedKey, 4> fixed_keys;
+
     SortedKeyRuns key_runs;
     ColumnPtr asof_column = nullptr;
     size_t pos = 0;
@@ -234,6 +243,8 @@ public:
     [[nodiscard]] size_t rowsLeft() const { return rows - pos; }
 
     [[nodiscard]] const IColumn & getSortColumn(size_t index) const { return *sort_columns[index]; }
+    /// Whether the keys of the current chunks of two cursors are equal if and only if their bytes are.
+    [[nodiscard]] bool canCompareByBytes(const FullMergeJoinCursor & other) const;
 
 private:
     Chunk current_chunk;
@@ -241,6 +252,7 @@ private:
 
     VectorWithMemoryTracking<size_t> key_indices;
     bool is_asof = false;
+    bool equal_keys_have_equal_bytes = false;
 };
 
 /*
@@ -408,7 +420,6 @@ private:
     struct RangeState;
 
     bool align(size_t & target, ssize_t & required_source);
-    [[nodiscard]] size_t alignedUniqueRun(size_t limit) const;
     void appendProduct(const VectorWithMemoryTracking<size_t> & starts, const VectorWithMemoryTracking<size_t> & lengths);
     Chunk emitBatch(size_t num_rows);
     std::optional<Status> handleRangeState();
@@ -420,8 +431,6 @@ private:
 
     size_t max_block_size;
     int null_direction_hint;
-    /// Equal keys of these types have equal bytes, so aligned runs can be found with `memcmp`.
-    bool fast_path_key_types = true;
 
     struct Statistic
     {

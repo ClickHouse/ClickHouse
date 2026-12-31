@@ -1,16 +1,19 @@
 #include <algorithm>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <cstddef>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <vector>
 
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 #include <base/types.h>
+#include <base/unaligned.h>
 
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
@@ -40,13 +43,24 @@ namespace ErrorCodes
 namespace
 {
 
-FullMergeJoinCursor createCursor(const JoinClauseSpec & clause, JoinTableSide side, JoinStrictness strictness)
+/// Whether two keys are equal if and only if their values are bytewise equal.
+bool equalKeysHaveEqualBytes(const Block & header, const VectorWithMemoryTracking<size_t> & key_positions)
+{
+    return std::ranges::all_of(key_positions, [&](size_t position)
+    {
+        auto type = recursiveRemoveLowCardinality(header.getByPosition(position).type);
+        return !type->isNullable() && !WhichDataType(type).isFloat() && type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    });
+}
+
+FullMergeJoinCursor createCursor(const JoinClauseSpec & clause, JoinTableSide side, JoinStrictness strictness, const Block & header)
 {
     VectorWithMemoryTracking<size_t> indices;
     indices.reserve(clause.keys.size());
     for (const auto & key : clause.keys)
         indices.emplace_back(side == JoinTableSide::Left ? key.left : key.right);
-    return FullMergeJoinCursor(std::move(indices), strictness == JoinStrictness::Asof);
+    const bool compare_by_bytes = strictness == JoinStrictness::All && equalKeysHaveEqualBytes(header, indices);
+    return FullMergeJoinCursor(std::move(indices), strictness == JoinStrictness::Asof, compare_by_bytes);
 }
 
 
@@ -276,6 +290,132 @@ Columns indexColumns(const Columns & columns, const DataTypes & types, PaddedSpa
     return new_columns;
 }
 
+bool ALWAYS_INLINE valuesEqual(const char * lhs, const char * rhs, size_t value_size)
+{
+    if (value_size == sizeof(UInt64))
+        return unalignedLoad<UInt64>(lhs) == unalignedLoad<UInt64>(rhs);
+    return memcmp(lhs, rhs, value_size) == 0;
+}
+
+/// The number of leading values that are bytewise equal in two arrays of `count` values of `value_size` bytes.
+size_t equalPrefixLength(const char * lhs, const char * rhs, size_t value_size, size_t count)
+{
+    static constexpr size_t values_per_block = 64;
+    size_t i = 0;
+    while (i < count)
+    {
+        const size_t block = std::min(values_per_block, count - i);
+        if (memcmp(lhs + i * value_size, rhs + i * value_size, block * value_size) != 0)
+            break;
+        i += block;
+    }
+    while (i < count && valuesEqual(lhs + i * value_size, rhs + i * value_size, value_size))
+        ++i;
+    return i;
+}
+
+/// The number of leading values of the array in which every value differs from the previous one.
+template <size_t value_size>
+size_t distinctPrefixLengthImpl(const char * data, size_t count)
+{
+    for (size_t i = 1; i < count; ++i)
+        if (memcmp(data + i * value_size, data + (i - 1) * value_size, value_size) == 0)
+            return i;
+    return count;
+}
+
+size_t distinctPrefixLength(const char * data, size_t value_size, size_t count)
+{
+    switch (value_size)
+    {
+        case 1: return distinctPrefixLengthImpl<1>(data, count);
+        case 2: return distinctPrefixLengthImpl<2>(data, count);
+        case 4: return distinctPrefixLengthImpl<4>(data, count);
+        case 8: return distinctPrefixLengthImpl<8>(data, count);
+        case 16: return distinctPrefixLengthImpl<16>(data, count);
+        case 32: return distinctPrefixLengthImpl<32>(data, count);
+        default: break;
+    }
+    for (size_t i = 1; i < count; ++i)
+        if (memcmp(data + i * value_size, data + (i - 1) * value_size, value_size) == 0)
+            return i;
+    return count;
+}
+
+/// For cursors at an equal key, the number of rows W from the current positions such that, for every m < W,
+/// the keys of all inputs are bytewise equal and, for m >= 1, differ from the keys at m - 1. Rows 0 .. W-2
+/// are then single matching rows in every input. Returns 0 when the keys are not compared by bytes.
+size_t alignedUniqueRun(const FullMergeJoinCursor & first, std::span<const FullMergeJoinCursor> others, size_t limit)
+{
+    const size_t num_keys = first.fixed_keys.size();
+    if (num_keys == 0)
+        return 0;
+
+    limit = std::min(limit, first.rowsLeft());
+    for (const auto & other : others)
+    {
+        limit = std::min(limit, other.rowsLeft());
+        if (!first.canCompareByBytes(other))
+            return 0;
+    }
+
+    auto key_data = [](const FullMergeJoinCursor & cursor, size_t k, size_t row)
+    {
+        const auto & key = cursor.fixed_keys[k];
+        return key.data + (cursor.getRow() + row) * key.value_size;
+    };
+
+    auto differs_from_previous = [&](size_t row)
+    {
+        for (size_t k = 0; k < num_keys; ++k)
+        {
+            const size_t value_size = first.fixed_keys[k].value_size;
+            const char * data = key_data(first, k, row);
+            if (!valuesEqual(data, data - value_size, value_size))
+                return true;
+        }
+        return false;
+    };
+
+    if (limit < 2)
+        return limit;
+
+    /// Repeated keys often start at the current row, no other input has to be compared then.
+    if (!differs_from_previous(1))
+        return 1;
+
+    /// One input can match to the end of the block while another ends the run early: windows keep the work linear in the run.
+    static constexpr size_t first_window = 64;
+    size_t run = 1;
+    for (size_t window = first_window; run < limit; window *= 2)
+    {
+        const size_t window_rows = std::min(window, limit - run);
+        size_t rows = window_rows;
+        for (size_t i = 0; i < others.size() && rows > 0; ++i)
+            for (size_t k = 0; k < num_keys && rows > 0; ++k)
+                rows = equalPrefixLength(key_data(others[i], k, run), key_data(first, k, run), first.fixed_keys[k].value_size, rows);
+
+        if (num_keys == 1)
+        {
+            rows = distinctPrefixLength(key_data(first, 0, run - 1), first.fixed_keys[0].value_size, rows + 1) - 1;
+        }
+        else
+        {
+            size_t distinct_rows = 0;
+            while (distinct_rows < rows && differs_from_previous(run + distinct_rows))
+                ++distinct_rows;
+            rows = distinct_rows;
+        }
+
+        run += rows;
+        if (rows < window_rows)
+            break;
+    }
+
+    chassert(run == 1 || compareCursors(first, first.getRow(), first, first.getRow() + run - 1, /*null_direction_hint=*/ 1) < 0);
+    return run;
+}
+
 size_t ALWAYS_INLINE nextDistinct(FullMergeJoinCursor & impl)
 {
     chassert(impl.isValid());
@@ -392,7 +532,73 @@ void inline addRange(PaddedPODArray<UInt64> & values, UInt64 start, UInt64 end)
 
 void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
 {
-    values.resize_fill(values.size() + num, value);
+    if (num == 1)
+        values.push_back(value);
+    else
+        values.resize_fill(values.size() + num, value);
+}
+
+/// A cheap check whether a run of matching unique keys may start at two equal keys that have one row each.
+/// Compares one key column only.
+class UniqueRunProbe
+{
+public:
+    UniqueRunProbe(const FullMergeJoinCursor & left_cursor, const FullMergeJoinCursor & right_cursor)
+    {
+        if (!left_cursor.canCompareByBytes(right_cursor) || left_cursor.rows <= rows_ahead || right_cursor.rows <= rows_ahead)
+            return;
+        value_size = left_cursor.fixed_keys.back().value_size;
+        left_ahead = left_cursor.fixed_keys.back().data + rows_ahead * value_size;
+        right_ahead = right_cursor.fixed_keys.back().data + rows_ahead * value_size;
+        left_end = left_cursor.rows - rows_ahead;
+        right_end = right_cursor.rows - rows_ahead;
+    }
+
+    bool ALWAYS_INLINE mayStartAt(size_t lpos, size_t rpos) const
+    {
+        if (lpos >= left_end || rpos >= right_end)
+            return false;
+        return valuesEqual(left_ahead + lpos * value_size, right_ahead + rpos * value_size, value_size);
+    }
+
+private:
+    /// To find a run of two keys costs more than it saves.
+    static constexpr size_t rows_ahead = 2;
+
+    size_t value_size = 0;
+    const char * left_ahead = nullptr;
+    const char * right_ahead = nullptr;
+    size_t left_end = 0;
+    size_t right_end = 0;
+};
+
+/// Moves the cursors to the last row of the run of matching unique keys that starts at the current rows, and appends
+/// the rows before it. Returns their number.
+NO_INLINE size_t appendAlignedUniqueRun(
+    FullMergeJoinCursor & left_cursor,
+    FullMergeJoinCursor & right_cursor,
+    size_t max_block_size,
+    PaddedPODArray<UInt64> & left_map,
+    PaddedPODArray<UInt64> & right_map)
+{
+    const size_t limit = max_block_size
+        ? max_block_size - std::min(max_block_size, std::max(left_map.size(), right_map.size()))
+        : left_cursor.rowsLeft();
+    const size_t run = alignedUniqueRun(left_cursor, std::span(&right_cursor, 1), limit);
+    if (run <= 1)
+        return 0;
+
+    const size_t rows = run - 1;
+    auto append = [rows](PaddedPODArray<UInt64> & map, FullMergeJoinCursor & cursor)
+    {
+        const size_t old_size = map.size();
+        map.resize(old_size + rows);
+        iota<UInt64>(map.data() + old_size, rows, cursor.pos);
+        cursor.pos += rows;
+    };
+    append(left_map, left_cursor);
+    append(right_map, right_cursor);
+    return rows;
 }
 
 }
@@ -492,9 +698,10 @@ void AsofJoinState::reset()
     value.clear();
 }
 
-FullMergeJoinCursor::FullMergeJoinCursor(VectorWithMemoryTracking<size_t> key_indices_, bool is_asof_)
+FullMergeJoinCursor::FullMergeJoinCursor(VectorWithMemoryTracking<size_t> key_indices_, bool is_asof_, bool equal_keys_have_equal_bytes_)
     : key_indices(std::move(key_indices_))
     , is_asof(is_asof_)
+    , equal_keys_have_equal_bytes(equal_keys_have_equal_bytes_)
 {
     if (key_indices.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty sort description for FullMergeJoinCursor");
@@ -518,6 +725,7 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
     rows = current_chunk.getNumRows();
     sort_columns.clear();
     null_maps.clear();
+    fixed_keys.clear();
     key_runs.reset(0);
     asof_column = nullptr;
 
@@ -546,6 +754,18 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
     }
 
     key_runs.reset(sort_columns.size());
+
+    if (equal_keys_have_equal_bytes
+        && std::ranges::all_of(sort_columns, [](const ColumnPtr & column) { return column->isFixedAndContiguous(); }))
+    {
+        for (const auto & column : sort_columns)
+            fixed_keys.push_back({column->getRawData().data(), column->sizeOfValueIfFixed()});
+    }
+}
+
+bool FullMergeJoinCursor::canCompareByBytes(const FullMergeJoinCursor & other) const
+{
+    return !fixed_keys.empty() && std::ranges::equal(fixed_keys, other.fixed_keys, {}, &FixedKey::value_size, &FixedKey::value_size);
 }
 
 bool FullMergeJoinCursor::fullyCompleted() const
@@ -586,8 +806,8 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MergeJoinAlgorithm is not implemented for kind {}", kind);
 
     cursors = std::array<FullMergeJoinCursor, 2>{
-        createCursor(clause_, JoinTableSide::Left, strictness),
-        createCursor(clause_, JoinTableSide::Right, strictness),
+        createCursor(clause_, JoinTableSide::Left, strictness, *input_headers[0]),
+        createCursor(clause_, JoinTableSide::Right, strictness, *input_headers[1]),
     };
 }
 /// NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -704,6 +924,7 @@ struct AllJoinImpl
         chassert(left_cursor.isValid() && right_cursor.isValid());
         size_t matched_left = 0;
         size_t matched_right = 0;
+        const UniqueRunProbe unique_run_probe(left_cursor, right_cursor);
         while (left_cursor.isValid() && right_cursor.isValid())
         {
             lpos = left_cursor.getRow();
@@ -718,6 +939,19 @@ struct AllJoinImpl
             {
                 size_t lnum = nextDistinct(left_cursor);
                 size_t rnum = nextDistinct(right_cursor);
+                if (lnum == 1 && rnum == 1 && unique_run_probe.mayStartAt(lpos, rpos))
+                {
+                    /// Take all rows of the run but the last one, which may have equal rows after it.
+                    left_cursor.pos = lpos;
+                    right_cursor.pos = rpos;
+                    size_t rows = appendAlignedUniqueRun(left_cursor, right_cursor, max_block_size, left_map, right_map);
+                    matched_left += rows;
+                    matched_right += rows;
+                    lpos += rows;
+                    rpos += rows;
+                    lnum = nextDistinct(left_cursor);
+                    rnum = nextDistinct(right_cursor);
+                }
                 matched_left += lnum;
                 matched_right += rnum;
                 bool all_fit_in_block = !max_block_size || std::max(left_map.size(), right_map.size()) + lnum * rnum <= max_block_size;
@@ -1546,46 +1780,6 @@ void MergeJoinTransform::onFinish()
 namespace
 {
 
-/// The number of leading values that are bytewise equal in two arrays of `count` values of `value_size` bytes.
-size_t equalPrefixLength(const char * lhs, const char * rhs, size_t value_size, size_t count)
-{
-    static constexpr size_t values_per_block = 64;
-    size_t i = 0;
-    while (i + values_per_block <= count && memcmp(lhs + i * value_size, rhs + i * value_size, values_per_block * value_size) == 0)
-        i += values_per_block;
-    while (i < count && memcmp(lhs + i * value_size, rhs + i * value_size, value_size) == 0)
-        ++i;
-    return i;
-}
-
-/// The number of leading values of the array in which every value differs from the previous one.
-template <size_t value_size>
-size_t distinctPrefixLengthImpl(const char * data, size_t count)
-{
-    for (size_t i = 1; i < count; ++i)
-        if (memcmp(data + i * value_size, data + (i - 1) * value_size, value_size) == 0)
-            return i;
-    return count;
-}
-
-size_t distinctPrefixLength(const char * data, size_t value_size, size_t count)
-{
-    switch (value_size)
-    {
-        case 1: return distinctPrefixLengthImpl<1>(data, count);
-        case 2: return distinctPrefixLengthImpl<2>(data, count);
-        case 4: return distinctPrefixLengthImpl<4>(data, count);
-        case 8: return distinctPrefixLengthImpl<8>(data, count);
-        case 16: return distinctPrefixLengthImpl<16>(data, count);
-        case 32: return distinctPrefixLengthImpl<32>(data, count);
-        default: break;
-    }
-    for (size_t i = 1; i < count; ++i)
-        if (memcmp(data + i * value_size, data + (i - 1) * value_size, value_size) == 0)
-            return i;
-    return count;
-}
-
 bool hasNullKey(const FullMergeJoinCursor & cursor, size_t row)
 {
     for (const auto & null_map : cursor.null_maps)
@@ -1723,13 +1917,9 @@ MultiwayMergeJoinAlgorithm::MultiwayMergeJoinAlgorithm(
 
         VectorWithMemoryTracking<size_t> key_positions;
         for (const auto & name : key_names[i])
-        {
             key_positions.push_back(input_headers[i]->getPositionByName(name));
-            auto type = recursiveRemoveLowCardinality(input_headers[i]->getByPosition(key_positions.back()).type);
-            if (type->isNullable() || WhichDataType(type).isFloat() || !type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion())
-                fast_path_key_types = false;
-        }
-        cursors.emplace_back(std::move(key_positions), /*is_asof_=*/false);
+        const bool compare_by_bytes = equalKeysHaveEqualBytes(*input_headers[i], key_positions);
+        cursors.emplace_back(std::move(key_positions), /*is_asof_=*/false, compare_by_bytes);
     }
 
     for (const auto & [input, position] : output_columns)
@@ -1832,55 +2022,6 @@ bool MultiwayMergeJoinAlgorithm::align(size_t & target, ssize_t & required_sourc
         }
     }
     return true;
-}
-
-/// For cursors at an equal key, the number of rows W from the current positions such that, for every m < W,
-/// the keys of all inputs are bytewise equal and, for m >= 1, differ from the keys at m - 1. Rows 0 .. W-2
-/// are then single matching rows in every input. Returns 0 when the keys are not compared by bytes.
-size_t MultiwayMergeJoinAlgorithm::alignedUniqueRun(size_t limit) const
-{
-    if (!fast_path_key_types)
-        return 0;
-
-    const auto & first = cursors[0];
-    const size_t num_keys = first.sort_columns.size();
-    for (const auto & cursor : cursors)
-    {
-        limit = std::min(limit, cursor.rowsLeft());
-        for (size_t k = 0; k < num_keys; ++k)
-        {
-            const auto & column = *cursor.sort_columns[k];
-            if (!column.isFixedAndContiguous() || column.sizeOfValueIfFixed() != first.sort_columns[k]->sizeOfValueIfFixed())
-                return 0;
-        }
-    }
-
-    auto key_data = [](const FullMergeJoinCursor & cursor, size_t k)
-    {
-        return cursor.sort_columns[k]->getRawData().data() + cursor.getRow() * cursor.sort_columns[k]->sizeOfValueIfFixed();
-    };
-
-    size_t run = limit;
-    for (size_t i = 1; i < cursors.size() && run > 1; ++i)
-        for (size_t k = 0; k < num_keys && run > 1; ++k)
-            run = equalPrefixLength(key_data(cursors[i], k), key_data(first, k), first.sort_columns[k]->sizeOfValueIfFixed(), run);
-
-    if (num_keys == 1)
-        return distinctPrefixLength(key_data(first, 0), first.sort_columns[0]->sizeOfValueIfFixed(), run);
-
-    for (size_t m = 1; m < run; ++m)
-    {
-        bool distinct = false;
-        for (size_t k = 0; k < num_keys && !distinct; ++k)
-        {
-            const size_t value_size = first.sort_columns[k]->sizeOfValueIfFixed();
-            const char * data = key_data(first, k);
-            distinct = memcmp(data + m * value_size, data + (m - 1) * value_size, value_size) != 0;
-        }
-        if (!distinct)
-            return m;
-    }
-    return run;
 }
 
 /// Appends the cartesian product of the ranges `[starts[i], starts[i] + lengths[i])`, input 0 changing slowest.
@@ -2058,7 +2199,7 @@ IMergingAlgorithm::Status MultiwayMergeJoinAlgorithm::merge()
         if (!align(target, required_source))
             break;
 
-        if (size_t run = alignedUniqueRun(max_block_size - num_rows); run > 1)
+        if (size_t run = alignedUniqueRun(cursors.front(), std::span(cursors).subspan(1), max_block_size - num_rows); run > 1)
         {
             /// The last row of the run may have equal rows after it, the general path takes it.
             for (size_t i = 0; i < num_inputs; ++i)
