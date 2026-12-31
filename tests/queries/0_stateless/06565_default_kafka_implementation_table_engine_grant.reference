@@ -1,0 +1,4 @@
+kafka_1	Kafka1
+kafka_2	Kafka2
+it's necessary to have the grant TABLE ENGINE ON Kafka1
+it's necessary to have the grant TABLE ENGINE ON Kafka2

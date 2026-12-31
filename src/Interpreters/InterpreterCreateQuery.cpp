@@ -1512,13 +1512,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
+    /// `TABLE ENGINE ON Kafka` allows creating `ENGINE = Kafka`, whatever implementation it is resolved to.
+    String engine_name_for_access_check;
+    if (create.storage && create.storage->engine)
+        engine_name_for_access_check = create.storage->engine->name;
+
     /// Persist the choice before sending the definition to other replicas. Old metadata must
     /// retain its original meaning, including when supplied by a full ATTACH statement.
     /// The engines of hidden inner tables, e.g. `CREATE MATERIALIZED VIEW ... ENGINE = Kafka`, are kept in
     /// `create.targets`. The inner tables are created by internal queries, which are `SECONDARY_CREATE` on
     /// the other replicas of a `Replicated` database, so the choice is applied here to the definitions they
     /// are created from.
-    if (mode == LoadingStrictnessLevel::CREATE)
+    /// Internal queries are skipped: they replay stored definitions, e.g. a refreshable materialized view
+    /// recreates its target table from the target's metadata, and must not change the implementation of
+    /// an existing table. The inner tables of a new view are already resolved in the query of the view.
+    if (mode == LoadingStrictnessLevel::CREATE && !internal)
     {
         auto resolve_kafka_implementation = [&](ASTStorage * storage)
         {
@@ -1552,10 +1560,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (create.storage && create.storage->engine)
     {
         throwIfEngineIsUnknownAndNotGranted(
-            create.storage->engine->name, /*is_database_engine=*/ false, /*required_before=*/ {}, getContext());
+            engine_name_for_access_check, /*is_database_engine=*/ false, /*required_before=*/ {}, getContext());
         if (create.isTemporary() && create.storage->engine->name != "Memory")
             getContext()->checkAccess(AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE);
-        getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+        getContext()->checkAccess(AccessType::TABLE_ENGINE, engine_name_for_access_check);
     }
 
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
