@@ -775,6 +775,14 @@ The maximum amount of data in bytes to read for automatic schema inference.
 
 The maximum rows of data to read for automatic schema inference.
 
+## input_format_mcap_allow_truncated_file {#input_format_mcap_allow_truncated_file}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "New setting: read an `MCAP` file that is truncated."}]}]}/>
+
+Read an `MCAP` file that is truncated, for example because the recording was interrupted. The `MCAPMetadata` input format returns `true` in the `is_truncated` column for such a file, `NULL` for its counts and times, and empty arrays. If the setting is disabled, such a file causes an exception.
+
 ## input_format_msgpack_number_of_columns {#input_format_msgpack_number_of_columns}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
@@ -925,6 +933,18 @@ Possible values:
 
 - 1 — Enabled.
 - 0 — Disabled.
+
+## input_format_parquet_adaptive_remote_min_bytes_for_seek {#input_format_parquet_adaptive_remote_min_bytes_for_seek}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}]}]}/>
+
+Lets the Parquet reader skip gaps on S3 that cost more to read than a new request.
+
+The reader measures the time to first byte and the transfer rate of its own S3 requests. Their product is the number of bytes that take as long to transfer as a new request takes to start. When it is below `remote_read_min_bytes_for_seek`, it is used instead as the longest gap that is read through, with a minimum of 64 KiB.
+
+In that case the first read of a file's tail, which holds the footer, is also limited to this size. It is never cut below 128 KiB.
 
 ## input_format_parquet_allow_geoparquet_parser {#input_format_parquet_allow_geoparquet_parser}
 

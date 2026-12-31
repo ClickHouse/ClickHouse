@@ -761,7 +761,14 @@ public:
         , scope_node(std::move(scope_node_))
     {
         for (const auto & node : actions_dag.getNodes())
-            node_name_to_node[node.result_name] = &node;
+        {
+            /// A header can have several columns of one name. A reference to the name reads the first of them,
+            /// as the analyzer resolves it, so an input does not replace an earlier node of its name.
+            if (node.type == ActionsDAG::ActionType::INPUT)
+                node_name_to_node.emplace(node.result_name, &node);
+            else
+                node_name_to_node[node.result_name] = &node;
+        }
     }
 
     ActionsScopeNode(const ActionsScopeNode &) = delete;
@@ -1434,7 +1441,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
+    /// Name the columns of the hint as those around it: in `PREWHERE` they are the columns of the table, not identifiers. A
+    /// hint reads them from the same columns, and its inputs are compared with those of the same hint in another analysis,
+    /// whose identifiers can be numbered otherwise.
+    PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, use_column_identifier_as_action_node_name);
 
     for (const auto & argument : function_node.getArguments())
     {
@@ -1487,7 +1497,8 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_column_identifiers.reserve(correlated_columns.size());
     for (const auto & column : correlated_columns)
     {
-        correlated_column_identifiers.push_back(action_node_name_helper.calculateColumnNodeName(column));
+        /// An ALIAS column can be already replaced by its expression here, e.g. in PREWHERE.
+        correlated_column_identifiers.push_back(action_node_name_helper.calculateActionNodeNameOutsideLambdas(column));
     }
 
     correlated_subtrees.subqueries.emplace_back(
@@ -1761,7 +1772,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     correlated_column_identifiers.reserve(correlated_columns.size());
     for (const auto & column : correlated_columns)
     {
-        correlated_column_identifiers.push_back(action_node_name_helper.calculateColumnNodeName(column));
+        correlated_column_identifiers.push_back(action_node_name_helper.calculateActionNodeNameOutsideLambdas(column));
     }
 
     correlated_subtrees.subqueries.emplace_back(

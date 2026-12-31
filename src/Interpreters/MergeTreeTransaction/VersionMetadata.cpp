@@ -112,7 +112,7 @@ bool VersionMetadata::isVisible(const VersionInfo & current_info, CSN snapshot_v
     auto current_creation_csn = current_info.creation_csn;
     if (!current_info.creation_csn)
     {
-        current_creation_csn = TransactionManager::getCSN(current_info.creation_tid);
+        current_creation_csn = TransactionManager::getCSNWithSnapshot(current_info.creation_tid, snapshot_version);
         if (!current_creation_csn)
             return false; /// Part creation is not committed yet
     }
@@ -124,10 +124,10 @@ bool VersionMetadata::isVisible(const VersionInfo & current_info, CSN snapshot_v
 
     auto current_removal_csn = current_info.removal_csn;
     if (!current_info.removal_tid.isEmpty())
-        current_removal_csn = TransactionManager::getCSN(current_info.removal_tid);
+        current_removal_csn = TransactionManager::getCSNWithSnapshot(current_info.removal_tid, snapshot_version);
 
     const bool result = current_creation_csn <= snapshot_version && (!current_removal_csn || snapshot_version < current_removal_csn);
-    /// Log the CSNs resolved via `getCSN` that decided visibility. This overload is static, so it
+    /// Log the CSNs resolved via `getCSNWithSnapshot` that decided visibility. This overload is static, so it
     /// uses a standalone logger; correlate to the object name via the line logged by the non-static
     /// `isVisible` right before (same thread, TID, snapshot).
     if (!current_info.creation_tid.isNonTransactional())
