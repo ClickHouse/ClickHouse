@@ -5490,18 +5490,19 @@ bool ReadFromMergeTree::everyPartHasVirtualRowBound(bool read_in_reverse) const
     if (!analyzed_result_ptr && !indexes)
         return false;
 
-    const auto parts_with_ranges = getPartsForPrewhere(/*selectivity_estimator_columns=*/ nullptr).parts;
-    DataPartsVector parts;
-    parts.reserve(parts_with_ranges.size());
-    for (const auto & part_with_ranges : parts_with_ranges)
-        parts.push_back(part_with_ranges.data_part);
-    loadIndexesForVirtualRows(parts, read_in_reverse);
-
+    const auto parts = getPartsForPrewhere(/*selectivity_estimator_columns=*/ nullptr).parts;
     const size_t num_key_columns = virtual_row_conversion->getRequiredColumnsWithTypes().size();
-    for (const auto & part : parts)
-        if (!indexWithVirtualRowBound(*part, num_key_columns, read_in_reverse))
-            return false;
-    return true;
+    auto has_bound = [&](const auto & part)
+    {
+        return indexWithVirtualRowBound(*part.data_part, num_key_columns, read_in_reverse) != nullptr;
+    };
+
+    /// Parts usually drop the same key columns: find that out from one index, not from all of them.
+    if (!parts.empty() && !has_bound(parts.front()))
+        return false;
+
+    loadIndexesForVirtualRows(parts, read_in_reverse);
+    return std::ranges::all_of(parts, has_bound);
 }
 
 Block ReadFromMergeTree::makeVirtualRowHeader() const
