@@ -510,7 +510,11 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryP
     /// the ranges already narrowed by sampling, so an absolute `SAMPLE n` is normalized against fewer rows
     /// and may turn into a full read with `_sample_factor` = 1. Keep the regular FINAL read.
     /// Use the analyzed sampling state: `SAMPLE 1` or an absolute size covering all rows reads without sampling.
-    const bool has_sampling = analyzed_result ? analyzed_result->sampling.use_sampling : reading_step->isQueryWithSampling();
+    /// The sampling bounds may also round to the whole key domain (e.g. `SAMPLE 0.999 OFFSET 0.001` on a `UInt8` key):
+    /// then `use_sampling` is cleared, but `_sample_factor` keeps the reciprocal of the requested fraction.
+    const bool has_sampling = analyzed_result
+        ? (analyzed_result->sampling.use_sampling || analyzed_result->sampling.used_sample_factor != 1.0)
+        : reading_step->isQueryWithSampling();
     if (has_sampling)
         return;
 

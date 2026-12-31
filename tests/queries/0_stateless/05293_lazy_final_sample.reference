@@ -10,3 +10,4 @@ plan sample 1/2	0
 partial split	104	208
 non-intersecting	104	208
 absolute	1	10
+rounded	25	1.001001001001001

@@ -57,3 +57,16 @@ SELECT 'absolute', count() = (SELECT count() FROM t_lazy_final_absolute_sample F
     any(_sample_factor) FROM t_lazy_final_absolute_sample FINAL SAMPLE 100 WHERE s = 'x';
 
 DROP TABLE t_lazy_final_absolute_sample;
+
+-- Fractional bounds that round to the whole key domain clear the sampling filter but keep `_sample_factor`.
+DROP TABLE IF EXISTS t_lazy_final_rounded_sample;
+CREATE TABLE t_lazy_final_rounded_sample (id UInt8, version UInt64, s String)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY id SAMPLE BY id;
+SYSTEM STOP MERGES t_lazy_final_rounded_sample;
+INSERT INTO t_lazy_final_rounded_sample SELECT number, 1, toString(number % 10) FROM numbers(256);
+INSERT INTO t_lazy_final_rounded_sample SELECT number, 2, toString(number % 10) FROM numbers(256) WHERE number % 2 = 0;
+
+SELECT 'rounded', count(), any(_sample_factor) FROM t_lazy_final_rounded_sample FINAL SAMPLE 0.999 OFFSET 0.001 WHERE s = '7';
+
+DROP TABLE t_lazy_final_rounded_sample;
