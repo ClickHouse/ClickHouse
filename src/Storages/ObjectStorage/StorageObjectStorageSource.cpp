@@ -2645,7 +2645,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// `numRecords` is the number of rows of the `Parquet` file. Other formats over the same file
         /// (e.g. `ParquetMetadata`) produce a different number of rows.
         const String object_format = object_info->getFileFormat().value_or(configuration->format);
-        if (object_format != "Parquet")
+        if (!boost::iequals(object_format, "Parquet"))
+            return std::nullopt;
+
+        /// An explicit codec decodes the object (and fails if it is not compressed with it), so only the codec
+        /// derived from the path or no codec at all read the object as `numRecords` describes it.
+        if (!isCompressionMethodHintAuto(configuration->compression_method)
+            && !boost::iequals(configuration->compression_method, "none"))
             return std::nullopt;
 
         if (!getMaterializedRowLineageColumns(*object_info, read_from_format_info, object_format).empty())
@@ -2667,12 +2673,18 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         /// Chunks without columns of at most as many rows as the `Parquet` reader would produce: the schema
         /// transform of the object adds the partition columns, and the virtual columns are added in `generate`.
-        const UInt64 parquet_max_block_size = format_settings ? format_settings->parquet.max_block_size
-                                                              : getFormatSettings(context_).parquet.max_block_size;
+        /// Without columns, the `Parquet` reader estimates zero bytes per row, so `prefer_block_bytes` caps a chunk
+        /// at that many rows (but not less than 128).
+        const auto parquet_settings = format_settings ? format_settings->parquet : getFormatSettings(context_).parquet;
+        size_t rows_per_chunk = max_block_size;
+        if (parquet_settings.max_block_size > 0)
+            rows_per_chunk = std::min<size_t>(rows_per_chunk, parquet_settings.max_block_size);
+        if (parquet_settings.prefer_block_bytes > 0)
+            rows_per_chunk = std::min<size_t>(rows_per_chunk, std::max<size_t>(parquet_settings.prefer_block_bytes, 128));
         builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
             std::make_shared<const Block>(read_from_format_info.format_header.cloneEmpty()),
             *num_rows_from_data_lake_metadata,
-            std::max<size_t>(1, std::min<size_t>(max_block_size, parquet_max_block_size)))));
+            std::max<size_t>(1, rows_per_chunk))));
 
         /// As in the reading path below: keep the columns in storage, the requested subcolumns are extracted from them.
         auto schema_transform = object_info->data_lake_metadata->schema_transform->clone();
