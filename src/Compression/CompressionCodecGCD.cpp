@@ -199,7 +199,7 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
 
     while (source < source_end)
     {
-        if (dest + sizeof(T) > dest_end) [[unlikely]]
+        if (static_cast<size_t>(dest_end - dest) < sizeof(T)) [[unlikely]]
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress GCD-encoded data");
         /// A type narrower than `int` is promoted to the signed `int`, where the product of two large values overflows.
         using Product = std::conditional_t<(sizeof(T) < sizeof(unsigned)), unsigned, T>;

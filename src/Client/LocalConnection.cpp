@@ -34,12 +34,13 @@
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
-#include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
 #include <Parsers/LogsQL/ParserLogsQLQuery.h>
 #include <Parsers/LogsQL/parseLogsQLQuery.h>
@@ -51,6 +52,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char local_connection_receive_packet_throw[];
+}
+
 namespace Setting
 {
     extern const SettingsBool allow_settings_after_format_in_insert;
@@ -94,6 +100,22 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
     extern const int NO_DATA_TO_INSERT;
+    extern const int FAULT_INJECTED;
+}
+
+LocalQueryState::~LocalQueryState()
+{
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    /// The threads of an abandoned query use the fields of the state, so they are stopped before the fields are destroyed.
+    executor.reset();
+    pushing_executor.reset();
+    pushing_async_executor.reset();
+    /// The processors can own threads too, and those can read from the input pipeline.
+    io.resetPipeline(/*cancel=*/ false);
+    input_pipeline_executor.reset();
+    input_pipeline.reset();
 }
 
 LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool send_progress_, bool send_profile_events_, const String & server_display_name_)
@@ -508,9 +530,7 @@ void LocalConnection::sendQuery(
         else
         {
             std::unique_ptr<IParserBase> parser;
-            if (dialect == Dialect::prql)
-                parser = std::make_unique<ParserPRQLQuery>(state->max_query_size, state->max_parser_depth, state->max_parser_backtracks);
-            else if (dialect == Dialect::promql)
+            if (dialect == Dialect::promql)
                 parser = std::make_unique<ParserPrometheusQuery>(state->promql_database, state->promql_table, state->promql_evaluation_time);
             else if (dialect == Dialect::logsql)
                 parser = std::make_unique<ParserLogsQLQuery>(
@@ -732,6 +752,28 @@ void LocalConnection::sendCancel()
         state->pushing_executor->cancel();
     if (state->pushing_async_executor)
         state->pushing_async_executor->cancel();
+}
+
+bool LocalConnection::checkConnected(const ConnectionTimeouts &)
+{
+    /// The client calls it to resynchronize after a failed query exchange: end the query it has abandoned.
+    if (state)
+    {
+        if (!state->is_finished && !state->is_cancelled)
+        {
+            try
+            {
+                sendCancel();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch) Ok: the cancellation can rethrow the failure of the abandoned pipeline
+            {
+            }
+        }
+        resetEndedQueryState();
+        next_packet_type.reset();
+        last_sent_snapshots.clear();
+    }
+    return true;
 }
 
 bool LocalConnection::pullBlock(Block & block)
@@ -1029,6 +1071,11 @@ Packet LocalConnection::receivePacket()
         return packet;
     }
 
+    fiu_do_on(FailPoints::local_connection_receive_packet_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault while receiving a packet of a local connection");
+    });
+
     if (!next_packet_type)
         poll(0);
 
@@ -1158,6 +1205,11 @@ void LocalConnection::sendMergeTreeReadTaskResponse(const ParallelReadResponse &
 }
 
 void LocalConnection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Not implemented");
+}
+
+void LocalConnection::sendDataflowStatistics(const ParallelReplicasDataflowStatistics &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Not implemented");
 }
