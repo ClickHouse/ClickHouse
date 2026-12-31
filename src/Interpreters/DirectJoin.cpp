@@ -68,12 +68,10 @@ static MutableColumns convertBlockStructure(
 
 DirectKeyValueJoin::DirectKeyValueJoin(
     JoinParametersPtr parameters_,
-    const Block & right_sample_block_,
     std::shared_ptr<const IKeyValueEntity> storage_,
     const Block & right_sample_block_with_storage_column_names_)
     : parameters(parameters_)
     , storage(storage_)
-    , right_sample_block(right_sample_block_)
     , right_sample_block_with_storage_column_names(right_sample_block_with_storage_column_names_)
     , log(getLogger("DirectKeyValueJoin"))
 {
@@ -87,7 +85,7 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     left_key_position = join_spec->clauses.front().keys.front().left;
 
     const auto & left_key = join_spec->left_header->safeGetByPosition(left_key_position);
-    const auto & right_key = right_sample_block.safeGetByPosition(join_spec->clauses.front().keys.front().right);
+    const auto & right_key = join_spec->right_header->safeGetByPosition(join_spec->clauses.front().keys.front().right);
     const auto left_type = JoinCommon::getComparisonTypeOfKey(left_key.type);
     const auto right_type = JoinCommon::getComparisonTypeOfKey(right_key.type);
     if (!left_type->equals(*right_type))
@@ -133,8 +131,14 @@ static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColu
 
 JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 {
-    Block block = makeLeftBlock(std::move(chunk));
-    const ColumnWithTypeAndName & key_col = block.getByPosition(left_key_position);
+    const Block & left_header = *parameters->spec->left_header;
+    if (chunk.getNumColumns() != left_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The left chunk of a direct join has {} columns for the header [{}]", chunk.getNumColumns(), left_header.dumpNames());
+
+    size_t num_rows = chunk.getNumRows();
+    /// The columns of the result: the left columns, and after them the right columns.
+    Columns columns = chunk.detachColumns();
 
     const Names attribute_names = right_sample_block_with_storage_column_names.getNames();
 
@@ -144,7 +148,9 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 
     NullMap null_map;
     IColumn::Offsets offsets;
-    Chunk joined_chunk = storage->getByKeys({key_col}, attribute_names, null_map, offsets);
+    const auto & left_key = left_header.getByPosition(left_key_position);
+    Chunk joined_chunk = storage->getByKeys(
+        {{columns[left_key_position], left_key.type, left_key.name}}, attribute_names, null_map, offsets);
 
     if (parameters->collectAnalyzeStats())
     {
@@ -152,7 +158,7 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
         /// the number of matched left rows is `total - zeros`. Holds for both one-to-one stores (one
         /// row per key) and the one-to-many MergeTree entity (matched keys are all-ones, a miss is a
         /// single zero).
-        const size_t total = key_col.column->size();
+        const size_t total = num_rows;
         const size_t matched = total - (null_map.size() - countBytesInFilter(null_map));
         left_rows_total.fetch_add(total, std::memory_order_relaxed);
         left_rows_matched.fetch_add(matched, std::memory_order_relaxed);
@@ -168,10 +174,9 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
         /// For ALL semantics with offsets, replicate left rows
         if (is_all_join)
         {
-            MutableColumns replicated_columns = block.mutateColumns();
-            for (auto && col : replicated_columns)
-                col = IColumn::mutate(col->replicate(offsets));
-            block.setColumns(std::move(replicated_columns));
+            for (auto & column : columns)
+                column = column->replicate(offsets);
+            num_rows = offsets.back();
         }
         else
         {
@@ -181,12 +186,8 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
         }
     }
 
-    for (size_t i = 0; i < result_columns.size(); ++i)
-    {
-        ColumnWithTypeAndName col = right_sample_block.getByPosition(i);
-        col.column = std::move(result_columns[i]);
-        block.insert(std::move(col));
-    }
+    for (auto & column : result_columns)
+        columns.push_back(std::move(column));
 
     if (is_anti_join)
     {
@@ -201,13 +202,12 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
     /// Filter non joined rows
     if (has_null_matches && need_filtering)
     {
-        MutableColumns dst_columns = block.mutateColumns();
-        for (auto && col : dst_columns)
-            col = IColumn::mutate(col->filter(null_map, non_null_rows));
-        block.setColumns(std::move(dst_columns));
+        for (auto & column : columns)
+            column = column->filter(null_map, non_null_rows);
+        num_rows = non_null_rows;
     }
 
-    return IJoinResult::createFromChunk(Chunk(block.getColumns(), block.rows()));
+    return IJoinResult::createFromChunk(Chunk(std::move(columns), num_rows));
 }
 
 StepAnalysisReport DirectKeyValueJoin::getAnalysisReport() const

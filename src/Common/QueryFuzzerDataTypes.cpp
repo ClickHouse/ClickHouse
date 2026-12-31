@@ -323,8 +323,9 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
         {
             return makeRandomObject(
                 std::move(typed_paths),
-                fuzzObjectPathsToSkip(type_object->getPathsToSkip()),
-                fuzzObjectPathRegexpsToSkip(type_object->getPathRegexpsToSkip()),
+                fuzzObjectPathsToSkip(std::unordered_set<String>(
+                    type_object->getPathsToSkip()->getPaths().begin(), type_object->getPathsToSkip()->getPaths().end())),
+                fuzzObjectPathRegexpsToSkip(type_object->getPathsToSkip()->getRegexps()),
                 type_object->getMaxDynamicPaths(),
                 type_object->getMaxDynamicTypes(),
                 std::move(shared_typed_paths));
@@ -366,7 +367,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
     { \
         const UInt32 max_prec = DataTypeDecimal<DT>::maxPrecision(); \
         const UInt32 new_prec = (fuzz_rand() % 4 == 0) ? UInt32(fuzz_rand() % max_prec + 1) : dt_dec->getPrecision(); \
-        return make_intrusive<DataTypeDecimal<DT>>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
+        return createDecimal<DataTypeDecimal>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
     }
     FUZZ_DECIMAL(Decimal32)
     FUZZ_DECIMAL(Decimal64)
@@ -499,8 +500,8 @@ DataTypePtr QueryFuzzer::makeRandomObject(
     return make_intrusive<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         std::move(typed_paths),
-        std::move(paths_to_skip),
-        std::move(path_regexps_to_skip),
+        std::make_shared<const DataTypeObject::PathsToSkip>(
+            DataTypeObject::PathsToSkip::Paths(paths_to_skip.begin(), paths_to_skip.end()), std::move(path_regexps_to_skip)),
         max_dynamic_paths,
         max_dynamic_types,
         std::move(shared_typed_paths));

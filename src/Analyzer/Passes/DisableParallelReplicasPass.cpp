@@ -8,10 +8,14 @@
 #include <Analyzer/Utils.h>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMemory.h>
+#include <Storages/StorageProxy.h>
 
 namespace DB
 {
@@ -21,16 +25,83 @@ namespace Setting
     extern const SettingsBool parallel_replicas_plan_based;
 }
 
+/// Plan-based parallel replicas keep the read of a temporary table on the initiator.
+static bool canUseParallelReplicas(const ContextPtr & context)
+{
+    return (context->canUseParallelReplicasOnInitiator() && !context->getSettingsRef()[Setting::parallel_replicas_plan_based])
+        || context->canUseParallelReplicasCustomKey();
+}
+
+/// Only `Memory` temporary tables are sent to the replicas, other temporary tables and temporary views are not.
+static bool isTemporaryTableNotSentToReplicas(const IStorage & storage)
+{
+    return storage.getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE && !typeid_cast<const StorageMemory *>(&storage);
+}
+
+class FindTemporaryTableNotSentToReplicasVisitor : public InDepthQueryTreeVisitorWithContext<FindTemporaryTableNotSentToReplicasVisitor>
+{
+public:
+    using Base = InDepthQueryTreeVisitorWithContext<FindTemporaryTableNotSentToReplicasVisitor>;
+
+    explicit FindTemporaryTableNotSentToReplicasVisitor(ContextPtr context)
+        : Base(context)
+        , parallel_replicas_possible(canUseParallelReplicas(context))
+    {}
+
+    [[nodiscard]] bool found() const { return reads_temporary_table; }
+
+    bool needChildVisit(QueryTreeNodePtr &, QueryTreeNodePtr &) const { return !reads_temporary_table; }
+
+    void enterImpl(QueryTreeNodePtr & node)
+    {
+        if (node->as<QueryNode>() || node->as<UnionNode>())
+        {
+            parallel_replicas_possible |= canUseParallelReplicas(getContext());
+            return;
+        }
+
+        if (!parallel_replicas_possible)
+            return;
+
+        const auto * table_node = node->as<TableNode>();
+        const auto * table_function_node = node->as<TableFunctionNode>();
+        if (!table_node && !table_function_node)
+            return;
+
+        const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+        const auto nested_storage = unwrapStorageProxy(storage);
+        if (isTemporaryTableNotSentToReplicas(*storage))
+        {
+            reads_temporary_table = true;
+        }
+        else if (
+            nested_storage->isView() || nested_storage->readsFromOtherTables()
+            || (table_function_node && !table_function_node->getUnresolvedArgumentIndexes().empty()))
+        {
+            /// The tree does not show what such a storage or an unresolved argument reads, it may be any temporary table of the session.
+            for (const auto & [_, external_table] : getContext()->getExternalTables())
+                reads_temporary_table |= isTemporaryTableNotSentToReplicas(*external_table);
+        }
+    }
+
+private:
+    /// A subquery's own `SETTINGS` can enable parallel replicas that the outer query does not use.
+    bool parallel_replicas_possible;
+    bool reads_temporary_table = false;
+};
+
 class DisableParallelReplicasVisitor : public InDepthQueryTreeVisitorWithContext<DisableParallelReplicasVisitor>
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<DisableParallelReplicasVisitor>;
 
     /// With `dry_run`, only records whether some query or union keeps parallel replicas, see `disablesParallelReplicasInWholeTree`.
-    DisableParallelReplicasVisitor(ContextPtr context, bool dry_run_)
+    /// With `reads_temporary_table_not_sent_`, every query and union loses parallel replicas.
+    DisableParallelReplicasVisitor(ContextPtr context, bool dry_run_, bool reads_temporary_table_not_sent_)
         : Base(std::move(context))
         , dry_run(dry_run_)
         , top_level_can_use(getContext()->canUseParallelReplicasOnInitiator())
+        , reads_temporary_table_not_sent(reads_temporary_table_not_sent_)
     {
     }
 
@@ -69,7 +140,7 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (!is_correlated && !query_based_blocker)
+        if (!is_correlated && !query_based_blocker && !reads_temporary_table_not_sent)
         {
             /// Left before a blocker latched, so it keeps parallel replicas. The flags are never reset, so
             /// every query and union left after that, the root and siblings walked later included, loses them.
@@ -91,7 +162,7 @@ public:
     /// and no opaque storage, which might still use them, was read.
     [[nodiscard]] bool disablesEverywhere() const
     {
-        return (is_correlated || query_based_blocker) && !kept_in_some_query && !reads_opaque_storage;
+        return (is_correlated || query_based_blocker || reads_temporary_table_not_sent) && !kept_in_some_query && !reads_opaque_storage;
     }
 
 private:
@@ -130,6 +201,13 @@ private:
 
     void disable(const ContextMutablePtr & context) const
     {
+        /// The replicas cannot read the temporary table in any mode, so this applies to every query and union.
+        if (reads_temporary_table_not_sent)
+        {
+            context->setSetting("allow_experimental_parallel_reading_from_replicas", String("0"));
+            return;
+        }
+
         /// A follower must keep reading the ranges it was assigned.
         if (!context->canUseParallelReplicasOnInitiator())
             return;
@@ -144,6 +222,8 @@ private:
 
     const bool dry_run;
     const bool top_level_can_use;
+    /// The query reads a temporary table that is not sent to the replicas, see `FindTemporaryTableNotSentToReplicasVisitor`.
+    const bool reads_temporary_table_not_sent;
     bool is_correlated = false;
     /// A query evaluates a correlated subquery whose input decorrelation may clone. Binds query-based parallel replicas only.
     bool query_based_blocker = false;
@@ -154,7 +234,10 @@ private:
 
 void DisableParallelReplicasPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
-    DisableParallelReplicasVisitor visitor(context, /*dry_run=*/false);
+    FindTemporaryTableNotSentToReplicasVisitor finder(context);
+    finder.visit(query_tree_node);
+
+    DisableParallelReplicasVisitor visitor(context, /*dry_run=*/false, /*reads_temporary_table_not_sent_=*/finder.found());
     visitor.visit(query_tree_node);
 }
 
@@ -163,7 +246,7 @@ bool disablesParallelReplicasInWholeTree(const QueryTreeNodePtr & query_tree_nod
     /// The same visitor walks the tree in the same order as the pass, so the answer cannot drift from what it does.
     auto node = query_tree_node;
     const auto & context = node->as<QueryNode>() ? node->as<QueryNode &>().getContext() : node->as<UnionNode &>().getContext();
-    DisableParallelReplicasVisitor visitor(context, /*dry_run=*/true);
+    DisableParallelReplicasVisitor visitor(context, /*dry_run=*/true, /*reads_temporary_table_not_sent_=*/false);
     visitor.visit(node);
     return visitor.disablesEverywhere();
 }
