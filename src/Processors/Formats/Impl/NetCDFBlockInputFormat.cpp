@@ -1252,7 +1252,12 @@ Chunk NetCDFBlockInputFormat::read()
 
         /// A variable that is read as Nullable, because of its `_FillValue` or `missing_value`
         /// attribute, gives the default value of a column that is not Nullable for its NULLs.
-        const RequestedTypeCastSettings cast_settings{.null_as_default = format_settings.null_as_default};
+        /// The format settings are passed to parse a `String` (a character variable) with them,
+        /// e.g. into a `JSON` column, as the other schema-bearing formats do.
+        const RequestedTypeCastSettings cast_settings{
+            .null_as_default = format_settings.null_as_default,
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+            .format_settings = &format_settings};
         castColumnToRequestedType(
             read_column, requested_type, cast_settings, i,
             format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr);
