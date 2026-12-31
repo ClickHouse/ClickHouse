@@ -6,7 +6,8 @@ SET use_query_condition_cache = 1, enable_multiple_prewhere_read_steps = 1, opti
     optimize_use_projections = 0, optimize_use_implicit_projections = 0, use_query_cache = 0, use_skip_indexes = 0, max_threads = 1;
 
 DROP TABLE IF EXISTS events;
-CREATE TABLE events (id UInt64, ts UInt16, service String, status UInt16, INDEX idx_ts ts TYPE minmax GRANULARITY 1)
+CREATE TABLE events (id UInt64, ts UInt16, service String, status UInt16,
+    INDEX idx_ts ts TYPE minmax GRANULARITY 1, INDEX idx_status status TYPE set(8) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     add_minmax_index_for_numeric_columns = 0, auto_statistics_types = '';
@@ -96,6 +97,14 @@ SELECT count() FROM system.query_condition_cache;
 
 -- The argument is still available to primary key analysis.
 SELECT count() FROM events PREWHERE cacheCondition(id < 10) SETTINGS force_primary_key = 1;
+
+-- A numeric filter still returns the original value when projected.
+SELECT max(cacheCondition(status)) FROM events PREWHERE cacheCondition(status);
+
+-- A set index can exclude the first and last granules using just one atom of the group.
+SELECT groupArraySorted(10)(id) FROM events PREWHERE cacheCondition(service = 'api' AND status = 500)
+SETTINGS use_query_condition_cache = 0, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0,
+    force_data_skipping_indices = 'idx_status', max_rows_to_read = 512;
 
 -- Older parts compute flag from the default. A newer part stores it and can still be cached.
 SYSTEM STOP MERGES events;

@@ -618,8 +618,13 @@ bool tryBuildPrewhereSteps(
             position = condition_nodes.begin();
         }
         hinted_atoms = static_cast<size_t>(position - condition_nodes.begin()) + marked.size();
-        position = condition_nodes.erase(position);
-        condition_nodes.insert(position, marked.begin(), marked.end());
+        /// Only a conjunction needs splitting. Keep a single marked expression
+        /// as an output in its own right, including non-normalized numeric values.
+        if (marked.size() > 1)
+        {
+            position = condition_nodes.erase(position);
+            condition_nodes.insert(position, marked.begin(), marked.end());
+        }
     }
 
     /// 2. Collect the set of columns that are used in the condition

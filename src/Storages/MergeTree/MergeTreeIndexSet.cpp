@@ -826,6 +826,11 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::operatorFromDAG(const Actio
     const auto & arguments = getArguments(*node_to_check, &result_dag, &temp_ptrs_to_argument);
     size_t arguments_size = arguments.size();
 
+    /// The marker returns its only argument. Walk the argument as a condition
+    /// so an indexed conjunct can prune a granule even when its siblings cannot.
+    if (function_name == "cacheCondition")
+        return &traverseDAG(*arguments.front(), result_dag, context, node_to_result_node, key_column_inputs);
+
     if (function_name == "not")
     {
         if (arguments_size != 1)
@@ -930,7 +935,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
             }
             return all_useless;
         }
-        if (function_name == "not")
+        if (function_name == "not" || function_name == "cacheCondition")
             return checkDAGUseless(*arguments.at(0), context, sets_to_prepare, atomic);
         return std::any_of(
             arguments.begin(),
