@@ -2889,7 +2889,7 @@ public:
                 return true;
         }
 
-        /// `divide` throws for a zero divisor if either argument is a `Decimal` or a tuple with a `Decimal`.
+        /// A division of a `Decimal` can throw for a zero divisor, also if the `Decimal` is inside a tuple.
         const auto has_decimal = [](const auto & argument)
         {
             return anyInTypeTree(*argument.type, [](const IDataType & type) { return isDecimal(type); });
