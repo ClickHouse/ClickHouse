@@ -38,6 +38,7 @@
 #include <Common/quoteString.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
+#include <DataTypes/IDataType.h>
 #include <future>
 #include <base/defines.h> /// chassert
 #include <base/scope_guard.h>
@@ -621,8 +622,25 @@ void hashStorageLimits(SipHash & hash, const StorageLimitsList & storage_limits)
     hash.update(count);
 }
 
+/// The outer query is analyzed with the current result types of the subquery, so it can only read an entry with the same types.
+/// `IDataType::updateHash` does not tell all types apart, e.g. it ignores the time zone of `DateTime64`.
+void hashResultTypes(SipHash & hash, const NamesAndTypes & columns)
+{
+    hash.update(columns.size());
+    for (const auto & column : columns)
+    {
+        const auto type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name);
+    }
+}
+
 std::pair<IASTHash, String> calculateASTHashAndQueryString(
-    ASTPtr ast, const String & current_database, const Settings & settings, const StorageLimitsList * subquery_limits)
+    ASTPtr ast,
+    const String & current_database,
+    const Settings & settings,
+    const StorageLimitsList * subquery_limits,
+    const NamesAndTypes * subquery_columns)
 {
     ast = ast->clone();
     if (subquery_limits)
@@ -676,6 +694,8 @@ std::pair<IASTHash, String> calculateASTHashAndQueryString(
 
     if (subquery_limits)
         hashStorageLimits(hash, *subquery_limits);
+    if (subquery_columns)
+        hashResultTypes(hash, *subquery_columns);
 
     return {getSipHash128AsPair(hash), std::move(query_string)};
 }
@@ -694,7 +714,8 @@ QueryResultCache::Key::Key(
     std::chrono::time_point<std::chrono::system_clock> created_at_,
     std::chrono::time_point<std::chrono::system_clock> expires_at_,
     bool is_compressed_,
-    const StorageLimitsList * subquery_limits)
+    const StorageLimitsList * subquery_limits,
+    const NamesAndTypes * subquery_columns)
     : header(std::move(header_))
     , user_id(user_id_)
     , current_user_roles(current_user_roles_)
@@ -706,7 +727,8 @@ QueryResultCache::Key::Key(
     , tag(settings[Setting::query_cache_tag])
     , is_subquery(subquery_limits != nullptr)
 {
-    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, subquery_limits);
+    chassert((subquery_limits == nullptr) == (subquery_columns == nullptr));
+    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, subquery_limits, subquery_columns);
     ast_hash = hash;
     query_string = std::move(qs);
 }
@@ -718,7 +740,8 @@ QueryResultCache::Key::Key(
     const String & query_id_,
     std::optional<UUID> user_id_,
     const std::vector<UUID> & current_user_roles_,
-    const StorageLimitsList * subquery_limits)
+    const StorageLimitsList * subquery_limits,
+    const NamesAndTypes * subquery_columns)
     : QueryResultCache::Key(
             ast_,
             current_database,
@@ -731,7 +754,8 @@ QueryResultCache::Key::Key(
             std::chrono::system_clock::from_time_t(1),
             std::chrono::system_clock::from_time_t(1),
             false,
-            subquery_limits)
+            subquery_limits,
+            subquery_columns)
     /// ^^ dummy values for everything except AST, current database, query_id, user name/roles
 {
 }
