@@ -20,6 +20,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_pause_before_mutation_csn_store" ||:
+    tx_rollback_all
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_mutation_killed_during_commit SYNC" ||:
 }
 trap cleanup EXIT

@@ -20,6 +20,7 @@ $CLICKHOUSE_CLIENT -q "
 trap '
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT version_metadata_store_pause_before_rename" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_mutate_task_pause_before_rename_part" 2>/dev/null || true
+    tx_rollback_all
 ' EXIT
 
 tx 1 "BEGIN TRANSACTION"

@@ -56,7 +56,7 @@ ColumnsDescription BlobStorageLogElement::getColumnsDescription()
         {"local_path", make_intrusive<DataTypeString>(), "Path to the metadata file on the local system, which references the remote resource."},
         {"source_bucket", make_intrusive<DataTypeString>(), "Name of the bucket the object was copied from, for the 'Copy' event. Empty for other events."},
         {"source_remote_path", make_intrusive<DataTypeString>(), "Path to the object the data was copied from, for the 'Copy' event. Empty for other events."},
-        {"data_size", make_intrusive<DataTypeUInt64>(), "Size of the data involved in the operation."},
+        {"data_size", make_intrusive<DataTypeUInt64>(), "Size of the data involved in the operation. 0 if the size is not known, for example for some `Delete` events."},
         {"elapsed_microseconds", make_intrusive<DataTypeUInt64>(), "Elapsed time for the operation, in microseconds."},
 
         {"connection_id", make_intrusive<DataTypeUInt64>(), "Identifier of the HTTP connection that carried the operation, unique within the server process. Group by this to follow one connection: the OS recycles ports and socket inodes as soon as a socket closes, so those cannot tell consecutive connections apart. 0 if no single HTTP request can be attributed to this row: the operation used no HTTP connection; it used more than one - a retried write is logged as a single row whose elapsed time covers all of its attempts, and no single connection describes it; or it shared one request with other rows - a batched delete writes one `Delete` row per object and attributes the connection to the first of them only. All `connection_*` columns are meaningful only when `connection_id` is not 0; otherwise they are all 0."},

@@ -34,6 +34,7 @@ trap '
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_commit_pause_before_csn_cas" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT kill_mutation_pause_after_transaction_resolve" 2>/dev/null || true
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_force_unknown_state_after_commit" 2>/dev/null || true
+    tx_rollback_all
 ' EXIT
 
 echo '--- arm 1: commit past its commit point, kill must refuse'

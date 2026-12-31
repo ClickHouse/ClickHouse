@@ -27,6 +27,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_mutation_csn_store_fail" ||:
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT transaction_mutation_csn_store_fail_after_write" ||:
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT local_directory_sync_fail" ||:
+    tx_rollback_all
 }
 trap cleanup EXIT
 
