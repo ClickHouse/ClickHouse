@@ -1993,7 +1993,7 @@ size_t countRowsByRunsOfEqualKeys(
 
 /// `count()` alone keeps the count in the hash table cell, so the batch creates no aggregate states.
 template <bool prefetch, bool top_k, typename Method, typename State>
-void Aggregator::executeImplBatchSimpleCount(
+void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     Method & method,
     State & state,
     const ColumnRawPtrs & key_columns,
