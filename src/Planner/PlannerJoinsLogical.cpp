@@ -242,6 +242,8 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
     else if (hides_non_preserved_side && isRight(join_operator.kind))
         preserved_side = JoinTableSide::Right;
 
+    UnorderedMapWithMemoryTracking<String, JoinActionRef> constant_keys; /// By column: a column can be in several keys.
+
     JoinActionRef::AddFunction using_concat_function(FunctionFactory::instance().get("firstNonDefault", nullptr));
     for (size_t i = 0; i < num_nodes; ++i)
     {
@@ -315,12 +317,19 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             const bool keep_original_type = preserved_side == inner_column_side;
 
             auto & arg = args.emplace_back(builder_context.addExpression(inner_column));
-            auto & output = outputs.emplace_back(
-                builder_context.expression_actions.findNode(arg.getColumnName(), /*is_input=*/ true, /*throw_if_not_found=*/ false));
-            if (!output)
-                output = arg;
-            else if (!(output == arg))
-                arg = JoinActionRef::transform({arg}, rename_constant);
+            auto & output = outputs.emplace_back(arg);
+            const auto & column_name = arg.getColumnName();
+            auto constant_key = constant_keys.find(column_name);
+            if (arg.getNode()->column || constant_key != constant_keys.end())
+            {
+                if (auto input = builder_context.expression_actions.findNode(column_name, /*is_input=*/ true, /*throw_if_not_found=*/ false))
+                {
+                    output = input;
+                    if (constant_key == constant_keys.end())
+                        constant_key = constant_keys.emplace(column_name, JoinActionRef::transform({arg}, rename_constant)).first;
+                    arg = constant_key->second;
+                }
+            }
             if (arg.fromNone())
                 arg.setSourceRelations(BitSet().set(0));
 
