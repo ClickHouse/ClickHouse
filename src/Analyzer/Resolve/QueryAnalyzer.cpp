@@ -91,6 +91,7 @@
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/Streaming/Utils.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Storages/IStorage.h>
@@ -6740,6 +6741,15 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     SCOPE_EXIT({ parameterized_view_arguments_in_resolve_process = previous_parameterized_view_arguments_in_resolve_process; });
 
                     resolveExpressionNode(nodes[1], scope, /* allow_lambda_expression */false, /* allow_table_function */false);
+
+                    /// Constant folding skips some constant expressions, e.g. calls with a lambda argument. Evaluate what it
+                    /// left as a function: otherwise the argument is ignored and the parameter is reported as not set.
+                    if (nodes[1]->as<FunctionNode>())
+                    {
+                        auto value = evaluateConstantExpressionAsColumn(nodes[1]->toAST(), scope_context);
+                        nodes[1] = std::make_shared<ConstantNode>(std::move(value));
+                    }
+
                     if (auto * constant = nodes[1]->as<ConstantNode>())
                     {
                         /// Serialize the constant with its own data type, straight from its column, to match the

@@ -1,0 +1,13 @@
+lambda
+[2,3]
+[2,3]
+12
+12
+nested lambda
+[1,2]
+aliases
+[2,3]
+[2,3]
+constant too large for folding
+200000
+not constant
