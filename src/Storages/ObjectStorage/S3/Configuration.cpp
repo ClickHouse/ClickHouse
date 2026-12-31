@@ -279,8 +279,8 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
         if (Poco::toLower(origin.getScheme()) == "https" && (port == 0 || port == 443)
             && host.size() > default_host_suffix.size() && host.ends_with(default_host_suffix))
         {
-            if (!origin.getUserInfo().empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in a GCS URL");
+            /// Also an empty user information, which `Poco::URI` does not keep: any '@' in the authority.
+            const bool has_user_info = std::string_view(mapped_url).substr(scheme_end + 3, path_begin - scheme_end - 3).contains('@');
 
             const String bucket = host.substr(0, host.size() - default_host_suffix.size());
             S3::URI uri(
@@ -289,13 +289,16 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
                 keep_presigned_query_parameters,
                 S3UriStyle::PATH,
                 /* validate_bucket_name */ false);
+            uri.user_info_ignored = has_user_info;
             S3::URI::validateGCSBucket(uri.bucket, uri.uri);
 
             /// The `<s3>` endpoint sections are matched by URL prefix against the URL as the user wrote it, as on
             /// the S3-compatibility path: a section for `https://<bucket>.storage.googleapis.com/` must keep
             /// applying, and one for the canonical endpoint must not take its place.
             const String original_url = allow_archive_path_syntax ? getURIAndArchivePattern(mapped_url).first : mapped_url;
-            endpoint_settings_url = Poco::URI(original_url).toString();
+            Poco::URI settings_uri(original_url);
+            settings_uri.setUserInfo("");
+            endpoint_settings_url = settings_uri.toString();
             return uri;
         }
     }
@@ -444,7 +447,11 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
         || !s3_settings->auth_settings[S3AuthSetting::google_adc_refresh_token].value.empty();
 
     format = collection.getOrDefault<String>("format", format);
-    compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+    if (collection.hasAny({"compression_method", "compression"}))
+    {
+        compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+        compression_method_user_provided = true;
+    }
     structure = collection.getOrDefault<String>("structure", "auto");
 
     s3_settings->request_settings = S3::S3RequestSettings(collection, settings, /* validate_settings */ true);
@@ -943,7 +950,10 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         compression_method_value.has_value())
     {
         compression_method = compression_method_value.value();
+        compression_method_user_provided = true;
     }
+    if (auto it = key_value_args.find("compression"); it != key_value_args.end())
+        it->second.tryGet(ignored_compression_argument);
 
     if (auto partition_strategy_value = getFromPositionOrKeyValue<String>("partition_strategy", args, engine_args_to_idx, key_value_args);
         partition_strategy_value.has_value())

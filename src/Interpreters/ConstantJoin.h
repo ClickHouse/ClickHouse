@@ -72,9 +72,6 @@ private:
     friend class ConstantJoinCartesianResult;
     friend class ConstantJoinUnmatchedRightRowsFiller;
 
-    /// `ConstantJoin` stores whole blocks, so the selector of every `StoredBlock` is the trivial full range
-    /// and serves as the row count — the columns cannot carry it when the query needs only the right-side
-    /// row count and the block has no columns.
     using StoredBlocks = std::list<StoredBlock>;
 
     /** With a constant predicate the join kind, strictness, and predicate value fully determine how blocks are
@@ -169,8 +166,8 @@ private:
 
     LoggerPtr log;
 
-    bool trySpillRightBlock(const Block & block_to_save);
-    void storeRightBlock(Block block_to_save, size_t rows);
+    bool trySpillRightChunk(const Chunk & chunk);
+    void storeRightChunk(Chunk chunk);
     void shrinkStoredBlocksToFit(size_t & total_bytes_in_join);
     void doDebugAsserts() const;
 };
