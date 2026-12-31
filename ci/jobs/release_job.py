@@ -41,68 +41,50 @@ from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
 
 def _release_slack_blocks(release_info, ok, title, mention=None):
-    """Build the Block Kit payload for the release notification posted via the
-    praktika `Slack` class. Mirrors the information of the former CIBuddy message
-    in a structured layout: a status header, a grid of release fields, and a link
-    to the workflow run. The install commands go into a threaded reply, see
+    """Build the one-liner release notification posted via the praktika `Slack`
+    class: a status line with the release and commit linked and the release
+    fields inline. The install commands go into a threaded reply, see
     `_release_install_blocks`."""
     info = dataclasses.asdict(release_info)
 
     icon = ":white_check_mark:" if ok else ":red_circle:"
     status = "Completed" if ok else "Failed"
-    header = f"{icon}  *{status}: {title} — {release_info.release_tag}*"
-    if mention:
-        header = f"<@{mention}> {header}"
-
-    def field(key):
-        value = info.get(key, "")
-        if key == "commit_sha" and value:
-            value = f"<https://github.com/{GITHUB_REPOSITORY}/commit/{value}|{str(value)[:8]}>"
-        return {"type": "mrkdwn", "text": f"*{key}*\n{value if value != '' else '—'}"}
-
-    # Up to 10 fields per section block (Slack limit); these are the short scalars.
-    field_keys = [
-        "version",
-        "release_type",
-        "release_branch",
-        "commit_sha",
-        "codename",
-        "latest",
-        "is_bump_landed",
-        "is_tag_pushed",
-        "release_progress",
-    ]
-    blocks = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": header}},
-        {"type": "section", "fields": [field(k) for k in field_keys]},
-    ]
 
     release_url = info.get("release_url", "")
-    if release_url and release_url != "dry-run":
-        blocks.append(
-            {
-                "type": "section",
-                "text": {
-                    "type": "mrkdwn",
-                    "text": f"*release:*  <{release_url}|{release_info.release_tag}>",
-                },
-            }
-        )
+    tag = release_info.release_tag
+    release_ref = (
+        f"<{release_url}|{tag}>" if release_url and release_url != "dry-run" else tag
+    )
+    sha = info.get("commit_sha", "")
+    commit_ref = (
+        f"<https://github.com/{GITHUB_REPOSITORY}/commit/{sha}|{str(sha)[:8]}>"
+        if sha
+        else "—"
+    )
 
+    parts = [
+        f"{icon}  *{status}: {title}*",
+        f"release {release_ref}",
+        f"commit {commit_ref}",
+        f"version {info.get('version', '')}",
+        f"release_type {info.get('release_type', '')}",
+        f"release_branch {info.get('release_branch', '')}",
+        f"codename {info.get('codename', '')}",
+        f"latest {info.get('latest')}",
+        f"is_bump_landed {info.get('is_bump_landed')}",
+        f"is_tag_pushed {info.get('is_tag_pushed')}",
+        f"release_progress {info.get('release_progress', '')}",
+    ]
     run_id = os.getenv("GITHUB_RUN_ID", "")
     if run_id:
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [
-                    {
-                        "type": "mrkdwn",
-                        "text": f"workflow <https://github.com/{GITHUB_REPOSITORY}/actions/runs/{run_id}|{run_id}>",
-                    }
-                ],
-            }
+        parts.append(
+            f"workflow <https://github.com/{GITHUB_REPOSITORY}/actions/runs/{run_id}|{run_id}>"
         )
-    return blocks
+
+    line = " · ".join(parts)
+    if mention:
+        line = f"<@{mention}> {line}"
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": line}}]
 
 
 def _release_install_blocks(release_info):
