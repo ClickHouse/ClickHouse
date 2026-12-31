@@ -1,6 +1,7 @@
 #include <Client/BuzzHouse/Generator/SQLCatalog.h>
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
 #include <Core/ProtocolDefines.h>
+#include <Poco/URI.h>
 #include <Common/iota.h>
 
 namespace BuzzHouse
@@ -691,7 +692,9 @@ String StatementGenerator::getNextHTTPPrefix(RandomGenerator & rg)
     addRandomHTTPHeaders(rg, true, &tf);
     for (const auto & header : tf.http_headers())
     {
-        ret += " " + header.name() + ":" + header.value();
+        /// A database name can have spaces
+        ret += " " + header.name() + ":";
+        Poco::URI::encode(header.value(), "", ret);
     }
     /// Without the space, a value ending with `/` would start a nested comment
     return ret + " */ ";

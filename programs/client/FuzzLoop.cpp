@@ -606,7 +606,9 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
         for (size_t i = 1; i < options.size(); i++)
         {
             const size_t colon = options[i].find(':');
-            request.set(options[i].substr(0, colon), options[i].substr(colon + 1));
+            String value;
+            Poco::URI::decode(std::string_view(options[i]).substr(colon + 1), value);
+            request.set(options[i].substr(0, colon), value);
         }
 
         auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, connection_parameters.timeouts);
@@ -627,9 +629,13 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
             have_error = true;
             error_code = parse<int>(response.get("X-ClickHouse-Exception-Code"));
         }
-        /// `readBig` leaves in `body` what it received before the server broke the transfer
-        while (response_body->readBig(body.data(), body.size()) == body.size())
+        /// `readBig` leaves in `body` what it received before the server broke the transfer. The start of `body` has the end
+        /// of the previous read, because the exception can be split between two reads
+        static constexpr size_t overlap = 128;
+        const size_t read_size = body.size() - overlap;
+        while (response_body->readBig(body.data() + overlap, read_size) == read_size)
         {
+            std::copy_n(body.data() + read_size, overlap, body.data());
         }
     }
     catch (...)
