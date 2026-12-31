@@ -71,14 +71,17 @@ bool canBeSentToOtherServers(const QueryTreeNodePtr & query_or_union_node)
         && canQueryPossiblyUseParallelReplicas(query_or_union_node, context);
 }
 
-/// This server runs such a subquery, and other servers get its result as a table with the hash of the subquery in the name.
-QueryTreeNodePtr getSubqueryOfGlobalInOrJoin(const QueryTreeNodePtr & node)
+/// This server runs such a subquery, and other servers get only its result, as a temporary table.
+QueryTreeNodePtr getSubqueryRunOnThisServer(const QueryTreeNodePtr & node)
 {
     if (const auto * function_node = node->as<FunctionNode>(); function_node && isNameOfGlobalInFunction(function_node->getFunctionName()))
         return function_node->getArguments().getNodes().at(1);
 
     if (const auto * join_node = node->as<JoinNode>(); join_node && join_node->getLocality() == JoinLocality::Global)
         return join_node->getRightTableExpressionNode();
+
+    if (const auto * table_node = node->as<TableNode>())
+        return table_node->getMaterializedCTESubquery();
 
     return nullptr;
 }
@@ -91,14 +94,14 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (auto subquery = getSubqueryOfGlobalInOrJoin(node))
-            subqueries_of_global_in_or_join.insert(subquery.get());
+        if (auto subquery = getSubqueryRunOnThisServer(node))
+            subqueries_run_on_this_server.insert(subquery.get());
 
         const auto * query_node = node->as<QueryNode>();
         if (!query_node && !node->as<UnionNode>())
             return;
 
-        if (subqueries_of_global_in_or_join.contains(node.get()))
+        if (subqueries_run_on_this_server.contains(node.get()))
             enclosing_queries.push_back(nullptr);
 
         /// Only the enclosing queries compare this query or use its hash in names.
@@ -122,7 +125,7 @@ public:
             return;
 
         enclosing_queries.pop_back();
-        if (subqueries_of_global_in_or_join.contains(node.get()))
+        if (subqueries_run_on_this_server.contains(node.get()))
             enclosing_queries.pop_back();
     }
 
@@ -152,9 +155,9 @@ private:
         modifiers->setFilterSelectedByAlias(std::move(*filter));
     }
 
-    /// A null separates a subquery of `GLOBAL IN` or `GLOBAL JOIN` from the queries around it.
+    /// A null separates a subquery that runs on this server from the queries around it.
     QueryTreeNodes enclosing_queries;
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> subqueries_of_global_in_or_join;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> subqueries_run_on_this_server;
 };
 
 }

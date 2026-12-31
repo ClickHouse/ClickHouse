@@ -25,3 +25,6 @@ GLOBAL IN over a remote table
 3	1	0
 IN inside GLOBAL JOIN with a remote table
 [1,2,3]
+IN inside a materialized CTE that is read twice, with a remote table
+[1,2,3]
+[1,2,3]

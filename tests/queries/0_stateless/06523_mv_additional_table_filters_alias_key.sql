@@ -71,5 +71,13 @@ SELECT 'IN inside GLOBAL JOIN with a remote table';
 SELECT arraySort(groupUniqArray(n)) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup)
 GLOBAL JOIN (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS t) OR n IN (SELECT n FROM lookup AS u)) AS j USING (n);
 
+SELECT 'IN inside a materialized CTE that is read twice, with a remote table';
+WITH cte AS MATERIALIZED (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS t) OR n IN (SELECT n FROM lookup AS u))
+SELECT arraySort(groupUniqArray(n)) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup) GLOBAL JOIN cte AS c1 USING (n) GLOBAL JOIN cte AS c2 USING (n)
+SETTINGS enable_materialized_cte = 1;
+WITH cte AS MATERIALIZED (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS u) OR n IN (SELECT n FROM lookup AS t))
+SELECT arraySort(groupUniqArray(n)) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup) GLOBAL JOIN cte AS c1 USING (n) GLOBAL JOIN cte AS c2 USING (n)
+SETTINGS enable_materialized_cte = 1;
+
 DROP TABLE mv_t_u, mv_u_t;
 DROP TABLE src, lookup, dst;
