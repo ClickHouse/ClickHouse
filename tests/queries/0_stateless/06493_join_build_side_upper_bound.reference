@@ -19,15 +19,7 @@ HAVING, three tables, subquery first	i ⋈ (o ⋈ t)
 HAVING, three tables, subquery last	i ⋈ (o ⋈ t)
 4000
 UNION ALL	i ⋈ o
-not measured	o ⋈ i
-80000
-measured	i ⋈ o
-80000
-80000
 79990
-HAVING, measured	i ⋈ o
-HAVING above INTERSECT ALL, measured	i ⋈ o
-HAVING, measured before the data shrank	o ⋈ i
-HAVING above INTERSECT ALL, measured before the data shrank	o ⋈ i
+EXCEPT ALL, measured	1
 EXCEPT ALL, measured before the data shrank	o ⋈ i
 9990

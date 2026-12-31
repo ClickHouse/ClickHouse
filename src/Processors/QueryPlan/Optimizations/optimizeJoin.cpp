@@ -676,20 +676,15 @@ static size_t addChildQueryGraph(
 
     std::optional<size_t> num_rows_from_cache = graph.context->statistics_context.getCachedHint(node);
     if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache
-        && (!stats.estimated_rows || stats.most_rows_ratio > 1 || num_rows_from_cache.value() < stats.estimated_rows.value()))
+        && (!stats.estimated_rows || num_rows_from_cache.value() < stats.estimated_rows.value()))
     {
-        /// A measured row count beats statistics: take the minimum, or the measured count up to the most possible rows if the
-        /// estimate is only the middle of a range, and mark it a precise cache value. A larger count is from before the data shrank.
-        if (stats.estimated_rows)
-            num_rows_from_cache = std::min<size_t>(
-                *num_rows_from_cache, toUInt64Saturating(static_cast<Float64>(*stats.estimated_rows) * stats.most_rows_ratio));
+        /// A measured row count beats statistics: take the minimum and mark it a precise cache value.
         stats.estimated_rows = num_rows_from_cache;
         stats.imprecise_estimate = false;
         /// A previous run's count, not necessarily this one's.
         stats.rows_exact = false;
         stats.source = RowEstimateSource::HashTableCache;
         stats.estimate_assumes_unique_key = false;
-        stats.most_rows_ratio = 1;
     }
 
     if (!label.empty())

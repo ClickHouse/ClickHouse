@@ -41,9 +41,13 @@ INSERT INTO shrunk SELECT number FROM numbers(100000);
 SELECT 'HAVING, 10 rows', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
 FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;
-SELECT 'HAVING, half of the groups', toUInt64OrZero(extract(explain, '\\bi\\[[^\\]]*?(\\d+)\\]')) BETWEEN 45000 AND 55000
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item)
-WHERE explain LIKE '%⋈%' LIMIT 1;
+SELECT 'HAVING, half of the groups', max(n) > 90000 AND min(n) = max(n) - intDiv(max(n), 2)
+FROM
+(
+    SELECT toUInt64OrZero(extract(explain, '\\bi\\[[^\\]]*?(\\d+)\\]')) AS n FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item) WHERE explain LIKE '%⋈%' LIMIT 1
+    UNION ALL
+    SELECT toUInt64OrZero(extract(explain, '\\bi\\[[^\\]]*?(\\d+)\\]')) AS n FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item) AS i WHERE o.item = i.item) WHERE explain LIKE '%⋈%' LIMIT 1
+);
 SELECT count() FROM other AS o, (SELECT a.item AS item FROM big AS a, big AS b WHERE a.item = b.item GROUP BY a.item HAVING sum(b.item) < 10) AS i WHERE o.item = i.item;
 
 SELECT 'EXCEPT ALL, 10 rows', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
@@ -103,35 +107,15 @@ SELECT 'UNION ALL', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''),
 FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM big UNION ALL SELECT item FROM tiny) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
--- The number of rows that an earlier run measured, 100 thousand, replaces the middle of the range, although it is larger.
-SELECT 'not measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM (SELECT item FROM big INTERSECT ALL SELECT item FROM big) UNION ALL SELECT item FROM tiny) GROUP BY item) AS i WHERE o.item = i.item)
-WHERE explain LIKE '%⋈%' LIMIT 1;
+-- A measured row count is taken only if it is smaller than the estimate, so one from before the data shrank is not used.
 SET collect_hash_table_stats_during_joins = 1;
 SET use_hash_table_stats_for_join_reordering = 1;
-SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM (SELECT item FROM big INTERSECT ALL SELECT item FROM big) UNION ALL SELECT item FROM tiny) GROUP BY item) AS i WHERE o.item = i.item;
-SELECT 'measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM (SELECT item FROM big INTERSECT ALL SELECT item FROM big) UNION ALL SELECT item FROM tiny) GROUP BY item) AS i WHERE o.item = i.item)
-WHERE explain LIKE '%⋈%' LIMIT 1;
-
--- A row count that was measured before the data shrank counts up to the most possible rows of now.
-SELECT count() FROM other AS o, (SELECT item FROM shrunk GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item SETTINGS query_plan_join_swap_table = 'false';
-SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM shrunk INTERSECT ALL SELECT item FROM big) GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item SETTINGS query_plan_join_swap_table = 'false';
 SELECT count() FROM other AS o, (SELECT item FROM shrunk EXCEPT ALL SELECT item FROM tiny) AS i WHERE o.item = i.item SETTINGS query_plan_join_swap_table = 'false';
-SELECT 'HAVING, measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
-WHERE explain LIKE '%⋈%' LIMIT 1;
-SELECT 'HAVING above INTERSECT ALL, measured', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM shrunk INTERSECT ALL SELECT item FROM big) GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
+SELECT 'EXCEPT ALL, measured', explain LIKE '%i[cache~99990]%'
+FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk EXCEPT ALL SELECT item FROM tiny) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;
 TRUNCATE TABLE shrunk;
 INSERT INTO shrunk SELECT number FROM numbers(10000);
-SELECT 'HAVING, measured before the data shrank', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
-WHERE explain LIKE '%⋈%' LIMIT 1;
-SELECT 'HAVING above INTERSECT ALL, measured before the data shrank', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
-FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM (SELECT item FROM shrunk INTERSECT ALL SELECT item FROM big) GROUP BY item HAVING count() > 0) AS i WHERE o.item = i.item)
-WHERE explain LIKE '%⋈%' LIMIT 1;
 SELECT 'EXCEPT ALL, measured before the data shrank', replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
 FROM (EXPLAIN SELECT count() FROM other AS o, (SELECT item FROM shrunk EXCEPT ALL SELECT item FROM tiny) AS i WHERE o.item = i.item)
 WHERE explain LIKE '%⋈%' LIMIT 1;

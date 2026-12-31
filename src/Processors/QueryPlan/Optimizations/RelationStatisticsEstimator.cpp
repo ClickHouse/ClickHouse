@@ -75,7 +75,6 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
-    aggregation_stats.most_rows_ratio = input_stats.most_rows_ratio;
     aggregation_stats.source = input_stats.source;
     for (const auto & key : aggregator_params.keys)
     {
@@ -858,7 +857,6 @@ RelationStats estimateUnionStats(QueryPlan::Node & node, const UnionStep & union
         result.imprecise_estimate |= input_stats.imprecise_estimate;
         result.rows_exact &= input_stats.rows_exact;
         result.estimate_assumes_unique_key |= input_stats.estimate_assumes_unique_key;
-        result.most_rows_ratio = std::max(result.most_rows_ratio, input_stats.most_rows_ratio);
         rows_are_upper_bound &= input_stats.rows_exact || input_stats.source == RowEstimateSource::PrimaryIndex;
         /// One input without statistics makes the whole estimate one without statistics.
         if (input_stats.source != RowEstimateSource::Statistics && !isMissingStatisticsSource(result.source))
@@ -901,24 +899,18 @@ RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const Inter
     constexpr UInt64 all_rows = std::numeric_limits<UInt64>::max();
     /// Each row of the other inputs of `EXCEPT ALL` removes at most one row.
     UInt64 removable_rows = set_operator == IntersectOrExceptStep::Operator::EXCEPT_ALL ? 0 : all_rows;
-    Float64 most_rows = static_cast<Float64>(*result.estimated_rows) * result.most_rows_ratio;
     for (size_t input_index = 1; input_index < node.children.size(); ++input_index)
     {
         const auto input_stats = estimateRelationStatsUnderFilter(
             *node.children[input_index], /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
         if (is_intersect && input_stats.estimated_rows)
-        {
             result.estimated_rows = std::min(*result.estimated_rows, *input_stats.estimated_rows);
-            most_rows = std::min(most_rows, static_cast<Float64>(*input_stats.estimated_rows) * input_stats.most_rows_ratio);
-        }
         removable_rows = addSaturating(removable_rows, input_stats.estimated_rows.value_or(all_rows));
     }
     /// The transport of runtime filters takes the estimate as a hard limit, so there it stays the most possible rows.
     if (!options.for_runtime_filter_transport)
     {
         *result.estimated_rows -= std::min(*result.estimated_rows, removable_rows) / 2;
-        if (*result.estimated_rows)
-            result.most_rows_ratio = most_rows / static_cast<Float64>(*result.estimated_rows);
         /// The output can have more rows than the middle.
         if (result.source == RowEstimateSource::PrimaryIndex)
             result.source = RowEstimateSource::NoStatistics;
@@ -988,12 +980,8 @@ RelationStats estimateRelationStatsUnderFilter(
         if (isMissingStatisticsSource(stats->source))
             return {};
         stats->imprecise_estimate = true;
-        if (stats->estimated_rows && *stats->estimated_rows)
-        {
-            const UInt64 groups = *stats->estimated_rows;
-            *stats->estimated_rows -= groups / 2;
-            stats->most_rows_ratio *= static_cast<Float64>(groups) / static_cast<Float64>(*stats->estimated_rows);
-        }
+        if (stats->estimated_rows)
+            *stats->estimated_rows -= *stats->estimated_rows / 2;
     }
     return std::move(stats).value_or(RelationStats{});
 }
