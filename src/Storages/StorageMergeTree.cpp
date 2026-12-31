@@ -5175,12 +5175,15 @@ void StorageMergeTree::checkNoNonAdaptivePartsForGranularityChange() const
     /// A restart loads the parts in every state, and an outdated part may be activated again then.
     waitForOutdatedPartsToBeLoaded();
     {
-        /// A read-only table does not load its outdated parts, so their marks are unknown.
+        /// A read-only table does not load its outdated parts, so their marks are unknown. An empty queue is not
+        /// enough: a load that started before the table became read-only has already taken its part from the queue
+        /// but has not registered it yet, and `waitForOutdatedPartsToBeLoaded` does not wait for a read-only table.
+        /// The loading is marked finished only after every load has completed and the queue is empty.
         std::lock_guard lock(outdated_data_parts_mutex);
-        if (!outdated_unloaded_data_parts.empty())
+        if (!outdated_data_parts_loading_finished)
             throw Exception(ErrorCodes::READONLY_SETTING,
                 "Settings 'index_granularity' and 'index_granularity_bytes' cannot be changed for storage '{}' "
-                "while {} of its outdated parts are not loaded, for example because the table is read-only",
+                "while its outdated parts are not loaded ({} are waiting), for example because the table is read-only",
                 getName(), outdated_unloaded_data_parts.size());
     }
 
