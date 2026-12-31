@@ -29,7 +29,8 @@ settings=(
 aggregation="SELECT count(), sum(c) FROM (SELECT number AS k, count() AS c FROM numbers_mt(20e6) GROUP BY k)"
 # Only the second part has the projection, so the aggregation merges its states with the raw rows of the first part.
 projection="SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t GROUP BY k)"
-projection_settings="optimize_use_projections = 1, force_optimize_projection = 1, enable_parallel_replicas = 0"
+# Only a two-level table spills, and the tables of these keys are too small for some of the randomized thresholds.
+projection_settings="optimize_use_projections = 1, force_optimize_projection = 1, enable_parallel_replicas = 0, group_by_two_level_threshold = 1000"
 join="SELECT count() FROM numbers(1e6) l INNER JOIN numbers(1e6) r USING (number)"
 join_settings="join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0"
 
