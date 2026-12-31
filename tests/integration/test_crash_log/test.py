@@ -390,6 +390,7 @@ def test_sanitizer_report_in_core_dump(started_node):
     assert report is not None
     assert b"Sanitizer" in report
     assert b"SUMMARY:" in report
+    assert b"DB::executeQuery" in report, "the stack frames are not symbolized"
 
     shutil.rmtree(cores_dir, ignore_errors=True)
     started_node.restart_clickhouse()
