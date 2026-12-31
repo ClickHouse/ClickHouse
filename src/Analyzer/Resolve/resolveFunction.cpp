@@ -3332,8 +3332,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             result_projection_names.clear();
 
             /// When `untuple` is the body of an inlined lambda (SQL UDF), the alias of the call it replaces applies to it
-            /// and takes priority over an alias inside the body, as in the old analyzer. The call is stored in the lambda
-            /// scope; nested calls are walked the same way, so the outermost alias wins.
+            /// and takes priority over an alias inside the body, as in the old analyzer. Nested calls are walked the same
+            /// way, so the outermost alias wins.
             /// Without an alias, the outermost call of the contiguous chain of inlined calls is used instead if it inlines
             /// a SQL UDF call, which no stored view definition has.
             String untuple_alias = node->getAlias();
