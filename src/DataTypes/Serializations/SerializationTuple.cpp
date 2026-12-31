@@ -6,6 +6,7 @@
 #include <Core/Field.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Formats/JSONUtils.h>
 #include <Formats/ParseError.h>
@@ -870,6 +871,8 @@ void SerializationTuple::serializeBinaryBulkWithMultipleStreams(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     if (elems.empty())
     {
         /// The stream of an empty tuple is enumerated by `ISerialization::enumerateStreams`, so its path ends with `Regular`.
@@ -905,6 +908,8 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
+    checkStackSize();
+
     if (elems.empty())
     {
         /// As in `serializeBinaryBulkWithMultipleStreams`.

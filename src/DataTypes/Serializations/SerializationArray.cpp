@@ -10,6 +10,7 @@
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <Common/typeid_cast.h>
+#include <Common/checkStackSize.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
@@ -394,6 +395,8 @@ void SerializationArray::serializeBinaryBulkWithMultipleStreams(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     const ColumnArray & column_array = typeid_cast<const ColumnArray &>(column);
 
     /// First serialize array sizes.
@@ -510,6 +513,8 @@ void SerializationArray::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
+    checkStackSize();
+
     ColumnArray & column_array = typeid_cast<ColumnArray &>(column);
 
     settings.path.push_back(Substream::ArraySizes);

@@ -23,6 +23,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -884,6 +885,8 @@ void SerializationObject::serializeBinaryBulkWithMultipleStreams(
     SerializeBinaryBulkSettings & settings,
     SerializeBinaryBulkStatePtr & state) const
 {
+    checkStackSize();
+
     auto * object_state = checkAndGetState<SerializeBinaryBulkStateObject>(state);
 
     if (object_state->serialization_version.value == SerializationVersion::STRING)
@@ -1090,6 +1093,8 @@ void SerializationObject::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
+    checkStackSize();
+
     if (!state)
         return;
 
