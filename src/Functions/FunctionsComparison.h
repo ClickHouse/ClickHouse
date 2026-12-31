@@ -1139,7 +1139,7 @@ llvm::Value * compileComparison(
   * tuple (`CANNOT_PARSE_DATE`), a string validated against an enum, or decimals of different scales
   * brought to a common scale, which can overflow (`DECIMAL_OVERFLOW`).
   *
-  * These are the same groups of types that `getComparisonOrderDomainForType` keys its domains by:
+  * These are the same groups of types that `ComparisonOrderDomain::fromType` keys its domains by:
   * a comparison inside one domain is direct, a comparison across domains goes through a conversion.
   * Types that are not listed here are reported as throwing, which is always safe: it only means
   * that an optimization is lost.
@@ -1270,44 +1270,6 @@ public:
     [[nodiscard]] bool isBooleanValued() const override { return true; }
 private:
     const ComparisonParams params;
-
-    static ComparisonOrderDomain getComparisonOrderDomainForType(const DataTypePtr & type)
-    {
-        using Kind = ComparisonOrderDomain::Kind;
-
-        const auto nested_type = removeLowCardinality(type);
-        if (nested_type->isNullable())
-            return {};
-        /// All integer and float widths (`BFloat16` included) share one accurate numeric order
-        /// that never rounds the integer side; `Enum` compares by its underlying numeric value.
-        if (isInteger(nested_type) || isFloat(nested_type) || isEnum(nested_type))
-            return {.kind = Kind::Number};
-        if (isString(nested_type))
-            return {.kind = Kind::String};
-        if (isDateOrDate32(nested_type))
-            return {.kind = Kind::Date};
-        if (isDateTime(nested_type))
-            return {.kind = Kind::TimePoint, .scale = 0};
-        if (const auto * datetime64_type = typeid_cast<const DataTypeDateTime64 *>(nested_type.get()))
-            return {.kind = Kind::TimePoint, .scale = datetime64_type->getScale()};
-        /// Mixed `Time64` scales rescale and can throw `DECIMAL_OVERFLOW` (interval arithmetic can
-        /// leave values beyond the clamped range), so the scale keys the domain, like `TimePoint`.
-        if (WhichDataType(nested_type).isTime())
-            return {.kind = Kind::TimeOfDay, .scale = 0};
-        if (const auto * time64_type = typeid_cast<const DataTypeTime64 *>(nested_type.get()))
-            return {.kind = Kind::TimeOfDay, .scale = time64_type->getScale()};
-        /// Equal-scale decimals compare their underlying integers directly (regardless of width);
-        /// mixed scales rescale and can throw `DECIMAL_OVERFLOW`, so the scale keys the domain.
-        if (isDecimal(nested_type))
-            return {.kind = Kind::Decimal, .scale = getDecimalScale(*nested_type)};
-        /// Cross-width `FixedString` comparisons zero-pad into one shared byte order; `String`
-        /// stays separate, it distinguishes values that differ only in trailing zero bytes.
-        if (isFixedString(nested_type))
-            return {.kind = Kind::FixedString};
-        /// Remaining comparable types chain only with their equal type and its canonical order.
-        /// Three-valued comparisons (Nullable Tuple elements) never reach the pass at all.
-        return {.kind = Kind::ExactType, .exact_type = nested_type};
-    }
 
     ColumnPtr executeString(const IColumn * c0, const IColumn * c1) const
     {
@@ -2074,8 +2036,8 @@ public:
         if (arguments.size() != 2)
             return {};
 
-        auto left_domain = getComparisonOrderDomainForType(arguments[0]);
-        if (!left_domain.isValid() || left_domain != getComparisonOrderDomainForType(arguments[1]))
+        auto left_domain = ComparisonOrderDomain::fromType(arguments[0]);
+        if (!left_domain.isValid() || left_domain != ComparisonOrderDomain::fromType(arguments[1]))
             return {};
         return left_domain;
     }

@@ -1,0 +1,12 @@
+explicit y = z kept	0
+Date vs DateTime	100
+Date32 vs DateTime64	100
+cross-scale DateTime64	100
+Int32/Int64/Float64	100
+Int32/Float64/Decimal64	100
+Decimal cross-scale	100
+same-scale DateTime	100
+same-scale DateTime small first	1
+Integer	100
+Integer small first	1
+same-scale Decimal	100
