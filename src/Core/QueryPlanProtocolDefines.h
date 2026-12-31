@@ -166,6 +166,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 1 of `ReadFromTable`, which carries the row policy filter of
+/// the read. A read with such a filter is not sent to a peer below this version.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ShuffleSend`, which carries whether the hash of the keys
 /// is mixed before it selects the bucket. With an older plan, every worker uses the hash without the mix, as release 26.12
 /// does, so workers of both releases send equal keys to the same bucket.

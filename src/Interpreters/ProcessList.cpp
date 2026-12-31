@@ -343,23 +343,27 @@ ProcessList::EntryPtr ProcessList::insert(
                     if (!settings[Setting::replace_running_query])
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
 
-                    /// Ask queries to cancel. They will check this flag.
-                    running_query->second->is_killed.store(true, std::memory_order_relaxed);
-
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
-                    if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
-                        [&]
+                    const auto deadline = std::chrono::steady_clock::now() + saturatedMilliseconds(replace_running_query_max_wait_ms);
+
+                    while (running_query != user_process_list->second.queries.end())
+                    {
+                        /// Ask the running query to cancel, without the lock: a cancellation can destroy process list entries, which take it.
+                        const QueryStatusPtr query_to_replace = running_query->second;
+                        lock.unlock();
+                        sendCancelToQuery(query_to_replace);
+                        lock.lock();
+
+                        const bool is_query_gone = replace_running_query_max_wait_ms && have_space.wait_until(lock, deadline, [&]
                         {
                             running_query = user_process_list->second.queries.find(client_info.current_query_id);
-                            if (running_query == user_process_list->second.queries.end())
-                                return true;
-                            running_query->second->is_killed.store(true, std::memory_order_relaxed);
-                            return false;
-                        }))
-                    {
-                        throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING,
-                                        "Query with id = {} is already running and can't be stopped",
-                                        client_info.current_query_id);
+                            return running_query == user_process_list->second.queries.end() || running_query->second != query_to_replace;
+                        });
+
+                        if (!is_query_gone)
+                            throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING,
+                                            "Query with id = {} is already running and can't be stopped",
+                                            client_info.current_query_id);
                     }
                 }
             }

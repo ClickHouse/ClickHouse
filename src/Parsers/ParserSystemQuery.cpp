@@ -315,6 +315,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP COLUMNS CACHE", Type::CLEAR_COLUMNS_CACHE},
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
+            {"DROP AUTOMATIC PARALLEL REPLICAS CACHES", Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES},
             {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
@@ -1583,6 +1584,14 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 ## SYSTEM CLEAR|DROP QUERY CONDITION CACHE {#drop-query-condition-cache}
 
 Clears the query condition cache.
+
+## SYSTEM CLEAR|DROP AUTOMATIC PARALLEL REPLICAS CACHES {#drop-automatic-parallel-replicas-caches}
+
+Clears everything that automatic parallel replicas (see the setting [`automatic_parallel_replicas_mode`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)) remembers from earlier executions of queries: the collected statistics and the outcomes of comparing query plans.
+The next execution of a query collects its statistics again before a decision is made for it.
+Queries that are running when the caches are cleared, including their parts on other replicas, can still store statistics after that.
+
+The caches are local to a server. Use `ON CLUSTER` to clear them on all servers of a cluster.
 
 ## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
 

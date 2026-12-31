@@ -268,6 +268,7 @@ namespace DB
     ONCE(framing_pump_logs_throw) \
     ONCE(framing_exception_packet_throw) \
     ONCE(framing_throw_after_final_progress) \
+    PAUSEABLE(autocomplete_pause_before_parsing_history_query) \
     ONCE(local_connection_receive_packet_throw) \
     ONCE(write_buffer_valid_utf8_finalize_throw) \
     ONCE(http_output_finalize_throw) \
@@ -664,7 +665,7 @@ namespace DB
     PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
     REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
-    ONCE(spilling_hash_join_halving_does_not_fit) \
+    ONCE(hash_join_throw_before_round_block_insert) \
     ONCE(process_list_fail_user_registration) \
     ONCE(stored_columns_index_throw_on_add) \
     ONCE(grpc_call_start_thread_fail) \
