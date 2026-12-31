@@ -1,5 +1,5 @@
 f_boolean	Nullable(Bool)					
-f_char	Nullable(FixedString(1))					
+f_char	Nullable(String)					
 f_varchar	Nullable(String)					
 f_string	Nullable(String)					
 f_binary	Nullable(FixedString(1))					
@@ -20,7 +20,7 @@ f_timestamp	Nullable(DateTime64(3, \'UTC\'))
 f_timestamp2	Nullable(DateTime64(1, \'UTC\'))					
 f_timestamp3	Nullable(DateTime64(3))					
 f_boolean_nn	Bool					
-f_char_nn	FixedString(1)					
+f_char_nn	String					
 f_varchar_nn	String					
 f_string_nn	String					
 f_binary_nn	FixedString(1)					

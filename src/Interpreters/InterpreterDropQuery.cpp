@@ -362,24 +362,23 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
 
         if (query.if_empty)
         {
-            /// The stand-in of a lazily loaded table (see the `lazy_load_tables` database setting) does not know
-            /// its row count, so the table is loaded to check it. Authorize first: a user without the right
-            /// to drop the table must not be able to load it.
-            const auto check_access_before_loading = [&]
+            /// Authorize first, otherwise `TABLE_NOT_EMPTY` tells a user without the grant whether the table has rows,
+            /// and a user without the right to drop the table must not be able to load the stand-in of a lazily loaded
+            /// table (see the `lazy_load_tables` database setting), which does not know its row count.
+            if (query.no_access_check)
             {
-                if (query.no_access_check)
-                    return;
-                if (query.kind == ASTDropQuery::Kind::Truncate)
-                    context_->checkAccess(AccessType::TRUNCATE, table_id);
-                else
-                    context_->checkAccess(drop_storage, table_id);
-            };
+                /// Authorized by the caller.
+            }
+            else if (query.kind == ASTDropQuery::Kind::Truncate)
+                context_->checkAccess(AccessType::TRUNCATE, table_id);
+            else
+                context_->checkAccess(drop_storage, table_id);
+
             const StoragePtr storage_to_count = [&]
             {
                 const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
                 if (!proxy || !proxy->isLazyStandIn())
                     return table;
-                check_access_before_loading();
                 return proxy->getNested();
             }();
             /// A materialized view or a `TimeSeries` table reports the row count of the inner tables it owns,
@@ -441,11 +440,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
                     }
                 }
             };
-            load_inner_table_of_view(storage_to_count, [&]
-            {
-                check_access_before_loading();
-                return true;
-            });
+            load_inner_table_of_view(storage_to_count, [] { return true; });
             /// An `Alias` reports the row count of its target, which can be such a stand-in as well.
             /// `TRUNCATE` goes on to the target, so the right to truncate it is required to load it,
             /// which was checked above. `DROP` and `DETACH` remove only the alias, so the target is loaded
