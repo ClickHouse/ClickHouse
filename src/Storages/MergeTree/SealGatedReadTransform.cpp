@@ -27,6 +27,11 @@ IProcessor::Status SealGatedReadTransform::prepare()
 
     if (output.isFinished())
     {
+        /// The consumer closed the port (e.g. a `LIMIT` is reached) before the processor read its task to the end:
+        /// write what was read for the columns cache, like `MergeTreeSource::prepare`.
+        if (reading && !finished && !isCancelled() && !std::exchange(columns_cache_writes_finished, true))
+            processor->finishColumnsCacheWrites();
+
         input.close();
         return Status::Finished;
     }
