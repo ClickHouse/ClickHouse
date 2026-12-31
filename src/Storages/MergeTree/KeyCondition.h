@@ -8,6 +8,7 @@
 
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGStructuralClasses.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Set.h>
 
@@ -21,6 +22,7 @@ namespace DB
 {
 
 class ASTFunction;
+class ConstantValue;
 class Context;
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
 class ExpressionActions;
@@ -80,9 +82,10 @@ public:
         const Names & key_column_names,
         const ExpressionActionsPtr & key_expr,
         bool single_point_ = false,
-        bool skip_analysis_ = false, /// Toggled by `use_primary_key`, `use_partition_key` setting. Useful for testing.
+        bool skip_analysis_ = false, /// Toggled by `use_primary_key` and `use_partition_key`; useful for testing.
         bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
-        bool require_ready_sets_for_not_in_ = false); /// The same, for `NOT IN` atoms only.
+        bool require_ready_sets_for_not_in_ = false, /// The same, for `NOT IN` atoms only.
+        bool preserve_direct_comparisons_ = false);
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
     /// sort directions (reverse flags; an empty vector means all-ascending, e.g. a partition key).
@@ -142,11 +145,15 @@ public:
     using UpdatePartialDisjunctionResultFn = std::function<void (size_t position, bool result, bool is_unknown)>;
 
     /// Whether the condition and its negation are feasible in the direct product of single column ranges specified by `hyperrectangle`.
+    /// `bounds_may_hide_nan`, indexed by key column position, marks columns whose bounds were computed from
+    /// non-NaN values only, so containing those bounds does not mean containing every row. A shorter or null
+    /// mask leaves the remaining columns unmarked.
     [[nodiscard]] BoolMask checkInHyperrectangle(
         const Hyperrectangle & hyperrectangle,
         const DataTypes & data_types,
         const ColumnIndexToBloomFilter & column_index_to_column_bf = {},
-        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr) const;
+        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr,
+        const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan = nullptr) const;
 
     /// Optimized overload. Instead of all/prefix of key columns, any subsequence of key column information (in order) can be given.
     /// `key_col_to_sparse_pos` maps key index to position in `sparse_hyperrectangle`, or -1 if not tracked.
@@ -387,8 +394,31 @@ public:
         /// Whether the atom is under an odd number of FUNCTION_NOT. Assigned when the condition is built.
         bool under_not = false;
 
+        /// Set for a set-membership atom that compares a NULL as an ordinary element (`nullIn`,
+        /// `notNullIn`, their `global` forms, `has`, `notHas`), so it answers true or false for a
+        /// NULL key value rather than NULL.
+        bool null_is_ordinary_value = false;
+
         /// For FUNCTION_IN_RANGE and FUNCTION_NOT_IN_RANGE.
         Range range = Range::createWholeUniverse();
+
+        /// The exact typed comparison from which this atom was built; absent for synthesized ranges.
+        struct DirectComparison
+        {
+            enum class Operator
+            {
+                Equals,
+                NotEquals,
+                Less,
+                LessOrEquals,
+                Greater,
+                GreaterOrEquals,
+            };
+
+            Operator op;
+            std::shared_ptr<const ConstantValue> constant;
+        };
+        std::optional<DirectComparison> direct_comparison;
 
         /// Which columns are involved. E.g.:
         ///  * if FUNCTION[_NOT]_IN_RANGE: exactly one element,
@@ -554,6 +584,15 @@ public:
     /// Does the filter condition have any ORs?
     [[nodiscard]] bool hasOnlyConjunctions() const;
 
+    /// Whether every atom owned by this condition (one that may evaluate to `false` on a granule) is reached
+    /// from the root of the RPN through `AND` only, i.e. lies below neither an `OR` nor a `NOT`.
+    [[nodiscard]] bool everyOwnedLeafIsUnderConjunctionsOnly() const;
+
+    /// Report `false` for every atom owned by this condition into the partial-disjunction bitset. Used for a mark
+    /// that this condition rejected without evaluating the atoms one by one. Under the conditions of
+    /// `everyOwnedLeafIsUnderConjunctionsOnly`, this makes `mergePartialResultsForDisjunctions` exclude the mark.
+    void reportOwnedLeavesAsFalse(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const;
+
     void prepareBloomFilterData(std::function<std::optional<uint64_t>(size_t column_idx, const Field &)> hash_one,
                                 std::function<BloomFilterData::Hashes(size_t column_idx, const ColumnPtr &)> hash_many);
 
@@ -598,13 +637,45 @@ private:
         RPN atoms;
     };
 
+    /// The classes of the nodes of the key and of the filter when they match by structure (`analyze_index_match_key_by_structure`).
+    struct KeyStructure
+    {
+        /// The key nodes are added when the condition is built, the filter nodes when they are looked up.
+        std::unique_ptr<ActionsDAGStructuralClasses> classes;
+        /// The key nodes of each class.
+        std::unordered_map<size_t, std::vector<const ActionsDAG::Node *>> key_nodes_by_class;
+        /// The key column of each class of a key output.
+        std::unordered_map<size_t, String> key_column_by_class;
+    };
+
+    /// A subexpression of the key that a node of the filter computes.
+    struct KeySubexpression
+    {
+        /// The name of one of the key nodes.
+        String name;
+        /// The key nodes with the same structure as the filter node. Empty if the nodes match by name: then all the key nodes
+        /// named `name`.
+        std::vector<const ActionsDAG::Node *> nodes;
+
+        [[nodiscard]] bool contains(const ActionsDAG::Node & key_node) const
+        {
+            return nodes.empty() ? key_node.result_name == name : std::ranges::find(nodes, &key_node) != nodes.end();
+        }
+    };
+
     /// Information used when building a KeyCondition out of ActionsDAG.
     struct BuildInfo
     {
         /// Expression which is used for key condition.
         const ExpressionActionsPtr key_expr;
-        /// All intermediate columns are used to calculate key_expr.
-        const NameSet key_subexpr_names;
+        /// The nodes of `key_expr` by their names for index analysis (see `getKeyNodeNameForIndexAnalysis`). A predicate node
+        /// with the same name (`RPNBuilderTreeNode::getColumnName`) computes the same value. The DAG names a node otherwise,
+        /// e.g. `plus(x, 1_UInt8)`, and the key columns have the names from the AST, so the rest of the analysis uses the name
+        /// of the node in the DAG, see `findKeyName`.
+        /// Empty if `key_structure` is set or if there is no filter.
+        const std::unordered_map<String, const ActionsDAG::Node *> key_nodes_by_index_name;
+        /// Set if the filter matches the key by structure, not by names.
+        const std::shared_ptr<KeyStructure> key_structure;
         /// Filter columns named like a node the key computes (not like a column it reads).
         /// An atom reading one of them is not analyzed against this key.
         const NameSet columns_named_like_key_expressions;
@@ -707,6 +778,10 @@ private:
     /// A bare numeric column used directly as a boolean condition (`WHERE flag`) is analyzed as
     /// the comparison `flag != 0`, which may produce several atoms, including for derived keys.
     void extractBareColumnAtoms(const RPNBuilderTreeNode & node, const BuildInfo & info, AtomGroup & group);
+
+    /// The name in the key DAG of the key node with the name `index_name` for index analysis, or an empty string if there is none.
+    static String findKeyName(const BuildInfo & info, const String & index_name);
+    /// The same for `node`, also by its `moduloLegacy` spelling.
     void extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & func, const BuildInfo & info, AtomGroup & group);
     /// `rewritten_constant` overrides the typed constant operand of the comparison, for a
     /// predicate whose constant is not one of the function arguments as written (`LIKE
@@ -775,14 +850,25 @@ private:
         DataTypePtr & out_key_column_type,
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
+    /// The classes of the key nodes for the matching by structure.
+    static std::shared_ptr<KeyStructure> makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+
+    /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
+    /// a `moduloLegacy` of a partition key.
+    [[nodiscard]] static std::optional<KeySubexpression>
+    findKeySubexpression(const RPNBuilderTreeNode & node, const BuildInfo & info, bool allow_modulo_legacy);
+
+    /// The name of the key column that `node` computes, or an empty string.
+    [[nodiscard]] String findKeyColumnName(const RPNBuilderTreeNode & node, const BuildInfo & info) const;
+
     /// The returned vector contains, for every key column, the chains of
     /// `allow_key_function`-approved functions through which that key column computes
-    /// from the key subexpression `expr_name`. Each chain records whether it preserves
+    /// from the key subexpression `key_subexpression`. Each chain records whether it preserves
     /// or reverses comparison order (see `KeyWrappingChain::chain_is_positive`).
     /// When `first_match_only` is set, the search stops at the first collected chain.
     std::vector<KeyWrappingChain> collectKeyWrappingChains(
         ContextPtr context,
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         const BuildInfo & info,
         bool first_match_only,
         std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const;
@@ -832,10 +918,10 @@ private:
     };
 
     /// The returned vector contains a deterministic sub-DAG for every key column that
-    /// can be computed from `expr_name`. When `first_match_only` is set, the search
+    /// can be computed from `key_subexpression`. When `first_match_only` is set, the search
     /// stops at the first collected sub-DAG.
     [[nodiscard]] std::vector<DeterministicKeyDag> collectKeyWrappingDags(
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         const BuildInfo & info,
         bool first_match_only) const;
 
@@ -1029,6 +1115,8 @@ private:
     {
         String name;
         DataTypePtr type;
+        /// The class of the input node of the key expression, if the key matches by structure.
+        std::optional<size_t> structural_class;
     };
 
     struct SpaceFillingCurveDescription
@@ -1046,6 +1134,7 @@ private:
     /// transformed by any deterministic functions. It is used by
     /// PartitionPruner.
     bool single_point;
+    bool preserve_direct_comparisons = false;
 
     /// Holds the result of (setting.date_time_overflow_behavior == DateTimeOverflowBehavior::Ignore)
     /// Used to check toDateTime monotonicity.
