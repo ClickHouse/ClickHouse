@@ -361,7 +361,6 @@ void appendBlock(Block & block, Block block_to_append)
         block.insert(std::move(column));
 }
 
-/// Looks up the time series of a request (see tryPrecalculateTimeSeriesIDs). `histograms_block` can be empty.
 template <typename Labels>
 std::shared_ptr<TimeSeriesPrecalculatedIDs> lookUpKnownTimeSeries(
     const SelectedTimeSeries<typename Labels::TimeSeries> & time_series,
@@ -406,7 +405,6 @@ std::shared_ptr<TimeSeriesPrecalculatedIDs> lookUpKnownTimeSeries(
         storage, context, time_series.size(), timestamps_arrays, splitTimeSeriesType(samples.type).first, get_labels, known);
 }
 
-/// Returns the block of a request, and the identifiers of its time series if they were looked up.
 template <typename Labels>
 std::pair<Block, std::shared_ptr<TimeSeriesPrecalculatedIDs>> makeBlock(
     const SelectedTimeSeries<typename Labels::TimeSeries> & time_series,

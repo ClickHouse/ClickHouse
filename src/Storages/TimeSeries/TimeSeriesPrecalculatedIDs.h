@@ -40,7 +40,6 @@ struct TimeSeriesPrecalculatedIDs
     bool in_flush = false;
 };
 
-/// Attached to the flushed chunk.
 struct TimeSeriesPrecalculatedIDsInfo : public ChunkInfoCloneable<TimeSeriesPrecalculatedIDsInfo>
 {
     struct Part

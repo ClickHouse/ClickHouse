@@ -51,7 +51,6 @@ public:
         /// If set, the block has no labels for the time series already written to the "tags" table.
         std::shared_ptr<TimeSeriesPrecalculatedIDs> ids;
 
-        /// Converts the request again, with all the labels.
         std::function<Block()> make_block_with_all_labels;
     };
 

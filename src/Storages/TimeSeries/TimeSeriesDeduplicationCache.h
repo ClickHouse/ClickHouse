@@ -123,7 +123,6 @@ private:
     size_t excludeWrittenRowsFromFilter(
         const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
 
-    /// Calculates the hash of the key of a row.
     static KeyHash hashKey(const Block & block, std::span<const size_t> key_column_indices, size_t row);
 
     /// Calculates the hashes of the rows of `block` passing `filter`.

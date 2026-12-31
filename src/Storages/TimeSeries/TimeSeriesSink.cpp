@@ -170,7 +170,6 @@ namespace
         auto res = given_ids.cloneEmpty();
         res->reserve(filter.size());
 
-        /// The identifiers are copied by ranges.
         const IColumn * range_source = nullptr;
         size_t range_start = 0;
         size_t range_end = 0;
@@ -1520,7 +1519,6 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block, GivenIDs given_i
         validateTimeSeriesHistograms(*histograms_array, timestamp_type, native_histogram_bucket_limit);
     const TimeSeriesHistogramsColumnsView * const histograms = histograms_view ? &*histograms_view : nullptr;
 
-    /// The time series with labels.
     PaddedPODArray<UInt8> labels_filter;
     const size_t num_labelled_time_series = findRowsWithMetricNameOrTags(*metric_name_col.column, tags_offsets, labels_filter);
 
