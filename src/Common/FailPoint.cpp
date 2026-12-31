@@ -268,6 +268,7 @@ namespace DB
     ONCE(framing_pump_logs_throw) \
     ONCE(framing_exception_packet_throw) \
     ONCE(framing_throw_after_final_progress) \
+    PAUSEABLE(autocomplete_pause_before_parsing_history_query) \
     ONCE(local_connection_receive_packet_throw) \
     ONCE(write_buffer_valid_utf8_finalize_throw) \
     ONCE(http_output_finalize_throw) \

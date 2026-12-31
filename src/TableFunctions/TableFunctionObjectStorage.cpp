@@ -2413,7 +2413,7 @@ ClickHouse supports compaction iceberg table. Currently, it can merge position d
 How to use it:
 
 ```sql
-SET allow_experimental_iceberg_compaction = 1
+SET allow_iceberg_compaction = 1
 
 OPTIMIZE TABLE iceberg_writes_example;
 
@@ -2793,7 +2793,7 @@ Table function `paimon` is an alias to `paimonS3` now.
 |TIME(p),TIME     |Int64      |
 |TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
 |TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
-|CHAR(n)     |FixedString(n)      |
+|CHAR(n)     |String      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
