@@ -43,10 +43,11 @@ ${CLICKHOUSE_CLIENT} --ignore-error -q "
     SELECT * FROM $S3 SETTINGS max_parsing_threads = 24, $SETTINGS, max_execution_time = 2, timeout_overflow_mode = 'throw', log_comment = '${Q}_t' FORMAT Null;
     SELECT 1 SETTINGS log_comment = '${Q}_t_next' FORMAT Null" 2>/dev/null
 
-# With one parsing thread the query thread itself waits for the read of row group 1, which takes 8 s at 2 MiB/s.
+# With one parsing thread the threads of the query themselves wait for the reads of row groups 1-4, which take 32 s at 2 MiB/s.
+# With `input_format_parquet_preserve_order` only row group 1 would be read, in less time than the bound.
 ${CLICKHOUSE_CLIENT} --ignore-error -q "
     SELECT * FROM $S3 SETTINGS max_parsing_threads = 1, $SETTINGS, max_remote_read_network_bandwidth = 2097152,
-        max_execution_time = 2, timeout_overflow_mode = 'throw', log_comment = '${Q}_t1' FORMAT Null;
+        input_format_parquet_preserve_order = 0, max_execution_time = 2, timeout_overflow_mode = 'throw', log_comment = '${Q}_t1' FORMAT Null;
     SELECT 1 SETTINGS log_comment = '${Q}_t1_next' FORMAT Null" 2>/dev/null
 
 ${CLICKHOUSE_CLIENT} -q "
