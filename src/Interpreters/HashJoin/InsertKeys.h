@@ -51,9 +51,6 @@ bool HashJoinTable::InsertContext::insert(
     constexpr bool prepared = PreparedKeyGetter<KeyGetter>;
     if constexpr (prepared && !row_list)
         key_getter.prepareRange({0, size}, skip_data);
-    /// `skip_data` includes the `ON` filter only for a prepared getter. For the others the loop reads the filter in place,
-    /// because a merged copy takes a byte per row.
-    const UInt8 * const filter = prepared || row_list ? nullptr : keys.join_mask_column.getRawDataOrNull();
 
     auto prefetcher = makeJoinPrefetcher(
         use_prefetch,
@@ -91,7 +88,7 @@ bool HashJoinTable::InsertContext::insert(
 
         const size_t ind = row_of(i);
 
-        if (!row_list && ((skip_data && skip_data[ind]) || (filter && !filter[ind])))
+        if (!row_list && skip_data && skip_data[ind])
             continue;
 
         if constexpr (join_map_copies_key<Map>)
@@ -183,8 +180,7 @@ bool HashJoinTable::insertTyped(InsertContext & context)
 
     Map & map = typedMap<TYPE, Maps>(*this);
 
-    const auto & filter = keys.join_mask_column;
-    const size_t num_rows = filter.getKind() == JoinCommon::JoinMask::Kind::AllFalse ? 0 : filter.getSize();
+    const size_t num_rows = keys.join_mask_column.getSize();
     const bool scatters = Map::NUM_BUCKETS > 1 && slots.size() > 1 && num_rows;
     if constexpr (Map::NUM_BUCKETS == 1)
         chassert(slots.size() == 1);
@@ -194,11 +190,7 @@ bool HashJoinTable::insertTyped(InsertContext & context)
         PODArray<UInt32> indexes;
         VectorWithMemoryTracking<std::span<const UInt32>> per_slot;
         IColumn::Filter mask;
-        const UInt8 * skip = nullptr;
-        if (PreparedKeyGetter<Getter> || scatters)
-            skip = keys.buildRowSkipData(mask);
-        else if (keys.null_map)
-            skip = keys.null_map->data();
+        const UInt8 * skip = keys.buildRowSkipData(mask);
         if constexpr (PreparedKeyGetter<Getter>)
             skip = key_getter.skipOrAllSelected(skip);
 

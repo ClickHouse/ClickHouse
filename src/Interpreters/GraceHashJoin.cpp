@@ -480,8 +480,7 @@ bool GraceHashJoin::hasMemoryOverflow() const
 
     const size_t rows = hash_join->getKeyCountEstimate();
     const size_t bytes = hash_join->getByteCountEstimate();
-    const size_t bytes_to_check = bytes - std::min(bytes, spill_budget->getRowAllowance());
-    if ((!exhausted && parameters->getSizeLimits().softCheck(rows, bytes_to_check)) || planSplit().check == HashJoin::SpillCheck::CountOnly)
+    if ((!exhausted && parameters->getSizeLimits().softCheck(rows, bytes)) || planSplit().check == HashJoin::SpillCheck::CountOnly)
         return false;
 
     LOG_TRACE(log, "Memory overflow at {} in {} rows (spill threshold {}, max_bytes_in_join {}, max_rows_in_join {})",
@@ -1076,45 +1075,8 @@ void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_strea
     empty_join_bytes = hash_join->getEmptyJoinBytes();
     bucket_destination.store(no_destination, std::memory_order_relaxed);
     split_scratch.store(0, std::memory_order_relaxed);
-    spill_budget->resetRowAllowance();
     bucket_build_step_open = false;
     bucket_sealed = false;
-}
-
-/// What the largest row of `chunk` can take in a join, or 0 if no row can take more than `min_bytes`. The buffers of the join can
-/// have twice the capacity that they need. It can keep two more copies of a key: expanded from `LowCardinality`, and in its table.
-static size_t largestRowBytes(const Chunk & chunk, const VectorWithMemoryTracking<size_t> & key_positions, size_t min_bytes)
-{
-    size_t fixed_bytes = 0;
-    size_t variable_bytes = 0;
-    VectorWithMemoryTracking<std::pair<const IColumn *, size_t>> variable_columns;
-    for (size_t position = 0; position < chunk.getNumColumns(); ++position)
-    {
-        const IColumn & column = *chunk.getColumns()[position];
-        const size_t copies = std::ranges::contains(key_positions, position) ? 6 : 2;
-        if (column.valuesHaveFixedSize())
-        {
-            fixed_bytes += copies * column.sizeOfValueIfFixed();
-        }
-        else
-        {
-            variable_bytes += copies * column.allocatedBytes();
-            variable_columns.emplace_back(&column, copies);
-        }
-    }
-    if (fixed_bytes + variable_bytes <= min_bytes)
-        return 0;
-
-    size_t largest = 0;
-    for (size_t row = 0; !variable_columns.empty() && row < chunk.getNumRows(); ++row)
-    {
-        size_t bytes = 0;
-        for (const auto & [column, copies] : variable_columns)
-            bytes += copies * column->byteSizeAt(row);
-        largest = std::max(largest, bytes);
-    }
-    /// The size of an array in a row counts a dictionary value once per element.
-    return fixed_bytes + std::min(largest, variable_bytes);
 }
 
 void GraceHashJoin::noteBucketChunk(const Chunk & chunk, const std::optional<size_t> * destination)
@@ -1129,15 +1091,6 @@ void GraceHashJoin::noteBucketChunk(const Chunk & chunk, const std::optional<siz
     while (largest < bytes && !split_scratch.compare_exchange_weak(largest, bytes, std::memory_order_relaxed))
     {
     }
-
-    /// A split moves a large row but does not make it smaller, so its bucket would split again and again. The budget gets room for
-    /// the row, and leaves the other rows about half of the threshold without the empty tables.
-    size_t threshold = spill_budget->getLimit();
-    if (const size_t max_bytes = parameters->getSizeLimits().max_bytes; max_bytes && parameters->settings.legacy_join_size_limits_trigger_spilling)
-        threshold = std::min(threshold, max_bytes);
-    const size_t half = (threshold - std::min(threshold, empty_join_bytes)) / 2;
-    if (const size_t row_bytes = largestRowBytes(chunk, right_key_positions, half); row_bytes > half)
-        spill_budget->raiseRowAllowance(row_bytes - half);
 
     UInt64 state = bucket_destination.load(std::memory_order_relaxed);
     if (state == mixed_destinations)
@@ -1203,16 +1156,13 @@ static void compactSharedDictionaries(Chunk & chunk)
         auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(&column);
         if (!low_cardinality || !low_cardinality->isSharedDictionary())
             return;
-        /// Worth it when the used values take less than half of the bytes: a compacted dictionary also has a lookup index.
-        const IColumn & values = *std::as_const(*low_cardinality).getDictionary().getNestedNotNullableColumn();
-        if (values.size() <= 2 * column.size())
+        /// Worth it when less than half of the values are used: a compacted dictionary also has a lookup index.
+        const size_t values = std::as_const(*low_cardinality).getDictionary().size();
+        if (values <= 2 * column.size())
         {
             const auto rows_of_value = low_cardinality->countKeys();
-            const auto & counts = assert_cast<const ColumnUInt64 &>(*rows_of_value).getData();
-            size_t used_bytes = 0;
-            for (size_t i = 0; i < counts.size(); ++i)
-                used_bytes += counts[i] ? values.byteSizeAt(i) : 0;
-            if (used_bytes >= values.byteSize() / 2)
+            const size_t unused = std::ranges::count(assert_cast<const ColumnUInt64 &>(*rows_of_value).getData(), 0);
+            if (unused <= values / 2)
                 return;
         }
         low_cardinality->compactDictionaryInplace();

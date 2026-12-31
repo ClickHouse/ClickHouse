@@ -1434,7 +1434,7 @@ bool HashJoin::reserveBlock(size_t bytes, SpillCheck spill_check) const
     LOG_TRACE(
         log,
         "{}No room in {} for a block of {} bytes and a round of {} bytes, {} used of {}, {} query bytes free",
-        instance_log_id, query_full ? "query memory" : "spill budget", bytes, next, budget.getUsed(), budget.getCap(), room);
+        instance_log_id, query_full ? "query memory" : "spill budget", bytes, next, budget.getUsed(), budget.getLimit(), room);
     return false;
 }
 
@@ -1597,8 +1597,8 @@ HashJoin::AddChunkResult HashJoin::tryAddChunk(const Chunk & source_chunk, JoinB
         }
         if (!admitted)
         {
-            const auto & keys = waiting.clauses.front();
-            if (hasWaitingRows() || !canFilterKnownKeys() || !hasRoomToFindNewKeys(keys) || findNewKeyRows(keys, nullptr))
+            IColumn::Filter new_key_rows;
+            if (hasWaitingRows() || !canFilterKnownKeys() || findNewKeyRows(waiting.clauses.front(), new_key_rows))
                 return AddChunkResult::Refused;
             countRowsDroppedBeforeStore(chunk.getNumRows() + dropped_rows);
             return accepted_or_stop(limitReached());
@@ -2781,15 +2781,7 @@ HashJoin::RoundPlan HashJoin::refreshEstimate()
     return plan;
 }
 
-bool HashJoin::hasRoomToFindNewKeys(const JoinOnKeyColumns & keys) const
-{
-    /// Without an `ON` filter the lookup takes no more than the insert. The merged filter adds a byte per row.
-    /// Ask for twice that, to leave room for the smaller buffers.
-    return keys.join_mask_column.getKind() == JoinCommon::JoinMask::Kind::AllTrue
-        || 2 * keys.join_mask_column.getSize() + data->tables.front()->insertScratchBytes(keys) <= getQueryRoom();
-}
-
-size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter * new_key_rows) const
+size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter & new_key_rows) const
 {
     /// A refused insert can leave the two-level offsets stale. Keep every row for replay.
     const size_t rows = keys.join_mask_column.getSize();
@@ -2808,8 +2800,7 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter *
         ? JoinProbe::selectFindKeys<MapsSet, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip)
         : JoinProbe::selectFindKeys<MapsOne, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip);
 
-    if (new_key_rows)
-        new_key_rows->resize_exact(rows);
+    new_key_rows.resize(rows);
     size_t new_rows = 0;
     for (size_t first = 0; first < rows; first += batch_rows)
     {
@@ -2817,13 +2808,11 @@ size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, IColumn::Filter *
         args.rows = {.first = first, .size = size};
         args.base = first;
         find_keys(args);
-        UInt8 * const marks = new_key_rows ? new_key_rows->data() + first : nullptr;
         for (size_t i = 0; i < size; ++i)
         {
-            const bool is_new = !words[i] && !(skip && skip[first + i]);
-            if (marks)
-                marks[i] = is_new;
-            new_rows += is_new;
+            const size_t row = first + i;
+            new_key_rows[row] = !words[i] && !(skip && skip[row]);
+            new_rows += new_key_rows[row];
         }
     }
     return new_rows;
@@ -2854,28 +2843,17 @@ bool HashJoin::dropRowsOfKnownKeys(Chunk & chunk, const JoinOnKeyColumns & keys)
         && known == state.rows_taken.load(std::memory_order_relaxed))
         return true;
 
-    /// Without room for the filter and the filtered columns, drop the block only if it has no new key.
-    /// A filtered `String` or array column can take three times its bytes while it grows.
-    const bool can_look_up = hasRoomToFindNewKeys(keys);
-    const bool can_filter = can_look_up
-        && chunk.getNumRows() + 3 * chunk.bytes() + data->tables.front()->insertScratchBytes(keys) <= getQueryRoom();
     IColumn::Filter new_key_rows;
-    const size_t unknown_rows = can_look_up ? findNewKeyRows(keys, can_filter ? &new_key_rows : nullptr) : 0;
+    const size_t unknown_rows = findNewKeyRows(keys, new_key_rows);
     /// When most rows are new, keep the input in place. Copying every column for one known row
     /// can exceed the query limit even when the original columns are already in memory.
     if (unknown_rows == chunk.getNumRows() || (unknown_rows > chunk.getNumRows() / 2 && !parameters->getSizeLimits().max_bytes))
         return true;
 
-    if (can_look_up && !unknown_rows)
+    if (!unknown_rows)
     {
         countRowsDroppedBeforeStore(chunk.getNumRows());
         return false;
-    }
-    if (!can_filter)
-    {
-        /// Do not let such blocks pile up until the next regular round.
-        state.round_requested.store(true, std::memory_order_relaxed);
-        return true;
     }
     Columns columns = chunk.detachColumns();
     for (auto & column : columns)
@@ -3236,7 +3214,7 @@ bool HashJoin::openRound(bool last, SpillCheck spill_check, size_t workers)
         if (!admitted)
         {
             LOG_DEBUG(log, "{}No room for {} keys, estimated {} bytes, {} used of {}",
-                instance_log_id, keys, plan.bytes(), data->budget->getUsed(), data->budget->getCap());
+                instance_log_id, keys, plan.bytes(), data->budget->getUsed(), data->budget->getLimit());
             state.round_refused.store(true, std::memory_order_relaxed);
             return false;
         }
