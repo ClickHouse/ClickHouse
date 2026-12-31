@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: needs the Parquet format, which is not built in fasttest.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -29,6 +27,14 @@ ${CLICKHOUSE_LOCAL} --query "
     FROM file('${DATA_FILE}', Parquet, 'n Int64, v JSON(SKIP b, SKIP REGEXP \'^t\')')
     ORDER BY n
 "
+
+echo '--- skip dotted variant keys ---'
+${CLICKHOUSE_LOCAL} --query "
+    SELECT '{\"p.a\":\"drop\",\"p.za\":\"drop\",\"p-bridge\":\"drop\",\"p_1\":\"keep\"}'::JSON::Dynamic AS v
+    SETTINGS json_type_escape_dots_in_keys = 1
+    FORMAT Parquet
+" | ${CLICKHOUSE_LOCAL} --input-format Parquet --structure 'v JSON(SKIP p, SKIP `p-bridge`, SKIP p.z)' \
+    --query 'SELECT v FROM table SETTINGS json_type_escape_dots_in_keys = 0'
 
 echo '--- shared data ---'
 ${CLICKHOUSE_LOCAL} --query "

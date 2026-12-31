@@ -33,8 +33,8 @@ StorageInput::StorageInput(const StorageID & table_id, const ColumnsDescription 
 VirtualColumnsDescription StorageInput::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -58,6 +58,11 @@ public:
 };
 
 
+Pipe StorageInput::createInputFromClient(ContextPtr query_context, SharedHeader header)
+{
+    return Pipe(std::make_shared<StorageInputSource>(std::move(query_context), std::move(header)));
+}
+
 void StorageInput::setPipe(Pipe pipe_)
 {
     pipe = std::move(pipe_);
@@ -67,7 +72,7 @@ void StorageInput::setPipe(Pipe pipe_)
 class ReadFromInput : public ISourceStep
 {
 public:
-    std::string getName() const override { return "ReadFromInput"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromInput"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromInput(
@@ -106,10 +111,10 @@ void StorageInput::readImpl(
         /// Send structure to the client.
         if (!is_input_initialized)
         {
-            query_context->initializeInput(shared_from_this());
+            query_context->initializeInput(storage_snapshot->metadata->getColumns(), *sample_block);
             is_input_initialized = true;
         }
-        input_source_pipe = Pipe(std::make_shared<StorageInputSource>(query_context, sample_block));
+        input_source_pipe = createInputFromClient(query_context, sample_block);
     }
 
     auto reading = std::make_unique<ReadFromInput>(

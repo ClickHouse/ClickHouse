@@ -1,4 +1,6 @@
 #!/usr/bin/expect -f
+# Tags: no-fasttest
+# no-fasttest: Too slow for fast test (~11s), covered by regular stateless runs.
 
 # Regression test for the progress bar history recorded while the bar is not shown. The bar is
 # hidden while the query is past 50% of the total known so far, and the total can still grow:
@@ -25,7 +27,7 @@ file delete -force -- $local_path
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 # A wide terminal, so that a cell of the bar is a small fraction of it.
 set stty_init "rows 25 cols 300"
 

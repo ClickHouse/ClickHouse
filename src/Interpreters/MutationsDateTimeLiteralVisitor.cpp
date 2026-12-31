@@ -1,5 +1,5 @@
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTFunction.h>
@@ -137,11 +137,11 @@ bool tryWrapInLiterals(ASTFunction & function, const ColumnsDescription & column
     return wrapped;
 }
 
-const std::unordered_set<String> comparison_functions = {
+[[clang::no_destroy]] const std::unordered_set<String> comparison_functions = {
     "equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals",
 };
 
-const std::unordered_set<String> in_functions = {
+[[clang::no_destroy]] const std::unordered_set<String> in_functions = {
     "in", "notIn", "globalIn", "globalNotIn",
 };
 

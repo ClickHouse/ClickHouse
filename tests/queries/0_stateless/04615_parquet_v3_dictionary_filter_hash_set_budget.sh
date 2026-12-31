@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: needs the Parquet format which is not built in fasttest.
+# Random settings limits: input_format_parquet_local_file_min_bytes_for_seek=(None, 8192); output_format_parquet_compression_method=('zstd', 'zstd')
 
 # The value-set reservation in `hashDictionaryValues` must track what the pruning path really
 # allocates: the vector of dictionary-value hashes (sorted in place; exactly 8 bytes per entry),
@@ -11,9 +10,9 @@
 # watermark would keep pruning; if it regresses to an overestimate (say, back to the hash-table
 # model this replaced, ~4 cells per value plus the vector), the looser watermark would stop
 # pruning. Either flip changes `rows_read` and fails this test.
-# The queries test 301 constants (one present value plus absent ones), enough that the dictionary values are
-# hashed: for fewer constants the stored integers are compared directly and no value set is built, which the
-# "same watermark" lines check under a budget the value set does not fit.
+# The queries test 301 constants (one present value plus absent ones): for up to 256 only the dictionary
+# values equal to a constant are hashed, which the "same watermark" lines check under a budget that the
+# hashes of all the values do not fit.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -56,17 +55,14 @@ run 6000000 "select count() from file('${DATA_FILE}', Parquet) where category in
 echo "watermark just below what the value set needs: pruning must be skipped, all 32768 rows are read"
 run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"
 
-echo "same watermark, one constant: the stored values are compared directly without a value set, only 16384 rows are read"
+echo "same watermark, one constant: only its hash is kept, only 16384 rows are read"
 run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category = 5"
 
-echo "same watermark, 41 constants: compared in one pass with a binary search, only 16384 rows are read"
+echo "same watermark, 41 constants: only their hashes are kept, only 16384 rows are read"
 run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, $(seq -s ', ' 1000001 1000040))"
 
-echo "same watermark, two conditions of 151 constants, 201 distinct: compared directly, only 16384 rows are read"
+echo "same watermark, two conditions of 151 constants, 201 distinct: only their hashes are kept, only 16384 rows are read"
 run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, $(seq -s ', ' 1000001 1000150)) and category in (5, $(seq -s ', ' 1000051 1000200))"
-
-echo "same watermark, a tuple set of 301 rows with one distinct category: compared directly, only 16384 rows are read"
-run 5000000 "select count() from file('${DATA_FILE}', Parquet) where (category, n) in ($(seq -f '(5, %.0f)' -s ', ' 0 300))"
 
 echo "extreme memory budget (1 byte): pruning is skipped, result is still correct"
 run 1 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"

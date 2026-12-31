@@ -1,7 +1,11 @@
+#include <base/arithmeticOverflow.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Access/ContextAccess.h>
+#include <Common/CurrentThread.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/ThreadStatus.h>
 #include <Common/SymbolIndex.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnArray.h>
@@ -11,9 +15,11 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/Operators.h>
+#include <Interpreters/Context.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
+#include <new>
 
 namespace DB
 {
@@ -31,44 +37,33 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+static ContextPtr tryGetCurrentQueryContext()
+{
+    return CurrentThread::isInitialized() ? CurrentThread::get().tryGetQueryContext() : nullptr;
+}
+
+static void checkIntrospectionAllowed(const ContextPtr & context)
+{
+    if (!context->getSettingsRef()[Setting::allow_introspection_functions])
+        throw Exception(ErrorCodes::FUNCTION_NOT_ALLOWED,
+        "Introspection functions are disabled, because setting 'allow_introspection_functions' is set to 0");
+    context->getAccess()->checkAccess(AccessType::INTROSPECTION);
+}
+
 struct AggregateFunctionFlameGraphTree
 {
-    struct ListNode;
-
     struct TreeNode
     {
         TreeNode * parent = nullptr;
-        ListNode * children = nullptr;
+        TreeNode * children = nullptr;
+        TreeNode * next_sibling = nullptr;
         UInt64 ptr = 0;
         size_t allocated = 0;
-    };
-
-    struct ListNode
-    {
-        ListNode * next = nullptr;
-        TreeNode * child = nullptr;
+        /// Bytes from `ptr = 0` allocations ending at this node. Tracked allocations are merged separately via `entries`.
+        UInt64 untracked_self = 0;
     };
 
     TreeNode root;
-
-    static ListNode * createChild(TreeNode * parent, UInt64 ptr, Arena * arena)
-    {
-        /// Aligned allocation is required: the arena is also used to intern
-        /// arbitrary-sized strings for Array(String) traces, which can leave
-        /// the bump pointer at an offset that is not aligned for these structs.
-        ListNode * list_node = arena->alloc<ListNode>();
-        TreeNode * tree_node = arena->alloc<TreeNode>();
-
-        list_node->child = tree_node;
-        list_node->next = nullptr;
-
-        tree_node->parent =parent;
-        tree_node->children = nullptr;
-        tree_node->ptr = ptr;
-        tree_node->allocated = 0;
-
-        return list_node;
-    }
 
     TreeNode * find(const UInt64 * stack, size_t stack_size, Arena * arena)
     {
@@ -76,28 +71,18 @@ struct AggregateFunctionFlameGraphTree
         for (size_t i = 0; i < stack_size; ++i)
         {
             UInt64 ptr = stack[i];
+            /// A frame that is not published (outside the main executable). 0 is the root's id, so skip it.
             if (ptr == 0)
-                break;
+                continue;
 
-            if (!node->children)
-            {
-                node->children = createChild(node, ptr, arena);
-                node = node->children->child;
-            }
-            else
-            {
-                ListNode * list = node->children;
-                while (list->child->ptr != ptr && list->next)
-                    list = list->next;
+            TreeNode ** child = &node->children;
+            while (*child && (*child)->ptr != ptr)
+                child = &(*child)->next_sibling;
 
-                if (list->child->ptr != ptr)
-                {
-                    list->next = createChild(node, ptr, arena);
-                    list = list->next;
-                }
-
-                node = list->child;
-            }
+            /// Use aligned allocation because the arena also holds arbitrary-sized strings for `Array(String)` traces.
+            if (!*child)
+                *child = new (arena->alloc<TreeNode>()) TreeNode{.parent = node, .ptr = ptr};
+            node = *child;
         }
 
         return node;
@@ -127,13 +112,13 @@ struct AggregateFunctionFlameGraphTree
 
     using Traces = VectorWithMemoryTracking<Trace>;
 
-    Traces dump(size_t max_depth, size_t min_bytes) const
+    [[nodiscard]] Traces dump(size_t max_depth, size_t min_bytes) const
     {
         Traces traces;
         Trace::Frames frames;
         VectorWithMemoryTracking<size_t> allocated_total;
         VectorWithMemoryTracking<size_t> allocated_self;
-        VectorWithMemoryTracking<ListNode *> nodes;
+        VectorWithMemoryTracking<const TreeNode *> nodes;
 
         nodes.push_back(root.children);
         allocated_total.push_back(root.allocated);
@@ -156,8 +141,8 @@ struct AggregateFunctionFlameGraphTree
                 continue;
             }
 
-            TreeNode * current = nodes.back()->child;
-            nodes.back() = nodes.back()->next;
+            const auto * current = nodes.back();
+            nodes.back() = current->next_sibling;
 
             bool enough_bytes = current->allocated >= min_bytes;
             bool enough_depth = max_depth == 0 || nodes.size() < max_depth;
@@ -165,7 +150,7 @@ struct AggregateFunctionFlameGraphTree
             if (enough_bytes)
             {
                 frames.push_back(current->ptr);
-                allocated_self.back() -= current->allocated;
+                allocated_self.back() = common::subIgnoreOverflow(allocated_self.back(), current->allocated);
 
                 if (enough_depth)
                 {
@@ -224,11 +209,20 @@ static void dumpFlameGraphImpl(
     PaddedPODArray<UInt8> & chars,
     PaddedPODArray<UInt64> & offsets)
 {
+    /// Checked here as well as on creation: a stored state reuses the function created with the table.
+    if (!id_to_string)
+    {
+        const ContextPtr context = tryGetCurrentQueryContext();
+        if (!context)
+            throw Exception(ErrorCodes::FUNCTION_NOT_ALLOWED, "Function flameGraph cannot resolve symbols without a query context");
+        checkIntrospectionAllowed(context);
+    }
+
     WriteBufferFromOwnString out;
 
     UnorderedMapWithMemoryTracking<uintptr_t, size_t> mapping;
 
-#if defined(__ELF__) && !defined(OS_FREEBSD)
+#if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
     const SymbolIndex & symbol_index = SymbolIndex::instance();
 #endif
 
@@ -244,16 +238,21 @@ static void dumpFlameGraphImpl(
 
             if (id_to_string)
             {
-                /// trace.frames[i] is a 1-based id into id_to_string (0 is reserved as a stack terminator).
+                /// trace.frames[i] is a 1-based id into id_to_string (0 is reserved for the root).
                 writeString((*id_to_string)[trace.frames[i] - 1], out);
                 continue;
             }
 
             const void * ptr = reinterpret_cast<const void *>(trace.frames[i]);
 
-#if defined(__ELF__) && !defined(OS_FREEBSD)
+#if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
             if (const auto * symbol = symbol_index.findSymbol(ptr))
-                writeString(demangle(symbol->name), out);
+            {
+                if (const char * symbol_name = symbol_index.getSymbolNameCString(*symbol); *symbol_name)
+                    writeString(demangle(symbol_name), out);
+                else
+                    writePointerHex(ptr, out);
+            }
             else
                 writePointerHex(ptr, out);
 #else
@@ -290,8 +289,8 @@ struct AggregateFunctionFlameGraphData
 
     /// String interning support for Array(String) traces.
     /// When a trace is provided as Array(String), each unique symbol is interned to a 1-based id and
-    /// the id (rather than a pointer) is stored in TreeNode::ptr. The id 0 stays reserved as a stack
-    /// terminator inside `tree.find`, and `dumpFlameGraphImpl` looks up the original string from
+    /// the id (rather than a pointer) is stored in TreeNode::ptr. The id 0 stays reserved for the root,
+    /// so `tree.find` skips it, and `dumpFlameGraphImpl` looks up the original string from
     /// `id_to_string` instead of running symbol resolution.
     bool is_string_mode = false;
     UnorderedMapWithMemoryTracking<std::string_view, UInt64> string_pool;
@@ -331,12 +330,13 @@ struct AggregateFunctionFlameGraphData
         free_list = entry;
     }
 
-    static void track(Entry * allocation)
+    /// The counters are sums modulo 2^64: `untrack` exactly reverts `track`, and the `self` size in the dump
+    /// is the difference of such sums.
+    static void track(AggregateFunctionFlameGraphTree::TreeNode * node, UInt64 size)
     {
-        auto * node = allocation->trace;
         while (node)
         {
-            node->allocated += allocation->size;
+            node->allocated = common::addIgnoreOverflow(node->allocated, size);
             node = node->parent;
         }
     }
@@ -346,7 +346,7 @@ struct AggregateFunctionFlameGraphData
         auto * node = allocation->trace;
         while (node)
         {
-            node->allocated -= allocation->size;
+            node->allocated = common::subIgnoreOverflow(node->allocated, allocation->size);
             node = node->parent;
         }
     }
@@ -377,17 +377,20 @@ struct AggregateFunctionFlameGraphData
         return nullptr;
     }
 
+    void addUntracked(UInt64 size, const UInt64 * stack, size_t stack_size, Arena * arena)
+    {
+        auto * node = tree.find(stack, stack_size, arena);
+        node->untracked_self = common::addIgnoreOverflow(node->untracked_self, size);
+        track(node, size);
+    }
+
     void add(UInt64 ptr, Int64 size, const UInt64 * stack, size_t stack_size, Arena * arena)
     {
-        /// In case if argument is nullptr, only track allocations.
+        /// Without an address, a positive sample cannot be matched to a later deallocation.
         if (ptr == 0)
         {
             if (size > 0)
-            {
-                auto * node = tree.find(stack, stack_size, arena);
-                Entry entry{.trace = node, .size = UInt64(size)};
-                track(&entry);
-            }
+                addUntracked(UInt64(size), stack, stack_size, arena);
 
             return;
         }
@@ -407,7 +410,7 @@ struct AggregateFunctionFlameGraphData
                 allocation->size = UInt64(size);
                 allocation->trace = node;
 
-                track(allocation);
+                track(node, allocation->size);
 
                 allocation->next = place.allocation;
                 place.allocation = allocation;
@@ -415,7 +418,7 @@ struct AggregateFunctionFlameGraphData
         }
         else if (size < 0)
         {
-            UInt64 abs_size = -static_cast<UInt64>(size);
+            UInt64 abs_size = common::negateIgnoreOverflow(static_cast<UInt64>(size));
             if (auto * allocation = tryFindMatchAndRemove(place.allocation, abs_size))
             {
                 untrack(allocation);
@@ -432,11 +435,14 @@ struct AggregateFunctionFlameGraphData
         }
     }
 
-    void merge(const AggregateFunctionFlameGraphTree & other_tree,
-               const VectorWithMemoryTracking<std::string_view> * other_id_to_string, Arena * arena)
+    void mergeUntracked(const AggregateFunctionFlameGraphTree & other_tree,
+                        const VectorWithMemoryTracking<std::string_view> * other_id_to_string, Arena * arena)
     {
         AggregateFunctionFlameGraphTree::Trace::Frames frames;
-        VectorWithMemoryTracking<AggregateFunctionFlameGraphTree::ListNode *> nodes;
+        VectorWithMemoryTracking<const AggregateFunctionFlameGraphTree::TreeNode *> nodes;
+
+        if (other_tree.root.untracked_self)
+            addUntracked(other_tree.root.untracked_self, nullptr, 0, arena);
 
         nodes.push_back(other_tree.root.children);
 
@@ -446,30 +452,28 @@ struct AggregateFunctionFlameGraphData
             {
                 nodes.pop_back();
 
-                /// We don't have root's frame so framers are empty in the end.
+                /// The root has no frame.
                 if (!frames.empty())
                     frames.pop_back();
 
                 continue;
             }
 
-            AggregateFunctionFlameGraphTree::TreeNode * current = nodes.back()->child;
-            nodes.back() = nodes.back()->next;
+            const auto * current = nodes.back();
+            nodes.back() = current->next_sibling;
 
             UInt64 ptr_value = current->ptr;
             if (other_id_to_string)
                 ptr_value = internString((*other_id_to_string)[ptr_value - 1], arena);
             frames.push_back(ptr_value);
 
+            if (current->untracked_self)
+                addUntracked(current->untracked_self, frames.data(), frames.size(), arena);
+
             if (current->children)
                 nodes.push_back(current->children);
             else
-            {
-                if (current->allocated)
-                    add(0, current->allocated, frames.data(), frames.size(), arena);
-
                 frames.pop_back();
-            }
         }
     }
 
@@ -481,7 +485,7 @@ struct AggregateFunctionFlameGraphData
         AggregateFunctionFlameGraphTree::Trace::Frames frames;
         for (const auto & entry : other.entries)
         {
-            for (auto * allocation = entry.value.second.allocation; allocation; allocation = allocation->next)
+            for (const auto * allocation = entry.value.second.allocation; allocation; allocation = allocation->next)
             {
                 frames.clear();
                 const auto * node = allocation->trace;
@@ -496,16 +500,15 @@ struct AggregateFunctionFlameGraphData
 
                 std::reverse(frames.begin(), frames.end());
                 add(entry.value.first, allocation->size, frames.data(), frames.size(), arena);
-                untrack(allocation);
             }
 
-            for (auto * deallocation = entry.value.second.deallocation; deallocation; deallocation = deallocation->next)
+            for (const auto * deallocation = entry.value.second.deallocation; deallocation; deallocation = deallocation->next)
             {
-                add(entry.value.first, static_cast<Int64>(-deallocation->size), nullptr, 0, arena);
+                add(entry.value.first, static_cast<Int64>(common::negateIgnoreOverflow(deallocation->size)), nullptr, 0, arena);
             }
         }
 
-        merge(other.tree, other_id_to_string, arena);
+        mergeUntracked(other.tree, other_id_to_string, arena);
     }
 
     void dumpFlameGraph(
@@ -579,7 +582,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     bool allocatesMemoryInArena() const override { return true; }
@@ -591,7 +594,7 @@ public:
         const auto & trace_offsets = trace.getOffsets();
         UInt64 prev_offset = 0;
         if (row_num)
-            prev_offset = trace_offsets[row_num - 1];
+            prev_offset = trace_offsets[static_cast<ssize_t>(row_num) - 1];
         UInt64 trace_size = trace_offsets[row_num] - prev_offset;
 
         Int64 allocated = 1;
@@ -668,10 +671,10 @@ static void check(const std::string & name, const DataTypes & argument_types, co
             "Aggregate function {} requires 1 to 3 arguments : trace, [size = 1], [ptr = 0]",
             name);
 
-    auto ptr_type = std::make_shared<DataTypeUInt64>();
-    auto trace_uint_type = std::make_shared<DataTypeArray>(ptr_type);
-    auto trace_string_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    auto size_type = std::make_shared<DataTypeInt64>();
+    auto ptr_type = make_intrusive<DataTypeUInt64>();
+    auto trace_uint_type = make_intrusive<DataTypeArray>(ptr_type);
+    auto trace_string_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    auto size_type = make_intrusive<DataTypeInt64>();
 
     if (!argument_types[0]->equals(*trace_uint_type) && !argument_types[0]->equals(*trace_string_type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -689,13 +692,11 @@ static void check(const std::string & name, const DataTypes & argument_types, co
             name, argument_types[2]->getName());
 }
 
-static AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string & name, const DataTypes & argument_types, const Array & params, const Settings * settings)
+static AggregateFunctionPtr createAggregateFunctionFlameGraph(const std::string & name, const DataTypes & argument_types, const Array & params, const Settings *)
 {
-    /// The factory passes null when there is no query context to take settings from, and with no
-    /// principal there is nothing to authorize.
-    if (settings && !(*settings)[Setting::allow_introspection_functions])
-        throw Exception(ErrorCodes::FUNCTION_NOT_ALLOWED,
-        "Introspection functions are disabled, because setting 'allow_introspection_functions' is set to 0");
+    /// Without a query context (e.g. attaching a table on startup) there is no principal to authorize.
+    if (const ContextPtr context = tryGetCurrentQueryContext())
+        checkIntrospectionAllowed(context);
 
     check(name, argument_types, params);
     return std::make_shared<AggregateFunctionFlameGraph>(argument_types);
@@ -707,6 +708,7 @@ void registerAggregateFunctionFlameGraph(AggregateFunctionFactory & factory)
     FunctionDocumentation::Description description = R"DOC(
 Builds a [flamegraph](https://www.brendangregg.com/flamegraphs.html) using the list of stacktraces.
 Outputs an array of strings which can be used by the [flamegraph.pl](https://github.com/brendangregg/FlameGraph) utility to render an SVG of the flamegraph.
+Requires the `INTROSPECTION` grant and `allow_introspection_functions = 1`.
 
 <Note>
 In the case where `ptr != 0`, a flameGraph will map allocations (size > 0) and deallocations (size < 0) with the same size and ptr.

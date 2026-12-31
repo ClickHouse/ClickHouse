@@ -1,7 +1,6 @@
 ---
 sidebarTitle: 'OpenAPI'
 description: 'Reference for managing ClickPipes programmatically using the ClickHouse Cloud OpenAPI.'
-slug: /integrations/clickpipes/programmatic-access/openapi
 title: 'ClickPipes OpenAPI reference'
 doc_type: 'reference'
 keywords: ['clickpipes', 'openapi', 'api', 'programmatic', 'rest', 'curl']
@@ -98,7 +97,7 @@ curl -u "$KEY_ID:$KEY_SECRET" \
   "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID/clickpipes/$CLICKPIPE_ID"
 ```
 
-## GCP workload identity (Private Preview) {#gcp-workload-identity}
+## GCP workload identity (Beta) {#gcp-workload-identity}
 
 Follow the [GCP workload identity guide](/integrations/clickpipes/security/gcp-workload-identity#openapi) to retrieve the ClickPipes-managed service account and grant it access to your source before using the workload identity examples below.
 

@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-msan
+# Random settings limits: index_granularity=(8192, 8192); index_granularity_bytes=(10485760, 10485760)
+# A deterministic function is deduplicated within a block only: the default of a sparse column and each
+# `LowCardinality` dictionary value are computed once per block. Each table must be read in one block, so
+# in one granule: with small granules it can be read in many blocks, each of which computes the random
+# result again.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# A plan-based parallel replica cannot find a WASM UDF in the plan fragment:
+# https://github.com/ClickHouse/ClickHouse/issues/130859
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --parallel_replicas_plan_based 0"
 
 MODULE="host_api_${CLICKHOUSE_DATABASE}"
 FUNCTION="wasm_random_${CLICKHOUSE_DATABASE}"
@@ -13,11 +22,11 @@ ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION IF EXISTS ${FUNCTION}"
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION IF EXISTS ${FUNCTION_DETERMINISTIC}"
 ${CLICKHOUSE_CLIENT} -q "DELETE FROM system.webassembly_modules WHERE name = '${MODULE}'"
 
-${CLICKHOUSE_CLIENT} --enable_analyzer 1 \
+${CLICKHOUSE_CLIENT}\
     -q "INSERT INTO system.webassembly_modules (name, code) SELECT '${MODULE}', code FROM input('code String') FORMAT RawBlob" \
     < "${CUR_DIR}"/wasm/host_api.wasm
 
-${CLICKHOUSE_CLIENT} --enable_analyzer 1 --allow_suspicious_low_cardinality_types 1 -m -q "
+${CLICKHOUSE_CLIENT} --allow_suspicious_low_cardinality_types 1 -m -q "
 CREATE FUNCTION ${FUNCTION} LANGUAGE WASM ABI ROW_DIRECT FROM '${MODULE}' :: 'test_random' ARGUMENTS (UInt32) RETURNS UInt32;
 CREATE FUNCTION ${FUNCTION_DETERMINISTIC} LANGUAGE WASM ABI ROW_DIRECT FROM '${MODULE}' :: 'test_random' ARGUMENTS (UInt32) RETURNS UInt32 DETERMINISTIC;
 

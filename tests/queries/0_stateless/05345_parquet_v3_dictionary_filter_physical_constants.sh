@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: needs the Parquet format which is not built in fasttest.
+# Random settings limits: input_format_parquet_memory_high_watermark=(67108864, None); output_format_parquet_max_dictionary_size=(1048576, None)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The dictionary filter of the Parquet v3 reader compares the stored values of an integer dictionary with
-# query constants directly instead of hashing every value, each constant at most once: one pass each for the
-# first 32, then one pass with a binary search over all the remaining ones. For every integer width,
-# signedness and bit pattern it must agree with reading without the filter, and only the row groups that
-# hold a value are read. Very many constants take the hashed path.
+# The dictionary filter of the Parquet v3 reader looks for the query constants among the stored values of an
+# integer dictionary: with a scan per constant for up to 8 of them, with a hash table for up to 256. With
+# more constants it hashes every dictionary value. For every integer width, signedness and bit pattern it
+# must agree with reading without the filter, and only the row groups that hold a value are read.
 
 DATA_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 MANY=$(seq -s ', ' 1000 1099)
@@ -34,6 +32,10 @@ ${CLICKHOUSE_CLIENT} --query="
         toInt64(g * 10 + v) as k
     from (select number, intDiv(number, 1000) as g, toInt64(number % 4) as v from numbers(4000))
     settings output_format_parquet_row_group_size = 1000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
+
+    insert into function file('${CLICKHOUSE_TEST_UNIQUE_NAME}_2.parquet', Parquet)
+    select toInt64(intDiv(number, 1000) * 10 + number % 4) as k from numbers(4000)
+    settings output_format_parquet_row_group_size = 1000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
 "
 
 # Disable the other row-group/page filters so we observe the dictionary filter in isolation.
@@ -41,10 +43,10 @@ CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_forma
 
 LABELS=()
 QUERIES=()
-# Adds the count of rows matching condition `$2` (default: the label `$1`), reading the file with structure `$3`.
+# Adds the count of rows matching condition `$2` (default: the label `$1`), reading the file (`$4`, if set) with structure `$3`.
 add() {
     LABELS+=("$1${3:+ [$3]}")
-    QUERIES+=("select count() from file('${DATA_FILE}', Parquet${3:+, '$3'}) where ${2:-$1} FORMAT JSON")
+    QUERIES+=("select count() from file('${4:-${DATA_FILE}}', Parquet${3:+, '$3'}) where ${2:-$1} FORMAT JSON")
 }
 
 for cond in \
@@ -64,7 +66,7 @@ do
     add "${cond}"
 done
 
-# 100 constants are compared in one pass with a binary search, 300 take the hashed path.
+# 100 constants are looked up in a hash table, with 300 every dictionary value is hashed.
 add "k IN (1000..1099, 22)" "k IN (${MANY}, 22)"
 add "k IN (1000..1099)" "k IN (${MANY})"
 add "k IN (1000..1299, 22)" "k IN (${VERY_MANY}, 22)"
@@ -73,7 +75,7 @@ add "i32 IN (-2147483647, 1000..1099)" "i32 IN (-2147483647, ${MANY})"
 add "u64 IN (18446744073709551613, 1000..1099)" "u64 IN (18446744073709551613, ${MANY})"
 add "i16 IN (-32767, 1000..1099)" "i16 IN (-32767, ${MANY})"
 
-# After 32 constants were compared one by one, the column's remaining constants are compared in one pass, which answers the later sets too.
+# The constants of all conditions on a column are looked for together.
 add "k IN (1000..1031) OR k IN (1100..1131) OR k IN (1200..1231, 22)" \
     "k IN ($(seq -s ', ' 1000 1031)) OR k IN ($(seq -s ', ' 1100 1131)) OR k IN ($(seq -s ', ' 1200 1231), 22)"
 # Which condition holds a found constant decides which row groups are read.
@@ -85,6 +87,9 @@ add "k IN (1000..1039, 2) AND k IN (2, 13)" "k IN ($(seq -s ', ' 1000 1039), 2) 
 add "n64 = 0" "" "n64 Int64"
 add "n64 IN (0, 1)" "" "n64 Int64"
 add "n64 = 6" "" "n64 Int64"
+
+# One set is matched against the dictionaries of two files.
+add "two files: k IN (2, 13)" "k IN (2, 13)" "k Int64" "${CLICKHOUSE_TEST_UNIQUE_NAME}*.parquet"
 
 # Every query runs without the dictionary filter, then with it (one client each); printed side by side.
 ALL=$(printf '%s; ' "${QUERIES[@]}")

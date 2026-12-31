@@ -44,6 +44,16 @@ void QueryPlanStepRegistry::registerStep(const std::string & name, StepCreateFun
     steps[name] = Entry{std::move(create_function), std::move(versions)};
 }
 
+VectorWithMemoryTracking<std::string> QueryPlanStepRegistry::getStepNames() const
+{
+    VectorWithMemoryTracking<std::string> names;
+    names.reserve(steps.size());
+    for (const auto & [name, _] : steps)
+        names.push_back(name);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 const QueryPlanStepRegistry::Entry & QueryPlanStepRegistry::getEntry(const std::string & name) const
 {
     auto it = steps.find(name);
@@ -94,6 +104,7 @@ void registerUnionStep(QueryPlanStepRegistry & registry);
 void registerIntersectOrExceptStep(QueryPlanStepRegistry & registry);
 void registerDistinctStep(QueryPlanStepRegistry & registry);
 void registerSortingStep(QueryPlanStepRegistry & registry);
+void registerShuffleStep(QueryPlanStepRegistry & registry);
 void registerAggregatingStep(QueryPlanStepRegistry & registry);
 void registerMergingAggregatedStep(QueryPlanStepRegistry & registry);
 void registerRollupStep(QueryPlanStepRegistry & registry);
@@ -113,6 +124,7 @@ void registerNegativeOffsetStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerTotalsHavingStep(QueryPlanStepRegistry & registry);
 void registerExtremesStep(QueryPlanStepRegistry & registry);
+void registerBypassExtremesSteps(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry);
 void registerShuffleSendStep(QueryPlanStepRegistry & registry);
 void registerShuffleReceiveStep(QueryPlanStepRegistry & registry);
@@ -138,13 +150,18 @@ void registerReadFromSystemNumbersStep(QueryPlanStepRegistry & registry);
 
 void QueryPlanStepRegistry::registerPlanSteps()
 {
-    QueryPlanStepRegistry & registry = QueryPlanStepRegistry::instance();
+    registerPlanSteps(QueryPlanStepRegistry::instance());
+}
+
+void QueryPlanStepRegistry::registerPlanSteps(QueryPlanStepRegistry & registry)
+{
 
     registerExpressionStep(registry);
     registerUnionStep(registry);
     registerIntersectOrExceptStep(registry);
     registerDistinctStep(registry);
     registerSortingStep(registry);
+    registerShuffleStep(registry);
     registerAggregatingStep(registry);
     registerMergingAggregatedStep(registry);
     registerRollupStep(registry);
@@ -164,6 +181,7 @@ void QueryPlanStepRegistry::registerPlanSteps()
     registerFilterStep(registry);
     registerTotalsHavingStep(registry);
     registerExtremesStep(registry);
+    registerBypassExtremesSteps(registry);
     registerJoinStep(registry);
 
     registerShuffleSendStep(registry);

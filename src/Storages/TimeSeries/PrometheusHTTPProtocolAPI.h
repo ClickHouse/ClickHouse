@@ -6,18 +6,24 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/executeQuery.h>
 #include <Storages/IStorage_fwd.h>
+#include <Storages/StorageTimeSeriesSelector.h>
 #include <Parsers/IAST_fwd.h>
 #include <IO/WriteBuffer.h>
+
+#include <base/Decimal.h>
+
+#include <functional>
+#include <optional>
 
 namespace DB
 {
 class StorageTimeSeries;
 class PrometheusQueryTree;
-class PullingAsyncPipelineExecutor;
+struct StorageInMemoryMetadata;
 enum class PrometheusQueryResultType;
 
 /// Helper class to support the query and metadata endpoints of the Prometheus HTTP API.
-/// Implements /api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata
+/// Implements /api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata, /federate
 class PrometheusHTTPProtocolAPI : public WithMutableContext
 {
 public:
@@ -92,27 +98,62 @@ public:
         UInt64 limit,
         QueryFinishCallback query_finish_callback = {});
 
-private:
-    /// Parses the `match[]` instant selectors and the optional `start` and `end` bounds of the metadata endpoints
-    /// and makes a UNION ALL query selecting the ids (`series_id`) of the series matched by any of the selectors,
-    /// with their tags registered for timeSeriesIdToTags.
-    ASTPtr makeSeriesIDsQuery(const Strings & match_params, const String & start_param, const String & end_param);
+    /// Federation (/federate): the latest sample of each series matched by the `match[]` selectors within the last 5 minutes,
+    /// in the Prometheus text exposition format.
+    void federate(WriteBuffer & response, const Strings & match_params, QueryFinishCallback query_finish_callback = {});
 
-    /// Shared implementation of getLabels and getLabelValues: executes a query aggregating `array_expression`
-    /// (a sorted array of unique strings) over the series matched by the `match[]` selectors
-    /// (or over all series if no selectors are given) and writes the result as a JSON array, capped by `limit`
-    /// (0 means no limit).
-    void getLabelsOrLabelValues(
-        WriteBuffer & response,
-        ASTPtr array_expression,
-        const Strings & match_params,
+private:
+    using ReturnColumns = StorageTimeSeriesSelector::ReturnColumns;
+
+    /// A time range with optional bounds, which are expressed with the decimal scale `time_scale`.
+    struct TimeRange
+    {
+        std::optional<DateTime64> start_time;
+        std::optional<DateTime64> end_time;
+        UInt32 time_scale = 0;
+    };
+
+    /// Parses the optional `start` and `end` parameters of a metadata endpoint the same way as on the query endpoints,
+    /// with the scale of the timestamps of the TimeSeries table.
+    static TimeRange parseTimeRange(
         const String & start_param,
         const String & end_param,
-        UInt64 limit,
+        const StorageInMemoryMetadata & time_series_metadata,
+        UInt64 time_series_version);
+
+    /// Parses the `match[]` instant selectors and makes a call of the table function `timeSeriesSelector` reading
+    /// the series matched by any of the selectors in `time_range`. `return_columns` chooses what the table function
+    /// returns, `tag_name` is its argument for `ReturnColumns::TagValue`, and `store_tags_in_context` makes it register
+    /// the tags of the series for `timeSeriesIdToGroup`.
+    ASTPtr makeTimeSeriesSelector(
+        const Strings & match_params,
+        const TimeRange & time_range,
+        ReturnColumns return_columns,
+        const String & tag_name = {},
+        bool store_tags_in_context = false);
+
+    /// Executes a generated SQL query and writes its result to the response; every endpoint uses it.
+    /// `write_header` is called once, after the first non-empty block is pulled, so an exception thrown before that
+    /// still produces the correct error response. `write_block` is called for each non-empty block, then `write_footer` once.
+    /// The result is read to the end, so the query result cache can store it.
+    void executeSQLQueryAndWriteResponse(
+        const ASTPtr & sql_query,
+        const ContextMutablePtr & query_context,
+        const std::function<void()> & write_header,
+        const std::function<void(const Block &)> & write_block,
+        const std::function<void()> & write_footer,
         QueryFinishCallback query_finish_callback);
 
-    /// Writes the result of a prometheus query as a JSON.
-    void writeQueryResponse(WriteBuffer & response, PullingAsyncPipelineExecutor & pulling_executor, PrometheusQueryResultType result_type);
+    /// Executes a generated SQL query returning one item per row and writes the response `{"status":"success","data":[...]}`
+    /// with these items; `write_item` writes the item of one row. /api/v1/series and the two labels endpoints use it.
+    /// With a non-zero `limit` the query must return at most `limit + 1` rows: `limit` items are written, and the extra row
+    /// makes the response report truncation as a warning.
+    void executeSQLQueryAndWriteListWithLimit(
+        WriteBuffer & response,
+        const ASTPtr & sql_query,
+        UInt64 limit,
+        const std::function<void(const Block &, size_t)> & write_item,
+        QueryFinishCallback query_finish_callback);
 
     /// Helper methods.
     void writeQueryResponseHeader(WriteBuffer & response, PrometheusQueryResultType result_type);

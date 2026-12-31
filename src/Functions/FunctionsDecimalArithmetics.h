@@ -9,6 +9,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/castTypeToEither.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/castColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -27,6 +28,7 @@ namespace ErrorCodes
 struct DecimalOpHelpers
 {
     /* These functions perform main arithmetic logic.
+     * The integer type `Wide` is the native type of the result: `Int256`, or `Int512` when an argument is `Decimal512`.
      * As soon as intermediate results may not fit Decimal256 (e.g. 1e36, scale 10),
      * we may not operate with Decimals. Later on this big number may be shrunk (e.g. result scale is 0 in the case above).
      * That's why we need to store intermediate results in a flexible extendable storage (here we use std::vector)
@@ -85,13 +87,55 @@ struct DecimalOpHelpers
         return result;
     }
 
-    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const Int256 & divisor)
+    /// The absolute value of `x` in the unsigned type of the width of `Wide`. The arithmetic below is on absolute
+    /// values, and the absolute value of the minimum of `Wide` does not fit into `Wide` itself.
+    template <typename Wide, typename T>
+    static make_unsigned_t<Wide> magnitude(const T & x)
     {
+        using Unsigned = make_unsigned_t<Wide>;
+        const Unsigned extended = static_cast<Unsigned>(static_cast<Wide>(x));
+        return x < 0 ? Unsigned(0) - extended : extended;
+    }
+
+    /// The decimal digits of the absolute value of `x`, the most significant one first.
+    /// The digits are taken off in the signed type: its division is the fast one, the division of the unsigned type
+    /// is not inlined. Only the absolute value of the minimum does not fit there, and its last digit is taken off first.
+    template <typename Wide, typename T>
+    static VectorWithMemoryTracking<UInt8> digitsOfMagnitude(const T & x)
+    {
+        const auto absolute = magnitude<Wide>(x);
+        const Wide absolute_signed = static_cast<Wide>(absolute);
+        if (absolute_signed >= 0)
+            return toDigits<Wide>(absolute_signed);
+
+        VectorWithMemoryTracking<UInt8> result = toDigits<Wide>(static_cast<Wide>(absolute / 10));
+        result.push_back(static_cast<UInt8>(absolute % 10));
+        return result;
+    }
+
+    /// The digits of the quotient of `number` and `divisor`, without leading zeros. The divisor is not zero,
+    /// and it is the absolute value of a signed number of the type `Wide` (see `magnitude`).
+    /// It is long division, a digit of the number at a time: the remainder is multiplied by ten, the next digit is added,
+    /// and the result is divided by the divisor. The remainder is below the divisor, so nothing overflows as long as
+    /// ten times the divisor fits into `Wide`, and this is the usual and the fast way. A larger divisor, one of almost
+    /// the maximum number of digits, takes the way without the multiplication (`divideByLargeDivisor`):
+    /// it used to overflow and to give a wrong quotient.
+    template <typename Wide>
+    static VectorWithMemoryTracking<UInt8> divide(const VectorWithMemoryTracking<UInt8> & number, const make_unsigned_t<Wide> & unsigned_divisor)
+    {
+        using Unsigned = make_unsigned_t<Wide>;
+        static const Unsigned max_divisor_to_multiply = static_cast<Unsigned>(std::numeric_limits<Wide>::max() / 10);
+        if (unsigned_divisor > max_divisor_to_multiply)
+            return divideByLargeDivisor<Unsigned>(number, unsigned_divisor);
+
+        /// The division of the signed type is the fast one: see `digitsOfMagnitude`.
+        const Wide divisor = static_cast<Wide>(unsigned_divisor);
+
         VectorWithMemoryTracking<UInt8> result;
         const auto max_index = number.size() - 1;
 
         UInt16 idx = 0;
-        Int256 temp = 0;
+        Wide temp = 0;
 
         while (temp < divisor && max_index >= idx)
         {
@@ -113,23 +157,66 @@ struct DecimalOpHelpers
         return result;
     }
 
-    static VectorWithMemoryTracking<UInt8> toDigits(Int256 x)
+    /// The same as `divide`, for a divisor so large that ten times the remainder does not fit into the type.
+    /// The multiplication is replaced with ten additions of the remainder, and the divisor is subtracted whenever
+    /// the sum reaches it. The sum stays below twice the divisor (below the divisor plus ten when the digit is added),
+    /// which fits into the unsigned type.
+    template <typename Unsigned>
+    static VectorWithMemoryTracking<UInt8> divideByLargeDivisor(const VectorWithMemoryTracking<UInt8> & number, const Unsigned & divisor)
+    {
+        VectorWithMemoryTracking<UInt8> result;
+        Unsigned remainder = 0;
+        for (const UInt8 digit : number)
+        {
+            Unsigned sum = 0;
+            UInt8 quotient_digit = 0;
+            for (size_t i = 0; i < 10; ++i)
+            {
+                sum += remainder;
+                if (sum >= divisor)
+                {
+                    sum -= divisor;
+                    ++quotient_digit;
+                }
+            }
+
+            sum += digit;
+            while (sum >= divisor)
+            {
+                sum -= divisor;
+                ++quotient_digit;
+            }
+
+            remainder = sum;
+            if (quotient_digit != 0 || !result.empty())
+                result.push_back(quotient_digit);
+        }
+
+        if (result.empty())
+            return {0};
+
+        return result;
+    }
+
+    template <typename Wide>
+    static VectorWithMemoryTracking<UInt8> toDigits(Wide x)
     {
         VectorWithMemoryTracking<UInt8> result;
         if (x >= 10)
-            result = toDigits(x / 10);
+            result = toDigits<Wide>(x / 10);
 
         result.push_back(static_cast<UInt8>(x % 10));
         return result;
     }
 
-    static UInt256 fromDigits(const VectorWithMemoryTracking<UInt8> & digits)
+    template <typename Wide>
+    static Wide fromDigits(const VectorWithMemoryTracking<UInt8> & digits)
     {
-        Int256 result = 0;
+        Wide result = 0;
         UInt32 scale = 0;
         for (auto i = digits.rbegin(); i != digits.rend(); ++i)
         {
-            result += DecimalUtils::scaleMultiplier<Decimal256>(scale) * (*i);
+            result += DecimalUtils::scaleMultiplier<Wide>(scale) * (*i);
             ++scale;
         }
         return result;
@@ -155,7 +242,7 @@ struct Processor
         vec_to.resize(input_rows_count);
 
         for (size_t i = 0; i < input_rows_count; ++i)
-            vec_to[i] = transform.execute(vec_first[i], second_value, scale_a, scale_b, result_scale);
+            vec_to[i] = transform.template execute<typename ResultType::FieldType>(vec_first[i], second_value, scale_a, scale_b, result_scale);
     }
 
     template <typename FirstArgVectorType, typename SecondArgVectorType>
@@ -167,7 +254,7 @@ struct Processor
         vec_to.resize(input_rows_count);
 
         for (size_t i = 0; i < input_rows_count; ++i)
-            vec_to[i] = transform.execute(vec_first[i], vec_second[i], scale_a, scale_b, result_scale);
+            vec_to[i] = transform.template execute<typename ResultType::FieldType>(vec_first[i], vec_second[i], scale_a, scale_b, result_scale);
     }
 
     template <typename FirstArgType, typename SecondArgVectorType>
@@ -179,7 +266,7 @@ struct Processor
         vec_to.resize(input_rows_count);
 
         for (size_t i = 0; i < input_rows_count; ++i)
-            vec_to[i] = transform.execute(first_value, vec_second[i], scale_a, scale_b, result_scale);
+            vec_to[i] = transform.template execute<typename ResultType::FieldType>(first_value, vec_second[i], scale_a, scale_b, result_scale);
     }
 };
 
@@ -238,25 +325,28 @@ public:
     static constexpr auto name = Transform::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionsDecimalArithmetics>(); }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return Transform::suitable_for_short_circuit; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return Transform::suitable_for_short_circuit; }
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return Transform::valid_on_default_arguments; }
+    /// `divideDecimal` throws on a zero divisor, `multiplyDecimal` on overflow.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Documentation-only — arithmetic on two `Decimal` operands; the optional
     /// third argument is a const-`UInt8` scale for the result. The output is
-    /// a `Decimal256` with that scale; the legacy `getReturnTypeImpl` below
-    /// stays authoritative.
-    String getSignatureString() const override
+    /// a `Decimal256` with that scale, or a `Decimal512` when an argument is a `Decimal512`;
+    /// the legacy `getReturnTypeImpl` below stays authoritative.
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(Decimal, Decimal, [const UInt8]) -> Decimal256";
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() != 2 && arguments.size() != 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -268,13 +358,17 @@ public:
         auto scale
             = static_cast<UInt8>(std::max(getDecimalScale(*arguments[0].type->getPtr()), getDecimalScale(*arguments[1].type->getPtr())));
 
+        /// The result is a `Decimal256`, as it was before `Decimal512` existed, unless an argument is a `Decimal512`.
+        const bool is_512_bit = WhichDataType(arguments[0].type).isDecimal512() || WhichDataType(arguments[1].type).isDecimal512();
+        const size_t max_scale = is_512_bit ? DecimalUtils::max_precision<Decimal512> : DecimalUtils::max_precision<Decimal256>;
+
         if (arguments.size() == 3)
         {
             WhichDataType which_scale(arguments[2].type.get());
 
             if (!which_scale.isUInt8())
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of third argument of function {}. "
-                    "Should be constant UInt8 from range[0, 76]", arguments[2].type->getName(), getName());
+                    "Should be constant UInt8 from range[0, {}]", arguments[2].type->getName(), getName(), max_scale);
 
             const ColumnConst * scale_column = checkAndGetColumnConst<ColumnUInt8>(arguments[2].column.get());
 
@@ -291,14 +385,16 @@ public:
         As in simple division/multiplication for decimals, we scale the result up, but it is explicit here and no downscale is performed.
         It guarantees that result will have given scale and it can also be MANUALLY converted to other decimal types later.
         **/
-        if (scale > DecimalUtils::max_precision<Decimal256>)
+        if (scale > max_scale)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal value of third argument of function {}: "
-                            "must be integer in range [0, 76]", this->getName());
+                            "must be integer in range [0, {}]", this->getName(), max_scale);
 
-        return std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, scale);
+        if (is_512_bit)
+            return make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), scale);
+        return make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), scale);
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         ColumnsWithTypeAndName columns;
         columns.reserve(arguments.size());
@@ -308,20 +404,35 @@ public:
         return getReturnTypeImpl(columns);
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2}; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         return resolveOverload(arguments, result_type, input_rows_count);
     }
 
 private:
     // long resolver to call proper templated func
-    ColumnPtr resolveOverload(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr resolveOverload(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         WhichDataType which_dividend(arguments[0].type.get());
         WhichDataType which_divisor(arguments[1].type.get());
+
+        if (which_dividend.isDecimal512() || which_divisor.isDecimal512())
+        {
+            /// One kernel serves every pair with a `Decimal512`: the other argument is widened first,
+            /// which keeps its scale and its value.
+            auto widen = [](const ColumnWithTypeAndName & argument)
+            {
+                auto wide_type = make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*argument.type));
+                return ColumnWithTypeAndName{castColumn(argument, wide_type), wide_type, argument.name};
+            };
+
+            ColumnsWithTypeAndName widened_arguments{widen(arguments[0]), widen(arguments[1])};
+            return DecimalArithmeticsImpl<DataTypeDecimal512, DataTypeDecimal512, DataTypeDecimal512, Transform>::execute(
+                Transform{}, widened_arguments, result_type, input_rows_count);
+        }
 
         if (which_dividend.isDecimal32())
         {

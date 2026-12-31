@@ -1,5 +1,6 @@
 #include <IO/ReadBufferFromFileView.h>
 #include <cstddef>
+#include <IO/ByteRangeSet.h>
 
 namespace DB
 {
@@ -11,7 +12,7 @@ namespace ErrorCodes
 }
 
 ReadBufferFromFileView::ReadBufferFromFileView(
-    std::unique_ptr<ReadBufferFromFileBase> impl_, const String & file_name_, off_t left_bound_, off_t right_bound_)
+    std::unique_ptr<ReadBufferFromFileBase> impl_, const String & file_name_, off_t left_bound_, off_t right_bound_, bool bound_cache_reads)
     : impl(std::move(impl_))
     , file_name(file_name_)
     , left_bound(left_bound_)
@@ -28,6 +29,8 @@ ReadBufferFromFileView::ReadBufferFromFileView(
         ByteRangeSet slice;
         slice.add({left_bound, right_bound - left_bound});
         impl->setRequestMap(std::move(slice));
+        if (bound_cache_reads)
+            impl->setReadBounds(left_bound, right_bound);
     }
 
     /// Seek to the begin of file.
@@ -46,10 +49,10 @@ void ReadBufferFromFileView::prefetch(Priority priority)
 
 void ReadBufferFromFileView::setReadUntilPosition(size_t position)
 {
-    read_until_position = left_bound + position;
-    if (*read_until_position > right_bound)
+    if (position > right_bound - left_bound)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
             "Cannot read until position: {}. File size is {}", position, getFileSize());
+    read_until_position = left_bound + position;
 
     executeWithOriginalBuffer([&]{ impl->setReadUntilPosition(*read_until_position); });
 }
@@ -67,6 +70,16 @@ void ReadBufferFromFileView::setRequestMap(ByteRangeSet ranges)
     executeWithOriginalBuffer([&]{ impl->setRequestMap(toArchiveRanges(ranges)); });
 }
 
+void ReadBufferFromFileView::setReadBounds(size_t left, size_t right)
+{
+    /// In the offsets of the underlying file and within this view, also for a view inside this one (a region of a file
+    /// inside an archive), whether or not this view bounds its own reads.
+    left = std::min(left_bound + left, right_bound);
+    right = std::min(left_bound + right, right_bound);
+    if (left < right)
+        impl->setReadBounds(left, right);
+}
+
 ByteRangeSet ReadBufferFromFileView::toArchiveRanges(const ByteRangeSet & ranges) const
 {
     auto result = ranges.intersect({0, right_bound - left_bound});
@@ -76,12 +89,13 @@ ByteRangeSet ReadBufferFromFileView::toArchiveRanges(const ByteRangeSet & ranges
 
 off_t ReadBufferFromFileView::getPosition()
 {
-    return (file_offset_of_buffer_end - left_bound) - (working_buffer.end() - pos);
+    return static_cast<off_t>(file_offset_of_buffer_end - left_bound) - (working_buffer.end() - pos);
 }
 
 bool ReadBufferFromFileView::nextImpl()
 {
-    size_t current_position = file_offset_of_buffer_end - (working_buffer.end() - pos);
+    size_t current_position
+        = static_cast<size_t>(static_cast<off_t>(file_offset_of_buffer_end) - (working_buffer.end() - pos));
     if (current_position == getRightBound())
         return false;
 
@@ -97,15 +111,23 @@ bool ReadBufferFromFileView::nextImpl()
 
 off_t ReadBufferFromFileView::seek(off_t off, int whence)
 {
-    size_t new_pos = 0;
-    size_t current_position = file_offset_of_buffer_end - (working_buffer.end() - pos);
+    size_t current_position
+        = static_cast<size_t>(static_cast<off_t>(file_offset_of_buffer_end) - (working_buffer.end() - pos));
 
+    /// The target position relative to the start of the view, checked against the view before it is
+    /// made absolute, so that a backward seek beyond the start cannot wrap around.
+    off_t base = 0;
     if (whence == SEEK_CUR)
-        new_pos = current_position + off;
-    else if (whence == SEEK_SET)
-        new_pos = left_bound + off;
-    else
+        base = static_cast<off_t>(current_position - left_bound);
+    else if (whence != SEEK_SET)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "ReadBufferFromFileView::seek expects SEEK_SET or SEEK_CUR as whence");
+
+    const off_t view_size = static_cast<off_t>(right_bound - left_bound);
+    if (off < -base || off > view_size - base)
+        throw Exception(ErrorCodes::SEEK_POSITION_OUT_OF_BOUND,
+            "Seek offset ({}) from position ({}) is out of bound. Available range: [0, {}]", off, base, view_size);
+
+    size_t new_pos = left_bound + static_cast<size_t>(base + off);
 
     off_t result = 0;
     executeWithOriginalBuffer([&] { result = impl->seek(new_pos, SEEK_SET); });
@@ -151,7 +173,7 @@ void ReadBufferFromFileView::resizeWorkingBuffer()
     if (file_offset_of_buffer_end > getRightBound())
     {
         size_t extra_bytes = file_offset_of_buffer_end - getRightBound();
-        size_t new_size = std::max(static_cast<Int64>(working_buffer.size() - extra_bytes), static_cast<Int64>(0));
+        size_t new_size = working_buffer.size() > extra_bytes ? working_buffer.size() - extra_bytes : 0;
 
         working_buffer.resize(new_size);
         file_offset_of_buffer_end = getRightBound();

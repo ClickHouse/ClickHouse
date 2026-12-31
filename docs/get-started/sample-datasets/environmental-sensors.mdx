@@ -2,13 +2,10 @@
 description: 'Over 20 billion records of data from Sensor.Community, a contributors-driven
   global sensor network that creates Open Environmental Data.'
 sidebarTitle: 'Environmental sensors data'
-slug: /getting-started/example-datasets/environmental-sensors
 title: 'Environmental sensors data'
 doc_type: 'guide'
 keywords: ['environmental sensors', 'Sensor.Community', 'air quality data', 'environmental data', 'getting started']
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 [Sensor.Community](https://sensor.community/en/) is a contributors-driven global sensor network that creates Open Environmental Data. The data is collected from sensors all over the globe. Anyone can purchase a sensor and place it wherever they like. The APIs to download the data is in [GitHub](https://github.com/opendata-stuttgart/meta/wiki/APIs) and the data is freely available under the [Database Contents License (DbCL)](https://opendatacommons.org/licenses/dbcl/1-0/).
 
@@ -149,32 +146,50 @@ The 1.67T is compressed down to 310 GiB, and there are 20.69 billion rows:
 └───────────┴────────────┴──────────────┴────────────┴─────────────┴────────────┘
 ```
 
-5. Let's analyze the data now that it's in ClickHouse. Notice the quantity of data increases over time as more sensors are deployed:
+5. Count the daily measurements in 2019. The examples use one year of data to stay within the query limits on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To analyze your own data, remove the `datasets.` prefix.
 
 ```sql
 SELECT
     date,
     count()
-FROM sensors
+FROM datasets.sensors
+WHERE timestamp >= '2019-01-01' AND timestamp < '2020-01-01'
 GROUP BY date
 ORDER BY date ASC;
 ```
 
-We can create a chart in the SQL Console to visualize the results:
+The chart below shows the same query over the full local dataset, with the date filter removed.
 
-<Image img="/images/getting-started/example-datasets/sensors_01.webp" size="md" alt="Number of events per day"/>
+<div className="ch-image-md">
 
-6. This query counts the number of overly hot and humid days:
+<Frame>
+
+![Number of events per day](/images/getting-started/example-datasets/sensors_01.webp)
+
+</Frame>
+
+</div>
+
+6. Count hot and humid readings per day.
 
 ```sql
 WITH
     toYYYYMMDD(timestamp) AS day
-SELECT day, count() FROM sensors
-WHERE temperature >= 40 AND temperature <= 50 AND humidity >= 90
+SELECT day, count() FROM datasets.sensors
+WHERE timestamp >= '2019-01-01' AND timestamp < '2020-01-01'
+  AND temperature >= 40 AND temperature <= 50 AND humidity >= 90
 GROUP BY day
 ORDER BY day ASC;
 ```
 
-Here's a visualization of the result:
+The chart below shows the result across all years.
 
-<Image img="/images/getting-started/example-datasets/sensors_02.webp" size="md" alt="Hot and humid days"/>
+<div className="ch-image-md">
+
+<Frame>
+
+![Hot and humid days](/images/getting-started/example-datasets/sensors_02.webp)
+
+</Frame>
+
+</div>

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Columns/FilterDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/DequeWithMemoryTracking.h>
+#include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/ISource.h>
@@ -51,22 +54,6 @@ private:
     bool build_finished = false;
 };
 
-/// An arbitrary `JOIN ON` condition evaluated on (left row, right row) pairs inside the operator.
-struct BlockNestedLoopPredicate
-{
-    /// Where a required column of `actions` comes from: the input (0 = left, 1 = right)
-    /// and the column's position in that input's header.
-    struct Source
-    {
-        size_t side = 0;
-        size_t position = 0;
-    };
-
-    ExpressionActionsPtr actions;
-    /// One entry per required column of `actions`, in `getRequiredColumnsWithTypes` order.
-    std::vector<Source> inputs;
-};
-
 /// Matches every probe (left) row against the materialized build side by evaluating the join
 /// condition on tiles of candidate pairs. Runs only after the build phase is over, which the
 /// pipeline guarantees by holding the probe streams back until the build streams finish.
@@ -77,7 +64,7 @@ public:
         SharedHeader probe_header_,
         SharedHeader output_header_,
         BlockNestedLoopJoinDataPtr data_,
-        BlockNestedLoopPredicate predicate_,
+        BoundJoinPredicate predicate_,
         size_t max_block_size_,
         size_t max_block_bytes_,
         JoinAnalyzeMode analyze_mode_ = JoinAnalyzeMode::None,
@@ -144,7 +131,7 @@ private:
         /// output chunk may hold, and dropping the emitted prefix on every chunk would move the rest
         /// of them each time; the prefix is dropped in one go instead, once it is the larger part.
         size_t matched_rows_offset = 0;
-        std::deque<BuildRun> build_runs;
+        DequeWithMemoryTracking<BuildRun> build_runs;
         /// What the blocks held by `build_runs` cost on top of the store, i.e. the sum over the runs
         /// whose block the reader had to decompress or read back from disk.
         size_t retained_build_bytes = 0;
@@ -191,11 +178,11 @@ private:
     BlockNestedLoopJoinDataPtr data;
     /// This stream's own way into the stored build blocks; the walk over them is what it reads back.
     BuildSideBlockReader build_reader;
-    BlockNestedLoopPredicate predicate;
+    BoundJoinPredicate predicate;
     SetSpillables set_spillables;
     /// The fixed input structure of `predicate.actions`, and its precomputed input mapping.
     Block predicate_input_header;
-    std::vector<ssize_t> predicate_input_positions;
+    VectorWithMemoryTracking<ssize_t> predicate_input_positions;
 
     /// Limits on one output chunk; the walk over the build side yields as soon as either is reached.
     const size_t max_block_size;

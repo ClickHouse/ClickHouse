@@ -8,6 +8,9 @@
 -- replicas 03733.
 -- https://github.com/ClickHouse/ClickHouse/issues/95524
 
+-- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_pr_local_pd;
 DROP TABLE IF EXISTS t_pr_local_pd_lambda_key;
 DROP VIEW IF EXISTS v_pr_local_pd;
@@ -27,7 +30,6 @@ INSERT INTO t_pr_local_pd_lambda_key SELECT arrayMap(i -> i % 4, range(number % 
 CREATE VIEW v_pr_local_pd AS SELECT tenant, arr, ts FROM t_pr_local_pd ORDER BY ts;
 CREATE VIEW v_lambda_key_pr_local_pd AS SELECT arr, ts FROM t_pr_local_pd_lambda_key ORDER BY ts;
 
-SET enable_analyzer = 1;
 SET enable_parallel_replicas = 1;
 SET automatic_parallel_replicas_mode = 0;
 SET max_parallel_replicas = 3;
@@ -38,7 +40,6 @@ SET parallel_replicas_min_number_of_rows_per_replica = 0;
 -- What puts the view's read in the shipped fragment.
 SET parallel_replicas_allow_view_over_mergetree = 1;
 SET optimize_read_in_order = 1;
-SET query_plan_optimize_prewhere = 1;
 SET optimize_move_to_prewhere = 1;
 -- The splice writes the condition into the query the replicas are sent, so it needs this, and neither a
 -- plan-based fragment nor a serialized plan carries it.

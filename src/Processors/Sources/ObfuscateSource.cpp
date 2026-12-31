@@ -2,11 +2,13 @@
 
 #include <Core/Block.h>
 #include <Core/Settings.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -15,7 +17,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsDouble limit;
     extern const SettingsDouble offset;
     extern const SettingsUInt64 max_result_rows;
@@ -32,7 +33,7 @@ namespace Setting
 /// For the same reason clear the result-size limits, `extremes` and `additional_result_filter`:
 /// they describe the final query result, not the hidden source used for training and generation
 /// (subqueries and `StorageView` clear them for their inner contexts as well). In particular,
-/// `additional_result_filter` is applied by both execution paths to every top-level query, so
+/// `additional_result_filter` is applied to every top-level query, so
 /// without clearing it here `SELECT * FROM obfuscate(SELECT ...) SETTINGS additional_result_filter = 'x > 0'`
 /// would filter the training source instead of only the obfuscated output.
 ContextPtr ObfuscateSource::makeInnerContext(const ContextPtr & context_)
@@ -52,11 +53,10 @@ ContextPtr ObfuscateSource::makeInnerContext(const ContextPtr & context_)
         inner_context->setSetting("additional_result_filter", Field(""));
     }
 
-    /// The inner query is analyzed from scratch here and was never seen by a distributed
-    /// initiator. Mark the context the same way `StorageView` does, so that positional
-    /// arguments (`GROUP BY 1`) are resolved even on secondary-query / local-shard-plan
-    /// contexts, where resolution is otherwise skipped as already done by the initiator.
+    /// The inner query is analyzed from scratch, like the body of a view.
     inner_context->setIsViewInnerQuery(true);
+    /// The inner query is a table function argument, not a stored definition.
+    inner_context->setAllowCompoundTableIdentifierQualification(true);
 
     return inner_context;
 }
@@ -85,17 +85,24 @@ void ObfuscateSource::rebuildInnerPipeline()
 
     SelectQueryOptions options(QueryProcessingStage::Complete);
 
-    QueryPipelineBuilder builder;
-    if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
+    InterpreterSelectQueryAnalyzer interpreter(inner_query, context, options, column_names);
+    QueryPipelineBuilder builder = interpreter.buildQueryPipeline();
+
+    /// The inner query is analyzed again on every pass, while the header of this source was derived when the table
+    /// function was analyzed. The types can differ: for example, a setting of the inner query is applied in another
+    /// way when it is wrapped into the outer query, and a table function infers its structure from the data again.
+    /// The models of the obfuscator were chosen by the types of the header and cast the columns to the corresponding
+    /// column classes, so convert the columns to these types, as a view does for its query.
+    auto convert_actions_dag = ActionsDAG::makeConvertingActions(
+        builder.getHeader().getColumnsWithTypeAndName(),
+        getPort().getHeader().getColumnsWithTypeAndName(),
+        ActionsDAG::MatchColumnsMode::Position,
+        context);
+    auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), ExpressionActionsSettings(context));
+    builder.addSimpleTransform([&](const SharedHeader & cur_header)
     {
-        InterpreterSelectQueryAnalyzer interpreter(inner_query, context, options, column_names);
-        builder = interpreter.buildQueryPipeline();
-    }
-    else
-    {
-        InterpreterSelectWithUnionQuery interpreter(inner_query, context, options, column_names);
-        builder = interpreter.buildQueryPipeline();
-    }
+        return std::make_shared<ExpressionTransform>(cur_header, convert_actions);
+    });
 
     /// The obfuscator expects non-constant columns. Materialize the inner stream
     /// to drop any constant/sparse representations (mirrors what StorageView does

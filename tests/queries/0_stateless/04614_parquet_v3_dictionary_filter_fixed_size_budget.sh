@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: needs the Parquet format which is not built in fasttest.
 
 # The dictionary-filter push-down bounds the memory it uses before decoding a dictionary page: it
 # predicts the decoded footprint from the page header (`Dictionary::decodedFootprintUpperBound`) and
@@ -10,8 +8,8 @@
 # (04611/04612/04613) all use string dictionaries; this one exercises the fixed-size decode path and
 # the shared value-set reservation for a non-string dictionary. It checks that the fixed-size
 # dictionary filter prunes under a generous budget and stays correct (full-scan fallback) as the
-# budget tightens. The queries test 301 constants, enough that the dictionary values are hashed: for
-# fewer constants the stored integers are compared directly and no value set is built.
+# budget tightens. The queries test 301 constants: for up to 256 only the dictionary values
+# equal to a constant are hashed, which needs almost no memory.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

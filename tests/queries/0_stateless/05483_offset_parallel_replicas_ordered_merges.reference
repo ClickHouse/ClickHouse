@@ -1,0 +1,70 @@
+30000	60000	2	2
+30000	60000	2	2
+30000	30000	1	1
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+0
+0
+1
+1
+2
+2
+3
+3
+4
+4
+30000
+30000
+30000	30000
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+449985000
+15000
+224985000
+899970000
+offset_pr_aggregating	3
+offset_pr_count	3
+offset_pr_expression	3
+offset_pr_filter	3
+offset_pr_full_sort	3
+offset_pr_group_by	1
+offset_pr_limit	1
+offset_pr_memory_bound	1
+offset_pr_plain_merge	3
+offset_pr_root	1
+offset_pr_union	6
+10000
+20000
+10000
+30000
+30000
+offset_pr_distinct	3
+offset_pr_distinct_subquery	3
+offset_pr_except	3
+offset_pr_intersect	3
+offset_pr_intersect_custom_key	6
+10000
+1
+30000
+900000000
+offset_pr_array_join	3
+offset_pr_join_left	3
+offset_pr_join_right	3
+offset_pr_join_root	1
+offset_pr_join_storage	3

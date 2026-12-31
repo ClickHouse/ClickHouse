@@ -1,40 +1,38 @@
 #pragma once
-#include <Interpreters/Aggregator.h>
+#include <Processors/QueryPlan/AggregationDescription.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 
 namespace DB
 {
 
-struct AggregatingTransformParams;
-using AggregatingTransformParamsPtr = std::shared_ptr<AggregatingTransformParams>;
-
 /// WITH ROLLUP. See RollupTransform.
 class RollupStep : public ITransformingStep
 {
 public:
-    RollupStep(const SharedHeader & input_header_, Aggregator::Params params_, bool final_, bool use_nulls_);
+    RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_);
 
-    String getName() const override { return "Rollup"; }
+    [[nodiscard]] String getName() const override { return "Rollup"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
-    const Aggregator::Params & getParams() const { return params; }
+    /// The input has the keys and then the states of the aggregates.
+    [[nodiscard]] const AggregationDescription & getDescription() const { return description; }
 
-    QueryPlanStepPtr clone() const override;
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
-    bool isSerializable() const override { return true; }
+    [[nodiscard]] bool isSerializable() const override { return true; }
 
 private:
     void updateOutputHeader() override;
 
-    Aggregator::Params params;
-    size_t keys_size;
-    bool final;
-    bool use_nulls;
+    [[nodiscard]] SharedHeader makeOutputHeader() const;
+
+    AggregationDescription description;
+    AggregationSettings aggregation_settings;
 };
 
 }

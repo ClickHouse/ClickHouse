@@ -1,0 +1,14 @@
+all NULL	1000000	499999500000
+all NULL, rehashes	0
+all NULL, parallel load	1000000	499999500000
+all NULL, parallel load, rehashes	0
+all NULL, default algorithm	1000000	499999500000
+one key and NULL keys	1000000	499999500000	500000
+one key and NULL keys, split	1
+many keys and NULL keys	1000000	499999500000	500
+many keys and NULL keys, rehashes	2
+two keys with one scatter hash	1000000	499999500000
+two keys with one scatter hash, rehashes	0
+threshold of one byte	10000
+parallel layout	1
+switched to grace hash	1

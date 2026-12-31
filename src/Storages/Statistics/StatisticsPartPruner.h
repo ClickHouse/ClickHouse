@@ -7,6 +7,9 @@
 namespace DB
 {
 
+/// The range of values the statistics describe, with the NULL sentinel when nullable; std::nullopt when unbounded.
+std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_nullable);
+
 /// Part pruner based on column statistics (min/max and NULL count from `Basic` statistics,
 /// plus the deprecated `MinMax` statistics).
 /// Similar to PartitionPruner but uses per-column statistics instead of partition keys.
@@ -24,13 +27,13 @@ public:
     BoolMask checkPartCanMatch(const Estimates & estimates);
 
     /// Returns true if no columns with MinMax statistics are used in the filter, then all parts will match.
-    bool isUseless() const { return useless; }
+    [[nodiscard]] bool isUseless() const { return useless; }
 
     /// Get the list of column names used in the filter condition that have statistics.
-    Names getUsedColumns() const { return {used_column_names.begin(), used_column_names.end()}; }
+    [[nodiscard]] Names getUsedColumns() const { return {used_column_names.begin(), used_column_names.end()}; }
 
     /// Get the columns whose estimates `checkPartCanMatch` may use.
-    NameSet getRequiredColumns() const;
+    [[nodiscard]] NameSet getRequiredColumns() const;
 
 private:
     /// Get or create a KeyCondition for the given columns, using cache to avoid recreating for each part.

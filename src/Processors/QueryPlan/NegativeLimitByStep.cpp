@@ -1,5 +1,7 @@
 #include <Processors/Port.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
@@ -28,17 +30,19 @@ static ITransformingStep::Traits getTraits()
 
 NegativeLimitByStep::NegativeLimitByStep(
     const SharedHeader & input_header_,
-    size_t group_length_, size_t group_offset_, Names columns_)
+    size_t group_length_, size_t group_offset_, const Names & columns_)
     : ITransformingStep(input_header_, input_header_, getTraits())
     , group_length(group_length_)
     , group_offset(group_offset_)
-    , columns(std::move(columns_))
+    , columns(bindColumnNames(columns_, *input_header_))
 {
 }
 
 
 void NegativeLimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before NegativeLimitByStep");
+
     pipeline.resize(1);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -64,7 +68,7 @@ void NegativeLimitByStep::describeActions(FormatSettings & settings) const
     else
     {
         bool first = true;
-        for (const auto & column : columns)
+        for (const auto & column : getColumns())
         {
             if (!first)
                 settings.out << ", ";
@@ -82,12 +86,17 @@ void NegativeLimitByStep::describeActions(FormatSettings & settings) const
 void NegativeLimitByStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & column : columns)
+    for (const auto & column : getColumns())
         columns_array->add(column);
 
     map.add("Columns", std::move(columns_array));
     map.add("Negative Length", group_length);
     map.add("Negative Offset", group_offset);
+}
+
+QueryPlanStepPtr NegativeLimitByStep::clone() const
+{
+    return std::make_unique<NegativeLimitByStep>(*this);
 }
 
 void NegativeLimitByStep::serialize(Serialization & ctx) const
@@ -96,7 +105,7 @@ void NegativeLimitByStep::serialize(Serialization & ctx) const
     writeVarUInt(group_offset, ctx.out);
 
     writeVarUInt(columns.size(), ctx.out);
-    for (const auto & column : columns)
+    for (const auto & column : getColumns())
         ctx.writeColumnName(column);
 }
 
@@ -110,16 +119,29 @@ QueryPlanStepPtr NegativeLimitByStep::deserialize(Deserialization & ctx)
 
     UInt64 num_columns = 0;
     readVarUInt(num_columns, ctx.in);
-    Names columns(num_columns);
-    for (auto & column : columns)
-        readStringBinary(column, ctx.in);
+    Names columns;
+    for (size_t column_num = 0; column_num < num_columns; ++column_num)
+        readStringBinary(columns.emplace_back(), ctx.in);
 
-    return std::make_unique<NegativeLimitByStep>(ctx.input_headers.front(), group_length, group_offset, std::move(columns));
+    return std::make_unique<NegativeLimitByStep>(ctx.input_headers.front(), group_length, group_offset, columns);
 }
 
 void NegativeLimitByStep::applyOrder(const SortDescription & sort_description)
 {
-    sorted_columns_descr = sort_description;
+    sorted_columns_descr = bindSortDescription(sort_description, *input_headers.front());
+}
+
+Names NegativeLimitByStep::getColumns() const
+{
+    return getNamesByPositions(columns, *input_headers.front());
+}
+
+void NegativeLimitByStep::updateOutputHeader()
+{
+    /// The output header is still the previous input header here.
+    columns = rebindColumnPositions(columns, *output_header, *input_headers.front());
+    sorted_columns_descr = rebindSortDescription(sorted_columns_descr, *output_header, *input_headers.front());
+    output_header = input_headers.front();
 }
 
 void registerNegativeLimitByStep(QueryPlanStepRegistry & registry);

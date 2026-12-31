@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Formats/FormatSettings.h>
 
 #include <Poco/ConsoleChannel.h>
 #include <absl/log/globals.h>
@@ -7,6 +8,7 @@
 #include <csignal>
 #include <pthread.h>
 #include <thread>
+#include <unordered_set>
 
 #include <base/demangle.h>
 #include <base/phdr_cache.h>
@@ -30,11 +32,14 @@
 #include <Common/tests/gtest_global_register.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ThreadStatus.h>
+#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionGenerateRandomStructure.h>
 #include <Interpreters/CancellationChecker.h>
@@ -42,6 +47,10 @@
 #include <Interpreters/ProcessList.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/StorageGenerateRandom.h>
+
+#if defined(ADDRESS_SANITIZER)
+#include <sanitizer/asan_interface.h>
+#endif
 
 using namespace DB;
 namespace po = boost::program_options;
@@ -127,6 +136,8 @@ enum Problem
     P_BROKEN_DETERMINISM,
     P_BROKEN_INJECTIVITY,
     P_BROKEN_MONOTONICITY,
+    P_BROKEN_IDEMPOTENCE,
+    P_BROKEN_INVOLUTION,
     P_FIELD_COMPARISON_INCONSISTENCY,
     P_VALIDATION_INFRASTRUCTURE,
     P_TIMEOUT_NOT_HONORED,
@@ -160,6 +171,10 @@ std::pair<String, String> problemInfo(Problem p)
             "function threw from unexpected place or with unexpected error code, or misc test failure"};
         case P_BROKEN_INJECTIVITY: return {"broken_injectivity", "function said it's injective, but returned the same value on different inputs"};
         case P_BROKEN_MONOTONICITY: return {"broken_monotonicity", "function said it's monotonic, but returned nonmonotonic values"};
+        case P_BROKEN_IDEMPOTENCE: return {"broken_idempotence",
+            "function said it's idempotent, but f(f(x)) is not f(x), or f(x) throws for an x of the type of f(x)"};
+        case P_BROKEN_INVOLUTION: return {"broken_involution",
+            "function said it's an involution, but f(f(x)) is not x, or f(x) throws"};
         case P_FIELD_COMPARISON_INCONSISTENCY: return {"field_comparison_inconsistency",
             "Field-level comparison (accurateLess etc.) disagrees with IColumn::compareAt, e.g. due to NaN or type-specific logic"};
         case P_VALIDATION_INFRASTRUCTURE: return {"validation_infrastructure",
@@ -283,7 +298,6 @@ const std::unordered_set<int> late_typecheck_errors = {
 
 const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid depending on environment (e.g. current query, configuration, settings).
-    "synonyms",
     "aiGenerate",
     "aiClassify",
     "aiFilter",
@@ -334,6 +348,8 @@ const std::unordered_set<std::string_view> excluded_functions = {
     "timeSeriesThrowDuplicateSeriesIf",
     "timeSeriesFromGrid",
     "timeSeriesRange",
+    "timeSeriesSliceSortedArray",
+    "timeSeriesDownsampleSortedArray",
     "getMacro",
     "currentProfiles",
     "defaultProfiles",
@@ -355,6 +371,7 @@ const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid aggregate functions (for no strong reason).
     "initializeAggregation",
     "finalizeAggregation",
+    "intersectAggregations",
     "arrayReduce",
     "arrayReduceInRanges",
 
@@ -523,10 +540,10 @@ struct ArgConstraints
     /// it must be no greater than this value.
     std::optional<Int64> integer_at_most;
 
-    auto toTuple() const { return std::make_tuple(integer_at_most); }
+    [[nodiscard]] auto toTuple() const { return std::make_tuple(integer_at_most); }
     bool operator<(const ArgConstraints & rhs) const { return toTuple() < rhs.toTuple(); }
 
-    bool isUnconstrained() const
+    [[nodiscard]] bool isUnconstrained() const
     {
         return toTuple() == ArgConstraints().toTuple();
     }
@@ -566,7 +583,7 @@ ContextMutablePtr makeContext()
     ContextPtr global_context = getContext().context;
     ContextMutablePtr context = Context::createCopy(global_context);
     context->setSetting("allow_suspicious_low_cardinality_types", 1);
-    context->setSetting("allow_experimental_nlp_functions", 1);
+    context->setSetting("allow_nlp_functions", 1);
     context->setSetting("allow_deprecated_error_prone_window_functions", 1);
     context->setSetting("allow_not_comparable_types_in_comparison_functions", 1);
     context->setSetting("allow_experimental_time_time64_type", 1);
@@ -660,7 +677,7 @@ class FunctionStats
 public:
     size_t function_idx = size_t(-1);
 
-    Int64 get(Stat idx) const
+    [[nodiscard]] Int64 get(Stat idx) const
     {
         return counters[idx];
     }
@@ -695,12 +712,12 @@ public:
         }
     }
 
-    bool hasProblem(Problem p) const
+    [[nodiscard]] bool hasProblem(Problem p) const
     {
         return !problems.at(p).empty();
     }
 
-    const String & getProblemError(Problem p) const
+    [[nodiscard]] const String & getProblemError(Problem p) const
     {
         return problems.at(p);
     }
@@ -807,7 +824,7 @@ struct Operation
                 else
                     arg.type->insertDefaultInto(*mutable_column);
                 ColumnPtr column = std::move(mutable_column);
-                column = column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse();
+                column = column->convertToFullIfWrapped();
 
                 auto serialization = arg.type->getDefaultSerialization();
                 serialization->serializeTextQuoted(*column, /*row_num=*/ 0, buf, FormatSettings());
@@ -834,7 +851,7 @@ struct Operation
     /// Returns a string that fits in the sentence "... while {}", e.g. "executing function: SELECT f(42)".
     /// If `multirow_query_only`, returns just the query (without "executing function: ") and includes
     /// an ARRAY JOIN with all rows even if `step` is ExecutingFunctionOnOneRow.
-    String describe(bool multirow_query_only = false) const
+    [[nodiscard]] String describe(bool multirow_query_only = false) const
     {
         WriteBufferFromOwnString buf;
 
@@ -912,9 +929,9 @@ struct Operation
                 try
                 {
                     /// Wrap the column value in array.
-                    DataTypePtr array_type = std::make_shared<DataTypeArray>(arg.type);
+                    DataTypePtr array_type = make_intrusive<DataTypeArray>(arg.type);
                     array_type_name = array_type->getName();
-                    ColumnPtr column = arg.column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse();
+                    ColumnPtr column = arg.column->convertToFullIfWrapped();
                     MutableColumnPtr mutable_column = IColumn::mutate(std::move(column));
                     MutableColumnPtr offsets_column = ColumnArray::ColumnOffsets::create();
                     offsets_column->insert(UInt64(mutable_column->size()));
@@ -996,9 +1013,6 @@ String reportResults(const std::vector<FunctionStats> & function_stats, size_t s
             function_lists["no valid overload found"].push_back(name);
         else if (stats.get(S_EXEC_ROW_OK) == 0)
             function_lists["no successful execution"].push_back(name);
-
-        //if (stats.get(S_NONDEFAULT_NULL) != 0)
-        //    function_lists["nondefault values behind NULLs"].push_back(name);
 
         by_time_max.emplace_back(stats.get(S_TIME_MAX_NS), name);
         by_time_total.emplace_back(stats.get(S_TIME_TOTAL_NS), name);
@@ -1144,6 +1158,15 @@ bool typeCanHaveNanOrIncomparableFields(const DataTypePtr & type)
     return found;
 }
 
+/// With a scale other than 0, `floor`, `ceil` and `trunc` of floats are not exactly idempotent: `floor(0.29, 2)` is 0.28, because
+/// `0.29 * 100` is less than 29. They implement `getPossibleResults` for this reason.
+bool isInexactRounding(const String & function_name, const ColumnsWithTypeAndName & args)
+{
+    static const std::unordered_set<String> rounding_functions = {"floor", "ceil", "trunc"};
+    return args.size() == 2 && rounding_functions.contains(function_name) && isFloat(removeLowCardinalityAndNullable(args[0].type))
+        && args[1].column->getInt(0) != 0;
+}
+
 bool isAnyArgumentDynamicallyTyped(const ColumnsWithTypeAndName & args)
 {
     bool found = false;
@@ -1167,6 +1190,24 @@ bool isDefaultOrDummyAt(const IColumn & column, size_t n)
         return std::ranges::all_of(tuple->getColumns(), [n](const auto & element) { return isDefaultOrDummyAt(*element, n); });
     return column.isDefaultAt(n);
 }
+
+#if defined(ADDRESS_SANITIZER)
+/// ASan frees fake frames leaked by exceptions only at the next fake-frame allocation after `__asan_handle_no_return`,
+/// and only those below it. Called from the worker loop, this frees the frames of all previous iterations.
+NO_INLINE void allocateAsanFakeFrame()
+{
+    char anchor = 0;
+    __asan_address_is_poisoned(&anchor);
+}
+
+ALWAYS_INLINE void collectAsanFakeStackGarbage()
+{
+    __asan_handle_no_return();
+    allocateAsanFakeFrame();
+}
+#else
+void collectAsanFakeStackGarbage() {}
+#endif
 
 }
 
@@ -1250,12 +1291,13 @@ struct FunctionsStressTestThread
             return;
 
         /// Boolean settings to randomize.
-        static constexpr std::array<std::string_view, 15> bool_settings = {{
+        static constexpr std::array<std::string_view, 16> bool_settings = {{
             "decimal_check_overflow",
             "enable_extended_results_for_datetime_functions",
             "allow_nonconst_timezone_arguments",
             "use_legacy_to_time",
             "function_locate_has_mysql_compatible_argument_order",
+            "function_concat_appends_elements_to_arrays_and_tuples",
             "allow_simdjson",
             "splitby_max_substrings_includes_remaining_string",
             "least_greatest_legacy_null_behavior",
@@ -1309,6 +1351,8 @@ struct FunctionsStressTestThread
 
         while (!thread_should_stop.load(std::memory_order_relaxed))
         {
+            collectAsanFakeStackGarbage();
+
             /// Pick random function, biased toward less-tested functions.
             /// Pick two random candidates and choose the one with fewer iterations.
             size_t a = thread_local_rng() % testable_functions.size();
@@ -1582,6 +1626,9 @@ struct FunctionsStressTestThread
         /// Generate simple types more often because most functions don't support complex types.
         bool allow_complex_types = thread_local_rng() % 2 == 0;
         String type_name = FunctionGenerateRandomStructure::generateRandomDataType(thread_local_rng, /*allow_suspicious_lc_types=*/ true, allow_complex_types);
+        /// `generateRandomStructure` does not know this type.
+        if (type_name == "Float32" && thread_local_rng() % 2 == 0)
+            type_name = "BFloat16";
         res.type = DataTypeFactory::instance().get(type_name);
 
         res.column = fillColumnWithRandomData(res.type, options.rows_per_batch, /*max_array_length=*/ 4, /*max_string_length=*/ 80, thread_local_rng, /*fuzzy=*/ true);
@@ -1607,7 +1654,7 @@ struct FunctionsStressTestThread
 
                 /// mask = greater(abs(res), limit)
                 ColumnsWithTypeAndName args {comparand};
-                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), std::make_shared<DataTypeUInt64>(), "limit");
+                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), make_intrusive<DataTypeUInt64>(), "limit");
                 auto func = FunctionFactory::instance().get("greater", context)->build(args);
                 mask.type = func->getResultType();
                 mask.column = func->execute(args, mask.type, options.rows_per_batch, false);
@@ -1641,7 +1688,7 @@ struct FunctionsStressTestThread
                     {
                         if (lc->getDictionaryType()->equals(*new_type))
                         {
-                            new_type = std::make_shared<DataTypeLowCardinality>(new_type);
+                            new_type = make_intrusive<DataTypeLowCardinality>(new_type);
                             auto lc_col = new_type->createColumn();
                             assert_cast<ColumnLowCardinality &>(*lc_col).insertRangeFromFullColumn(*new_column, 0, new_column->size());
                             new_column = std::move(lc_col);
@@ -1846,6 +1893,16 @@ struct FunctionsStressTestThread
                 if (!bulk_exception)
                     stats.reportProblem(P_BULK_SUCCESS_BUT_ROW_ERROR, fmt::format("single-row query: {} multi-row query: {}; exception: {}", operation.describe(), operation.describe(true), getCurrentExceptionMessage(true)));
 
+                /// `Nothing` has no values, so an exception for a row of this type does not break the property.
+                if (!operation.args.empty() && !isNothing(operation.args[0].type)
+                    && isSameTypeWithTimeZones(*result_type, *operation.args[0].type))
+                {
+                    if (resolved_function->isIdempotent(operation.args))
+                        stats.reportProblem(P_BROKEN_IDEMPOTENCE, fmt::format("{} exception: {}", operation.describe(), getCurrentExceptionMessage(true)));
+                    if (resolved_function->isInvolution(operation.args))
+                        stats.reportProblem(P_BROKEN_INVOLUTION, fmt::format("{} exception: {}", operation.describe(), getCurrentExceptionMessage(true)));
+                }
+
                 any_failed_row = row_idx;
                 continue;
             }
@@ -1995,7 +2052,7 @@ struct FunctionsStressTestThread
 
             /// Avoid insertRangeFrom between columns of different constness (if the function is
             /// being weird and returning different constness for different rows).
-            row_result = row_result->convertToFullColumnIfConst()->convertToFullColumnIfReplicated()->convertToFullColumnIfSparse();
+            row_result = row_result->convertToFullIfWrapped();
             if (!mutable_result)
             {
                 chassert(mutable_valid_args.empty());
@@ -2053,7 +2110,7 @@ struct FunctionsStressTestThread
     static void getPermutationToSortColumn(const DataTypePtr & type, const ColumnPtr & col, IColumnPermutation & perm, EqualRanges & equal_ranges, FunctionStats & stats, const Operation & operation)
     {
         perm.resize(col->size());
-        std::iota(perm.begin(), perm.end(), 0);
+        iota(perm.data(), perm.size(), size_t{0});
         EqualRanges nontrivial_equal_ranges {{0, col->size()}};
         col->updatePermutation(
             IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable,
@@ -2092,6 +2149,97 @@ struct FunctionsStressTestThread
                     stats.reportProblem(P_UNEXPECTED_ERROR, fmt::format("updatePermutation said {} < {}, but compareAt said first {} second; {}", valueToString(type, col, perm[row]), valueToString(type, col, perm[row + 1]), cmp == 0 ? "==" : ">", operation.describe()));
             }
         }
+    }
+
+    /// Checks `isIdempotent`, `isInvolution` and `getPossibleResults` by a second call with `result` as the first argument.
+    void checkSecondCall(FunctionStats & stats)
+    {
+        const bool idempotent = resolved_function->isIdempotent(valid_args);
+        const bool involution = resolved_function->isInvolution(valid_args);
+        if (!idempotent && !involution)
+            return;
+
+        const size_t num_rows = result->size();
+        Operation second_operation = operation;
+        auto & second_args = second_operation.args;
+        /// The result type can depend on which of the arguments are constant, so keep it as in the first call.
+        second_args[0].column = result->convertToFullColumnIfConst();
+        if (valid_args[0].column->isConst())
+            second_args[0].column = ColumnConst::create(second_args[0].column->cut(0, 1), num_rows);
+        second_args[0].type = result_type;
+
+        const auto report = [&](Problem problem, size_t row, const String & error)
+        {
+            stats.reportProblem(problem, fmt::format("{}; SELECT {}; SELECT {};", error, operation.formatFunctionCall(row), second_operation.formatFunctionCall(row)));
+        };
+
+        if (idempotent)
+        {
+            if (const auto possible_results = resolved_function->getPossibleResults(second_args, num_rows))
+            {
+                for (size_t row = 0; row < num_rows; ++row)
+                {
+                    if (!possible_results->getBool(row))
+                    {
+                        report(P_BROKEN_IDEMPOTENCE, row, "getPossibleResults says that the result is not possible");
+                        break;
+                    }
+                }
+            }
+        }
+
+        const bool check_idempotence = idempotent && !isInexactRounding(resolved_function->getName(), valid_args);
+        if (!check_idempotence && !involution)
+            return;
+
+        DataTypePtr second_type;
+        ColumnPtr second_result;
+        try
+        {
+            auto args_without_non_const_columns = second_args;
+            for (auto & arg : args_without_non_const_columns)
+                if (!arg.column->isConst())
+                    arg.column.reset();
+
+            const auto second_function = getOverloadResolver(testable_functions[operation.function_idx])->build(args_without_non_const_columns);
+            second_type = second_function->getResultType();
+            second_result = second_function->prepare(args_without_non_const_columns)->execute(second_args, second_type, num_rows, /*dry_run=*/ false);
+        }
+        catch (Exception & e)
+        {
+            if (isOuterGuardError(e.code()))
+                throw;
+            report(involution ? P_BROKEN_INVOLUTION : P_BROKEN_IDEMPOTENCE, 0, fmt::format("the second call failed: {}", getCurrentExceptionMessage(true)));
+            return;
+        }
+
+        second_result = second_result->convertToFullColumnIfConst();
+        const auto check = [&](Problem problem, const DataTypePtr & expected_type, const ColumnPtr & expected)
+        {
+            if (!isSameTypeWithTimeZones(*second_type, *expected_type))
+            {
+                report(problem, 0, fmt::format("the second call returned the type {} instead of {}", second_type->getName(), expected_type->getName()));
+                return;
+            }
+
+            const auto full_expected = expected->convertToFullColumnIfConst();
+            for (size_t row = 0; row < num_rows; ++row)
+            {
+                const auto value = valueToString(second_type, second_result, row);
+                const auto expected_value = valueToString(expected_type, full_expected, row);
+                /// `compareAt` does not distinguish `0.` and `-0.`, but the text does.
+                if (value != expected_value || second_result->compareAt(row, row, *full_expected, /*nan_direction_hint=*/ -1) != 0)
+                {
+                    report(problem, row, fmt::format("the second call returned {} instead of {}", value, expected_value));
+                    return;
+                }
+            }
+        };
+
+        if (check_idempotence)
+            check(P_BROKEN_IDEMPOTENCE, result_type, result);
+        if (involution)
+            check(P_BROKEN_INVOLUTION, valid_args[0].type, valid_args[0].column);
     }
 
     void checkFunctionExecutionResults()
@@ -2146,11 +2294,19 @@ struct FunctionsStressTestThread
             /// Skip isInjective mismatch for Dynamic/Variant/Object types: the adaptors intentionally
             /// return false (conservative) because injectivity of the underlying function does not hold
             /// on the mixed-type domain, and the resolver lacks full type information before build().
-            if (!isAnyArgumentDynamicallyTyped(valid_args))
+            /// A result type admitting at most one value is skipped for the same reason: it is known
+            /// only after build(), so the resolver can still claim what the built function declines.
+            /// So is a built function declining over an argument that can be NULL: the default implementation
+            /// for NULLs maps such rows to NULL or to `f(default)`, which only the built function sees.
+            bool built_declines_over_null = resolver_injective && !injective
+                && std::ranges::any_of(valid_args, [](const auto & arg) { return isNullableOrLowCardinalityNullable(arg.type); });
+            if (!isAnyArgumentDynamicallyTyped(valid_args) && !isNothing(removeNullable(result_type)) && !built_declines_over_null)
             {
                 stats.reportProblem(P_UNEXPECTED_ERROR, fmt::format("isInjective mismatch between IFunctionOverloadResolver ({}) and IFunctionBase ({}); {}", resolver_injective, injective, operation.describe()));
             }
         }
+
+        checkSecondCall(stats);
 
         bool has_monotonicity = resolved_function->hasInformationAboutMonotonicity();
 
@@ -2362,11 +2518,11 @@ String formatStackTrace(const StackTrace & stack_trace)
     {
         const void * frame = stack_trace.getFramePointers()[i];
         const auto resolved = StackTrace::tryResolveAddress(frame);
-        const SymbolIndex::Symbol * symbol = symbol_index ? symbol_index->findSymbol(frame) : nullptr;
+        const SymbolIndex::Symbol * symbol = symbol_index ? symbol_index->findSymbolByAddress(frame) : nullptr;
         String address = resolved.address ? fmt::format("{}", resolved.address) : "<unknown>";
         if (resolved.kind == StackTrace::AddressKind::OtherObject)
             address += fmt::format(" in {}", resolved.object);
-        res += fmt::format("\n{}. {} {}", i, address, symbol ? demangle(symbol->name) : "?");
+        res += fmt::format("\n{}. {} {}", i, address, symbol ? demangle(symbol_index->getSymbolNameCString(*symbol)) : "?");
     }
     return res;
 }
@@ -2381,7 +2537,7 @@ TEST(FunctionsStress, stress)
 
     /// Set up console logging so that LOG_ERROR output is visible in the test log.
     /// Without this, the root logger has a nullptr channel and all messages are silently discarded.
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("information");
 

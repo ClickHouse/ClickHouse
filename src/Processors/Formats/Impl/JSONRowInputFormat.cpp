@@ -9,12 +9,12 @@ namespace DB
 {
 
 JSONRowInputFormat::JSONRowInputFormat(ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : JSONRowInputFormat(std::make_unique<PeekableReadBuffer>(in_), header_, params_, format_settings_)
+    : JSONRowInputFormat(std::make_unique<PeekableReadBuffer>(in_), std::move(header_), std::move(params_), format_settings_)
 {
 }
 
 JSONRowInputFormat::JSONRowInputFormat(std::unique_ptr<PeekableReadBuffer> buf, SharedHeader header_, DB::IRowInputFormat::Params params_, const DB::FormatSettings & format_settings_)
-    : JSONEachRowRowInputFormat(*buf, header_, params_, format_settings_, false), validate_types_from_metadata(format_settings_.json.validate_types_from_metadata), peekable_buf(std::move(buf))
+    : JSONEachRowRowInputFormat(*buf, std::move(header_), std::move(params_), format_settings_, false), validate_types_from_metadata(format_settings_.json.validate_types_from_metadata), peekable_buf(std::move(buf))
 {
 }
 
@@ -22,6 +22,7 @@ void JSONRowInputFormat::readPrefix()
 {
     skipBOMIfExists(*peekable_buf);
 
+    parse_as_json_each_row = false;
     PeekableReadBufferCheckpoint checkpoint(*peekable_buf);
     NamesAndTypesList names_and_types_from_metadata;
 
@@ -61,8 +62,8 @@ void JSONRowInputFormat::readSuffix()
 
 void JSONRowInputFormat::setReadBuffer(DB::ReadBuffer & in_)
 {
-    peekable_buf = std::make_unique<PeekableReadBuffer>(in_);
-    JSONEachRowRowInputFormat::setReadBuffer(*peekable_buf);
+    peekable_buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    JSONEachRowRowInputFormat::setReadBufferWithoutBOMWrapping(*peekable_buf);
 }
 
 void JSONRowInputFormat::resetReadBuffer()
@@ -112,6 +113,7 @@ void registerInputFormatJSON(FormatFactory & factory)
     {
         return std::make_shared<JSONRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     });
+    factory.markInputFormatIsText("JSON");
 
     factory.markFormatSupportsSubsetOfColumns("JSON");
 
@@ -153,56 +155,30 @@ ClickHouse supports [NULL](/reference/syntax), which is displayed as `null` in t
 Example:
 
 ```sql
-SELECT SearchPhrase, count() AS c FROM test.hits GROUP BY SearchPhrase WITH TOTALS ORDER BY c DESC LIMIT 5 FORMAT JSON
+SELECT SearchPhrase, count() AS c FROM datasets.metrica_hits GROUP BY SearchPhrase WITH TOTALS ORDER BY c DESC LIMIT 5 FORMAT JSON
 ```
 
 ```json
 {
-        "meta":
-        [
-                {
-                        "name": "num",
-                        "type": "Int32"
-                },
-                {
-                        "name": "str",
-                        "type": "String"
-                },
-                {
-                        "name": "arr",
-                        "type": "Array(UInt8)"
-                }
-        ],
-
-        "data":
-        [
-                {
-                        "num": 42,
-                        "str": "hello",
-                        "arr": [0,1]
-                },
-                {
-                        "num": 43,
-                        "str": "hello",
-                        "arr": [0,1,2]
-                },
-                {
-                        "num": 44,
-                        "str": "hello",
-                        "arr": [0,1,2,3]
-                }
-        ],
-
-        "rows": 3,
-
-        "rows_before_limit_at_least": 3,
-
-        "statistics":
-        {
-                "elapsed": 0.001137687,
-                "rows_read": 3,
-                "bytes_read": 24
-        }
+    "meta": [
+        {"name": "SearchPhrase", "type": "String"},
+        {"name": "c", "type": "UInt64"}
+    ],
+    "data": [
+        {"SearchPhrase": "", "c": 8267016},
+        {"SearchPhrase": "ст 12.168.0.1", "c": 3567},
+        {"SearchPhrase": "orton", "c": 2402},
+        {"SearchPhrase": "игры лица и гым чан дизайн", "c": 2166},
+        {"SearchPhrase": "imgsrc", "c": 1848}
+    ],
+    "totals": {"SearchPhrase": "", "c": 8873898},
+    "rows": 5,
+    "rows_before_limit_at_least": 132256,
+    "statistics": {
+        "elapsed": 0.71237948,
+        "rows_read": 8873898,
+        "bytes_read": 58185050
+    }
 }
 ```
 

@@ -13,6 +13,10 @@ doc_type: 'reference'
 
 计算算术平均值。
 
+对于整数参数，总和会在符号性相同的整数类型中累加 (`Int8`..`Int64` 使用 `Int64`，`UInt8`..`UInt64` 使用 `UInt64`，更宽的整数则使用参数类型本身) ，因此可能发生溢出并导致结果错误，例如 `Int64` 值接近该类型的上下限时。
+为避免这种情况，请将参数转换为更宽的类型：使用 `avg(toInt128(x))` 时，只要总和不超出 `Int128` 的范围，就会精确累加；使用 `avg(toFloat64(x))` 时，则为近似累加。
+在这两种情况下，结果均为 `Float64`，因此对于超过 2^53 的值，平均值本身是近似值，例如 `avg(toInt128(9007199254740993))` 返回 `9007199254740992`。
+
 **语法**
 
 ```sql
@@ -25,7 +29,7 @@ avg(x)
 
 **返回值**
 
-返回算术平均值。如果 `x` 是数值，结果为 `Float64`；如果 `x` 为空，则返回 `NaN`。如果 `x` 是日期、时间或时间间隔，结果与 `x` 的类型相同：平均值会四舍五入到最接近的可表示值；如果 `x` 为空，则返回该类型的零值。返回类型可以是 [`Float64`](/zh/reference/data-types/float)、[`Date`](/zh/reference/data-types/date)、[`Date32`](/zh/reference/data-types/date32)、[`DateTime`](/zh/reference/data-types/datetime)、[`DateTime64(P)`](/zh/reference/data-types/datetime64)、[`Time`](/zh/reference/data-types/time)、[`Time64(P)`](/zh/reference/data-types/time64) 或 [`Interval`](/zh/reference/data-types/special-data-types/interval)
+返回算术平均值。如果 `x` 是数值，结果为 `Float64`；如果 `x` 为空，则返回非数字。如果 `x` 是日期、时间或时间间隔，结果与 `x` 的类型相同：平均值会四舍五入到最接近的可表示值；如果 `x` 为空，则返回该类型的零值。如果 `x` 为 [`Nullable`](/zh/reference/data-types/nullable) 类型，结果类型为 `Nullable(T)`，其中 `T` 是对应的非 `Nullable` 类型 `x` 的结果类型 (数值输入为 `Float64`) ；输入为空时返回 `NULL`。返回类型可以是 [`Float64`](/zh/reference/data-types/float)、[`Date`](/zh/reference/data-types/date)、[`Date32`](/zh/reference/data-types/date32)、[`DateTime`](/zh/reference/data-types/datetime)、[`DateTime64(P)`](/zh/reference/data-types/datetime64)、[`Time`](/zh/reference/data-types/time)、[`Time64(P)`](/zh/reference/data-types/time64) 或 [`Interval`](/zh/reference/data-types/special-data-types/interval)
 
 **示例**
 

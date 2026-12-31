@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Interpreters/MaterializedCTE.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -13,7 +15,7 @@ namespace DB
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
-using MaterializedCTESet = std::unordered_set<MaterializedCTEPtr>;
+using MaterializedCTESet = UnorderedSetWithMemoryTracking<MaterializedCTEPtr>;
 
 
 class MaterializingCTEStep : public ITransformingStep
@@ -24,12 +26,9 @@ public:
         MaterializedCTEWeakPtr materialized_cte_
     );
 
-    String getName() const override { return "MaterializingCTE"; }
+    [[nodiscard]] String getName() const override { return "MaterializingCTE"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
-
-    void describeActions(JSONBuilder::JSONMap & map) const override;
-    void describeActions(FormatSettings & settings) const override;
 
 private:
 
@@ -47,9 +46,9 @@ private:
 class MaterializingCTEsStep : public IQueryPlanStep
 {
 public:
-    MaterializingCTEsStep(SharedHeaders input_headers_, std::vector<MaterializedCTEPtr> ctes_);
+    MaterializingCTEsStep(SharedHeaders input_headers_, VectorWithMemoryTracking<MaterializedCTEPtr> ctes_);
 
-    String getName() const override { return "MaterializingCTEs"; }
+    [[nodiscard]] String getName() const override { return "MaterializingCTEs"; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 
@@ -60,7 +59,7 @@ private:
     /// and hung below it, so it takes over that step's role as the owner keeping the CTEs alive
     /// until the pipeline is built. Holds exactly the CTEs whose plans hang below this node -
     /// a CTE claimed by someone else is owned by whoever attached its plan.
-    std::vector<MaterializedCTEPtr> ctes;
+    VectorWithMemoryTracking<MaterializedCTEPtr> ctes;
 };
 
 
@@ -78,9 +77,11 @@ class DelayedMaterializingCTEsStep final : public IQueryPlanStep
 {
 public:
 
-    DelayedMaterializingCTEsStep(SharedHeader input_header, std::vector<MaterializedCTEPtr> ctes_);
+    DelayedMaterializingCTEsStep(SharedHeader input_header, VectorWithMemoryTracking<MaterializedCTEPtr> ctes_, bool is_safety_net_);
 
-    String getName() const override { return "DelayedMaterializingCTEs"; }
+    [[nodiscard]] String getName() const override { return "DelayedMaterializingCTEs"; }
+
+    [[nodiscard]] bool isSafetyNet() const { return is_safety_net; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders, const BuildQueryPipelineSettings &) override;
 
@@ -99,7 +100,7 @@ public:
     /// atomically marking each as materialized. CTEs already marked are skipped.
     /// The plans must have already been optimized via `optimizePlans` in the
     /// first traversal of `resolveMaterializingCTEs`.
-    static std::vector<ClaimedCTE> makePlansForCTEs(DelayedMaterializingCTEsStep && step);
+    static VectorWithMemoryTracking<ClaimedCTE> makePlansForCTEs(DelayedMaterializingCTEsStep && step);
 
     /// Optimize each owned CTE's pre-built plan. Called by
     /// `resolveMaterializingCTEs`'s first traversal; the matching second
@@ -118,20 +119,18 @@ public:
 private:
     void updateOutputHeader() override { output_header = getInputHeaders().front(); }
 
-    std::vector<MaterializedCTEPtr> ctes;
+    VectorWithMemoryTracking<MaterializedCTEPtr> ctes;
+    /// Planted under `force_materialize_cte`: an enclosing plan materializes these CTEs
+    /// when this plan is attached to it.
+    bool is_safety_net;
 };
 
-/// Strip every `DelayedMaterializingCTEsStep` node from `plan`'s tree, at
-/// any depth. Called from `DelayedCreatingSetsStep::makePlansForSets` when
-/// attaching a pre-built IN-subquery plan for runtime set construction; the
-/// strip forces the outer query plan to win `is_materialization_planned`
-/// for every referenced CTE so the outer `MaterializingCTEsStep`'s
-/// `DelayedPortsProcessor` becomes the single point that gates every
-/// reader. Nested `DelayedCreatingSetsStep` source plans (held in
-/// `subqueries`, not in the immediate node tree) are not touched.
-void removeAllDelayedMaterializingCTEsStep(QueryPlan & plan);
+/// Strip every safety-net `DelayedMaterializingCTEsStep` at any depth of `plan`'s tree. A step that is
+/// not a safety net is the root of a plan built on its own (`view()`) and writes that plan's CTEs.
+/// Nested `DelayedCreatingSetsStep` source plans (held in `subqueries`, not in the immediate node tree) are not touched.
+void removeSafetyNetDelayedMaterializingCTEsSteps(QueryPlan & plan);
 
-/// Same as `removeAllDelayedMaterializingCTEsStep`, but restricted to the CTEs
+/// Strip, at any depth of `plan`'s tree, the `DelayedMaterializingCTEsStep` entries for the CTEs
 /// in `ctes_to_remove`: a step that also owns CTEs outside that set keeps those
 /// and stays in the plan. Used by `ReadFromMerge` and the parallel replicas local
 /// plan to stop a nested plan from claiming a CTE that the outer query references

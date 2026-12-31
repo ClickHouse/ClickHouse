@@ -3,10 +3,12 @@
 
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Core/ProtocolDefines.h>
 
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/AlignedBuffer.h>
 
 #include <Formats/FormatSettings.h>
@@ -16,7 +18,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
 #include <Common/FieldVisitorToCastedLiteral.h>
-#include <Parsers/parseFieldFromCastedLiteral.h>
+#include <DataTypes/parseFieldFromCastedLiteral.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -159,15 +161,12 @@ Field DataTypeAggregateFunction::getDefault() const
     return field;
 }
 
-bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type, const DataTypePtr & rhs_state_type, bool ignore_variant)
+bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type, const DataTypePtr & rhs_state_type)
 {
     const auto * lhs_state = typeid_cast<const DataTypeAggregateFunction *>(lhs_state_type.get());
     const auto * rhs_state = typeid_cast<const DataTypeAggregateFunction *>(rhs_state_type.get());
 
     if (!lhs_state || !rhs_state)
-        return false;
-
-    if (!ignore_variant && lhs_state->function->getStateVariant() != rhs_state->function->getStateVariant())
         return false;
 
     if (lhs_state->function->getName() != rhs_state->function->getName())
@@ -208,14 +207,6 @@ bool DataTypeAggregateFunction::nameMatchesState(const String & state_type_name,
     return strictEquals(aggregate_state_type->function->getNormalizedStateType(), function->getNormalizedStateType());
 }
 
-void DataTypeAggregateFunction::checkSupportedFunctions(const AggregateFunctionPtr & function)
-{
-    if (function->isOnlyWindowFunction())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "The function '{}' can only be used as a window function, not as an aggregate function, "
-                        "so its state cannot be used as a data type", function->getName());
-}
-
 void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
 {
     hash.update(getFunctionName());
@@ -227,23 +218,11 @@ void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
         arg_type->updateHash(hash);
     if (version)
         hash.update(*version);
-    hash.update(static_cast<UInt8>(function->getStateVariant()));
-}
-
-bool DataTypeAggregateFunction::equalsIgnoringVariant(const IDataType & rhs) const
-{
-    if (typeid(rhs) != typeid(*this))
-        return false;
-
-    auto lhs_state_type = function->getNormalizedStateType();
-    auto rhs_state_type = typeid_cast<const DataTypeAggregateFunction &>(rhs).function->getNormalizedStateType();
-
-    return strictEquals(lhs_state_type, rhs_state_type, /*ignore_variant=*/ true);
 }
 
 bool DataTypeAggregateFunction::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     auto lhs_state_type = function->getNormalizedStateType();
@@ -348,9 +327,8 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function = AggregateFunctionFactory::instance().get(function_name, action, argument_types, params_row, properties);
-    DataTypeAggregateFunction::checkSupportedFunctions(function);
 
-    return std::make_shared<DataTypeAggregateFunction>(function, argument_types, params_row, version);
+    return make_intrusive<DataTypeAggregateFunction>(function, argument_types, params_row, version);
 }
 
 /// `choose_version` returns the version to pin on a versioned aggregate function type, or nothing
@@ -376,7 +354,7 @@ static void setVersionToAggregateFunctionsImpl(
         if (aggregate_function_type->hasExplicitVersion() && aggregate_function_type->getVersion() == new_version)
             return column_type;
 
-        auto new_type = std::make_shared<DataTypeAggregateFunction>(
+        auto new_type = make_intrusive<DataTypeAggregateFunction>(
             function, aggregate_function_type->getArgumentsDataTypes(), aggregate_function_type->getParameters(), new_version);
 
         /// A custom name is part of the observable type and must survive the replacement. The only
@@ -442,7 +420,7 @@ void registerDataTypeAggregateFunction(DataTypeFactory & factory)
             .description = R"DOCS_MD(
 ## Description {#description}
 
-All [Aggregate functions](/reference/functions/aggregate-functions) in ClickHouse have
+All [Aggregate functions](/reference/functions/aggregate-functions/index) in ClickHouse have
 an implementation-specific intermediate state that can be serialized to an
 `AggregateFunction` data type and stored in a table. This is usually done by
 means of a [materialized view](/reference/statements/create/view).
@@ -534,6 +512,18 @@ SELECT uniq(UserID) FROM table
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
+The name of the aggregate function does not have to be repeated with the `-Merge` combinator.
+The aggregate function [`merge`](/reference/functions/aggregate-functions/merge) takes the function and its parameters from the type of the state.
+An aggregate function also merges the states of itself if a state is passed as its only argument
+(see the [`implicit_merge_of_aggregate_function_states`](/reference/settings/session-settings#implicit_merge_of_aggregate_function_states) setting).
+So the following two queries return the same result as well:
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
 ## Usage Example {#usage-example}
 
 See [AggregatingMergeTree](/reference/engines/table-engines/mergetree-family/aggregatingmergetree) engine description.
@@ -556,32 +546,36 @@ bool hasAggregateFunctionType(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & t) { return WhichDataType(t).isAggregateFunction(); });
 }
 
-namespace
-{
-
-/// The state versions of all `AggregateFunction` types in `type` (including nested ones), in a fixed traversal order.
-std::vector<size_t> getAggregateStateVersions(const IDataType & type)
-{
-    std::vector<size_t> versions;
-    forEachInTypeTree(type, [&](const IDataType & child)
-    {
-        if (const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&child))
-            versions.push_back(aggregate_type->getVersion());
-    });
-    return versions;
-}
-
-}
-
 bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs)
 {
-    return getAggregateStateVersions(lhs) == getAggregateStateVersions(rhs);
+    checkStackSize();
+
+    const auto * lhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&lhs);
+    const auto * rhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&rhs);
+    if (!lhs_aggregate != !rhs_aggregate)
+        return false;
+    if (lhs_aggregate && lhs_aggregate->getVersion() != rhs_aggregate->getVersion())
+        return false;
+
+    const size_t num_children = lhs.getNumberOfChildren();
+    if (num_children != rhs.getNumberOfChildren())
+        return false;
+    for (size_t i = 0; i < num_children; ++i)
+    {
+        if (!haveSameAggregateStateVersions(*lhs.getChild(i), *rhs.getChild(i)))
+            return false;
+    }
+    return true;
 }
 
 ColumnPtr relabelAggregateStateVersions(const ColumnPtr & column, const DataTypePtr & type)
 {
     if (const auto * const_column = typeid_cast<const ColumnConst *>(column.get()))
         return ColumnConst::create(relabelAggregateStateVersions(const_column->getDataColumnPtr(), type), column->size());
+
+    if (const auto * replicated_column = typeid_cast<const ColumnReplicated *>(column.get()))
+        return ColumnReplicated::create(
+            relabelAggregateStateVersions(replicated_column->getNestedColumn(), type), replicated_column->getIndexesColumn());
 
     auto relabelled_column = type->createColumn();
     relabelled_column->insertRangeFrom(*recursiveRemoveSparse(column), 0, column->size());

@@ -1,11 +1,13 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/pushDownLabelMatchers.h>
 
+#include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperatorCountValues.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperatorQuantile.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorAnd.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorUnless.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyComparisonOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
@@ -77,6 +79,15 @@ namespace
             && node->children.at(1)->result_type == ResultType::INSTANT_VECTOR;
     }
 
+    /// Whether the function gives one result series, with the same labels, for each series of its range vector.
+    /// TODO: `double_exponential_smoothing` is left out: it fails on a wrong factor only when it gets samples, so a matcher
+    /// that filters its series away would hide that error.
+    bool isLabelPreservingRangeFunction(std::string_view function_name)
+    {
+        return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)
+            || isFunctionIntegral(function_name);
+    }
+
     /// Returns the argument whose series become the node's result series with the same labels, or nullptr.
     const Node * getLabelPreservingArgument(const Node * node)
     {
@@ -90,9 +101,7 @@ namespace
             case NodeType::Function:
             {
                 const auto & function_name = static_cast<const PrometheusQueryTree::Function *>(node)->function_name;
-                bool is_function_over_range = isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name)
-                    || isFunctionPredictLinear(function_name);
-                if (!is_function_over_range)
+                if (!isLabelPreservingRangeFunction(function_name))
                     return nullptr;
                 for (const auto * argument : node->children)
                 {
@@ -122,12 +131,15 @@ namespace
     /// Whether the series of the node come from one metric, so they stay different after the metric name is dropped.
     bool hasSingleMetricName(const Node * node)
     {
+        checkStackSize();
+
         if (node->node_type == NodeType::InstantSelector)
         {
             const auto & matchers = static_cast<const PrometheusQueryTree::InstantSelector *>(node)->matchers;
             return std::ranges::any_of(matchers, [](const Matcher & matcher)
             {
-                return matcher.label_name == kMetricName && matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ;
+                return matcher.label_name == kMetricName && matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ
+                    && !matcher.label_value.empty();
             });
         }
         const auto * argument = getLabelPreservingArgument(node);
@@ -169,6 +181,8 @@ namespace
     /// Returns the matchers which every series of the node's result satisfies, except the ones on the metric name.
     MatcherList getCommonMatchers(const Node * node)
     {
+        checkStackSize();
+
         if (node->node_type == NodeType::InstantSelector)
         {
             MatcherList matchers = static_cast<const PrometheusQueryTree::InstantSelector *>(node)->matchers;
@@ -202,6 +216,8 @@ namespace
     /// Adds the matchers to the selectors of the node, so it returns only the result series which satisfy them.
     void addMatchers(const Node * node, const MatcherList & matchers)
     {
+        checkStackSize();
+
         if (matchers.empty())
             return;
 
@@ -250,6 +266,8 @@ namespace
 
     size_t countBinaryOperators(const Node * node)
     {
+        checkStackSize();
+
         size_t count = (node->node_type == NodeType::BinaryOperator) ? 1 : 0;
         for (const auto * child : node->children)
             count += countBinaryOperators(child);
@@ -258,6 +276,8 @@ namespace
 
     void pushDownAcrossBinaryOperators(const Node * node)
     {
+        checkStackSize();
+
         for (const auto * child : node->children)
             pushDownAcrossBinaryOperators(child);
 

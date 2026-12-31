@@ -27,6 +27,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Disable force_primary_key_reverse_order: `indexHint` results depend on the granule boundaries, which depend on the key direction
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 USER_PUB="user_pub_${CLICKHOUSE_DATABASE}"
 USER_ALIAS="user_alias_${CLICKHOUSE_DATABASE}"
 USER_SOURCE="user_source_${CLICKHOUSE_DATABASE}"
@@ -41,7 +44,7 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
         secret_alias Int32 ALIAS secret,
         secret_alias_expression Int32 ALIAS secret_alias + 1
     )
-    ENGINE = MergeTree ORDER BY secret SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0;
+    ENGINE = MergeTree ORDER BY secret SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
     INSERT INTO t_prewhere_alias (secret, pub) SELECT number * 100, number FROM numbers(8);
 

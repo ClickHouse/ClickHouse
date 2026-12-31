@@ -9,6 +9,7 @@ class QueryNode;
 
 /** Convert `if` with constant condition or `multiIf` with single constant condition into true condition argument value
   * or false condition argument value.
+  * Not done when the other argument contains an aggregate function or `arrayJoin`.
   *
   * Example: SELECT if(1, true_value, false_value);
   * Result: SELECT true_value;
@@ -25,6 +26,20 @@ public:
 
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 
+};
+
+/** Remove the -If combinator of an aggregate function with a constant true condition, so that the optimizations of
+  * the function without it apply. Not done when the result type changes.
+  *
+  * Example: SELECT uniqExactIf(s, 1);
+  * Result: SELECT uniqExact(s);
+  */
+class AggregateFunctionIfConstantConditionPass final : public IQueryTreePass
+{
+public:
+    String getName() override { return "AggregateFunctionIfConstantCondition"; }
+    String getDescription() override { return "Remove the -If combinator with constant true condition."; }
+    void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 };
 
 /// Whether `IfConstantConditionPass` leaves the expressions of `query_node` unfolded, because folding them would merge

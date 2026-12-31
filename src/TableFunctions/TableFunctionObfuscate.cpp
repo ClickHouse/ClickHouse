@@ -1,8 +1,6 @@
 #include <Core/Names.h>
-#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Processors/Sources/ObfuscateSource.h>
@@ -15,11 +13,6 @@
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool allow_experimental_analyzer;
-}
-
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -56,17 +49,11 @@ ColumnsDescription TableFunctionObfuscate::getActualTableStructure(ContextPtr co
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
-    SharedHeader sample_block;
-
     /// Interpret the inner query with the same context adjustments as the execution
-    /// in `ObfuscateSource`, in particular so that positional arguments are resolved
-    /// even on secondary-query (remote-shard) contexts.
+    /// in `ObfuscateSource`.
     auto inner_context = ObfuscateSource::makeInnerContext(context);
 
-    if (inner_context->getSettingsRef()[Setting::allow_experimental_analyzer])
-        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], inner_context);
-    else
-        sample_block = InterpreterSelectWithUnionQuery::getSampleBlock(create.children[0], inner_context);
+    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], inner_context);
 
     /// Neither the `obfuscate_*` settings nor the output types are validated here, although that would
     /// let `DESCRIBE` and `CREATE VIEW` reject a definition that throws on every read. Both checks
@@ -106,11 +93,11 @@ Obfuscates the result of a query, producing a table that retains some statistica
 
 It is designed to publish almost real production data for usage in benchmarks. The transformation is deterministic for a given seed, controlled by the `obfuscate_*` settings. It uses some cryptographic primitives, but the result should never be considered secure.
 
-Some pieces of the data are intentionally preserved exactly, matching the `clickhouse obfuscator` tool: `Date` values pass through unchanged; `DateTime` values keep the exact source date component (as displayed in the column's timezone) and only obfuscate the time of day; `Nullable` columns keep the original null map, so which rows are `NULL` does not change; `Array` columns keep the original array sizes. Do not rely on this table function to hide dates or the pattern of missing values.
+Some pieces of the data are intentionally preserved exactly, matching the `clickhouse obfuscator` tool: `Date` and `Date32` values pass through unchanged; `DateTime` and `DateTime64` values keep the exact source date component (as displayed in the column's timezone) and only obfuscate the time of day (and the sub-second part); `Nullable` columns keep the original null map, so which rows are `NULL` does not change; `Array` and `Map` columns keep the original sizes. Do not rely on this table function to hide dates or the pattern of missing values.
 
-The table function is a repeating, effectively infinite source: it trains on the result of the inner query and then re-executes that query to generate obfuscated rows, advancing the seed on every pass. The passes form one continuous obfuscated stream, not independent re-obfuscations: the delta-based models (`Float32`/`Float64` and the time-of-day part of `DateTime`) carry their previous-value state across pass boundaries, exactly like the multi-pass mode of the `clickhouse obfuscator` tool. Always bound the output with an outer `LIMIT` (as in the example below); otherwise the query runs until cancelled.
+The table function is a repeating, effectively infinite source: it trains on the result of the inner query and then re-executes that query to generate obfuscated rows, advancing the seed on every pass. The passes form one continuous obfuscated stream, not independent re-obfuscations: the delta-based models (`BFloat16`/`Float32`/`Float64` and the time-of-day part of `DateTime`/`DateTime64`) carry their previous-value state across pass boundaries, exactly like the multi-pass mode of the `clickhouse obfuscator` tool. Always bound the output with an outer `LIMIT` (as in the example below); otherwise the query runs until cancelled.
 
-The set of supported column types is the one the `clickhouse obfuscator` tool implements: the native-width integers (`Int8`/`Int16`/`Int32`/`Int64` and their unsigned counterparts, including `Bool`), `Float32`, `Float64`, `Date`, `DateTime`, `String`, `FixedString`, `UUID`, and `Array` and `Nullable` wrappers around any of those. Every other type - including `Date32`, `DateTime64`, `Decimal`, `Enum`, `IPv4`, `IPv6`, `Tuple`, `Map`, `LowCardinality`, and the wide integers `Int128`/`UInt128`/`Int256`/`UInt256` - is rejected with a `NOT_IMPLEMENTED` exception instead of being passed through unobfuscated. Project such columns away or cast them to a supported type before obfuscating.
+The set of supported column types is the one the `clickhouse obfuscator` tool implements: integers of every width (including `Bool`), `Decimal`, `IPv4` and `IPv6` (a pseudorandom permutation that keeps the sign and the magnitude of the value up to a power of two), `BFloat16`, `Float32`, `Float64`, `Date`, `Date32`, `DateTime`, `DateTime64`, `String`, `FixedString`, `UUID`, `Enum8` and `Enum16` (a pseudorandom permutation of the values of the type), and the `Array`, `Nullable`, `LowCardinality`, `Tuple` and `Map` wrappers around any of those. Every other type - for example `Variant`, `Dynamic`, `JSON`, `Time`, `Time64` or `Interval` - is rejected with a `NOT_IMPLEMENTED` exception that names the type and the column, instead of being passed through unobfuscated. Project such columns away or cast them to a supported type before obfuscating.
 
 It cannot be persisted as a table: `CREATE TABLE ... AS obfuscate(...)` is rejected, because such a table builds its storage from the context captured at DDL time and could not interpret the query argument. Define an ordinary `VIEW` over `obfuscate` instead.
 

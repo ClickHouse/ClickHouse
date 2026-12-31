@@ -1,6 +1,7 @@
 {
+  "group": "Session Settings",
+  "root": "es/reference/settings/session-settings",
   "directory": "none",
-  "group": "Configuración de sesión",
   "pages": [
     "es/reference/settings/session-settings/additional",
     "es/reference/settings/session-settings/aggregate",
@@ -28,6 +29,7 @@
     "es/reference/settings/session-settings/azure-sdk",
     "es/reference/settings/session-settings/azure-upload",
     "es/reference/settings/session-settings/backup-restore",
+    "es/reference/settings/session-settings/bigquery",
     "es/reference/settings/session-settings/cast",
     "es/reference/settings/session-settings/cast-string",
     "es/reference/settings/session-settings/check",
@@ -167,6 +169,7 @@
     "es/reference/settings/session-settings/mysql-map",
     "es/reference/settings/session-settings/network",
     "es/reference/settings/session-settings/number-of",
+    "es/reference/settings/session-settings/obfuscate-markov",
     "es/reference/settings/session-settings/odbc-bridge",
     "es/reference/settings/session-settings/opentelemetry-start",
     "es/reference/settings/session-settings/opentelemetry-trace",
@@ -262,6 +265,5 @@
     "es/reference/settings/session-settings/weight-lowering",
     "es/reference/settings/session-settings/write-through-distributed-cache",
     "es/reference/settings/session-settings/other"
-  ],
-  "root": "es/reference/settings/session-settings"
+  ]
 }
