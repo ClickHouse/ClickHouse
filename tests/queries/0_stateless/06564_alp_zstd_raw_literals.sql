@@ -1,3 +1,4 @@
+-- Random settings limits: index_granularity=(8192, None); index_granularity_bytes=(1000000, None)
 -- Behind `ALP`, level 3 of `ZSTD` stores the literals raw when Huffman coding makes them less than 4% smaller.
 -- `NONE` hides `ALP` from `ZSTD`, so the columns with it show the size with the default rule of `ZSTD`.
 -- Without a codec, merges try `ALP` followed by the default codec (`enable_adaptive_codec_selection`).
