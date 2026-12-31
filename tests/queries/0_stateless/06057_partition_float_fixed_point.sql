@@ -114,7 +114,9 @@ DROP TABLE t_partition_wrapped_tuple;
 DROP TABLE IF EXISTS t_partition_alias_float;
 CREATE TABLE t_partition_alias_float (p Array(Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
 INSERT INTO t_partition_alias_float VALUES (['1000000.00', '0.00'], 1), (['1000000.01', '0.00'], 2), (['0.10', '0.10'], 3), (['2.00', '3.00', '3.00'], 4);
-ALTER TABLE t_partition_alias_float UPDATE id = 0 IN PARTITION tuple(array(CAST(1000000.01 AS Float32) AS x, CAST(x - x AS Float64))) WHERE 1 SETTINGS mutations_sync = 2; -- { serverError INVALID_PARTITION_VALUE }
+-- A `Replicated` database requires literal mutation selectors. Exercise the alias expression in a local partition drop.
+ALTER TABLE t_partition_alias_float UPDATE id = 0 IN PARTITION tuple(array(CAST(1000000.01 AS Float32), CAST(0 AS Float64))) WHERE 1 SETTINGS mutations_sync = 2; -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(CAST(1000000.01 AS Float32) AS x, CAST(x - x AS Float64))); -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(CAST(1000000.01 AS Float32) AS x, CAST(0 AS Float64))); -- { serverError INVALID_PARTITION_VALUE }
 ALTER TABLE t_partition_alias_float DROP PARTITION tuple(array(CAST(0.1 AS Float32) AS x, x));
 -- A lambda's local alias is invisible to its siblings and may shadow an outer alias.
