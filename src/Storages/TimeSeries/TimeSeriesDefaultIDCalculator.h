@@ -40,7 +40,7 @@ private:
         PaddedPODArray<UInt64> offsets;
 
         void add(std::string_view str);
-        std::string_view get(size_t i) const;
+        [[nodiscard]] std::string_view get(size_t i) const;
         void hash(PaddedPODArray<UInt128> & result) const;
         void clear();
     };
