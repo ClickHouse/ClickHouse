@@ -9,6 +9,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # it as `Nullable` before the mutation converting its type, must evaluate such a default on behalf of the
 # reading query, as for `p IN keys` written directly.
 
+# With parallel replicas a part may be read by a replica, which runs the query as the user of the cluster.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --enable_parallel_replicas=0"
+
 udf="udf_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT -m -q "
@@ -30,8 +33,9 @@ $CLICKHOUSE_CLIENT -m -q "
     -- Keep the part with the nullable column: the mutation of the type is never executed.
     SYSTEM STOP MERGES udf_conversion;
     ALTER TABLE udf_conversion MODIFY COLUMN f UInt8 DEFAULT 0 SETTINGS alter_sync = 0;
-    -- Changing only the default needs no conversion of the data.
-    ALTER TABLE udf_conversion MODIFY COLUMN f UInt8 DEFAULT arrayExists(${udf}, [p]) SETTINGS alter_sync = 0;
+    -- Changing only the default needs no conversion of the data. The conversion of a part sees only the column
+    -- it converts, so the default does not refer to other columns.
+    ALTER TABLE udf_conversion MODIFY COLUMN f UInt8 DEFAULT arrayExists(${udf}, [toUInt64(1)]) SETTINGS alter_sync = 0;
 "
 
 echo 'missing column'
