@@ -392,12 +392,8 @@ private:
     size_t countEncryptionLayers(const DiskPtr & disk)
     {
         size_t layers = 0;
-#if USE_SSL
         for (DiskPtr current = disk; current; current = current->getDelegateDiskIfExists())
             layers += (dynamic_cast<const DiskEncrypted *>(current.get()) != nullptr);
-#else
-        UNUSED(disk);
-#endif
         return layers;
     }
 #endif
@@ -570,7 +566,7 @@ public:
     }
 
 private:
-    std::shared_ptr<GCSObjectStorage> getStorageForCopy(const DiskPtr & disk, bool encrypted_in_backup) const
+    [[nodiscard]] std::shared_ptr<GCSObjectStorage> getStorageForCopy(const DiskPtr & disk, bool encrypted_in_backup) const
     {
         /// The disk client cannot apply backup headers (including GCS encryption headers), SSE-C or SSE-KMS.
         const auto & auth = settings.auth_settings;
@@ -586,7 +582,7 @@ private:
         return getStorageAtEndpoint(disk->getObjectStorage());
     }
 
-    std::shared_ptr<GCSObjectStorage> getStorageAtEndpoint(const ObjectStoragePtr & object_storage) const
+    [[nodiscard]] std::shared_ptr<GCSObjectStorage> getStorageAtEndpoint(const ObjectStoragePtr & object_storage) const
     {
         auto storage = std::dynamic_pointer_cast<GCSObjectStorage>(getInnermostObjectStorage(object_storage));
         if (!storage || !storage->canCopyBetweenBucketsAt(uri.endpoint))
