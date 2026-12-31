@@ -774,7 +774,7 @@ public:
         ~RightTableData();
 
         /// Declared before `tables`, whose growers point to it, so that it outlives them.
-        JoinGrowthBudget growth_budget{total_bytes};
+        JoinGrowthBudget growth_budget;
 
         /// The clauses of a block run in sequence. Each worker can use one arena across all clauses.
         VectorWithMemoryTracking<std::unique_ptr<Arena>> arenas;

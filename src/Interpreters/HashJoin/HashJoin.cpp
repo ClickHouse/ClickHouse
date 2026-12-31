@@ -3172,12 +3172,15 @@ bool HashJoin::openRound(bool last, SpillCheck spill_check, size_t workers)
         round.arena_left = candidate.arena_bytes;
         round.spare = round.check_room ? room - peak : 0;
         round.reserved_bytes = reserved;
-        data->growth_budget.beginRound(
-            table.cellSize(),
-            round.max_workers,
-            checked ? candidate.bucket_cells : 0,
-            build_owner == Owner::Spilling ? data->budget->getLimit() / 2 : 0,
-            (round.max_workers - 1) * scatter);
+        size_t max_cells = checked ? candidate.bucket_cells : 0;
+        if (checked && may_reach_max_bytes)
+        {
+            /// A table that grows as the keys come changes to the Robin Hood mode before it takes the join to `max_bytes_in_join`.
+            const size_t other_bytes = getTotalByteCount() - table.bufferBytes() + candidate.arena_bytes;
+            const size_t max_table_bytes = max_bytes_in_join - std::min(max_bytes_in_join, other_bytes);
+            max_cells = std::min(max_cells, std::max<size_t>(1, max_table_bytes / (buckets * table.cellSize())));
+        }
+        data->growth_budget.beginRound(table.cellSize(), round.max_workers, max_cells, (round.max_workers - 1) * scatter);
         data->flag_bytes += candidate.flag_bytes;
         plan = candidate;
         return true;
