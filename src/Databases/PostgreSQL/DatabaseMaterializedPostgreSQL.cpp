@@ -524,6 +524,11 @@ void DatabaseMaterializedPostgreSQL::attachTable(ContextPtr context_, const Stri
     }
 }
 
+void DatabaseMaterializedPostgreSQL::exchangeDatabase(ContextPtr, IDatabase &)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{}: EXCHANGE DATABASES is not supported", getEngineName());
+}
+
 StoragePtr DatabaseMaterializedPostgreSQL::detachTable(ContextPtr, const String &)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE not allowed, use DETACH PERMANENTLY");
@@ -606,6 +611,16 @@ void DatabaseMaterializedPostgreSQL::shutdown()
     startup_task->deactivate();
     stopReplication();
     DatabaseAtomic::shutdown();
+}
+
+
+void DatabaseMaterializedPostgreSQL::assertCanBeDetached(bool cleanup)
+{
+    if (!empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "DETACH DATABASE is not allowed for a nonempty MaterializedPostgreSQL database, "
+            "use DROP DATABASE, or remove its tables from replication with DETACH TABLE ... PERMANENTLY first");
+    DatabaseAtomic::assertCanBeDetached(cleanup);
 }
 
 

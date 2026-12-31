@@ -32,14 +32,14 @@ namespace ErrorCodes
 /// HDFS has no native ETag, so we synthesise a version identifier from the
 /// attributes of the file: the last modification time and the size.
 ///
-/// This token is NOT a strong content identifier and therefore must never be used
-/// as a content-cache key (see `ObjectMetadata::etag_is_strong`, which we set to
+/// This token is NOT a strong content identifier and cannot identify mutable content
+/// in a cache (see `ObjectMetadata::etag_is_strong`, which we set to
 /// `false`). Its precision is only one second, as it was with libhdfs3, which exposed
 /// the modification time in seconds; the format of the `_etag` virtual column is kept.
 /// Consequently a rewrite within the same wall-clock second that keeps the exact same
 /// byte size yields the same token for different content. That is acceptable for the
 /// informational `_etag` virtual column, but if it keyed the Parquet metadata / filesystem /
-/// page caches it could serve stale data.
+/// page caches it could serve stale data. Filesystem caching is opt-in and requires immutable files.
 void HDFSObjectStorage::checkRemoteHostFilter(const RemoteHostFilter & filter) const
 {
     filter.checkURL(Poco::URI(url));
@@ -56,8 +56,8 @@ ObjectMetadata HDFSObjectStorage::makeObjectMetadata(Int64 last_modified, Int64 
     metadata.size_bytes = static_cast<uint64_t>(size);
     metadata.last_modified = Poco::Timestamp::fromEpochTime(last_modified);
     metadata.etag = makeETag(last_modified, size);
-    /// The HDFS etag is only a second-precision (mtime, size) token, so it must not key
-    /// a content cache. See `makeETag` for the precision caveat.
+    /// The HDFS etag is only a second-precision (mtime, size) token, so it cannot identify mutable
+    /// content in a cache. See `makeETag` for the precision caveat.
     metadata.etag_is_strong = false;
     return metadata;
 }
@@ -100,6 +100,12 @@ bool HDFSObjectStorage::exists(const StoredObject & object) const
         path = path.substr(url_without_path.size());
 
     return getClient()->getFileInfo(path).has_value();
+}
+
+void HDFSObjectStorage::checkReadAccess(const std::string & path) const
+{
+    const auto key = extractObjectKeyFromURL(StoredObject(path));
+    (void)getClient()->open((fs::path(data_directory) / key).string());
 }
 
 std::unique_ptr<ReadBufferFromFileBase> HDFSObjectStorage::readObject( /// NOLINT

@@ -27,6 +27,7 @@ SELECT 'overlapping typed path', trimBoth(explain) FROM (EXPLAIN SELECT doc.a.b 
 SELECT 'escaped dot, setting off', trimBoth(explain) FROM (EXPLAIN SELECT document.`a%2Eb` FROM es) WHERE explain LIKE '%Source:%';
 SELECT 'escaped dot, setting on', trimBoth(explain) FROM (EXPLAIN SELECT document.`a%2Eb` FROM es) WHERE explain LIKE '%Source:%' SETTINGS json_type_escape_dots_in_keys = 1;
 SELECT 'plain dot, setting on', trimBoth(explain) FROM (EXPLAIN SELECT document.a.b FROM es) WHERE explain LIKE '%Source:%' SETTINGS json_type_escape_dots_in_keys = 1;
+SELECT 'escaped percent, setting on', trimBoth(explain) FROM (EXPLAIN SELECT document.`a%25b` FROM es) WHERE explain LIKE '%Source:%' SETTINGS json_type_escape_dots_in_keys = 1;
 
 SELECT 'json', extract(explain, '"Source": "([^"]*)"') FROM (EXPLAIN json = 1, actions = 1, description = 0 SELECT document.a.b, document.x FROM es);
 

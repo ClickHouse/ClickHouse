@@ -99,8 +99,12 @@ protected:
             size_t src_index = 0;
             size_t res_index = 0;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertData(symbol_name.empty() ? "" : symbol_name.data(), symbol_name.size());
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertData(symbol_name.empty() ? "" : symbol_name.data(), symbol_name.size());
+                ++res_index;
+            }
+            ++src_index;
 #if USE_XRAY
             /// Demangling every symbol dominates the scan, so skip it unless an XRay column is read.
             if (read_xray_columns)
@@ -112,26 +116,50 @@ protected:
                 /// Not every function is instrumented, so we need to look for those which are.
                 if (instrumentation_function != instrumentation_functions->get<InstrumentationManager::FunctionName>().end())
                 {
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(instrumentation_function->function_name);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(instrumentation_function->function_id);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(instrumentation_function->function_name);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(instrumentation_function->function_id);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                 {
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(Field());
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(Field());
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(Field());
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(Field());
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
             }
             else
                 src_index += 2;
 #endif
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(reinterpret_cast<uintptr_t>(symbol->offset_begin));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(reinterpret_cast<uintptr_t>(symbol->offset_end));
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(reinterpret_cast<uintptr_t>(symbol->offset_begin));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(reinterpret_cast<uintptr_t>(symbol->offset_end));
+                ++res_index;
+            }
+            ++src_index;
 
             ++rows_count;
         }

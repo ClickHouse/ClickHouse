@@ -3,6 +3,7 @@
 #include <Columns/FilterDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
+#include <Interpreters/BoundJoinPredicate.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/ISource.h>
@@ -53,22 +54,6 @@ private:
     bool build_finished = false;
 };
 
-/// An arbitrary `JOIN ON` condition evaluated on (left row, right row) pairs inside the operator.
-struct BlockNestedLoopPredicate
-{
-    /// Where a required column of `actions` comes from: the input (0 = left, 1 = right)
-    /// and the column's position in that input's header.
-    struct Source
-    {
-        size_t side = 0;
-        size_t position = 0;
-    };
-
-    ExpressionActionsPtr actions;
-    /// One entry per required column of `actions`, in `getRequiredColumnsWithTypes` order.
-    VectorWithMemoryTracking<Source> inputs;
-};
-
 /// Matches every probe (left) row against the materialized build side by evaluating the join
 /// condition on tiles of candidate pairs. Runs only after the build phase is over, which the
 /// pipeline guarantees by holding the probe streams back until the build streams finish.
@@ -79,7 +64,7 @@ public:
         SharedHeader probe_header_,
         SharedHeader output_header_,
         BlockNestedLoopJoinDataPtr data_,
-        BlockNestedLoopPredicate predicate_,
+        BoundJoinPredicate predicate_,
         size_t max_block_size_,
         size_t max_block_bytes_,
         JoinAnalyzeMode analyze_mode_ = JoinAnalyzeMode::None,
@@ -193,7 +178,7 @@ private:
     BlockNestedLoopJoinDataPtr data;
     /// This stream's own way into the stored build blocks; the walk over them is what it reads back.
     BuildSideBlockReader build_reader;
-    BlockNestedLoopPredicate predicate;
+    BoundJoinPredicate predicate;
     SetSpillables set_spillables;
     /// The fixed input structure of `predicate.actions`, and its precomputed input mapping.
     Block predicate_input_header;

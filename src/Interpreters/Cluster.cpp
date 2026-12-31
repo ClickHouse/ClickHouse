@@ -313,7 +313,7 @@ std::optional<Cluster::Address> Cluster::Address::tryParseFullString(std::string
 
 Clusters::Clusters(const Poco::Util::AbstractConfiguration & config, const Settings & settings, MultiVersion<Macros>::Version macros, const String & config_prefix)
 {
-    this->macros_ = macros;
+    this->macros_ = std::move(macros);
     updateClusters(config, settings, config_prefix);
 }
 
@@ -931,7 +931,8 @@ Cluster::Cluster(Cluster::ReplicasAsShardsTag, const Cluster & from, const Setti
                     continue;   /// Duplicate host, skip.
 
                 ShardInfo info;
-                info.shard_num = ++shard_num;
+                ++shard_num;
+                info.shard_num = shard_num;
                 info.weight = 1;
 
                 if (address.is_local)
