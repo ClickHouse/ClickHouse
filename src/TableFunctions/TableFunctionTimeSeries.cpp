@@ -10,6 +10,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/TableFunctionPrometheusQuery.h>
+#include <TableFunctions/TableFunctionTimeSeriesFindMetricFamilies.h>
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
 
@@ -121,6 +122,10 @@ const char * TableFunctionTimeSeriesTarget<target_kind>::getStorageEngineName() 
 void registerTableFunctionTimeSeries(TableFunctionFactory & factory);
 void registerTableFunctionTimeSeries(TableFunctionFactory & factory)
 {
+    /// The PromQL functions read the target tables of a TimeSeries table by their names, with the `SELECT` grants of the user,
+    /// so `readonly = 1` allows them, as it allows `merge`. Not the target functions: they return a target table itself.
+    const TableFunctionProperties read_only_properties{.allow_readonly = true};
+
     factory.registerFunction<TableFunctionTimeSeriesTarget<ViewTarget::Samples>>(
         {.description = R"DOCS_MD(
 `timeSeriesSamples(db_name.time_series_table)` - Returns the [samples](/reference/engines/table-engines/integrations/time-series#samples-table) table
@@ -210,6 +215,63 @@ The function `timeSeriesMetricFamilies` has an alias `timeSeriesMetrics` which i
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 
     factory.registerAlias("timeSeriesMetrics", "timeSeriesMetricFamilies");
+
+    factory.registerFunction<TableFunctionTimeSeriesFindMetricFamilies>(
+        {.description = R"DOCS_MD(
+Returns the information about one metric family or about all the metric families stored in the [metric families](/reference/engines/table-engines/integrations/time-series#metric-families-table) table
+used by a table whose table engine is the [TimeSeries](/reference/engines/table-engines/integrations/time-series) engine.
+
+Unlike [timeSeriesMetricFamilies](/reference/functions/table-functions/timeSeriesMetricFamilies), which returns the metric families table as it is stored,
+this function returns the same columns for any `TimeSeries` table and returns no duplicate rows.
+
+## Syntax {#syntax}
+
+```sql
+timeSeriesFindMetricFamilies(table[, metric_family = ...])
+timeSeriesFindMetricFamilies(database, table[, metric_family = ...])
+timeSeriesFindMetricFamilies([database = ..., ]table = ...[, metric_family = ...])
+```
+
+## Arguments {#arguments}
+
+- `database` - The name of the database where a TimeSeries table is located. Optional, the current database by default.
+- `table` - The name of a TimeSeries table: a string `'time_series_table'` or `'db_name.time_series_table'`, or an identifier `db_name.time_series_table`.
+  The name is not split at a dot when `database` is specified.
+- `metric_family` - The name of the metric family to return, e.g. `'http_requests'`. The name is compared exactly.
+  It's the name of a metric family and not the name of a time series: a histogram `http_request_duration_seconds` is found
+  by this name and not by the name of its time series `http_request_duration_seconds_bucket`.
+  Optional, all the metric families are returned when it's omitted.
+
+The positional arguments are `table` or `database, table`. The arguments `database` and `table` can also be given by name (`name = value`)
+after the positional ones, in any order; the argument `metric_family` is given by name only,
+e.g. `timeSeriesFindMetricFamilies(mytable, metric_family = 'http_requests')`
+or `timeSeriesFindMetricFamilies(database = 'mydb', table = 'mytable')`.
+The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
+(for example in its `WITH` clause).
+
+## Returned value {#returned-value}
+
+The function returns the following columns of type `String`:
+
+- `metric_family` - The name of a metric family.
+- `type` - The type of the metric family, e.g. `counter`, `gauge`, `histogram`.
+- `unit` - The unit of the metric family.
+- `help` - The description of the metric family.
+
+A value which is `NULL` in the metric families table is returned as an empty string.
+Each combination of the values of these four columns is returned once, in no particular order.
+A metric family can still have more than one row if it was written with different types, units or descriptions.
+
+## Examples {#examples}
+
+```sql
+SELECT * FROM timeSeriesFindMetricFamilies(mytable, metric_family = 'http_requests')
+```
+
+```sql
+SELECT * FROM timeSeriesFindMetricFamilies('mydb', 'mytable') ORDER BY ALL
+```
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 
     factory.registerFunction<TableFunctionTimeSeriesSelector>(
         {.description = R"DOCS_MD(
@@ -363,7 +425,7 @@ All the arguments given by name:
 SELECT id, samples
 FROM timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{}, read_only_properties);
 
     factory.registerFunction<TableFunctionPrometheusQuery</* range = */ false>>(
         {.description = R"DOCS_MD(
@@ -454,7 +516,7 @@ Unary operators `+` and `-`.
 ```sql
 SELECT * FROM prometheusQuery(mytable, 'rate(http_requests{job="prometheus"}[10m])[1h:10m]', now())
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{}, read_only_properties);
     factory.registerFunction<TableFunctionPrometheusQuery</* range = */ true>>(
         {.description = R"DOCS_MD(
 Evaluates a prometheus query using data from a TimeSeries table over a range of evaluation times.
@@ -542,7 +604,7 @@ Unary operators `+` and `-`.
 ```sql
 SELECT * FROM prometheusQueryRange(mytable, 'rate(http_requests{job="prometheus"}[10m])[1h:10m]', now() - INTERVAL 10 MINUTES, now(), INTERVAL 1 MINUTE)
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{}, read_only_properties);
 }
 
 }

@@ -111,7 +111,32 @@ FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'sum(rate(m[20]))
 SELECT '-- subqueries referenced once stay inlined: a binary operator reads each of its two operands once, no grid is materialized';
 SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
        countIf(explain LIKE '%MaterializingCTE (%') AS materialized_grids
+FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) / on (dc) count by (dc) (n)', 130));
+
+SELECT '-- an operand repeated in a binary operator is converted once: the samples table is read once, its grid is materialized';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTE (%') AS materialized_grids
 FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) / on (dc) count by (dc) (m)', 130));
+
+SELECT '-- a repeated rate() is converted once: the samples table is read once, its grid is materialized';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTE (%') AS materialized_grids
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20]) + rate(m[20])', 100, 130, 10));
+
+SELECT '-- a rate() repeated under an aggregation, which removes `__name__`, and bare is also read once';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTE (%') AS materialized_grids
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20]) / on (dc) group_left () max by (dc) (rate(m[20])) + rate(m[20])', 100, 130, 10));
+
+-- Two grids are materialized: the one at the point 130 and its repetition over the range.
+SELECT '-- a selector with `@` is read once, both where it is repeated over the range and under max(), which is repeated itself';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTE (%') AS materialized_grids
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'm @ 130 * time() + m @ 130 + on () group_left () max(m @ 130)', 100, 130, 10));
+
+SELECT '-- a selector repeated in both sides of `or` and in label functions is read once (`or` already materializes its left side)';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads
+FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'max by (dc, w) (label_replace(m, "w", "$1", "host", "(.*)")) or label_join(m, "w", "/", "host")', 130));
 
 -- The streaming topk plan reads its operand grid twice (the group-selecting aggregation and the join
 -- masking the non-selected values), so the grid is materialized and the samples table is read once.
