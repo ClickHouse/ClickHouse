@@ -93,7 +93,7 @@ protected:
     /// Mutable because a lazily loaded table replaces itself with the storage it stands for as soon
     /// as the load is noticed, which happens on the (const) lookup paths.
     mutable Tables tables TSA_GUARDED_BY(mutex);
-    SnapshotDetachedTables snapshot_detached_tables TSA_GUARDED_BY(mutex);
+    mutable SnapshotDetachedTables snapshot_detached_tables TSA_GUARDED_BY(mutex);
     LoggerPtr log;
 
     DatabaseWithOwnTablesBase(const String & name_, const String & logger, ContextPtr context);

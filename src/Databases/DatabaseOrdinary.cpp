@@ -79,6 +79,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int ASYNC_LOAD_CANCELED;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
@@ -441,109 +442,173 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     );
 }
 
+bool DatabaseOrdinary::readsDefinitionsOnDemand() const
+{
+    std::lock_guard lock(mutex);
+    return on_demand_loading_mode.has_value();
+}
+
+void DatabaseOrdinary::beforeLoadingMetadata(ContextMutablePtr /*context*/, LoadingStrictnessLevel mode)
+{
+    if (!loadsTablesLazily() || !metadata_disk_ptr->isReadOnly() || mode == LoadingStrictnessLevel::FORCE_RESTORE)
+        return;
+
+    std::lock_guard lock(mutex);
+    on_demand_loading_mode = mode;
+}
+
+void DatabaseOrdinary::parseTableMetadata(
+    const String & file_name,
+    ContextPtr local_context,
+    ParsedTablesMetadata & metadata,
+    bool is_startup)
+{
+    auto component_guard = Coordination::setCurrentComponent("DatabaseOrdinary::parseTableMetadata");
+    auto db_disk = getDisk();
+    const String current_database_name = getDatabaseName();
+    fs::path path(getMetadataPath());
+    fs::path file_path(file_name);
+    fs::path full_path = path / file_path;
+
+    try
+    {
+        auto ast
+            = parseQueryFromMetadata(log, local_context, db_disk, full_path.string(), /*throw_on_error*/ true, /*remove_empty*/ false);
+        if (ast)
+        {
+            FunctionNameNormalizer::visit(ast.get());
+            auto * create_query = ast->as<ASTCreateQuery>();
+            create_query->setDatabase(current_database_name);
+
+            /// Even if we don't load the table we can still mark the uuid of it as taken.
+            if (create_query->uuid != UUIDHelpers::Nil)
+            {
+                /// A bit tricky way to distinguish ATTACH DATABASE and server startup (actually it's "force_attach" flag).
+                /// When attaching a database with a read-only disk, the UUIDs do not exist, we add them manually.
+                if (is_startup || (db_disk->isReadOnly() && !DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid)))
+                {
+                    /// Server is starting up. Lock UUID used by permanently detached table.
+                    DatabaseCatalog::instance().addUUIDMapping(create_query->uuid);
+                }
+                else if (!DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid))
+                {
+                    /// It's ATTACH DATABASE. UUID for permanently detached table must be already locked.
+                    /// FIXME MaterializedPostgreSQL works with UUIDs incorrectly and breaks invariants
+                    if (getEngineName() != "MaterializedPostgreSQL")
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create_query->uuid);
+                }
+            }
+
+            if (db_disk->existsFile(full_path.string() + detached_suffix))
+            {
+                const std::string table_name = unescapeForFileName(file_name.substr(0, file_name.size() - 4));
+                LOG_DEBUG(log, "Skipping permanently detached table {}.", backQuote(table_name));
+
+                std::lock_guard lock(mutex);
+                permanently_detached_tables.push_back(table_name);
+
+                const auto detached_table_name = create_query->getTable();
+
+                snapshot_detached_tables.emplace(
+                    detached_table_name,
+                    SnapshotDetachedTable{
+                        .database = create_query->getDatabase(),
+                        .table = detached_table_name,
+                        .uuid = create_query->uuid,
+                        .metadata_path = getObjectMetadataPath(detached_table_name),
+                        .is_permanently = true});
+
+                LOG_TRACE(log, "Add permanently detached table {} to system.detached_tables", detached_table_name);
+                return;
+            }
+
+            QualifiedTableName qualified_name{current_database_name, create_query->getTable()};
+
+            convertMergeTreeToReplicatedIfNeeded(ast, qualified_name, file_name);
+
+            /// A lazily loaded table has no storage policy until it is materialized, so remember the definition
+            /// of every table that may still have to finish the conversion, for `restoreMetadataAfterConvertingToReplicated`.
+            /// Other tables are skipped there without reading their metadata again.
+            if (database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables] && create_query->storage
+                && create_query->storage->engine && create_query->storage->engine->name.starts_with("Replicated")
+                && create_query->storage->engine->name.ends_with("MergeTree"))
+            {
+                std::lock_guard lock(mutex);
+                lazy_replicated_create_queries[qualified_name.table] = ast;
+            }
+
+            {
+                SelectIntersectExceptQueryVisitor::Data data{local_context->getSettingsRef()[Setting::intersect_default_mode], local_context->getSettingsRef()[Setting::except_default_mode]};
+                SelectIntersectExceptQueryVisitor{data}.visit(ast);
+            }
+            {
+                NormalizeSelectWithUnionQueryVisitor::Data data{local_context->getSettingsRef()[Setting::union_default_mode]};
+                NormalizeSelectWithUnionQueryVisitor{data}.visit(ast);
+            }
+            std::lock_guard lock{metadata.mutex};
+            metadata.parsed_tables[qualified_name] = ParsedTableMetadata{full_path.string(), ast};
+            metadata.total_dictionaries += create_query->is_dictionary;
+            metadata.total_materialized_views += create_query->is_materialized_view;
+        }
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("Cannot parse definition from metadata file " + full_path.string());
+        throw;
+    }
+}
+
+void DatabaseOrdinary::listTablesToLoadOnDemand()
+{
+    auto db_disk = getDisk();
+    const String current_database_name = getDatabaseName();
+
+    /// One listing instead of a check per table, which can be a request to an object storage.
+    std::unordered_set<String> detached_flags;
+    if (db_disk->existsDirectory(getMetadataPath()))
+        for (const auto it = db_disk->iterateDirectory(getMetadataPath()); it->isValid(); it->next())
+            if (it->name().ends_with(detached_suffix))
+                detached_flags.insert(it->name());
+
+    iterateMetadataFiles([&](const String & file_name)
+    {
+        const String table_name = unescapeForFileName(file_name.substr(0, file_name.size() - strlen(".sql")));
+
+        std::lock_guard lock(mutex);
+        if (!detached_flags.contains(file_name + detached_suffix))
+        {
+            startup_table.emplace(table_name, nullptr);
+            return;
+        }
+
+        permanently_detached_tables.push_back(table_name);
+        snapshot_detached_tables.emplace(
+            table_name,
+            SnapshotDetachedTable{
+                .database = current_database_name,
+                .table = table_name,
+                .metadata_path = getObjectMetadataPath(table_name),
+                .is_permanently = true});
+    });
+
+    std::lock_guard lock(mutex);
+    LOG_INFO(log, "Database {} has {} tables and {} permanently detached tables, their definitions will be read on demand",
+        current_database_name, startup_table.size(), permanently_detached_tables.size());
+}
+
 void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
 {
+    if (readsDefinitionsOnDemand())
+    {
+        listTablesToLoadOnDemand();
+        return;
+    }
+
     auto db_disk = getDisk();
 
     size_t prev_tables_count = metadata.parsed_tables.size();
     size_t prev_total_dictionaries = metadata.total_dictionaries;
     size_t prev_total_materialized_views = metadata.total_materialized_views;
-
-    auto process_metadata = [&metadata, is_startup, local_context, db_disk, this](const String & file_name)
-    {
-        auto component_guard = Coordination::setCurrentComponent("DatabaseOrdinary::loadTablesMetadata");
-        fs::path path(getMetadataPath());
-        fs::path file_path(file_name);
-        fs::path full_path = path / file_path;
-
-        try
-        {
-            auto ast
-                = parseQueryFromMetadata(log, local_context, db_disk, full_path.string(), /*throw_on_error*/ true, /*remove_empty*/ false);
-            if (ast)
-            {
-                FunctionNameNormalizer::visit(ast.get());
-                auto * create_query = ast->as<ASTCreateQuery>();
-                /// NOTE No concurrent writes are possible during database loading
-                create_query->setDatabase(TSA_SUPPRESS_WARNING_FOR_READ(database_name));
-
-                /// Even if we don't load the table we can still mark the uuid of it as taken.
-                if (create_query->uuid != UUIDHelpers::Nil)
-                {
-                    /// A bit tricky way to distinguish ATTACH DATABASE and server startup (actually it's "force_attach" flag).
-                    /// When attaching a database with a read-only disk, the UUIDs do not exist, we add them manually.
-                    if (is_startup || (db_disk->isReadOnly() && !DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid)))
-                    {
-                        /// Server is starting up. Lock UUID used by permanently detached table.
-                        DatabaseCatalog::instance().addUUIDMapping(create_query->uuid);
-                    }
-                    else if (!DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid))
-                    {
-                        /// It's ATTACH DATABASE. UUID for permanently detached table must be already locked.
-                        /// FIXME MaterializedPostgreSQL works with UUIDs incorrectly and breaks invariants
-                        if (getEngineName() != "MaterializedPostgreSQL")
-                            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create_query->uuid);
-                    }
-                }
-
-                if (db_disk->existsFile(full_path.string() + detached_suffix))
-                {
-                    const std::string table_name = unescapeForFileName(file_name.substr(0, file_name.size() - 4));
-                    LOG_DEBUG(log, "Skipping permanently detached table {}.", backQuote(table_name));
-
-                    std::lock_guard lock(mutex);
-                    permanently_detached_tables.push_back(table_name);
-
-                    const auto detached_table_name = create_query->getTable();
-
-                    snapshot_detached_tables.emplace(
-                        detached_table_name,
-                        SnapshotDetachedTable{
-                            .database = create_query->getDatabase(),
-                            .table = detached_table_name,
-                            .uuid = create_query->uuid,
-                            .metadata_path = getObjectMetadataPath(detached_table_name),
-                            .is_permanently = true});
-
-                    LOG_TRACE(log, "Add permanently detached table {} to system.detached_tables", detached_table_name);
-                    return;
-                }
-
-                QualifiedTableName qualified_name{TSA_SUPPRESS_WARNING_FOR_READ(database_name), create_query->getTable()};
-
-                convertMergeTreeToReplicatedIfNeeded(ast, qualified_name, file_name);
-
-                /// A lazily loaded table has no storage policy until it is materialized, so remember the definition
-                /// of every table that may still have to finish the conversion, for `restoreMetadataAfterConvertingToReplicated`.
-                /// Other tables are skipped there without reading their metadata again.
-                if (database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables] && create_query->storage
-                    && create_query->storage->engine && create_query->storage->engine->name.starts_with("Replicated")
-                    && create_query->storage->engine->name.ends_with("MergeTree"))
-                {
-                    std::lock_guard lock(mutex);
-                    lazy_replicated_create_queries[qualified_name.table] = ast;
-                }
-
-                {
-                    SelectIntersectExceptQueryVisitor::Data data{local_context->getSettingsRef()[Setting::intersect_default_mode], local_context->getSettingsRef()[Setting::except_default_mode]};
-                    SelectIntersectExceptQueryVisitor{data}.visit(ast);
-                }
-                {
-                    NormalizeSelectWithUnionQueryVisitor::Data data{local_context->getSettingsRef()[Setting::union_default_mode]};
-                    NormalizeSelectWithUnionQueryVisitor{data}.visit(ast);
-                }
-                std::lock_guard lock{metadata.mutex};
-                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{full_path.string(), ast};
-                metadata.total_dictionaries += create_query->is_dictionary;
-                metadata.total_materialized_views += create_query->is_materialized_view;
-            }
-        }
-        catch (Exception & e)
-        {
-            e.addMessage("Cannot parse definition from metadata file " + full_path.string());
-            throw;
-        }
-    };
 
     /// The metadata files of the temporary tables of `CREATE OR REPLACE` are processed after all other files,
     /// because they may duplicate the metadata of another table. On a disk without atomic renames (such as
@@ -562,7 +627,7 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
             tmp_replace_files.push_back(file_name);
             return;
         }
-        process_metadata(file_name);
+        parseTableMetadata(file_name, local_context, metadata, is_startup);
     });
 
     for (const auto & file_name : tmp_replace_files)
@@ -588,7 +653,7 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
 
         if (!duplicate_of_path)
         {
-            process_metadata(file_name);
+            parseTableMetadata(file_name, local_context, metadata, is_startup);
             continue;
         }
 
@@ -616,7 +681,6 @@ void DatabaseOrdinary::loadTableFromMetadata(
     const ASTPtr & ast,
     LoadingStrictnessLevel mode)
 {
-    chassert(name.database == TSA_SUPPRESS_WARNING_FOR_READ(database_name));
     const auto & query = ast->as<const ASTCreateQuery &>();
 
     if (shouldLazyLoad(query, name, mode))
@@ -734,8 +798,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     /// and it also holds the views of the databases that were loaded earlier. A view created later
     /// resolves its source table, and that materializes and starts up the stand-in on the spot,
     /// through `StorageTableProxy::getStorageSnapshot`.
+    ///
+    /// The graph is not complete if definitions are read on demand, and only an accessed table gets here.
     if (query.storage && query.storage->engine && isPushSourceEngine(query.storage->engine->name)
-        && !DatabaseCatalog::instance().getDependentViews(StorageID{name}).empty())
+        && (readsDefinitionsOnDemand() || !DatabaseCatalog::instance().getDependentViews(StorageID{name}).empty()))
         return false;
 
     if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
@@ -922,6 +988,108 @@ void DatabaseOrdinary::restoreMetadataAfterConvertingToReplicated(StoragePtr tab
     }
 }
 
+LoadTaskPtr DatabaseOrdinary::getStartupTaskUnlocked(const String & table_name, LoadTaskPtr & task) const
+{
+    /// A failed load is not final: the reason can be a temporary error of the disk.
+    if (on_demand_loading_mode && (!task || (*task->goals().begin())->status() == LoadStatus::FAILED))
+    {
+        auto job = makeLoadJob(
+            LoadJobSet{},
+            TablesLoaderBackgroundLoadPoolId,
+            fmt::format("load table {}.{}", database_name, table_name),
+            [this, table_name, mode = *on_demand_loading_mode] (AsyncLoader &, const LoadJobPtr &)
+            {
+                const_cast<DatabaseOrdinary *>(this)->loadTableOnDemand(table_name, mode);
+            });
+        task = makeLoadTask(getContext()->getAsyncLoader(), {job});
+    }
+    return task;
+}
+
+void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStrictnessLevel mode)
+{
+    {
+        /// `stopLoading` does not know a job that is scheduled after it, and nobody would shut down the table.
+        std::lock_guard lock(mutex);
+        if (!startup_table.contains(table_name))
+            throw Exception(ErrorCodes::ASYNC_LOAD_CANCELED, "Table {} is not loaded, because its database is being detached", backQuote(table_name));
+    }
+
+    const QualifiedTableName name{getDatabaseName(), table_name};
+
+    /// The table is attached already if only its startup failed the last time.
+    if (!tryGetTableNoWait(table_name))
+    {
+        auto global_context = getContext();
+        /// The same as in `TablesLoader`.
+        auto load_context = Context::createCopy(global_context);
+        load_context->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);
+
+        ParsedTablesMetadata metadata;
+        parseTableMetadata(escapeForFileName(table_name) + ".sql", load_context, metadata, /*is_startup=*/ false);
+
+        /// It was permanently detached after the tables were listed.
+        if (metadata.parsed_tables.empty())
+            return;
+
+        const auto & [path, ast] = metadata.parsed_tables.begin()->second;
+        auto & create = ast->as<ASTCreateQuery &>();
+        create.setTable(table_name);
+
+        /// Two tables with the same UUID would use the same data. An interrupted rename can leave such definitions.
+        if (create.uuid != UUIDHelpers::Nil)
+        {
+            std::lock_guard lock(mutex);
+            const auto & owner = on_demand_table_uuids.try_emplace(create.uuid, table_name).first->second;
+            if (owner != table_name || DatabaseCatalog::instance().tryGetByUUID(create.uuid).second)
+                throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot load table {}: its UUID {} is used by another table",
+                    name.getFullName(), create.uuid);
+        }
+
+        const auto ref_dependencies = getDependenciesFromCreateQuery(
+            global_context, name, ast, global_context->getCurrentDatabase(), /*can_throw=*/ false, /*validate_current_database=*/ false);
+        const auto loading_dependencies = getLoadingDependenciesFromCreateQuery(global_context, name, ast);
+        /// The jobs of tables that depend on each other would wait for each other forever.
+        DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(name, {}, loading_dependencies);
+        DatabaseCatalog::instance().addDependencies(
+            name,
+            ref_dependencies.dependencies,
+            loading_dependencies,
+            ref_dependencies.mv_from_dependency ? TableNamesSet{ref_dependencies.mv_from_dependency->getQualifiedName()} : TableNamesSet{});
+
+        /// Views and `TimeSeries` tables find their inner tables by UUID, and such a lookup does not wait until a table is loaded.
+        if (create.targets && create.uuid != UUIDHelpers::Nil)
+        {
+            const String suffix = "." + toString(create.uuid);
+            getTablesIterator(
+                load_context,
+                [&](const String & inner_name) { return inner_name.starts_with(".inner_id.") && inner_name.ends_with(suffix); },
+                /*skip_not_loaded=*/ false);
+        }
+
+        loadTableFromMetadata(load_context, path, name, ast, mode);
+    }
+
+    startupTable(name);
+}
+
+void DatabaseOrdinary::startupTable(const QualifiedTableName & name)
+{
+    auto table = tryGetTableNoWait(name.table);
+    if (!table)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {}.{} doesn't exist during startup",
+            backQuote(name.database), backQuote(name.table));
+
+    /// Since startup() method can use physical paths on disk we don't allow any exclusive actions (rename, drop so on)
+    /// until startup finished.
+    auto table_lock_holder = table->lockForShare(RWLockImpl::NO_QUERY, getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+    table->startup();
+
+    /// If table is ReplicatedMergeTree after conversion from MergeTree,
+    /// it is in readonly mode due to metadata in zookeeper missing.
+    restoreMetadataAfterConvertingToReplicated(table, name);
+}
+
 LoadTaskPtr DatabaseOrdinary::startupTableAsync(
     AsyncLoader & async_loader,
     LoadJobSet startup_after,
@@ -943,22 +1111,8 @@ LoadTaskPtr DatabaseOrdinary::startupTableAsync(
         fmt::format("startup table {}", name.getFullName()),
         [this, name] (AsyncLoader &, const LoadJobPtr &)
         {
-            if (auto table = tryGetTableNoWait(name.table))
-            {
-                /// Since startup() method can use physical paths on disk we don't allow any exclusive actions (rename, drop so on)
-                /// until startup finished.
-                auto table_lock_holder = table->lockForShare(RWLockImpl::NO_QUERY, getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
-                table->startup();
-
-                /// If table is ReplicatedMergeTree after conversion from MergeTree,
-                /// it is in readonly mode due to metadata in zookeeper missing.
-                restoreMetadataAfterConvertingToReplicated(table, name);
-
-                logAboutProgress(log, ++tables_started, total_tables_to_startup, startup_watch);
-            }
-            else
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {}.{} doesn't exist during startup",
-                    backQuote(name.database), backQuote(name.table));
+            startupTable(name);
+            logAboutProgress(log, ++tables_started, total_tables_to_startup, startup_watch);
         });
 
     return startup_table[name.table] = makeLoadTask(async_loader, {job});
@@ -991,7 +1145,7 @@ void DatabaseOrdinary::waitTableStarted(const String & name) const
     {
         std::scoped_lock lock(mutex);
         if (auto it = startup_table.find(name); it != startup_table.end())
-            task = it->second;
+            task = getStartupTaskUnlocked(name, it->second);
     }
 
     if (task)
@@ -1015,12 +1169,21 @@ void DatabaseOrdinary::stopLoading()
     std::unordered_map<String, LoadTaskPtr> stop_load_table;
     std::unordered_map<String, LoadTaskPtr> stop_startup_table;
     LoadTaskPtr stop_startup_database;
+    LoadJobSet on_demand_jobs;
     {
         std::scoped_lock lock(mutex);
+        if (on_demand_loading_mode)
+            for (const auto & [_, task] : startup_table)
+                if (task)
+                    on_demand_jobs.insert(task->goals().begin(), task->goals().end());
         stop_load_table.swap(load_table);
         stop_startup_table.swap(startup_table);
         stop_startup_database.swap(startup_database_task);
     }
+
+    /// The query that waits for such a job also holds its task, so forgetting the task is not enough to stop the job.
+    if (!on_demand_jobs.empty())
+        getContext()->getAsyncLoader().remove(on_demand_jobs);
 
     // Cancel pending tasks and wait for currently running tasks
     // Note that order must be backward of how it was created to make sure no dependent task is run after waiting for current task
@@ -1042,9 +1205,9 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
             std::lock_guard lock(mutex);
             if (!filter_by_table_name)
                 tasks_to_wait.reserve(startup_table.size());
-            for (const auto & [table_name, task] : startup_table)
+            for (auto & [table_name, task] : startup_table)
                 if (!filter_by_table_name || filter_by_table_name(table_name))
-                    tasks_to_wait.emplace_back(task);
+                    tasks_to_wait.emplace_back(getStartupTaskUnlocked(table_name, task));
         }
         waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), tasks_to_wait);
     }
@@ -1054,7 +1217,45 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
 DatabaseDetachedTablesSnapshotIteratorPtr DatabaseOrdinary::getDetachedTablesIterator(
     ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
 {
+    if (readsDefinitionsOnDemand())
+    {
+        Strings tables_without_uuid;
+        {
+            std::lock_guard lock(mutex);
+            for (const auto & [table_name, snapshot] : snapshot_detached_tables)
+                if (snapshot.is_permanently && snapshot.uuid == UUIDHelpers::Nil && (!filter_by_table_name || filter_by_table_name(table_name)))
+                    tables_without_uuid.push_back(table_name);
+        }
+        for (const auto & table_name : tables_without_uuid)
+        {
+            auto ast = getCreateQueryFromMetadata(table_name, /*throw_on_error=*/ false);
+            std::lock_guard lock(mutex);
+            if (auto it = snapshot_detached_tables.find(table_name); ast && it != snapshot_detached_tables.end())
+                it->second.uuid = ast->as<ASTCreateQuery &>().uuid;
+        }
+    }
     return DatabaseWithOwnTablesBase::getDetachedTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
+}
+
+bool DatabaseOrdinary::isTableExist(const String & table_name, ContextPtr local_context) const
+{
+    if (DatabaseOnDisk::isTableExist(table_name, local_context))
+        return true;
+    std::lock_guard lock(mutex);
+    return on_demand_loading_mode && startup_table.contains(table_name);
+}
+
+std::vector<LightWeightTableDetails> DatabaseOrdinary::getLightweightTablesIterator(
+    ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
+{
+    if (skip_not_loaded || !readsDefinitionsOnDemand())
+        return DatabaseOnDisk::getLightweightTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
+
+    std::vector<LightWeightTableDetails> result;
+    for (const auto & table_name : getAllTableNames(local_context))
+        if (!filter_by_table_name || filter_by_table_name(table_name))
+            result.emplace_back(table_name);
+    return result;
 }
 
 VectorWithMemoryTracking<String> DatabaseOrdinary::getAllTableNames(ContextPtr) const

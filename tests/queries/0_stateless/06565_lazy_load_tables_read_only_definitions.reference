@@ -1,0 +1,62 @@
+-- attach
+definitions read: 0
+-- no table of the database is needed
+1
+definitions read: 0
+-- only names are needed
+a.b%c
+dict
+dict_src
+dst
+mv
+mv_inner
+src
+t
+definitions read: 0
+.inner_id
+a.b%c
+dict
+dict_src
+dst
+mv
+mv_inner
+src
+t
+definitions read: 0
+-- one table
+6
+definitions read: 1
+0
+definitions read: 1
+6
+6
+definitions read: 2
+-- a dictionary and its source
+one
+definitions read: 2
+-- a view and its inner table
+0
+definitions read: 2
+-- INSERT finds the views of the table
+11
+10
+definitions read: 9
+-- all tables
+9
+definitions read: 9
+dict
+definitions read: 9
+-- a permanently detached table
+definitions read: 0
+t	1	1
+definitions read: 1
+-- a broken definition
+1
+definitions read: 0
+(SYNTAX_ERROR)
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 1
+0
+definitions read: 0
+0
+definitions read: 1

@@ -35,6 +35,10 @@ public:
 
     bool supportsLoadingInTopologicalOrder() const override { return true; }
 
+    bool readsDefinitionsOnDemand() const override;
+
+    void beforeLoadingMetadata(ContextMutablePtr context, LoadingStrictnessLevel mode) override;
+
     void loadTablesMetadata(ContextPtr context, ParsedTablesMetadata & metadata, bool is_startup) override;
 
     void loadTableFromMetadata(
@@ -64,10 +68,15 @@ public:
     void waitDatabaseStarted() const override;
     void stopLoading() override;
 
+    bool isTableExist(const String & table_name, ContextPtr context) const override;
+
     LoadTaskPtr startupDatabaseAsync(AsyncLoader & async_loader, LoadJobSet startup_after, LoadingStrictnessLevel mode) override;
 
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
     DatabaseDetachedTablesSnapshotIteratorPtr getDetachedTablesIterator(
+        ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
+
+    std::vector<LightWeightTableDetails> getLightweightTablesIterator(
         ContextPtr local_context, const DatabaseOnDisk::FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const override;
 
     VectorWithMemoryTracking<String> getAllTableNames(ContextPtr context) const override;
@@ -159,7 +168,8 @@ protected:
     bool isDetachedTableByNameInUse(const String & table_name, std::vector<StoragePtr> & keep_alive) TSA_REQUIRES(mutex);
 
     std::unordered_map<String, LoadTaskPtr> load_table TSA_GUARDED_BY(mutex);
-    std::unordered_map<String, LoadTaskPtr> startup_table TSA_GUARDED_BY(mutex);
+    /// If definitions are read on demand, a table that was not accessed yet has a null task here.
+    mutable std::unordered_map<String, LoadTaskPtr> startup_table TSA_GUARDED_BY(mutex);
     LoadTaskPtr startup_database_task TSA_GUARDED_BY(mutex);
     std::atomic<size_t> total_tables_to_startup{0};
     std::atomic<size_t> tables_started{0};
@@ -175,6 +185,19 @@ protected:
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
 private:
+    /// Set if definitions are read on demand: the mode in which the database was attached, to load its tables with.
+    std::optional<LoadingStrictnessLevel> on_demand_loading_mode TSA_GUARDED_BY(mutex);
+    /// The names of the tables that were read on demand, by UUID.
+    std::unordered_map<UUID, String> on_demand_table_uuids TSA_GUARDED_BY(mutex);
+
+    void parseTableMetadata(const String & file_name, ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup);
+
+    void listTablesToLoadOnDemand();
+    /// Returns the task to wait for before using the table. If definitions are read on demand, creates it when needed.
+    LoadTaskPtr getStartupTaskUnlocked(const String & table_name, LoadTaskPtr & task) const TSA_REQUIRES(mutex);
+    void loadTableOnDemand(const String & table_name, LoadingStrictnessLevel mode);
+    void startupTable(const QualifiedTableName & name);
+
     bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
     void loadTableLazy(
         ContextMutablePtr local_context,

@@ -658,8 +658,10 @@ UUID DatabaseAtomic::tryGetTableUUID(const String & table_name) const
     return UUIDHelpers::Nil;
 }
 
-void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, LoadingStrictnessLevel mode)
+void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr local_context, LoadingStrictnessLevel mode)
 {
+    DatabaseOrdinary::beforeLoadingMetadata(local_context, mode);
+
     auto db_disk = getDisk();
 
     if (mode != LoadingStrictnessLevel::FORCE_RESTORE)

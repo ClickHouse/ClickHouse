@@ -940,7 +940,7 @@ bool InsertDependenciesBuilder::forwardedInsertReachesDependentView(const Storag
     /// (or a further view down the chain) actually deduplicates is not verified here - the outer parallel
     /// fan-out fails closed on the presence of a dependent view, keeping the write single-stream. A target
     /// with no dependent view can never lose rows to the fan-out, so `max_insert_threads` keeps applying.
-    return !DatabaseCatalog::instance().getDependentViews(storage->getStorageID()).empty();
+    return !DatabaseCatalog::instance().getDependentViewsForInsert(storage->getStorageID()).empty();
 }
 
 
@@ -1026,7 +1026,7 @@ bool InsertDependenciesBuilder::dependentViewForwardsInsertToSeparateContext(
     if (depth > max_insert_forwarding_depth)
         return true;
 
-    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViewsForInsert(storage->getStorageID()))
     {
         auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
         /// Fail closed on a dependent view that cannot be resolved or is not a materialized view
@@ -1130,7 +1130,7 @@ bool InsertDependenciesBuilder::insertReachesSerialDestination(
     if (!storage->supportsParallelInsert() || (preserve_input_order && storage->isInsertOrderSensitive()))
         return true;
 
-    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViewsForInsert(storage->getStorageID()))
     {
         auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
         const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr;
@@ -2008,7 +2008,7 @@ void InsertDependenciesBuilder::collectAllDependencies()
         else
         {
             // Destination tables for StorageMaterializedView does not have id in inner_tables
-            for (auto & child : DatabaseCatalog::instance().getDependentViews(id))
+            for (auto & child : DatabaseCatalog::instance().getDependentViewsForInsert(id))
                 expand(child);
         }
     };

@@ -1634,8 +1634,8 @@ void StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(
     if (database.isExternal())
         return;
 
-    for (auto iterator = database.getTablesIterator(local_context); iterator->isValid(); iterator->next())
-        checkTableIsNotIncrementalRefreshSource(StorageID(database_name, iterator->name()), local_context, is_drop_database);
+    for (const auto & table : database.getLightweightTablesIterator(local_context, /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ false))
+        checkTableIsNotIncrementalRefreshSource(StorageID(database_name, table.name), local_context, is_drop_database);
 
     for (auto iterator = database.getDetachedTablesIterator(local_context, {}, false); iterator->isValid(); iterator->next())
         checkTableIsNotIncrementalRefreshSource(StorageID(database_name, iterator->table()), local_context, is_drop_database);

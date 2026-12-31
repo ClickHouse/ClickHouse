@@ -6,10 +6,12 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <Databases/IDatabase.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Access/ContextAccess.h>
 #include <Storages/System/StorageSystemDictionaries.h>
@@ -121,6 +123,14 @@ void StorageSystemDictionaries::fillData(MutableColumns & res_columns, ContextPt
 {
     const auto access = context->getAccess();
     const bool need_to_check_access_for_dictionaries = !access->isGranted(AccessType::SHOW_DICTIONARIES);
+
+    /// A dictionary is known to the loader only after its definition was read.
+    for (const auto & [database_name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{}))
+        if (database->readsDefinitionsOnDemand())
+            database->getTablesIterator(
+                context,
+                [&](const String & name) { return access->isGranted(AccessType::SHOW_DICTIONARIES, database_name, name); },
+                /*skip_not_loaded=*/ false);
 
     const auto & external_dictionaries = context->getExternalDictionariesLoader();
 

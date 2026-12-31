@@ -260,6 +260,10 @@ public:
 
     virtual bool supportsLoadingInTopologicalOrder() const { return false; }
 
+    /// The definition of a table is read at the first access to the table, and until then only its name is known.
+    /// `getTablesIterator` reads all definitions that match the filter, unless `skip_not_loaded` is set.
+    virtual bool readsDefinitionsOnDemand() const { return false; }
+
     virtual void beforeLoadingMetadata(
         ContextMutablePtr /*context*/, LoadingStrictnessLevel /*mode*/)
     {
