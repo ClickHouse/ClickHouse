@@ -876,6 +876,27 @@ void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * d
     }
 }
 
+std::optional<String> findUniqueProbeKeyName(const JoinOperator & join_operator, std::string_view build_key_name)
+{
+    std::optional<String> probe_key_name;
+    for (const auto & condition : join_operator.expression)
+    {
+        auto [predicate_op, lhs, rhs] = condition.asBinaryPredicate();
+        if (predicate_op != JoinConditionOperator::Equals)
+            continue;
+        if (lhs.fromRight() && rhs.fromLeft())
+            std::swap(lhs, rhs);
+        else if (!lhs.fromLeft() || !rhs.fromRight())
+            continue;
+        if (rhs.getColumnName() != build_key_name)
+            continue;
+        if (probe_key_name && *probe_key_name != lhs.getColumnName())
+            return std::nullopt;
+        probe_key_name = lhs.getColumnName();
+    }
+    return probe_key_name;
+}
+
 }
 
 NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool track_key_range)
@@ -935,12 +956,16 @@ NameSet pairJoinRuntimeFilters(QueryPlan::Node & root, bool allow_pairing, bool 
 
             if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table && build_step->allowsNotExactFilter())
             {
-                SharedRuntimeFilterDescriptor descriptor;
-                descriptor.filter_key = build_step->getFilterKey();
-                descriptor.build_key_name = build_step->getFilterColumnName();
-                descriptor.common_type = build_step->getFilterColumnType();
-                descriptor.filter_type = build_step->getFilterColumnType();
-                join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
+                if (auto probe_key_name = findUniqueProbeKeyName(join_step.getJoinOperator(), build_step->getFilterColumnName()))
+                {
+                    SharedRuntimeFilterDescriptor descriptor;
+                    descriptor.filter_key = build_step->getFilterKey();
+                    descriptor.probe_key_name = std::move(*probe_key_name);
+                    descriptor.build_key_name = build_step->getFilterColumnName();
+                    descriptor.common_type = build_step->getFilterColumnType();
+                    descriptor.filter_type = build_step->getFilterColumnType();
+                    join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
+                }
             }
             if (track_key_range)
                 build_step->enableKeyRangeTracking();
