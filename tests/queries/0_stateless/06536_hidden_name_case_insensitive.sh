@@ -47,6 +47,7 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE VIEW $db.HidView AS SELECT {p:UInt8} AS x;
     CREATE TABLE $hid_db.HidTab (x UInt8) ENGINE = Memory;
 
+    CREATE TABLE $db.OneBuf (x UInt8) ENGINE = Buffer($hid_db, HidTab, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
     CREATE VIEW $db.OneView AS SELECT {p:UInt8} AS x;
     CREATE TABLE $db.OneTab (x UInt8) ENGINE = Memory AS SELECT 1;
     CREATE TABLE $db.onetab (x UInt8) ENGINE = Memory AS SELECT 2;
@@ -58,6 +59,7 @@ ${CLICKHOUSE_CLIENT} -mq "
     CREATE USER $u_some, $u_lower, $u_show IDENTIFIED WITH no_password;
     GRANT SELECT ON $db.OneTab TO $u_some;
     GRANT SELECT ON $db.OneView TO $u_some;
+    GRANT SELECT ON $db.OneBuf TO $u_some;
     GRANT SELECT ON $twin_db.SomeTab TO $u_some;
     GRANT SELECT ON ${hid_db_lower}.* TO $u_lower;
     GRANT SELECT ON ${db}_nodb.* TO $u_lower;
@@ -104,6 +106,10 @@ run "$u_some" "$db.onetab" "SELECT * FROM NAME"
 run "$u_some" "${twin_db_lower}.sometab" "SELECT * FROM NAME"
 run "$u_some" oneview "SELECT * FROM NAME(p = 1)"
 run "$u_some" "$db.oneview" "SELECT * FROM NAME(p = 1)"
+
+echo "-- A table that is not a parameterized view is not a table function, whatever it reads"
+run "$u_some" "$db.OneBuf" "SELECT * FROM NAME(p = 1)"
+run "$u_some" "$db.onebuf" "SELECT * FROM NAME(p = 1)"
 
 echo "-- With a right to see the names of the database the real name is told"
 for name in hidtab missing

@@ -469,9 +469,6 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     /// The standard check reports the table-level requirement without naming any column.
     if (!isTableMetadataVisible(*result, context))
         context->checkAccess(AccessType::SELECT, result->getStorageID());
-
-    if (!isReplacedByViewSource(result->getStorageID(), context, replaced_storage))
-        result->getStorage()->checkAccessToReadSources(context);
     return result;
 }
 
@@ -814,6 +811,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
             table_identifier, context, allow_compound_table_identifier_qualification, allow_case_insensitive_fallback, replaced_storage,
             hidden_as_absent))
     {
+        if (!isReplacedByViewSource(result->getStorageID(), context, replaced_storage))
+            result->getStorage()->checkAccessToReadSources(context);
         checkStreamLikeTableNotReadInBackground(*result, context);
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
     }

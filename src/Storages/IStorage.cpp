@@ -79,7 +79,23 @@ void IStorage::checkAccessToReadSourcesOf(const StoragePtr & table, const Contex
 bool IStorage::hasSelectOnAnyColumn(const ContextPtr & context) const
 {
     const auto id = getStorageID();
-    return context->getAccess()->getAccessRightsWithImplicit()->isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name);
+    const auto rights = context->getAccess()->getAccessRightsWithImplicit();
+    if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name))
+        return true;
+    if (!rights->isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name))
+        return false;
+
+    /// A grant can name a column that does not exist.
+    const auto metadata_snapshot = getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    const auto & columns = metadata_snapshot->getColumns();
+    for (const auto & column : columns)
+        if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name)
+            || !columns.getSubcolumnsWithExplicitGrant(*rights, AccessType::SELECT, id.database_name, id.table_name, column.name).empty())
+            return true;
+    for (const auto & column : metadata_snapshot->virtuals)
+        if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name))
+            return true;
+    return false;
 }
 
 void IStorage::checkSourceNamesCanBeTold(const ContextPtr & query_context) const

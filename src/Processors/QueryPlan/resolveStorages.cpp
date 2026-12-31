@@ -82,6 +82,7 @@ std::shared_ptr<TableNode> resolveTable(const Identifier & identifier, const Con
     if (!resolve_result)
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Unknown table {}", identifier.getFullName());
 
+    resolve_result->getStorage()->checkAccessToReadSources(context);
     return resolve_result;
 }
 

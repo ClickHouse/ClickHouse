@@ -17,6 +17,9 @@ SELECT * FROM NAME(p = 1): Code: 46. Unknown table function {db}.{name}. (UNKNOW
 1
 1
 1
+-- A table that is not a parameterized view is not a table function, whatever it reads
+Code: 46. Unknown table function {db}.{name}. (UNKNOWN_FUNCTION)
+Code: 46. Unknown table function {db}.{name}. (UNKNOWN_FUNCTION)
 -- With a right to see the names of the database the real name is told
 grant SELECT ON default_Hid.HidTab. (ACCESS_DENIED)
 UNKNOWN_TABLE

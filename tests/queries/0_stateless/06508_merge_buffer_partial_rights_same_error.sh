@@ -60,6 +60,8 @@ do
     grants_insert+=", INSERT ON $own.buffer_$name"
     grants_column+=", SHOW COLUMNS(x) ON $own.buffer_$name, SHOW COLUMNS(x) ON $own.mv_$name, SHOW COLUMNS(x) ON $own.mv_direct_$name"
     grants_column+=", SELECT ON $own.nested_buffer_$name, SELECT ON $own.alias_$name, SELECT ON $own.merge_buffer_$name"
+    # A right on a column that does not exist does not let the user read the table.
+    grants_column+=", SELECT(no_such_column) ON $own.buffer_$name, SELECT(no_such_column) ON $own.mv_$name, SELECT(\`arr.no_such_subcolumn\`) ON $own.mv_direct_$name"
     grants_plain+=", SELECT(_table) ON $own.buffer_$name"
     for child in buffer nested_buffer alias merge_buffer mv
     do
@@ -118,7 +120,7 @@ ${CLICKHOUSE_CLIENT} -mq "
 # The error without the names of the tables, or the result.
 function normalize()
 {
-    sed -E "s/ \(version .*//; s/DB::Exception: //; s/ Maybe you meant [^ ]+\?\.//; s/.*it's necessary to have the grant //; s/$hid|$absent_db/{db}/g; s/src_[a-z]+/{source}/g; s/(buffer|merge|alias|mv|dist)_[a-z_]+/{table}/g"
+    sed -E "s/ \(version .*//; s/DB::Exception: //; s/ Maybe you meant [^ ]+\?\.//; s/.*it's necessary to have the grant //; s/ \(Missing permissions: .*\)\.//; s/$hid|$absent_db/{db}/g; s/src_[a-z]+/{source}/g; s/(buffer|merge|alias|mv|dist)_[a-z_]+/{table}/g"
 }
 
 reader="$u_none"
