@@ -18,6 +18,7 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS policy_${CLICKHOUSE_DATABASE} ON restricted"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${restricted_user}"
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS restricted"
 }
 trap cleanup EXIT
 
