@@ -242,7 +242,10 @@ struct AlterCommand
     /// metadata changes.
     /// share_nested_offsets is forwarded to the internal apply() so mutation-planning replay
     /// treats IF NOT EXISTS nested existence the same way as the real commands.apply().
-    std::optional<MutationCommand> tryConvertToMutationCommand(StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets = true) const;
+    /// `settings_defaults` also keeps default-derived statistics consistent with metadata application.
+    std::optional<MutationCommand> tryConvertToMutationCommand(
+        StorageInMemoryMetadata & metadata, ContextPtr context, bool share_nested_offsets = true,
+        const MergeTreeSettings * settings_defaults = nullptr) const;
 };
 
 class Context;
@@ -303,7 +306,9 @@ public:
     /// share_nested_offsets is threaded to tryConvertToMutationCommand -> AlterCommand::apply so the
     /// intermediate metadata built while planning mutations matches the real commands.apply() for
     /// IF NOT EXISTS nested adds (see AlterCommand::apply).
-    [[nodiscard]] MutationCommands getMutationCommands(StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters=false, bool share_nested_offsets = true) const;
+    [[nodiscard]] MutationCommands getMutationCommands(
+        StorageInMemoryMetadata metadata, bool materialize_ttl, ContextPtr context, bool with_alters = false,
+        bool share_nested_offsets = true, const MergeTreeSettings * settings_defaults = nullptr) const;
 
     /// Check if commands have a text index
     static bool hasTextIndex(const StorageInMemoryMetadata & metadata);

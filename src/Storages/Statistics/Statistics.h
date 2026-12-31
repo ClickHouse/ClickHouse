@@ -314,6 +314,7 @@ private:
 
 void removeImplicitStatistics(ColumnsDescription & columns);
 void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str);
+ColumnStatisticsDescription::StatisticsTypeDescMap parseColumnStatisticsFromString(const String & str, bool is_implicit);
 
 /// Whether statistics record the exact minimum and maximum of a column of this type. Only
 /// numeric-like columns are tracked, and by both statistics types that store min/max: `minmax`

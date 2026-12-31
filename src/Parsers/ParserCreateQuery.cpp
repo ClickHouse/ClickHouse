@@ -211,25 +211,49 @@ bool ParserIndexDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
 bool ParserStatisticsDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword s_type(Keyword::TYPE);
+    ParserKeyword s_settings(Keyword::SETTINGS);
+    ParserKeyword s_format(Keyword::FORMAT);
+    ParserKeyword s_into_outfile(Keyword::INTO_OUTFILE);
+    ParserKeyword s_parallel_with(Keyword::PARALLEL_WITH);
 
-    ParserList columns_p(std::make_unique<ParserIdentifier>(), std::make_unique<ParserToken>(TokenType::Comma), false);
+    ParserIdentifier column_parser;
     ParserList types_p(std::make_unique<ParserExpressionWithOptionalArguments>(), std::make_unique<ParserToken>(TokenType::Comma), false);
 
-    ASTPtr columns;
+    auto columns = make_intrusive<ASTExpressionList>();
     ASTPtr types;
 
-    if (!columns_p.parse(pos, columns, expected))
+    auto parse_column = [&]
+    {
+        ASTPtr column;
+        if (!column_parser.parse(pos, column, expected))
+            return false;
+
+        /// Without `TYPE`, a comma can introduce the next `ALTER` command. Two adjacent words
+        /// such as `ADD COLUMN` cannot be a column name; leave their comma to the command parser.
+        if (type_optional && pos->type == TokenType::BareWord && !s_type.checkWithoutMoving(pos, expected)
+            && !s_settings.checkWithoutMoving(pos, expected) && !s_format.checkWithoutMoving(pos, expected)
+            && !s_into_outfile.checkWithoutMoving(pos, expected) && !s_parallel_with.checkWithoutMoving(pos, expected))
+            return false;
+
+        columns->children.push_back(std::move(column));
+        return true;
+    };
+
+    if (!ParserList::parseUtil(pos, expected, parse_column, false))
         return false;
 
-    if (!s_type.ignore(pos, expected))
-        return false;
-
-    if (!types_p.parse(pos, types, expected))
+    if (s_type.ignore(pos, expected))
+    {
+        if (!types_p.parse(pos, types, expected))
+            return false;
+    }
+    else if (!type_optional)
         return false;
 
     auto stat = make_intrusive<ASTStatisticsDeclaration>();
     stat->set(stat->columns, columns);
-    stat->set(stat->types, types);
+    if (types)
+        stat->set(stat->types, types);
     node = stat;
 
     return true;

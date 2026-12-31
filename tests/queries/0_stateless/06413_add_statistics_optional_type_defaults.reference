@@ -1,0 +1,6 @@
+inherited	n	TDigest,uniq_v2
+inherited	reset_n	none
+inherited	s	uniq_v2
+reset	n	TDigest,uniq_v2
+reset	reset_n	TDigest,uniq_v2
+reset	s	uniq_v2

@@ -1,0 +1,27 @@
+resolved	a	none
+resolved	n	TDigest,uniq_v2
+resolved	s	uniq_v2
+resolved	untouched	TDigest(auto),uniq_v2(auto)
+materialized	2
+persisted	a	none
+persisted	n	TDigest,uniq_v2
+persisted	s	uniq_v2
+persisted	untouched	none
+empty defaults	a	none
+empty defaults	n	TDigest,uniq_v2
+unsupported defaults	a	none
+unsupported defaults	s	uniq_v2
+mixed	added	basic
+mixed	n	basic
+mixed	s	basic
+mixed	untouched	basic
+1
+1
+1
+1
+1
+1
+1
+1
+replicated	n	TDigest
+replicated	untouched	none
