@@ -6,6 +6,7 @@ import string
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, read_metadata, replace_text_in_metadata
 from helpers.test_tools import TSV, assert_eq_with_retry, wait_condition
 
 cluster = ClickHouseCluster(__file__)
@@ -298,6 +299,59 @@ def test_different_tables_on_nodes():
         [[1, "Don\\'t"], [2, "count"], [3, "your"], [4, "chickens"]]
     )
     assert node2.query("SELECT * FROM tbl") == TSV([-333, -222, -111, 0, 111])
+
+
+def test_table_function_with_nondeterministic_argument_into_replicated_database():
+    # A backup can have an expression in the arguments of a table function if it was made before
+    # `CREATE TABLE ... AS f(...)` stored their values. `CREATE` can't store it any more, so it is written to the metadata file.
+    node1.query("CREATE TABLE tbl (x String) AS url('http://127.0.0.1:1/value', 'CSV', 'x String')")
+    metadata_path = node1.query(
+        "SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'tbl'"
+    ).strip()
+    node1.query("DETACH TABLE tbl")
+    expression = "concat('http://127.0.0.1:1/', toString(randConstant()))"
+    replace_text_in_metadata(node1, metadata_path, "'http://127.0.0.1:1/value'", expression)
+    # The server caches the size of this file if the database disk is remote.
+    db_disk_name = get_database_disk_name(node1)
+    if db_disk_name != "default":
+        node1.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    node1.query("ATTACH TABLE tbl")
+    assert expression in read_metadata(node1, metadata_path)
+
+    backup_name = new_backup_name()
+    node1.query(f"BACKUP TABLE tbl TO {backup_name}")
+
+    node1.query(
+        "CREATE DATABASE mydb ON CLUSTER 'cluster' ENGINE=Replicated('/clickhouse/path/','{shard}','{replica}')"
+    )
+    restore_query = (
+        f"RESTORE TABLE tbl AS mydb.tbl ON CLUSTER 'cluster' FROM {backup_name} "
+        "SETTINGS allow_nondeterministic_engine_arguments = 1"
+    )
+    node1.query(restore_query)
+
+    # One host evaluated the argument and created the table, the other one got its definition.
+    create_query = node1.query("SHOW CREATE TABLE mydb.tbl FORMAT TSVRaw")
+    assert re.search(r"AS url\('http://127.0.0.1:1/\d+', 'CSV', 'x String'\)", create_query)
+    assert node2.query("SHOW CREATE TABLE mydb.tbl FORMAT TSVRaw") == create_query
+
+    # This table exists already, with a value from another evaluation.
+    assert "CANNOT_RESTORE_TABLE" in node1.query_and_get_error(restore_query)
+
+
+def test_different_table_functions_on_nodes_into_replicated_database():
+    for node, path in (node1, "first"), (node2, "second"):
+        node.query(f"CREATE TABLE tbl (x String) AS url('http://127.0.0.1:1/{path}', 'CSV', 'x String')")
+
+    backup_name = new_backup_name()
+    node1.query(f"BACKUP TABLE tbl ON CLUSTER 'cluster' TO {backup_name}")
+
+    node1.query(
+        "CREATE DATABASE mydb ON CLUSTER 'cluster' ENGINE=Replicated('/clickhouse/path/','{shard}','{replica}')"
+    )
+    assert "CANNOT_RESTORE_TABLE" in node1.query_and_get_error(
+        f"RESTORE TABLE tbl AS mydb.tbl ON CLUSTER 'cluster' FROM {backup_name}"
+    )
 
 
 def test_embedded_rocksdb_same_name_on_nodes():
