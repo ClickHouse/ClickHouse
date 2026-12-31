@@ -23,6 +23,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerJoinTree.h>
 #include <Planner/Utils.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/ISource.h>
@@ -558,6 +559,17 @@ void StorageBuffer::read(
                 }
             }
 
+            /// No requested column is in the destination, but its number of rows is still needed: read the column `count()` would read.
+            /// A remote destination is sent the query, which names the missing columns, whatever is requested here.
+            const bool read_only_row_count = columns_intersection.empty() && !destination->isRemote();
+            if (read_only_row_count)
+            {
+                const auto readable_columns = checkAccessRights(
+                    destination, destination->getStorageID(), destination_snapshot, /*column_names=*/ {}, local_context);
+                columns_intersection.push_back(
+                    chooseSmallestColumnToReadFromStorage(destination, destination_snapshot, readable_columns, local_context).name);
+            }
+
             if (columns_intersection.empty())
             {
                 LOG_WARNING(log, "Destination table {} has no common columns with block in buffer. Block of data is skipped.", destination_id.getNameForLogs());
@@ -691,10 +703,17 @@ void StorageBuffer::read(
                       * Instead, we rely on the converting actions at the end of this function.
                       */
                     auto actions = addMissingDefaults(
-                            *query_plan.getCurrentHeader(),
+                            read_only_row_count ? Block{} : *query_plan.getCurrentHeader(),
                             header_after_adding_defaults.getNamesAndTypesList(),
                             metadata_snapshot->getColumns(),
                             local_context);
+
+                    /// The column read for the number of rows is dropped: no default may read it and no conversion may see it.
+                    if (read_only_row_count)
+                    {
+                        for (const auto & column : *query_plan.getCurrentHeader())
+                            actions.addInput(column);
+                    }
 
                     auto adding_missed = std::make_unique<ExpressionStep>(
                             query_plan.getCurrentHeader(),

@@ -29,4 +29,27 @@ ${CLICKHOUSE_CLIENT} --user $user --query "CREATE TABLE $db.test_buffer ENGINE =
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON $db.test_table TO $user"
 ${CLICKHOUSE_CLIENT} --user $user --query "SELECT * FROM $db.test_buffer"
 
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.test_table_2 (s String) ENGINE = MergeTree ORDER BY s;
+INSERT INTO $db.test_table_2 VALUES ('foo');
+CREATE TABLE $db.test_buffer_2 (s String, x UInt8)
+    ENGINE = Buffer($db, test_table_2, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+GRANT SELECT ON $db.test_buffer_2 TO $user;
+GRANT SELECT(x) ON $db.test_table_2 TO $user;
+
+CREATE TABLE $db.test_table_3 (allowed String, secret UInt8) ENGINE = MergeTree ORDER BY allowed;
+INSERT INTO $db.test_table_3 VALUES ('foo', 1);
+CREATE TABLE $db.test_alias_3 ENGINE = Alias($db, test_table_3);
+CREATE TABLE $db.test_buffer_3 (allowed String, x UInt8)
+    ENGINE = Buffer($db, test_alias_3, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+GRANT SELECT ON $db.test_buffer_3 TO $user;
+GRANT SELECT(allowed, x) ON $db.test_alias_3 TO $user;
+GRANT SELECT(allowed) ON $db.test_table_3 TO $user;
+EOF
+# The destination lacks `x`, so its number of rows is read from a column the user may read, if there is one.
+(( $(${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT x FROM $db.test_buffer_2" 2>&1 | grep -c "Not enough privileges") >= 1 )) && echo "OK" || echo "UNEXPECTED"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(s) ON $db.test_table_2 TO $user"
+${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT x FROM $db.test_buffer_2"
+${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT x FROM $db.test_buffer_3"
+
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $user"

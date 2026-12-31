@@ -1,0 +1,24 @@
+count()	5
+missing columns	0	5	6
+missing columns	0	5	6
+missing columns	0	5	6
+missing columns	0	5	6
+missing columns	0	5	6
+constant	1
+constant	1
+constant	1
+constant	1
+constant	1
+where	5
+prewhere	5
+group by	5	5
+row policy, all rows	5
+row policy, no rows	0
+before the flush	6	30
+after the flush	6	30
+Buffer over Buffer	6
+Merge over Buffer	6
+other type	4
+other type	4
+EPHEMERAL	2
+Log	5
