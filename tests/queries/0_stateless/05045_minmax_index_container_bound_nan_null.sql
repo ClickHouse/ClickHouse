@@ -19,6 +19,11 @@ SELECT 'array positive prunes other granule below', count() > 0 FROM (
 SELECT 'array negated indexed', count() FROM t_arr WHERE NOT (a <= [3.]);
 SELECT 'array negated no index', count() FROM t_arr WHERE NOT (a <= [3.]) SETTINGS use_skip_indexes = 0;
 
+-- A part with many index granules is evaluated in batches, by a different comparison of the bounds.
+SELECT 'array bulk filtering', count() FROM t_arr WHERE a > [500.]
+SETTINGS use_skip_indexes_on_data_read = 0, secondary_indices_enable_bulk_filtering = 1,
+    use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0;
+
 -- With GRANULARITY 2 an index entry spans two marks, so the entry must be kept whichever of the two marks
 -- the NaN arrives in.
 DROP TABLE IF EXISTS t_g2_first;
@@ -53,6 +58,9 @@ INSERT INTO t_map VALUES (4, map('k', 100.)), (5, map('k', 150.)), (6, map('k', 
 
 SELECT 'map positive indexed', count() FROM t_map WHERE a > map('k', 500.);
 SELECT 'map positive no index', count() FROM t_map WHERE a > map('k', 500.) SETTINGS use_skip_indexes = 0;
+SELECT 'map bulk filtering', count() FROM t_map WHERE a > map('k', 500.)
+SETTINGS use_skip_indexes_on_data_read = 0, secondary_indices_enable_bulk_filtering = 1,
+    use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0;
 SELECT 'map still prunes below', count() > 0 FROM (
     EXPLAIN indexes = 1 SELECT sum(id) FROM t_map WHERE a < map('k', 50.)
     SETTINGS use_skip_indexes_on_data_read = 0, optimize_use_implicit_projections = 0

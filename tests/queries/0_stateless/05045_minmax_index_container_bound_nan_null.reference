@@ -3,6 +3,7 @@ array positive no index	1
 array positive prunes other granule below	1
 array negated indexed	4
 array negated no index	4
+array bulk filtering	1
 granularity 2 nan in first mark indexed	1
 granularity 2 nan in first mark no index	1
 granularity 2 nan in first mark prunes finite entry below	1
@@ -10,6 +11,7 @@ granularity 2 nan in second mark indexed	1
 granularity 2 nan in second mark no index	1
 map positive indexed	1
 map positive no index	1
+map bulk filtering	1
 map still prunes below	1
 nullable element indexed	2
 nullable element no index	2

@@ -331,6 +331,10 @@ buildIntersectsAndContains(
     if (!WhichDataType(key_type).isFloat() && KeyCondition::typeMayHideNaN(key_type))
         return {nullptr, nullptr};
 
+    /// `mayBeTrueOnGranule` widens the bounds of such types, this path would use the stored ones.
+    if (KeyCondition::typeMayHideValueAboveMax(key_type))
+        return {nullptr, nullptr};
+
     const auto & comparison = *element.direct_comparison;
     const ConstantValue * constant = comparison.constant.get();
 
