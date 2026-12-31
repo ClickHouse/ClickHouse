@@ -26,7 +26,6 @@
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
-#include <Storages/StorageProxy.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Parsers/ASTLiteral.h>
@@ -156,11 +155,6 @@ namespace Setting
     extern const SettingsOverflowMode read_overflow_mode_leaf;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool use_concurrency_control_for_indexes;
-}
-
-namespace MergeTreeSetting
-{
-    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace FailPoints
@@ -2918,16 +2912,6 @@ size_t MergeTreeDataSelectExecutor::minMarksForConcurrentRead(
             marks = std::max(marks, (bytes_setting + bytes_granularity - 1) / bytes_granularity);
     }
     return std::max(marks, min_marks);
-}
-
-size_t MergeTreeDataSelectExecutor::minReadTaskSizeForRows(const StoragePtr & table, size_t min_rows)
-{
-    const auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
-    if (!merge_tree)
-        return 1;
-    return minMarksForConcurrentRead(
-        min_rows, /* bytes_setting = */ 0, (*merge_tree->getSettings())[MergeTreeSetting::index_granularity],
-        /* bytes_granularity = */ 0, /* min_marks = */ 1, /* max_marks = */ 1);
 }
 
 /// Calculates a set of mark ranges, that could possibly contain keys, required by condition.

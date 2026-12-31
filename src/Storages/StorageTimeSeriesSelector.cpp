@@ -38,8 +38,11 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -88,6 +91,11 @@ namespace TimeSeriesSetting
 namespace Setting
 {
     extern const SettingsBool time_series_prefer_recent_samples_table;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace
@@ -1837,9 +1845,11 @@ void StorageTimeSeriesSelector::readImpl(
     if ((needs_samples_table || select_tag_names) && !joins_time_ranges_table
         && !context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
     {
-        /// Small granules must not give a stream per granule.
-        static constexpr size_t min_rows_per_task = 8192;
-        const UInt64 min_read_task_size = MergeTreeDataSelectExecutor::minReadTaskSizeForRows(tags_table, min_rows_per_task);
+        /// Small granules must not give a stream per granule: a task covers at least 8192 rows.
+        UInt64 min_read_task_size = 1;
+        if (const auto merge_tree = castStorage<MergeTreeData>(tags_table, DeferredTable::Load))
+            min_read_task_size = MergeTreeDataSelectExecutor::roundRowsOrBytesToMarks(
+                /* rows_setting = */ 8192, /* bytes_setting = */ 0, (*merge_tree->getSettings())[MergeTreeSetting::index_granularity], /* bytes_granularity = */ 0);
         tags_table_settings.emplace_back("merge_tree_min_read_task_size", Field{min_read_task_size});
     }
 

@@ -262,10 +262,6 @@ public:
     static size_t minMarksForConcurrentRead(
         size_t rows_setting, size_t bytes_setting, size_t rows_granularity, size_t bytes_granularity, size_t min_marks, size_t max_marks);
 
-    /// Returns the value of the setting `merge_tree_min_read_task_size` (a number of granules) with which a read task covers
-    /// at least `min_rows` rows if the granules have `index_granularity` rows. Returns 1 if the table is not a MergeTree table.
-    static size_t minReadTaskSizeForRows(const StoragePtr & table, size_t min_rows);
-
     /// If possible, construct optional key condition template from predicates containing _part_offset and _part column.
     static ConditionTemplate<KeyCondition>::Ptr buildKeyConditionFromPartOffset(
         const std::shared_ptr<ActionsDAGWithInversionPushDown> & filter_dag,
