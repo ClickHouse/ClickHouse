@@ -22,6 +22,7 @@
 #include <Common/SipHash.h>
 #include <Common/SipHashStrings.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -74,6 +75,23 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
+
+struct RadixUniqExactGrouping
+{
+    using Counts = HashMap<UInt64, UInt64>;
+
+    explicit RadixUniqExactGrouping(const RadixUniqExactGroupParams & params_) : params(params_) {}
+
+    const RadixUniqExactGroupParams params;
+    /// Each builder updates only its own counters. The sum transform merges them into the first map.
+    VectorWithMemoryTracking<Counts> counts;
+    /// With other aggregates the barrier collects their results. Otherwise emit the keys of the merged map.
+    Chunks results;
+    Counts::Iterator position;
+
+    void merge(UInt64 total);
+    Chunk next(const Block & header);
+};
 
 namespace
 {
@@ -791,6 +809,56 @@ public:
 
     void routeColumn(size_t stream_index, const IColumn & column, const UInt8 * null_map);
 
+    template <typename Group, typename Value>
+    void routePairsImpl(size_t stream_index, const char * groups, const char * values, size_t num_rows)
+    {
+        auto & stream = streams[stream_index];
+        std::array<UInt128, KEYS_BATCH_SIZE> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled below
+        auto pair = [&](size_t row)
+        {
+            const auto group = unalignedLoad<Group>(groups + row * sizeof(Group));
+            const auto value = unalignedLoad<Value>(values + row * sizeof(Value));
+            return (UInt128(value) << 64) | group;
+        };
+        for (size_t begin = 0; begin < num_rows; begin += keys.size())
+        {
+            const size_t end = std::min(begin + keys.size(), num_rows);
+            size_t count = 0;
+            for (size_t row = begin; row < end; ++row)
+            {
+                keys[count] = pair(row);
+                count += row == 0 || pair(row) != pair(row - 1);
+            }
+            for (size_t i = 0; i < count; ++i)
+                keys[i] = mixKey(keys[i]);
+            insertBatch(stream, keys.data(), count);
+        }
+        rows.fetch_add(num_rows, std::memory_order_relaxed);
+        checkSpill(stream);
+    }
+
+    void routePairs(size_t stream_index, const IColumn & groups, const IColumn & values) override
+    {
+        if constexpr (std::is_same_v<Key, UInt128>)
+        {
+            const auto group_bytes = groups.getRawData();
+            const auto value_bytes = values.getRawData();
+            auto route_pairs = [&]<typename Group>()
+            {
+                if (values.sizeOfValueIfFixed() == sizeof(UInt32))
+                    routePairsImpl<Group, UInt32>(stream_index, group_bytes.data(), value_bytes.data(), groups.size());
+                else
+                    routePairsImpl<Group, UInt64>(stream_index, group_bytes.data(), value_bytes.data(), groups.size());
+            };
+            if (groups.sizeOfValueIfFixed() == sizeof(UInt32))
+                route_pairs.template operator()<UInt32>();
+            else
+                route_pairs.template operator()<UInt64>();
+        }
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Grouped radix uniqExact requires 128-bit keys");
+    }
+
     void finishStream(size_t stream_index) override
     {
         auto & stream = streams[stream_index];
@@ -835,8 +903,33 @@ public:
         stream.local_set = {};
     }
 
-    size_t buildBucket(size_t bucket) override
+    /// Count a pair on its first insertion in the final set. All copies of it are in this
+    /// bucket (and part, if split), even when they came from different streams or spills.
+    static void insertFinal(RadixSet<Key> & set, const Key * keys, size_t num_keys, RadixUniqExactGrouping::Counts * counts)
     {
+        if constexpr (std::is_same_v<Key, UInt128>)
+        {
+            if (counts)
+            {
+                for (size_t i = 0; i < num_keys; ++i)
+                {
+                    const auto key = keys[i];
+                    if (set.insert(key))
+                    {
+                        /// Undo the second round of `mixKey` to recover the group in the low word.
+                        const UInt64 group = static_cast<UInt64>(key) ^ bucketHash(static_cast<UInt64>(key >> 64));
+                        ++(*counts)[group];
+                    }
+                }
+                return;
+            }
+        }
+        set.insertMany(keys, num_keys);
+    }
+
+    size_t buildBucket(size_t bucket, size_t builder) override
+    {
+        auto * counts = grouping ? &grouping->counts[builder] : nullptr;
         size_t buffered = 0;
         size_t total = 0;
         for (const auto & stream : streams)
@@ -868,7 +961,7 @@ public:
         size_t count = 0;
         if (set_bytes > MAX_BUCKET_SET_BYTES)
         {
-            count = buildSplitBucket(bucket, total, expected, std::countr_zero(set_bytes / MAX_BUCKET_SET_BYTES), total != buffered);
+            count = buildSplitBucket(bucket, total, expected, std::countr_zero(set_bytes / MAX_BUCKET_SET_BYTES), total != buffered, counts);
         }
         else
         {
@@ -878,7 +971,7 @@ public:
             {
                 while ((bucket_set.numCellsInUse() + num_keys) * 2 > bucket_set.capacity())
                     growLocalSet(bucket_set);
-                bucket_set.insertMany(keys, num_keys);
+                insertFinal(bucket_set, keys, num_keys, counts);
             });
             count = bucket_set.size();
         }
@@ -923,7 +1016,8 @@ public:
     /// Builds a bucket whose set would not fit into the caches: its keys are partitioned again by the next bits of
     /// `bucketHash`, and a small set is built for each part. This is the multi-pass radix partitioning of Boncz, Manegold,
     /// Kersten, "Database Architecture Optimized for the New Bottleneck: Memory Access" (VLDB 1999).
-    size_t buildSplitBucket(size_t bucket, size_t total, size_t expected, size_t split_bits, bool spilled)
+    size_t buildSplitBucket(
+        size_t bucket, size_t total, size_t expected, size_t split_bits, bool spilled, RadixUniqExactGrouping::Counts * counts)
     {
         const size_t num_parts = size_t{1} << split_bits;
 
@@ -972,7 +1066,7 @@ public:
                 const size_t num_keys = std::min(SPLIT_INSERT_CHUNK, part.size() - begin);
                 while ((part_set.numCellsInUse() + num_keys) * 2 > part_set.capacity())
                     growLocalSet(part_set);
-                part_set.insertMany(part.data() + begin, num_keys);
+                insertFinal(part_set, part.data() + begin, num_keys, counts);
             }
             count += part_set.size();
         }
@@ -2103,8 +2197,15 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     const IDataType & argument_type,
     size_t num_streams,
     const StatsCollectingParams & stats_collecting_params,
-    const RadixUniqExactSpillParams & spill_params)
+    const RadixUniqExactSpillParams & spill_params,
+    std::optional<RadixUniqExactGroupParams> grouping)
 {
+    if (grouping)
+    {
+        auto state = createState<UInt128>(num_streams, stats_collecting_params, spill_params, false);
+        state->grouping = std::make_shared<RadixUniqExactGrouping>(*grouping);
+        return state;
+    }
     const auto type = removeNullable(removeLowCardinality(argument_type.getPtr()));
     const bool pack_tuples = packedTupleSize(*type).has_value();
     switch (keySize(*type))
@@ -2153,6 +2254,18 @@ IProcessor::Status RadixUniqExactRouteTransform::prepare()
         return Status::Finished;
     }
 
+    if (pass_through)
+    {
+        if (!output.canPush())
+        {
+            input.setNotNeeded();
+            return Status::PortFull;
+        }
+        output.push(std::move(current_chunk));
+        pass_through = false;
+        return Status::PortFull;
+    }
+
     if (has_chunk)
         return Status::Ready;
 
@@ -2196,8 +2309,26 @@ void RadixUniqExactRouteTransform::work()
         return;
     }
 
-    if (rows_before_aggregation)
+    /// An ordinary aggregation downstream counts the input rows itself.
+    const bool forward = state->grouping && state->grouping->params.has_other_aggregates;
+    if (!forward && rows_before_aggregation)
         rows_before_aggregation->add(current_chunk.getNumRows());
+
+    if (state->grouping)
+    {
+        const auto & columns = current_chunk.getColumns();
+        const auto groups = columns[state->grouping->params.key_position]->convertToFullIfWrapped();
+        const auto values = columns[key_position]->convertToFullIfWrapped();
+        {
+            RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
+            state->routePairs(stream, *groups, *values);
+        }
+        pass_through = forward;
+        if (!forward)
+            current_chunk.clear();
+        has_chunk = false;
+        return;
+    }
 
     ColumnPtr column = current_chunk.getColumns()[key_position];
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
@@ -2239,8 +2370,10 @@ void RadixUniqExactRouteTransform::work()
 }
 
 
-RadixUniqExactBarrierTransform::RadixUniqExactBarrierTransform(SharedHeader header, size_t num_inputs, size_t num_outputs)
-    : IProcessor(InputPorts(num_inputs, header), OutputPorts(num_outputs, header))
+RadixUniqExactBarrierTransform::RadixUniqExactBarrierTransform(
+    SharedHeader input_header, SharedHeader output_header, size_t num_inputs, size_t num_outputs, RadixUniqExactStatePtr state_)
+    : IProcessor(InputPorts(num_inputs, input_header), OutputPorts(num_outputs, output_header))
+    , state(std::move(state_))
 {
 }
 
@@ -2263,11 +2396,11 @@ IProcessor::Status RadixUniqExactBarrierTransform::prepare()
         if (input.isFinished())
             continue;
 
-        /// The route transforms never push data, they only finish.
+        /// Only the grouped aggregation sends data.
         all_inputs_finished = false;
         input.setNeeded();
         if (input.hasData())
-            input.pull();
+            state->grouping->results.push_back(input.pull());
     }
 
     if (!all_inputs_finished)
@@ -2283,6 +2416,11 @@ RadixUniqExactBuildTransform::RadixUniqExactBuildTransform(SharedHeader header, 
     : IProcessor(InputPorts{header}, OutputPorts{header})
     , state(std::move(state_))
 {
+    if (state->grouping)
+    {
+        builder = state->grouping->counts.size();
+        state->grouping->counts.emplace_back();
+    }
 }
 
 IProcessor::Status RadixUniqExactBuildTransform::prepare()
@@ -2335,7 +2473,7 @@ void RadixUniqExactBuildTransform::work()
             /// A partial count must not reach the result.
             if (isCancelled())
                 return;
-            count += state->buildBucket(bucket);
+            count += state->buildBucket(bucket, builder);
         }
     }
 
@@ -2345,8 +2483,9 @@ void RadixUniqExactBuildTransform::work()
 }
 
 
-RadixUniqExactSumTransform::RadixUniqExactSumTransform(SharedHeader header, RadixUniqExactStatePtr state_, bool empty_result_for_empty_set_)
-    : IAccumulatingTransform(header, header)
+RadixUniqExactSumTransform::RadixUniqExactSumTransform(
+    SharedHeader input_header, SharedHeader output_header, RadixUniqExactStatePtr state_, bool empty_result_for_empty_set_)
+    : IAccumulatingTransform(input_header, output_header)
     , state(std::move(state_))
     , empty_result_for_empty_set(empty_result_for_empty_set_)
 {
@@ -2359,13 +2498,90 @@ void RadixUniqExactSumTransform::consume(Chunk chunk)
         total += value;
 }
 
+void RadixUniqExactGrouping::merge(UInt64 total)
+{
+    auto & merged = counts.front();
+    for (size_t i = 1; i < counts.size(); ++i)
+        for (const auto & cell : counts[i])
+            merged[cell.getKey()] += cell.getMapped();
+    position = merged.begin();
+
+    /// A query can keep the same cache key while its data changes. Ask the ordinary aggregation
+    /// to measure its tables again if the groups have grown numerous or the sets have become small.
+    if (merged.size() > RadixUniqExactGroupParams::MAX_GROUPS || !total || total < 128 * merged.size())
+    {
+        auto & statistics = getHashTablesStatistics<AggregationEntry>();
+        if (auto hint = statistics.getSizeHint(params.stats))
+        {
+            hint->large_aggregate_states = false;
+            statistics.update(*hint, params.stats);
+        }
+    }
+}
+
+Chunk RadixUniqExactGrouping::next(const Block & header)
+{
+    auto & merged = counts.front();
+    if (params.has_other_aggregates)
+    {
+        if (results.empty())
+            return {};
+        auto chunk = std::move(results.back());
+        results.pop_back();
+        const auto & groups = *chunk.getColumns().front();
+        auto column = ColumnUInt64::create(chunk.getNumRows());
+        for (size_t row = 0; row < chunk.getNumRows(); ++row)
+        {
+            /// Like the raw loads in `routePairsImpl`, `get64` zero-extends signed 32-bit keys.
+            const auto * it = merged.find(groups.get64(row));
+            if (!it)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Missing group in the distinct counts of radix uniqExact");
+            column->getData()[row] = it->getMapped();
+        }
+        if (params.result_position == chunk.getNumColumns())
+            chunk.addColumn(std::move(column));
+        else
+            chunk.addColumn(params.result_position, std::move(column));
+        return chunk;
+    }
+
+    if (position == merged.end())
+        return {};
+    auto groups = header.getByPosition(0).type->createColumn();
+    auto column = ColumnUInt64::create();
+    for (; position != merged.end() && column->size() < params.max_block_size; ++position)
+    {
+        const UInt64 key = position->getKey();
+        if (groups->sizeOfValueIfFixed() == sizeof(UInt32))
+        {
+            const auto narrow = static_cast<UInt32>(key);
+            groups->insertData(reinterpret_cast<const char *>(&narrow), sizeof(narrow));
+        }
+        else
+            groups->insertData(reinterpret_cast<const char *>(&key), sizeof(key));
+        column->insertValue(position->getMapped());
+    }
+    const size_t num_rows = column->size();
+    return Chunk(Columns{std::move(groups), std::move(column)}, num_rows);
+}
+
 Chunk RadixUniqExactSumTransform::generate()
 {
-    if (generated)
+    if (!generated)
+    {
+        state->recordStatistics(total);
+        if (state->grouping)
+        {
+            RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
+            state->grouping->merge(total);
+        }
+        generated = true;
+    }
+    else if (!state->grouping)
         return {};
-    generated = true;
 
-    state->recordStatistics(total);
+    if (state->grouping)
+        return state->grouping->next(output.getHeader());
 
     /// Like the aggregation without keys, return a single row even for an empty input, unless asked otherwise.
     if (empty_result_for_empty_set && state->numRows() == 0)

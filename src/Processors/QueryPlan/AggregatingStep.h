@@ -265,7 +265,8 @@ private:
         size_t max_threads,
         size_t new_temporary_data_merge_threads,
         const StatsCollectingParams & stats_collecting_params,
-        bool spill_on_request) const;
+        bool spill_on_request,
+        std::optional<size_t> grouped_index) const;
 
     AggregationDescription description;
     AggregationSettings aggregation_settings;

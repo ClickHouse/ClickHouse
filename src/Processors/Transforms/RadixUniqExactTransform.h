@@ -10,14 +10,27 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 
 namespace DB
 {
 
 class IDataType;
+struct RadixUniqExactGrouping;
 
-/// Computes a single keyless `uniqExact` (and so `count(DISTINCT x)`) without merging per-thread hash sets.
+struct RadixUniqExactGroupParams
+{
+    static constexpr size_t MAX_GROUPS = 65536;
+
+    size_t key_position;
+    size_t result_position;
+    bool has_other_aggregates;
+    size_t max_block_size;
+    StatsCollectingParams stats;
+};
+
+/// Computes a single `uniqExact` (and so `count(DISTINCT x)`) without merging per-thread hash sets.
 ///
 /// The keys are buffered in a grid of buffers (lists of blocks of keys). A row of the grid belongs to one stream of the
 /// pipeline (the blocks of one output of the previous step, e.g. of one reading thread), and a column to one bucket
@@ -47,7 +60,11 @@ class IDataType;
 ///     `RadixUniqExactRouteTransform` x S   (one per stream, fills its row of the grid)
 ///     -> `RadixUniqExactBarrierTransform`  (finishes its outputs only once all the routing is done)
 ///     -> `RadixUniqExactBuildTransform` x min(threads, P)  (takes buckets one at a time, builds their sets)
-///     -> `RadixUniqExactSumTransform`      (sums the counts into the single result row, records the statistics).
+///     -> `RadixUniqExactSumTransform`      (sums the counts and records the statistics).
+///
+/// With one grouping key, the keys routed are pairs of the group and the argument. Each builder counts the distinct
+/// pairs per group. If there are other aggregate functions, the route transforms also pass all rows to an ordinary
+/// aggregation before the barrier. The sum transform adds the distinct counts to the resulting groups.
 ///
 /// During the routing, a stream does not append every key to its buffers right away. Each stream also has a hash set of
 /// its own (`local_set`), and it is in one of three modes that decide where a key goes:
@@ -101,14 +118,18 @@ class IRadixUniqExactState
 public:
     virtual ~IRadixUniqExactState() = default;
 
+    std::shared_ptr<RadixUniqExactGrouping> grouping;
+
     /// Routes the rows of `column` (and skips those for which `null_map` is set, if any) for the stream `stream`.
     /// Called only by the route transform of the stream.
     virtual void route(size_t stream, const IColumn & column, const UInt8 * null_map) = 0;
+    /// Routes the pairs of the grouping key and the argument, both non-nullable integers.
+    virtual void routePairs(size_t stream, const IColumn & groups, const IColumn & values) = 0;
     /// Called once per stream after its last chunk, by the route transform of the stream.
     virtual void finishStream(size_t stream) = 0;
     /// Builds the set of the bucket `bucket` and returns the number of distinct keys in it. Called after all the
     /// streams are finished, concurrently for different buckets.
-    virtual size_t buildBucket(size_t bucket) = 0;
+    virtual size_t buildBucket(size_t bucket, size_t builder) = 0;
     /// Called once with the result, after all the buckets are built.
     virtual void recordStatistics(size_t num_distinct) = 0;
 
@@ -162,7 +183,8 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     const IDataType & argument_type,
     size_t num_streams,
     const StatsCollectingParams & stats_collecting_params,
-    const RadixUniqExactSpillParams & spill_params);
+    const RadixUniqExactSpillParams & spill_params,
+    std::optional<RadixUniqExactGroupParams> grouping);
 
 
 class RadixUniqExactRouteTransform final : public IProcessor
@@ -192,16 +214,21 @@ private:
     RowsBeforeStepCounterPtr rows_before_aggregation;
     Chunk current_chunk;
     bool has_chunk = false;
+    bool pass_through = false;
     bool stream_finished = false;
 };
 
 class RadixUniqExactBarrierTransform final : public IProcessor
 {
 public:
-    RadixUniqExactBarrierTransform(SharedHeader header, size_t num_inputs, size_t num_outputs);
+    RadixUniqExactBarrierTransform(
+        SharedHeader input_header, SharedHeader output_header, size_t num_inputs, size_t num_outputs, RadixUniqExactStatePtr state_);
 
     String getName() const override { return "RadixUniqExactBarrierTransform"; }
     Status prepare() override;
+
+private:
+    RadixUniqExactStatePtr state;
 };
 
 class RadixUniqExactBuildTransform final : public IProcessor
@@ -215,6 +242,7 @@ public:
 
 private:
     RadixUniqExactStatePtr state;
+    size_t builder = 0;
     Chunk result;
     bool built = false;
 };
@@ -222,7 +250,7 @@ private:
 class RadixUniqExactSumTransform final : public IAccumulatingTransform
 {
 public:
-    RadixUniqExactSumTransform(SharedHeader header, RadixUniqExactStatePtr state_, bool empty_result_for_empty_set_);
+    RadixUniqExactSumTransform(SharedHeader input_header, SharedHeader output_header, RadixUniqExactStatePtr state_, bool empty_result_for_empty_set_);
 
     String getName() const override { return "RadixUniqExactSumTransform"; }
 

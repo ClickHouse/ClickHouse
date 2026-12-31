@@ -21,6 +21,11 @@
 
     <query>SELECT count(DISTINCT {col}) FROM hits_100m_single FORMAT Null</query>
 
+    <!-- Large distinct sets, with and without other aggregates, and a control with small sets. -->
+    <query>SELECT RegionID, uniqExact(UserID) AS u FROM hits_100m_single GROUP BY RegionID ORDER BY u DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT RegionID, sum(AdvEngineID), count() AS c, avg(ResolutionWidth), uniqExact(UserID) FROM hits_100m_single GROUP BY RegionID ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT RegionID, uniqExact(UserID % 16) FROM hits_100m_single GROUP BY RegionID FORMAT Null</query>
+
     <!-- Without the setting, `uniqExact` of an injective function is rewritten to `uniqExact` of its arguments. -->
     <query>SELECT uniqExact((number % 10000000, toUInt8(number % 7))) FROM numbers_mt(50000000) SETTINGS optimize_injective_functions_inside_uniq = 0 FORMAT Null</query>
     <query>SELECT uniqExact([number % 10000000]) FROM numbers_mt(50000000) SETTINGS optimize_injective_functions_inside_uniq = 0 FORMAT Null</query>

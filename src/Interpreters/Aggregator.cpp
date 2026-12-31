@@ -212,6 +212,7 @@ void initDataVariantsWithSizeHint(
 /// `verdict` (see `Aggregator::adaptiveStagingVerdict`), if it has one.
 void updateStatistics(
     const DB::ManyAggregatedDataVariants * data_variants,
+    UInt64 peak_bytes,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
     const DB::StatsCollectingParams & params)
 {
@@ -240,6 +241,10 @@ void updateStatistics(
         ::nth_element(sizes.begin(), median_size, sizes.end());
         entry.sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
         entry.median_size = *median_size;
+        /// A small table per producer or many small sets of `uniqExact` can cost less than
+        /// buffering pairs. Require on average at least 8 MiB per producer and 4 KiB per group.
+        entry.large_aggregate_states = peak_bytes / sizes.size() >= 8 * 1024 * 1024
+            && entry.sum_of_sizes && peak_bytes / entry.sum_of_sizes >= 4096;
         entry.sum_of_sizes_with_empty_string = 0;
         for (const auto & variants : *data_variants)
             entry.sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
@@ -7071,6 +7076,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     const bool has_sizes = !adaptive_session || (!adaptive_session->has_spilled_tables && adaptive_session->completed_tables.empty());
     updateStatistics(
         has_sizes ? &data_variants : nullptr,
+        getPeakMemoryUsage().value_or(0),
         adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
         params.stats_collecting_params);
 
