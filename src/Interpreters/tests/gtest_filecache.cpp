@@ -3165,6 +3165,69 @@ TEST_F(FileCacheTest, FailedEvictionRestorePreservesInvariants)
     }
 }
 
+TEST_F(FileCacheTest, DynamicResizeEvictsManyFileSegmentsOfOneKey)
+{
+    /// More candidates of one key than `EvictionCandidates::evict` handles per key lock hold.
+    const size_t file_segments_num = 1500;
+    const size_t file_segments_num_after_resize = 10;
+
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    Poco::XML::DOMParser dom_parser;
+    std::string xml(R"CONFIG(<clickhouse></clickhouse>)CONFIG");
+    Poco::AutoPtr<Poco::XML::Document> document = dom_parser.parseString(xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(document);
+    getMutableContext().context->setConfig(config);
+
+    auto query_context = DB::Context::createCopy(getContext().context);
+    query_context->makeQueryContext();
+    query_context->setCurrentQueryId("resize_evicts_many_file_segments");
+    chassert(&DB::CurrentThread::get() == &thread_status);
+    auto query_scope_holder = DB::QueryScope::create(query_context);
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = file_segments_num;
+    settings[FileCacheSetting::max_elements] = file_segments_num;
+    settings[FileCacheSetting::max_file_segment_size] = 1;
+    settings[FileCacheSetting::boundary_alignment] = 1;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+    settings[FileCacheSetting::allow_dynamic_cache_resize] = true;
+
+    auto cache = std::make_shared<DB::FileCache>("resize_evicts_many_file_segments", settings);
+    cache->initialize();
+
+    const auto & user = FileCache::getCommonOrigin();
+    auto key = DB::FileCacheKey::fromPath("resize_evicts_many_file_segments_key");
+
+    {
+        auto holder = cache->getOrSet(key, 0, file_segments_num, /*file_size=*/file_segments_num, {}, 0, user);
+        ASSERT_EQ(holder->size(), file_segments_num);
+        download(holder);
+    }
+    ASSERT_EQ(cache->getFileSegmentsNum(), file_segments_num);
+
+    DB::FileCacheSettings new_settings = settings;
+    new_settings[FileCacheSetting::max_size] = file_segments_num_after_resize;
+    new_settings[FileCacheSetting::max_elements] = file_segments_num_after_resize;
+    DB::FileCacheSettings actual_settings = settings;
+
+    ASSERT_NO_THROW(cache->applySettingsIfPossible(new_settings, actual_settings));
+    ASSERT_EQ(actual_settings[FileCacheSetting::max_elements].value, file_segments_num_after_resize);
+
+    const auto infos = cache->getFileSegmentInfos(key, user.user_id);
+    ASSERT_EQ(infos.size(), file_segments_num_after_resize);
+
+    /// Exactly the files of the remaining file segments are left on disk.
+    const auto key_str = key.toString();
+    const auto key_directory = fs::path(cache_base_path) / key_str.substr(0, 3) / key_str;
+    ASSERT_EQ(std::distance(fs::directory_iterator(key_directory), fs::directory_iterator{}), file_segments_num_after_resize);
+    for (const auto & info : infos)
+        ASSERT_TRUE(fs::exists(info.path));
+}
+
 TEST_F(FileCacheTest, EvictionMetricsTryIncreasePriority)
 {
     /// Regression: when tryIncreasePriority promotes a probationary entry and the
