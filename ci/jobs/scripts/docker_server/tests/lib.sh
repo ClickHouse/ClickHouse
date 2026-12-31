@@ -12,8 +12,9 @@ CLICKHOUSE_TEST_SLEEP=3
 CLICKHOUSE_TEST_TRIES=${CLICKHOUSE_TEST_TRIES:-10}
 CLICKHOUSE_TEST_LOG_LINES=50
 
+# Bash seeds `RANDOM` again in every `$(cname)`, mostly from the time, so `RANDOM` alone repeats names.
 function cname {
-  echo clickhouse-test-contained-$RANDOM-$RANDOM
+  echo clickhouse-test-contained-$BASHPID-$RANDOM-$RANDOM
 }
 
 # `docker logs` stops where the file logger takes over: the image logs to files, `<console>` off.
