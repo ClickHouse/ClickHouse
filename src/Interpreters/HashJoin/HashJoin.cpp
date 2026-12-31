@@ -3173,7 +3173,7 @@ bool HashJoin::openRound(bool last, SpillCheck spill_check, size_t workers)
         round.spare = round.check_room ? room - peak : 0;
         round.reserved_bytes = reserved;
         size_t max_cells = checked ? candidate.bucket_cells : 0;
-        if (checked && may_reach_max_bytes)
+        if (max_cells && may_reach_max_bytes)
         {
             /// A table that grows as the keys come changes to the Robin Hood mode before it takes the join to `max_bytes_in_join`.
             const size_t other_bytes = getTotalByteCount() - table.bufferBytes() + candidate.arena_bytes;
