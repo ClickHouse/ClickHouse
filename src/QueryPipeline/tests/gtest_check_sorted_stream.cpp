@@ -95,7 +95,7 @@ TEST(CheckSortedTransform, CheckGoodCase)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -122,7 +122,7 @@ TEST(CheckSortedTransform, CheckBadLastRow)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -149,7 +149,7 @@ TEST(CheckSortedTransform, CheckUnsortedBlock1)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -173,7 +173,7 @@ TEST(CheckSortedTransform, CheckUnsortedBlock2)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -196,7 +196,7 @@ TEST(CheckSortedTransform, CheckUnsortedBlock3)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -221,7 +221,7 @@ TEST(CheckSortedTransform, CheckGoodCaseSingleColumn)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -249,7 +249,7 @@ TEST(CheckSortedTransform, CheckUnsortedBlockSingleColumn)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));
@@ -283,7 +283,7 @@ TEST(CheckSortedTransform, CheckEqualBlock)
     Pipe pipe(std::make_shared<BlocksListSource>(std::move(blocks)));
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<CheckSortedTransform>(header, sort_description);
+        return std::make_shared<CheckSortedTransform>(header, bindSortDescription(sort_description, *header));
     });
 
     QueryPipeline pipeline(std::move(pipe));

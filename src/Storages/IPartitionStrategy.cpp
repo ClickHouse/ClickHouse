@@ -135,7 +135,8 @@ namespace
         bool globbed_path,
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
-        const std::string & compression_method)
+        const std::string & compression_method,
+        bool format_may_be_unresolved)
     {
         if (!partition_by)
         {
@@ -152,7 +153,7 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Partition strategy hive can not be used with a '_partition_id' wildcard in the path");
         }
 
-        if (file_format.empty() || file_format == "auto")
+        if (file_format.empty() || (file_format == "auto" && !format_may_be_unresolved))
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "File format can't be empty for hive style partitioning");
         }
@@ -267,7 +268,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                                                                  bool globbed_path,
                                                                  bool contains_partition_wildcard,
                                                                  bool partition_columns_in_data_file,
-                                                                 const std::string & compression_method)
+                                                                 const std::string & compression_method,
+                                                                 bool format_may_be_unresolved)
 {
     Block block;
     for (const auto & partition_column : partition_columns)
@@ -293,7 +295,8 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                 globbed_path,
                 contains_partition_wildcard,
                 partition_columns_in_data_file,
-                compression_method);
+                compression_method,
+                format_may_be_unresolved);
         case StrategyType::NONE:
         {
             if (!partition_columns_in_data_file && strategy == PartitionStrategyFactory::StrategyType::NONE)

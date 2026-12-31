@@ -1879,6 +1879,74 @@ TEST_F(FileCacheTest, CachedReadBufferReadBigAtPastEndOfFile)
     }
 }
 
+TEST_F(FileCacheTest, CachedReadBufferStopsAtWriteOffset)
+{
+    TestQueryScope query_scope;
+
+    ReadSettings read_settings;
+    read_settings.enable_filesystem_cache = true;
+    read_settings.local_fs_settings.method = LocalFSReadMethod::pread;
+
+    const std::string data = makeSourceData(10);
+    std::string file_path = fs::current_path() / "test_stops_at_write_offset";
+    writeSourceFile(file_path, data);
+
+    auto read_buffer_creator = [&]() -> std::unique_ptr<ReadBufferFromFileBase>
+    {
+        return std::make_unique<FakeRemoteReadBuffer>(createReadBufferFromFileBase(file_path, read_settings, std::nullopt, std::nullopt));
+    };
+
+    DB::FileCacheSettings settings;
+    setupCacheSettings(settings, /* max_file_segment_size */ 10);
+    auto cache = std::make_shared<DB::FileCache>("stops_at_write_offset", settings);
+    cache->initialize();
+
+    auto key = DB::FileCacheKey::fromPath(file_path);
+    const auto & user = FileCache::getCommonOrigin();
+
+    auto make_cached_buffer = [&](size_t buffer_size)
+    {
+        return std::make_shared<CachedOnDiskReadBufferFromFile>(
+            file_path, key, cache, user, read_buffer_creator,
+            read_settings.filesystem_cache_settings, /* remote_fs_buffer_size */ buffer_size, /* local_fs_buffer_size */ buffer_size,
+            "test", data.size(), false, false, std::nullopt, nullptr);
+    };
+
+    /// Pin the single segment [0, 9].
+    auto probe = cache->getOrSet(key, 0, data.size(), data.size(), {}, 0, user);
+    ASSERT_EQ(probe->size(), 1);
+
+    auto first_reader = make_cached_buffer(2);
+    ASSERT_TRUE(first_reader->next());
+    ASSERT_EQ(probe->front().state(), State::PARTIALLY_DOWNLOADED);
+    ASSERT_EQ(probe->front().getCurrentWriteOffset(), 2);
+
+    /// The file as a reader can see it during the append of the next 4 bytes: it has the new size, but not the data yet.
+    const std::string cache_file_path = probe->front().getPath();
+    {
+        WriteBufferFromFile wb(cache_file_path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_APPEND | O_CLOEXEC);
+        wb.write(std::string(4, '\0').data(), 4);
+        wb.finalize();
+    }
+    ASSERT_EQ(fs::file_size(cache_file_path), 6);
+
+    auto second_reader = make_cached_buffer(8);
+
+    /// The callback cancels the read after its first step.
+    std::vector<char> to(data.size(), '*');
+    EXPECT_EQ(second_reader->readBigAt(to.data(), to.size(), 0, [](size_t) { return true; }), 2);
+    EXPECT_EQ(std::string(to.data(), 2), data.substr(0, 2));
+
+    ASSERT_TRUE(second_reader->next());
+    EXPECT_EQ(std::string(second_reader->buffer().begin(), second_reader->buffer().end()), data.substr(0, 2));
+
+    fs::resize_file(cache_file_path, 2);
+    WriteBufferFromOwnString result;
+    copyData(*second_reader, result);
+    EXPECT_EQ(result.str(), data);
+    EXPECT_EQ(probe->front().state(), State::DOWNLOADED);
+}
+
 TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 {
     ServerUUID::setRandomForUnitTests();
@@ -7090,11 +7158,12 @@ TEST_F(FileCacheTest, WalkAndSyncManyFileSegments)
 
     const size_t offset_without_file = 5;
     const size_t offset_with_wrong_size = MANY_FILE_SEGMENTS - 5;
+    /// Taken before the file is removed: `getOrSet` randomly checks that the files of all file segments exist.
+    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
     fs::remove(cache.getFileSegmentPath(key, offset_without_file, FileSegmentKind::Regular, user, /* size */1));
     fs::resize_file(cache.getFileSegmentPath(key, offset_with_wrong_size, FileSegmentKind::Regular, user, /* size */1), 3);
 
     /// A broken file segment in use is left until it is released.
-    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
     assertEqual(cache.sync(), { Range(offset_with_wrong_size, offset_with_wrong_size) });
     held = nullptr;
     assertEqual(cache.sync(), { Range(offset_without_file, offset_without_file) });
