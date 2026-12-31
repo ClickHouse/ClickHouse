@@ -1461,12 +1461,13 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
     ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
-    /// `CollectSourceColumnsVisitor` does not register the columns of a `MergeTree` table that are used only in `indexHint`,
-    /// nor ALIAS columns it replaced with their expressions outside of `indexHint` (PREWHERE, row policies, additional filters).
-    /// An input named by such an ALIAS column's name would be taken for the column whose identifier is equal to that name,
-    /// e.g. the ALIAS column `__table1.k` for the column `k`, and the index analysis would use the wrong column.
+    /// Name the columns of the hint as those around it: in `PREWHERE` they are the columns of the table, not identifiers. A
+    /// hint reads them from the same columns, and its inputs are compared with those of the same hint in another analysis,
+    /// whose identifiers can be numbered otherwise.
+    /// An ALIAS column has no identifier if only `indexHint` uses it, or if the other uses were replaced with its expression. An
+    /// input with its name would be taken for the column whose identifier is equal to that name, so calculate the expression.
     PlannerActionsVisitor actions_visitor(
-        planner_context, empty_correlated_columns_set, /*use_column_identifier_as_action_node_name=*/ true, /*expand_unregistered_alias_columns=*/ true);
+        planner_context, empty_correlated_columns_set, use_column_identifier_as_action_node_name, /*expand_unregistered_alias_columns=*/ true);
 
     for (const auto & argument : function_node.getArguments())
     {
