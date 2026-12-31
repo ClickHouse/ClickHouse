@@ -11,6 +11,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 
 namespace DB
 {
@@ -232,15 +233,25 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
-PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set)
+PlannerContext::SetKey PlannerContext::createSetKey(
+    const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set) const
 {
-    /// A literal set has the same contents and settings for the policy and for the query.
-    if (row_policy_set && !set_source_node->as<ConstantNode>())
-        return createSetKey(left_operand_type, set_source_node) + "_row_policy";
+    /// An initiator holds an Array-typed scalar subquery as a `__getScalar` reference, every other server its value.
+    QueryTreeNodePtr set_source_value_node;
+    if (auto scalar_column = tryGetScalarConstantColumn(set_source_node, getQueryContext()))
+        set_source_value_node = std::make_shared<ConstantNode>(
+            ConstantValue::wrapToColumnConst(scalar_column), set_source_node->getResultType());
 
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
-    const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
-    if (set_source_node->as<ConstantNode>())
+    const auto set_source_hash = (set_source_value_node ? set_source_value_node : set_source_node)
+                                     ->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
+
+    const auto set_source_node_type = set_source_node->getNodeType();
+    const bool left_operand_is_cast_to_set_source_type = set_source_node_type == QueryTreeNodeType::QUERY
+        || set_source_node_type == QueryTreeNodeType::UNION
+        || set_source_node_type == QueryTreeNodeType::TABLE;
+
+    if (!left_operand_is_cast_to_set_source_type)
     {
         /* We need to hash the type of the left operand because we can build different sets for different types.
          * (It's done for performance reasons. It's cheaper to convert a small set of values from literal to the type of the left operand.)
@@ -254,13 +265,15 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
     }
 
     /// For other cases we will cast left operand to the type of the set source, so no difference in types.
-    return "__set_" + toString(set_source_hash);
+    return "__set_" + toString(set_source_hash) + (row_policy_set ? "_row_policy" : "");
 }
 
 PreparedSets::Hash PlannerContext::createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set)
 {
     auto hash = set_source_node->getTreeHash({.ignore_cte = true});
-    if (!row_policy_set || set_source_node->as<ConstantNode>())
+    /// A set of values (a literal or a scalar) has the same contents and settings for the policy and for the query.
+    const auto node_type = set_source_node->getNodeType();
+    if (!row_policy_set || node_type == QueryTreeNodeType::CONSTANT || node_type == QueryTreeNodeType::FUNCTION)
         return hash;
 
     SipHash salted_hash;
@@ -275,7 +288,7 @@ PreparedSets::Hash PlannerContext::createSetHash(const QueryTreeNodePtr & set_so
 ContextPtr PlannerContext::getRowPolicyContext()
 {
     if (!row_policy_context)
-        row_policy_context = createRowPolicyContext(query_context);
+        row_policy_context = createRowPolicyContext(makeContextForRowPolicyFilter(query_context));
     return row_policy_context;
 }
 

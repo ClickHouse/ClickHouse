@@ -5,7 +5,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SharedMutex.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 
 #include <array>
 #include <mutex>
@@ -30,7 +30,7 @@ static_assert((NUM_SHARDS & (NUM_SHARDS - 1)) == 0, "NUM_SHARDS must be a power 
 
 struct alignas(CH_CACHE_LINE_SIZE) Shard
 {
-    using SerializationMap = absl::flat_hash_map<UInt128, std::weak_ptr<const ISerialization>>;
+    using SerializationMap = AbslFlatHashMap<UInt128, std::weak_ptr<const ISerialization>>;
     static constexpr size_t SLOT_SIZE = sizeof(SerializationMap::value_type);
 
     SharedMutex mutex;
@@ -72,8 +72,7 @@ SerializationPtr getOrCreate(UInt128 key, SerializationCreator creator)
     auto tmp = std::unique_ptr<const ISerialization>(creator());
     auto allocated_bytes = static_cast<Int64>(tmp->allocatedBytes());
 
-    /// No allocation under the lock may throw: Abseil corrupts the table if growing it throws,
-    /// and if the control block of `ret` throws, its deleter takes the lock again.
+    /// No allocation under the lock may throw: if the control block of `ret` throws, its deleter takes the lock again.
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     std::lock_guard write_lock(shard.mutex);
     size_t capacity_before = shard.map.capacity();

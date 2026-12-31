@@ -1,15 +1,10 @@
-#include "config.h"
-
-#if USE_ULID
-
 #include <Columns/ColumnFixedString.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-
-#include <ulid.h>
+#include <Common/ULID.h>
 
 
 namespace DB
@@ -23,7 +18,7 @@ namespace ErrorCodes
 class FunctionGenerateULID final : public IFunction
 {
 public:
-    static constexpr size_t ULID_LENGTH = 26;
+    static constexpr size_t ULID_LENGTH = ULID::TEXT_LENGTH;
 
     static constexpr auto name = "generateULID";
 
@@ -65,15 +60,10 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_res = ColumnFixedString::create(ULID_LENGTH);
-        auto & vec_res = col_res->getChars();
+        col_res->resize(input_rows_count);
 
-        vec_res.resize(input_rows_count * ULID_LENGTH);
-
-        ulid_generator generator{};
-        ulid_generator_init(&generator, 0);
-
-        for (size_t offset = 0, size = vec_res.size(); offset < size; offset += ULID_LENGTH)
-            ulid_generate(&generator, reinterpret_cast<char *>(&vec_res[offset]));
+        ULID::Generator generator;
+        generator.generate(col_res->getChars());
 
         return col_res;
     }
@@ -123,5 +113,3 @@ SELECT generateULID(1), generateULID(2)
 }
 
 }
-
-#endif

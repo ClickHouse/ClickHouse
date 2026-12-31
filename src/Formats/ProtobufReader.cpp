@@ -452,7 +452,8 @@ void ProtobufReader::ignoreGroup()
             }
             case GROUP_END:
             {
-                if (!--level)
+                --level;
+                if (!level)
                     return;
                 continue;
             }

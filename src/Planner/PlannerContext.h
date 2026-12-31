@@ -89,7 +89,12 @@ public:
     const FiltersForTableExpressionMap filters_for_table_expressions;
 
     /// Generate a unique integer id, used to disambiguate temporary table expressions
-    size_t nextUniqueId() { return next_unique_id++; }
+    size_t nextUniqueId()
+    {
+        const size_t res = next_unique_id;
+        ++next_unique_id;
+        return res;
+    }
 
 private:
     std::unordered_set<ColumnIdentifier> column_identifiers;
@@ -197,7 +202,8 @@ public:
     /// Create set key for set source node
     /// `row_policy_set`: a set of a row policy whose subqueries use the settings of `updateContextForRowPolicySubquery`.
     /// It has a key and a name of its own, so the policy neither adopts nor changes a set of the query with the same source.
-    static SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set = false);
+    [[nodiscard]] SetKey
+    createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set = false) const;
 
     static PreparedSets::Hash createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set);
 

@@ -36,7 +36,7 @@ ColumnsDescription StorageSystemServerSettings::getColumnsDescription()
 
 void StorageSystemServerSettings::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     ServerSettings settings;
     settings.loadSettingsFromConfig(config);
 

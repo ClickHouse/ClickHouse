@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 
+import datetime
 import os
 import time
 
 import pytest
+from azure.storage.blob import (
+    AccountSasPermissions,
+    ResourceTypes,
+    generate_account_sas,
+)
 
 from helpers.cluster import ClickHouseCluster
 
@@ -17,6 +23,16 @@ def generate_config(port):
         f"./_gen/storage_conf{suffix}.xml",
     )
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    sas = generate_account_sas(
+        "devstoreaccount1",
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
+        resource_types=ResourceTypes(service=True, container=True, object=True),
+        permission=AccountSasPermissions(
+            read=True, write=True, delete=True, list=True, add=True, create=True
+        ),
+        expiry=datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(days=2),
+    )
     with open(path, "w") as f:
         TEMPLATE = """
         <clickhouse>
@@ -70,6 +86,16 @@ def generate_config(port):
                         <use_native_copy>false</use_native_copy>
                         <persistent_removal_log>true</persistent_removal_log>
                     </disk_azure_no_native_copy>
+                    <disk_azure_sas>
+                        <metadata_type>local</metadata_type>
+                        <type>object_storage</type>
+                        <object_storage_type>azure_blob_storage</object_storage_type>
+                        <connection_string>BlobEndpoint=http://azurite1:{port}/devstoreaccount1;SharedAccessSignature={sas}</connection_string>
+                        <container_name>cont</container_name>
+                        <skip_access_check>false</skip_access_check>
+                        <use_native_copy>true</use_native_copy>
+                        <persistent_removal_log>true</persistent_removal_log>
+                    </disk_azure_sas>
                 </disks>
                 <policies>
                     <policy_azure>
@@ -100,6 +126,13 @@ def generate_config(port):
                             </main>
                         </volumes>
                     </policy_azure_no_native_copy>
+                    <policy_azure_sas>
+                        <volumes>
+                            <main>
+                                <disk>disk_azure_sas</disk>
+                            </main>
+                        </volumes>
+                    </policy_azure_sas>
                 </policies>
             </storage_configuration>
             <backups>
@@ -110,7 +143,7 @@ def generate_config(port):
             </backups>
         </clickhouse>
         """
-        f.write(TEMPLATE.format(port=port))
+        f.write(TEMPLATE.format(port=port, sas=sas.replace("&", "&amp;")))
     return path
 
 
@@ -429,6 +462,57 @@ def test_native_copy_controlled_by_backup_setting(cluster, allow_azure_native_co
 
     azure_query(node, f"DROP TABLE {table} SYNC")
     azure_query(node, f"DROP TABLE {restored} SYNC")
+
+
+def test_backup_from_sas_disk_does_not_use_native_copy(cluster):
+    # The URL of every blob of a disk configured with a SAS carries the SAS, and the native copy sends
+    # that URL to the backup destination, so the files of such a disk are copied through the server.
+    node = cluster.instances["node5"]
+    suffix = str(time.time_ns())
+    connection_string = cluster.env_variables["AZURITE_CONNECTION_STRING"]
+    cont = "cont" + suffix
+
+    events = {}
+    for policy in ["policy_azure", "policy_azure_sas"]:
+        table = f"test_backup_from_{policy}_{suffix}"
+        azure_query(
+            node,
+            f"""
+            CREATE TABLE {table} (key UInt64, data String)
+            ENGINE = MergeTree() ORDER BY key
+            SETTINGS storage_policy='{policy}'
+            """,
+        )
+        azure_query(
+            node,
+            f"INSERT INTO {table} SELECT number, toString(number) FROM numbers(100)",
+        )
+        query_id = f"{table}_backup"
+        azure_query(
+            node,
+            f"BACKUP TABLE {table} TO AzureBlobStorage('{connection_string}', '{cont}', '{table}_backup')",
+            query_id=query_id,
+        )
+        events[policy] = get_events_for_query(node, query_id)
+
+    # The account key disk is the control: the native copy is used for this destination.
+    assert "AzureCopyObject" in events["policy_azure"], events
+    assert "AzureCopyObject" not in events["policy_azure_sas"], events
+
+    sas_table = f"test_backup_from_policy_azure_sas_{suffix}"
+    restored = f"{sas_table}_restored"
+    azure_query(
+        node,
+        f"RESTORE TABLE {sas_table} AS {restored} "
+        f"FROM AzureBlobStorage('{connection_string}', '{cont}', '{sas_table}_backup') "
+        f"SETTINGS allow_azure_native_copy = 0",
+    )
+    assert azure_query(node, f"SELECT * FROM {restored} ORDER BY key") == azure_query(
+        node, f"SELECT * FROM {sas_table} ORDER BY key"
+    )
+
+    for table in [f"test_backup_from_policy_azure_{suffix}", sas_table, restored]:
+        azure_query(node, f"DROP TABLE {table} SYNC")
 
 
 @pytest.mark.parametrize("inflight", [1, 2])

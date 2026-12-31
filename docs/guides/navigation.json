@@ -46,6 +46,7 @@
               "group": "Compression",
               "pages": [
                 "guides/clickhouse/data-modelling/compression/compression-in-clickhouse",
+                "guides/clickhouse/data-modelling/compression/adaptive-codec-selection",
                 "guides/clickhouse/data-modelling/compression/compression-modes"
               ]
             },

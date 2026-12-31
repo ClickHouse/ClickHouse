@@ -27,7 +27,6 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StreamingStorageRegistry.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -66,7 +65,6 @@ namespace Setting
 {
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsMilliseconds stream_poll_timeout_ms;
     extern const SettingsBool use_concurrency_control;
@@ -297,17 +295,13 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
 
     LOG_TRACE(log, "Kafka producer created");
 
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     auto format_header = std::make_shared<const Block>(std::move(payload_split.format_header));
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(std::move(header)),
         format_header,
         std::move(payload_split.format_column_indices),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         std::move(producer),
         getName(),
         modified_context);
@@ -322,7 +316,6 @@ void StorageKafka::startup()
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().registerTable(getStorageID());
         LOG_INFO(log, "Streaming to views is disabled");
         return;
     }
@@ -332,7 +325,6 @@ void StorageKafka::startup()
     {
         task->holder->activateAndSchedule();
     }
-    StreamingStorageRegistry::instance().registerTable(getStorageID());
 }
 
 void StorageKafka::scheduleStreamingTasksImpl()
@@ -388,15 +380,16 @@ void StorageKafka::shutdown(bool)
     /// After the consumers: the sessions stay alive while the ones that are still in use are waited for.
     for (auto & task : heartbeat_tasks)
         task->deactivate();
-
-    StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
 }
 
-void StorageKafka::renameInMemory(const StorageID & new_table_id)
+void StorageKafka::stopBackgroundWrites()
 {
-    const auto prev_storage_id = getStorageID();
-    IStorage::renameInMemory(new_table_id);
-    StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
+    for (auto & task : tasks)
+        task->stream_cancelled = true;
+    /// A consumer can be inside a poll that waits for a broker, see `shutdown`.
+    notifyConsumers();
+    for (auto & task : tasks)
+        task->holder->deactivate();
 }
 
 void StorageKafka::cleanConsumers()
@@ -582,7 +575,7 @@ KafkaConsumerPtr StorageKafka::createKafkaConsumer(size_t consumer_number)
 KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,
@@ -595,7 +588,7 @@ KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(
 KafkaConfigLoader::ProducerConfiguration StorageKafka::getProducerConfiguration()
 {
     KafkaConfigLoader::ProducerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         client_id};
     return KafkaConfigLoader::getProducerConfiguration(*this, params);

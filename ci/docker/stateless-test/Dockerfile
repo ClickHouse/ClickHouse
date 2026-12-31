@@ -19,11 +19,8 @@ RUN addgroup --gid 1001 clickhouse2 && adduser --uid 1001 --gid 1001 --disabled-
 # expect, bzip2 - requried by FT
 # bsdmainutils - provides hexdump for FT
 # git - required in one of FT TC
-# gnuplot - for perf tests
-# imagemagick - for perf tests
 # parallel - for perf tests
 
-# golang version 1.13 on Ubuntu 20 is enough for tests
 # Install additional packages not included in test-base
 RUN apt-get update -y \
     && apt-get install --yes --no-install-recommends \
@@ -31,7 +28,6 @@ RUN apt-get update -y \
         lz4 \
         expect \
         bzip2 \
-        golang \
         lsof \
         mysql-client=8.0* \
         ncdu \
@@ -40,20 +36,15 @@ RUN apt-get update -y \
         odbcinst \
         openssl \
         postgresql-client \
-        qemu-user-static \
         sqlite3 \
         tree \
         unixodbc \
-        rustc \
-        cargo \
         file \
         jq \
         zip \
         unzip \
         p7zip-full \
         xz-utils \
-        gnuplot \
-        imagemagick \
         parallel \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/*
@@ -74,16 +65,28 @@ RUN arch="$(uname -m)" \
     && rm -rf awscliv2.zip aws
 
 ARG PROTOC_VERSION=25.1
-RUN curl -OL https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip \
-    && unzip protoc-${PROTOC_VERSION}-linux-x86_64.zip -d /usr/local \
-    && rm protoc-${PROTOC_VERSION}-linux-x86_64.zip
+# GitHub's release CDN sometimes returns a short error page with a 2xx status, which curl --fail
+# does not catch, so the GitHub downloads below are retried until the archive unpacks.
+RUN for attempt in 1 2 3 4 5; do \
+        curl -fsSL --connect-timeout 60 --max-time 600 -o /tmp/protoc.zip \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" \
+        && unzip -q -o /tmp/protoc.zip -d /usr/local && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
+    && rm /tmp/protoc.zip
 
 COPY requirements.txt /
 RUN python3.13 -m pip install --no-cache-dir -r /requirements.txt
 
 RUN mkdir -p /tmp/clickhouse-odbc-tmp \
   && cd /tmp/clickhouse-odbc-tmp \
-  && curl -L ${odbc_driver_url} | tar --strip-components=1 -xz clickhouse-odbc-1.1.6-Linux \
+  && for attempt in 1 2 3 4 5; do \
+        curl -fsSL --connect-timeout 60 --max-time 600 ${odbc_driver_url} -o driver.tar.gz \
+        && tar --strip-components=1 -xzf driver.tar.gz clickhouse-odbc-1.1.6-Linux && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
   && mkdir /usr/local/lib64 -p \
   && cp /tmp/clickhouse-odbc-tmp/lib64/*.so /usr/local/lib64/ \
   && odbcinst -i -d -f /tmp/clickhouse-odbc-tmp/share/doc/clickhouse-odbc/config/odbcinst.ini.sample \
@@ -106,9 +109,13 @@ ARG TARGETARCH
 # the image is never pushed, breaking every downstream stateless job with
 # "image not found".
 RUN arch=${TARGETARCH:-amd64} \
-    && curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 60 --max-time 600 \
-        "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
-    && tar -xzf /tmp/seaweedfs.tar.gz -C / weed \
+    && for attempt in 1 2 3 4 5; do \
+        curl -fL --connect-timeout 60 --max-time 600 \
+            "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
+        && tar -xzf /tmp/seaweedfs.tar.gz -C / weed && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
     && rm /tmp/seaweedfs.tar.gz \
     && chmod +x /weed
 
@@ -148,7 +155,14 @@ ENV HOME="/home"
 # https://github.com/ClickHouse/azurite-rs
 ARG AZURITE_RS_VERSION=v0.1.0-1d92c4f
 RUN arch=${TARGETARCH:-amd64} \
-    && curl -fsSL "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" | tar -xz -C /usr/local/bin/ \
+    && for attempt in 1 2 3 4 5; do \
+        curl -fsSL --connect-timeout 60 --max-time 600 \
+            "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" -o /tmp/azurite-rs.tar.gz \
+        && tar -xzf /tmp/azurite-rs.tar.gz -C /usr/local/bin/ && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
+    && rm /tmp/azurite-rs.tar.gz \
     && mv /usr/local/bin/azurite-rs-linux-${arch} /usr/local/bin/azurite-rs \
     && chmod +x /usr/local/bin/azurite-rs
 

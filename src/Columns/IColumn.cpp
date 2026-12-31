@@ -366,7 +366,7 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        if (counts[i] > 1)
+        if (counts[i] != 0)
             columns[i]->reserve(counts[i]);
     }
 
@@ -489,7 +489,6 @@ void compareColumnImpl(
     const Derived & lhs,
     const IColumn & rhs,
     size_t rhs_row_num,
-    PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
     PaddedPODArray<Int8> & compare_results,
     int nan_direction_hint)
 {
@@ -519,7 +518,7 @@ void compareWithIndexImpl(
     const Derived & lhs,
     const IColumn & rhs,
     size_t rhs_row_num,
-    PaddedPODArray<UInt64> * row_indexes [[maybe_unused]],
+    PaddedPODArray<UInt64> * row_indexes,
     PaddedPODArray<Int8> & compare_results,
     int nan_direction_hint)
 {
@@ -569,7 +568,7 @@ void IColumnHelper<Derived, Parent>::compareColumn(
         if (row_indexes)
             compareWithIndexImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
         else
-            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+            compareColumnImpl<Derived, true>(lhs, rhs_base, rhs_row_num, compare_results, nan_direction_hint);
     }
     else if (row_indexes)
     {
@@ -577,7 +576,7 @@ void IColumnHelper<Derived, Parent>::compareColumn(
     }
     else
     {
-        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, row_indexes, compare_results, nan_direction_hint);
+        compareColumnImpl<Derived, false>(lhs, rhs_base, rhs_row_num, compare_results, nan_direction_hint);
     }
 }
 
@@ -761,7 +760,10 @@ static void gatherField(
         const size_t row = source_row(i);
         char * dst = destination_row(i);
         if constexpr (nullable)
-            *dst++ = static_cast<char>(null_map[row]);
+        {
+            *dst = static_cast<char>(null_map[row]);
+            ++dst;
+        }
         memcpy(dst, values + row * bytes, bytes);
     }
 }
@@ -918,7 +920,11 @@ ALWAYS_INLINE char * IColumnHelper<Derived, Parent>::serializeValueIntoMemory(si
 
     const auto & self = static_cast<const Derived &>(*this);
     auto raw_data = self.getDataAt(n);
-    memcpy(memory, raw_data.data(), raw_data.size());
+    if constexpr (std::endian::native != std::endian::little && EndianSerialization<Derived>)
+        reverseMemcpy(memory, raw_data.data(), raw_data.size());
+    else
+        memcpy(memory, raw_data.data(), raw_data.size());
+
     return memory + raw_data.size();
 }
 
@@ -1150,14 +1156,23 @@ template class IColumnHelper<ColumnBLOB, IColumn>;
 
 void intrusive_ptr_add_ref(const IColumn * c)
 {
-    BOOST_ASSERT(c != nullptr);
-    boost::sp_adl_block::intrusive_ptr_add_ref<IColumn, boost::thread_safe_counter>(c);
+    c->incrementRefCount();
+}
+
+namespace
+{
+
+NO_INLINE void deleteColumn(const IColumn * c) noexcept
+{
+    delete c;
+}
+
 }
 
 void intrusive_ptr_release(const IColumn * c)
 {
-    BOOST_ASSERT(c != nullptr);
-    boost::sp_adl_block::intrusive_ptr_release<IColumn, boost::thread_safe_counter>(c);
+    if (c->decrementRefCount())
+        deleteColumn(c);
 }
 
 ColumnPlanes IColumn::getPlanes() const

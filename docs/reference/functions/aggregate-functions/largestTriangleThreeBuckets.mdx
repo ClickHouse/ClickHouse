@@ -1,7 +1,6 @@
 ---
 description: 'Applies the Largest-Triangle-Three-Buckets algorithm to the input data.'
 sidebarTitle: 'largestTriangleThreeBuckets'
-slug: /sql-reference/aggregate-functions/reference/largestTriangleThreeBuckets
 title: 'largestTriangleThreeBuckets'
 doc_type: 'reference'
 ---
@@ -41,7 +40,7 @@ largestTriangleThreeBuckets(n)(x, y)
 
 **Returned value**
 
-Returns an array of tuples with two elements.. [`Array(Tuple(Float64, Float64))`](/reference/data-types/array)
+Returns an array of tuples with two elements. `Date`, `Date32`, `DateTime` and `DateTime64` coordinates keep the type of the argument, including the time zone; other coordinates are returned as `Float64`. [`Array(Tuple(Float64, Float64))`](/reference/data-types/array)
 
 **Examples**
 
