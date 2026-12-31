@@ -112,11 +112,11 @@ void SpillingHashJoin::tryConvertBuildStreams(JoinBuildContext context)
         if (stream >= num_build_streams)
             break;
 
-        auto blocks = hash_join->releaseBuildStreamBlocks(stream);
-        while (!blocks.empty())
+        auto chunks = hash_join->releaseBuildStreamChunks(stream);
+        while (!chunks.empty())
         {
-            addChunkToExternalJoin(Chunk(blocks.front().getColumns(), blocks.front().rows()), context.callerChecksLimits());
-            blocks.pop_front();
+            addChunkToExternalJoin(std::move(chunks.front()), context.callerChecksLimits());
+            chunks.pop_front();
         }
     }
 }
@@ -254,7 +254,7 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
         auto res = grace_join->getMemoryStats();
         if (getMaxBuildThreads() > 1)
         {
-            /// Unconverted build streams still own memory; their counters are cleared by `releaseBuildStreamBlocks`.
+            /// Unconverted build streams still own memory; their counters are cleared by `releaseBuildStreamChunks`.
             const auto unconverted_bytes = hash_join->getTotalByteCount();
             res.spillable_memory_bytes += unconverted_bytes;
             res.need_reserved_memory_bytes += unconverted_bytes;
