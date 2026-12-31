@@ -3,7 +3,7 @@
 #include <Planner/PlannerSteps.h>
 
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 
 #include <optional>
 

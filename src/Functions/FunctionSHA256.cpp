@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -434,5 +430,3 @@ SELECT HEX(SHA224('abc'));
 }
 
 }
-
-#endif
