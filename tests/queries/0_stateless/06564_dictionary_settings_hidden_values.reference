@@ -1,0 +1,24 @@
+CREATE DICTIONARY default.d1
+(
+    `k` UInt64,
+    `v` String
+)
+PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'src' PASSWORD '[HIDDEN]'))
+LIFETIME(MIN 0 MAX 0)
+LAYOUT(FLAT())
+SETTINGS(max_threads = 1, format_avro_schema_registry_url = 'http://[HIDDEN]@host/', s3_base = '[HIDDEN]')
+CREATE DICTIONARY default.d2
+(
+    `k` UInt64,
+    `v` String
+)
+PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'src'))
+LIFETIME(MIN 0 MAX 0)
+LAYOUT(FLAT())
+SETTINGS(s3_base = '[HIDDEN]')
+system.tables	d1	1	1
+system.tables	d2	1	1
+system.query_log	d1	1	1
+system.query_log	d2	1	1
