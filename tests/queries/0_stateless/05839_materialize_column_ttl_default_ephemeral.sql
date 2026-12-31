@@ -9,7 +9,8 @@ CREATE TABLE t_mat_ttl_default_ephemeral
     id UInt64,
     e UInt64 EPHEMERAL 7,
     c DateTime MATERIALIZED toDateTime(4000000000),
-    y UInt64 DEFAULT e + 1 TTL c + INTERVAL 1 SECOND
+    y UInt64 DEFAULT e + 1 TTL c + INTERVAL 1 SECOND,
+    z UInt64 DEFAULT id * 2
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -22,8 +23,9 @@ SELECT 'refused', id, toUnixTimestamp(c), y FROM t_mat_ttl_default_ephemeral;
 SELECT 'mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_mat_ttl_default_ephemeral' AND NOT is_done;
 
 -- Materializing a column that feeds no TTL expression does not run the TTL pass, so it is not refused.
-ALTER TABLE t_mat_ttl_default_ephemeral MATERIALIZE COLUMN y SETTINGS mutations_sync = 2;
-SELECT 'other column', id, y FROM t_mat_ttl_default_ephemeral;
+-- (The column must not read the `EPHEMERAL` column itself: an `EPHEMERAL` column is not readable by a mutation.)
+ALTER TABLE t_mat_ttl_default_ephemeral MATERIALIZE COLUMN z SETTINGS mutations_sync = 2;
+SELECT 'other column', id, y, z FROM t_mat_ttl_default_ephemeral;
 DROP TABLE t_mat_ttl_default_ephemeral;
 
 -- The same when the `EPHEMERAL` column is reached through an `ALIAS`.
