@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-distributed-plan
+# Tag no-distributed-plan: the tasks of the cancelled queries keep sleeping for 5 minutes, https://github.com/ClickHouse/ClickHouse/issues/141488
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

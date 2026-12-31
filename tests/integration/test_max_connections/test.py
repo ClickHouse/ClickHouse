@@ -16,6 +16,8 @@ node = cluster.add_instance(
     main_configs=["configs/config.xml", "configs/keeper.xml"],
     stay_alive=True,
     with_remote_database_disk=False,
+    # The test counts the connections of the server, and the worker connections of a distributed plan stay in the pool.
+    use_make_distributed_plan=False,
 )
 
 INTROSPECTION_PORT = 9010

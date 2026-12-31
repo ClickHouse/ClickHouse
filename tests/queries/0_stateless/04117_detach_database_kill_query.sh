@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-random-settings, no-parallel-replicas
+# Tags: no-random-settings, no-parallel-replicas, no-distributed-plan
 # Tag no-random-settings: relies on predictable per-row execution timing of `sleepEachRow`
 # Tag no-parallel-replicas: a remote replica of the `SELECT` looks the table up only when it starts, which can be
 # after the `DETACH` has removed it, so the `SELECT` fails instead of keeping the table in use
+# Tag no-distributed-plan: the task of the killed `SELECT` keeps sleeping and fails the hung check, https://github.com/ClickHouse/ClickHouse/issues/141488
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -15,9 +15,18 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
-node = cluster.add_instance("node", main_configs=["configs/s3.xml"], with_minio=True)
+node = cluster.add_instance(
+    "node",
+    main_configs=["configs/s3.xml"],
+    with_minio=True,
+    # The query's `ProfileEvents` miss worker tasks: https://github.com/ClickHouse/ClickHouse/issues/138312
+    use_make_distributed_plan=False,
+)
 node_limited = cluster.add_instance(
-    "node_limited", main_configs=["configs/s3.xml", "configs/soft_limit.xml"]
+    "node_limited",
+    main_configs=["configs/s3.xml", "configs/soft_limit.xml"],
+    # The query's `ProfileEvents` miss worker tasks: https://github.com/ClickHouse/ClickHouse/issues/138312
+    use_make_distributed_plan=False,
 )
 
 

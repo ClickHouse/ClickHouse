@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-distributed-plan
 # no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-distributed-plan: it turns off `use_concurrency_control`, so the query takes no CPU slot of the workload
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

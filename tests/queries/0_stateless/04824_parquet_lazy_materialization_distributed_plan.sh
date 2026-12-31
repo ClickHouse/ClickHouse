@@ -36,7 +36,9 @@ TABLE_FN="s3('${URL}/data_{1,2}.parquet', ${AUTH}, 'Parquet')"
 
 # `query_plan_max_limit_for_lazy_materialization = 0` because the CI settings randomizer may set it
 # to 1, and `s3_validate_etag_on_read = 1` because the lazy plan requires the ETag-pinned reread.
+# The open-source build needs the local fallback, which the distributed plan CI jobs turn off.
 SETTINGS_COMMON=(
+    --distributed_plan_fallback_to_local_execution=1
     --s3_validate_etag_on_read=1
     --query_plan_optimize_lazy_materialization=1
     --query_plan_max_limit_for_lazy_materialization=0
@@ -57,7 +59,7 @@ ${CLICKHOUSE_CLIENT} "${SETTINGS_COMMON[@]}" --make_distributed_plan=0 \
 #   * open-source: the read cannot ship, so the pre-pass decision falls back to local execution -
 #     the plan carries no exchange, and lazy materialization applies to it as to any local plan.
 # Either way the invariant holds: a lazy read step never sits in a plan that gets shipped.
-IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
+IS_CLOUD=$(${CLICKHOUSE_CLIENT} --make_distributed_plan=0 --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
 
 # `make_distributed_plan` is set on the inner query only: on the outer query it would try to
 # distribute the read from the EXPLAIN subquery itself, which is not a serializable step.

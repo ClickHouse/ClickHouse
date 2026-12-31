@@ -27,6 +27,8 @@ CREATE TABLE m_dlk ENGINE = Merge(currentDatabase(), '^d_dlk_(1|2)$');
 -- own pipeline. Keep them at the minimum that still produces exchanges: at the default of 8 a single
 -- query starts 34 tasks (the `Merge` table plans each underlying table separately), which takes tens
 -- of seconds on a loaded machine.
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
     max_rows_to_group_by = 0, prefer_localhost_replica = 1, distributed_plan_max_rows_to_broadcast = 0,
     distributed_plan_default_shuffle_join_bucket_count = 2, distributed_plan_default_reader_bucket_count = 2,

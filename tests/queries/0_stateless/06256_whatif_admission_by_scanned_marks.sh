@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel-replicas, no-replicated-database
+# Tags: no-parallel-replicas, no-replicated-database, no-distributed-plan
+# Tag no-distributed-plan: the initial query does not count the rows of its tasks, so the wait for `read_rows > 0` in `system.processes` never ends, https://github.com/ClickHouse/ClickHouse/issues/138312
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

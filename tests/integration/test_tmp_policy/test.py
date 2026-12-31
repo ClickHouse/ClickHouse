@@ -15,6 +15,8 @@ node_local = cluster.add_instance(
     main_configs=["configs/config.d/storage_configuration.xml"],
     tmpfs=["/test_tmp_policy_disk1:size=100M", "/test_tmp_policy_disk2:size=100M"],
     stay_alive=True,
+    # The tasks of a distributed plan spill, so the initial query has no spill events and log lines.
+    use_make_distributed_plan=False,
 )
 
 node_remote = cluster.add_instance(
@@ -22,6 +24,8 @@ node_remote = cluster.add_instance(
     main_configs=["configs/config.d/remote_storage_configuration.xml"],
     with_minio=True,
     stay_alive=True,
+    # The tasks of a distributed plan spill, so the initial query has no spill events and log lines.
+    use_make_distributed_plan=False,
 )
 
 # `temporary_data_in_cache` together with `tmp_policy`: the cache takes 8 MiB of temporary data, and the
@@ -30,6 +34,8 @@ node_cache_remote = cluster.add_instance(
     "node_cache_remote",
     main_configs=["configs/config.d/cache_remote_storage_configuration.xml"],
     with_minio=True,
+    # The tasks of a distributed plan spill, so the initial query has no spill events and log lines.
+    use_make_distributed_plan=False,
 )
 
 
