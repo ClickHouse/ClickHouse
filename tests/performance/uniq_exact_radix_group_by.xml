@@ -1,6 +1,10 @@
 <test>
     <!-- `uniqExact` with one fixed-size GROUP BY key: the pairs of the key and the argument are radix partitioned, unless there are
          too many groups (see `RadixUniqExactGroupTransform.h`). -->
+    <settings>
+        <optimize_uniq_exact_radix_partitioning_with_keys>1</optimize_uniq_exact_radix_partitioning_with_keys>
+    </settings>
+
     <create_query>CREATE TABLE uniq_exact_radix_group_by (id UInt64, few UInt32, many UInt32, late UInt32, user UInt64) ENGINE = MergeTree ORDER BY id</create_query>
     <fill_query>
         INSERT INTO uniq_exact_radix_group_by
