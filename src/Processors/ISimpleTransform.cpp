@@ -128,11 +128,12 @@ void ISimpleTransform::work()
 
     if (std::exchange(drop_output, false))
     {
+        keep_output = false;
         output_data.chunk.clear();
         return;
     }
 
-    if (!skip_empty_chunks || output_data.chunk)
+    if (std::exchange(keep_output, false) || !skip_empty_chunks || output_data.chunk)
         has_output = true;
 
     if (has_output && !output_data.chunk && !getOutputPort().getHeader().empty())

@@ -690,9 +690,15 @@ void FilterTransform::transform(Chunk & chunk)
     /// A preview replaces the previous one, so a preview that the filter (e.g. `HAVING`) empties
     /// has to be delivered as well - dropping it would leave the previous, stale rows on the
     /// screen. `ISimpleTransform` skips a chunk without columns, so give the empty preview the
-    /// columns of the output header; the chunk keeps its `QueryResultPreviewInfo`.
-    if (!chunk.hasColumns())
-        chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
+    /// columns of the output header; the chunk keeps its `QueryResultPreviewInfo`. An output header
+    /// without columns leaves the chunk empty, so it is pushed explicitly. A chunk without columns
+    /// but with rows (the output header has no columns) is a non-empty preview, and is kept as is.
+    if (!chunk.hasRows())
+    {
+        if (!chunk.hasColumns())
+            chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
+        keepOutput();
+    }
 }
 
 namespace

@@ -22,6 +22,7 @@ protected:
     bool has_output = false;
     bool no_more_data_needed = false;
     bool drop_output = false;
+    bool keep_output = false;
     const bool skip_empty_chunks;
 
     /// Set input port NotNeeded after chunk was pulled.
@@ -41,6 +42,9 @@ protected:
     /// Push nothing for the current input chunk, regardless of `skip_empty_chunks`.
     /// Called from `transform`.
     void dropOutput() { drop_output = true; }
+    /// Push the output chunk for the current input chunk even if it is empty (it has neither rows
+    /// nor columns), regardless of `skip_empty_chunks`. Called from `transform`.
+    void keepOutput() { keep_output = true; }
     /// Called by `prepare` when the output is finished. By default, stops reading the input.
     virtual Status prepareOnOutputFinished();
 
