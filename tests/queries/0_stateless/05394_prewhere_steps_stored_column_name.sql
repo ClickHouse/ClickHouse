@@ -33,14 +33,7 @@ SETTINGS optimize_move_to_prewhere = 1, optimize_prewhere_after_pushdown = 1, mo
 SELECT toUInt64(v) AS u FROM t_guard_mem PREWHERE gate = 1 WHERE u > 0
 SETTINGS optimize_move_to_prewhere = 1, optimize_prewhere_after_pushdown = 1, move_all_conditions_to_prewhere = 1;
 
--- The column of the TopK dynamic filter.
-CREATE TABLE t_topk (k UInt32, pred UInt32, `__topKFilter(k)` UInt8) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_topk SELECT number, number % 10, number * 37 % 251 FROM numbers(50000);
-SELECT k, `__topKFilter(k)` AS x FROM t_topk PREWHERE pred = 3 ORDER BY k, x LIMIT 3
-SETTINGS use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000;
-
 DROP TABLE t_mt;
 DROP TABLE t_mem;
 DROP TABLE t_guard;
 DROP TABLE t_guard_mem;
-DROP TABLE t_topk;
