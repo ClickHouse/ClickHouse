@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-replicated-database
-# Tag no-fasttest: the login to SQL Server needs TLS, and the build of the fast test has no OpenSSL.
+# Tags: no-replicated-database
 # Tag no-replicated-database: with `access_control_improvements.enable_read_write_grants` disabled (the default),
 # a replicated access storage round-trips the user through serialized SQL, which rewrites `READ ON MSSQL`
 # into the old-style grant of the whole source, so the test cannot tell `READ` from `WRITE` there.

@@ -16,6 +16,11 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
+#include "config.h"
+#if USE_GPU
+#include <GPU/GPUMemory.h>
+#endif
+
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -60,6 +65,25 @@ void dumpToMapColumn(const Counters::Snapshot & counters, DB::IColumn * column, 
     offsets.push_back(offsets.back() + size);
 }
 
+void dumpToMapColumn(const NonZeroCounters & counters, DB::IColumn & column)
+{
+    auto & column_map = typeid_cast<DB::ColumnMap &>(column);
+
+    auto & offsets = column_map.getNestedColumn().getOffsets();
+    auto & tuple_column = column_map.getNestedData();
+    auto & key_column = typeid_cast<DB::ColumnLowCardinality &>(tuple_column.getColumn(0));
+    auto & value_column = typeid_cast<DB::ColumnUInt64 &>(tuple_column.getColumn(1));
+
+    for (const auto & [event, value] : counters)
+    {
+        std::string_view name = getName(event);
+        key_column.insertData(name.data(), name.size());
+        value_column.getData().push_back(value);
+    }
+
+    offsets.push_back(offsets.back() + counters.size());
+}
+
 /// Add records about provided non-zero ProfileEvents::Counters.
 static void dumpProfileEvents(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
@@ -83,40 +107,79 @@ static void dumpProfileEvents(ProfileEventsSnapshot const & snapshot, DB::Mutabl
     for (size_t row = 0; row < rows; ++row)
     {
         size_t i = 0;
-        columns[i++]->insertData(host_name.data(), host_name.size());
-        columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-        columns[i++]->insert(UInt64{snapshot.thread_id});
-        columns[i++]->insert(Type::INCREMENT);
+        columns[i]->insertData(host_name.data(), host_name.size());
+        ++i;
+        columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+        ++i;
+        columns[i]->insert(UInt64{snapshot.thread_id});
+        ++i;
+        columns[i]->insert(Type::INCREMENT);
+        ++i;
     }
 }
 
 static void dumpMemoryTracker(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
     size_t i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(MemoryTracker::USAGE_EVENT_NAME, strlen(MemoryTracker::USAGE_EVENT_NAME));
+    columns[i]->insertData(host_name.data(), host_name.size());
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
+    ++i;
+    columns[i]->insert(Type::GAUGE);
+    ++i;
+    columns[i]->insertData(MemoryTracker::USAGE_EVENT_NAME, strlen(MemoryTracker::USAGE_EVENT_NAME));
+    ++i;
     columns[i]->insert(snapshot.memory_usage);
 
     i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(MemoryTracker::PEAK_USAGE_EVENT_NAME, strlen(MemoryTracker::PEAK_USAGE_EVENT_NAME));
+    columns[i]->insertData(host_name.data(), host_name.size());
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
+    ++i;
+    columns[i]->insert(Type::GAUGE);
+    ++i;
+    columns[i]->insertData(MemoryTracker::PEAK_USAGE_EVENT_NAME, strlen(MemoryTracker::PEAK_USAGE_EVENT_NAME));
+    ++i;
     columns[i]->insert(snapshot.peak_memory_usage);
 }
+
+#if USE_GPU
+/// Only of a query that has taken device memory. Keep the names in sync with `ClientBase::onProfileEvents`.
+static void dumpDeviceMemory(ProfileEventsSnapshot const & snapshot, const DB::GPU::QueryDeviceMemoryUsage & usage, DB::MutableColumns & columns, String const & host_name)
+{
+    if (usage.peak == 0)
+        return;
+
+    for (const auto & [name, value] : {std::pair<std::string_view, Int64>{"GPUMemoryUsage", usage.current}, {"GPUMemoryPeakUsage", usage.peak}})
+    {
+        size_t i = 0;
+        columns[i++]->insertData(host_name.data(), host_name.size());
+        columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
+        columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
+        columns[i++]->insert(Type::GAUGE);
+        columns[i++]->insertData(name.data(), name.size());
+        columns[i]->insert(value);
+    }
+}
+#endif
 
 static void dumpTempDataOnDiskUsage(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
     size_t i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME, strlen(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME));
+    columns[i]->insertData(host_name.data(), host_name.size());
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
+    ++i;
+    columns[i]->insert(Type::GAUGE);
+    ++i;
+    columns[i]->insertData(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME, strlen(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME));
+    ++i;
     columns[i]->insert(snapshot.temp_data_on_disk_usage);
 }
 
@@ -230,6 +293,9 @@ DB::Block getProfileEvents(
     dumpProfileEvents(group_snapshot, columns, host_name);
     dumpMemoryTracker(group_snapshot, columns, host_name);
     dumpTempDataOnDiskUsage(group_snapshot, columns, host_name);
+#if USE_GPU
+    dumpDeviceMemory(group_snapshot, DB::GPU::QueryDeviceMemory::instance().usageOf(*thread_group), columns, host_name);
+#endif
 
     Block curr_block;
 

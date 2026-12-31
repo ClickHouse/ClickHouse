@@ -180,7 +180,8 @@ struct MarksInCompressedFile::CompressedFile
             res.marks.push_back(loadMark(data + (offset - begin)));
             ++idx;
             offset += MARK_SIZE;
-            if (++column == num_columns)
+            ++column;
+            if (column == num_columns)
             {
                 column = 0;
                 offset += row_size - num_columns * MARK_SIZE;

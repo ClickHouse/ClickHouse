@@ -144,7 +144,7 @@ const char * toString(InequalityJoinKind kind)
 InequalityJoinAlgorithm::InequalityJoinAlgorithm(
     InequalityJoinKind kind_,
     const InequalityJoinConditions & conditions_,
-    std::optional<InequalityJoinResidualCondition> residual_,
+    std::optional<BoundJoinPredicate> residual_,
     bool inputs_sorted_by_first_key_,
     const SharedHeaders & input_headers_,
     const SizeLimits & size_limits_,
@@ -189,33 +189,17 @@ InequalityJoinAlgorithm::InequalityJoinAlgorithm(
 
     if (residual)
     {
+        residual->validate(*input_headers[0], *input_headers[1]);
         set_spillables.add(residual->actions->getActionsDAG());
-        const auto & sample = residual->actions->getSampleBlock();
-        if (sample.columns() != 1 || !sample.getByPosition(0).type->canBeUsedInBooleanContext())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition must have a single boolean output, got {}",
-                sample.dumpStructure());
 
-        const auto & required_columns = residual->actions->getRequiredColumnsWithTypes();
-        if (residual->inputs.size() != required_columns.size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition requires {} columns, {} sources given",
-                required_columns.size(), residual->inputs.size());
-
-        size_t i = 0;
-        for (const auto & required_column : required_columns)
+        /// The residual gets its inputs in the order of its required columns.
+        ActionsDAG::InputPositions identity_positions;
+        for (const auto & required_column : residual->actions->getRequiredColumnsWithTypes())
         {
-            const auto & source = residual->inputs[i++];
-            if (source.side >= 2 || source.position >= input_headers[source.side]->columns())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition source ({}, {}) is out of range",
-                    source.side, source.position);
-
-            const auto & input_column = input_headers[source.side]->getByPosition(source.position);
-            if (!input_column.type->equals(*required_column.type))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition input {} has type {}, expected {}",
-                    required_column.name, input_column.type->getName(), required_column.type->getName());
-
+            identity_positions.emplace_back(residual_input_header.columns());
             residual_input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
         }
-        residual_input_positions = residual->actions->getInputPositions(residual_input_header);
+        residual_input_positions = residual->actions->getInputPositions(residual_input_header, identity_positions);
     }
 }
 
@@ -586,7 +570,8 @@ void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validi
         size_t out = 0;
         auto take = [&](size_t side)
         {
-            l1_entries[out++] = (side ? num_side_rows[0] : 0) + cursor[side];
+            l1_entries[out] = (side ? num_side_rows[0] : 0) + cursor[side];
+            ++out;
             cursor[side] += step;
             skip_invalid(side);
         };
@@ -630,7 +615,10 @@ void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validi
             const auto & mask = validity[side].mask;
             for (size_t row = 0; row < num_side_rows[side]; ++row)
                 if (mask.empty() || mask[row])
-                    l1_entries[out++] = offset + row;
+                {
+                    l1_entries[out] = offset + row;
+                    ++out;
+                }
         }
         chassert(out == num_union_entries);
         if (!encoded_keys.empty())
@@ -711,7 +699,10 @@ void InequalityJoinAlgorithm::buildL2(const std::array<SideValidity, 2> & validi
             for (size_t pos = 0; pos < num_union_entries; ++pos)
             {
                 if (entryIsLeft(l1_entries[pos]) == in_order_from_left)
-                    permutation[num_in_order++] = pos;
+                {
+                    permutation[num_in_order] = pos;
+                    ++num_in_order;
+                }
                 else
                     sorted_positions.push_back(pos);
             }
@@ -726,12 +717,24 @@ void InequalityJoinAlgorithm::buildL2(const std::array<SideValidity, 2> & validi
             while (in_order_remaining > 0 && sorted_remaining > 0)
             {
                 if (less(permutation[in_order_remaining - 1], sorted_positions[sorted_remaining - 1]))
-                    permutation[--write] = sorted_positions[--sorted_remaining];
+                {
+                    --write;
+                    --sorted_remaining;
+                    permutation[write] = sorted_positions[sorted_remaining];
+                }
                 else
-                    permutation[--write] = permutation[--in_order_remaining];
+                {
+                    --write;
+                    --in_order_remaining;
+                    permutation[write] = permutation[in_order_remaining];
+                }
             }
             while (sorted_remaining > 0)
-                permutation[--write] = sorted_positions[--sorted_remaining];
+            {
+                --write;
+                --sorted_remaining;
+                permutation[write] = sorted_positions[sorted_remaining];
+            }
             chassert(write == in_order_remaining);
         }
         else
@@ -1172,7 +1175,8 @@ IColumn::Filter InequalityJoinAlgorithm::evaluateResidualMask(const ColumnUInt64
     Columns expression_columns;
     expression_columns.reserve(residual->inputs.size());
     for (const auto & source : residual->inputs)
-        expression_columns.push_back(side_columns[source.side][source.position]->index(source.side == 0 ? left_rows : right_rows, 0));
+        expression_columns.push_back(
+            side_columns[source.inputIndex()][source.position]->index(source.side == JoinTableSide::Left ? left_rows : right_rows, 0));
 
     /// The mask is indexed by candidate pair, so the residual must return one row per pair.
     /// `executeOnColumns` reports the count its actions produced through the same reference, so
@@ -1322,7 +1326,7 @@ IMergingAlgorithm::MergedStats InequalityJoinAlgorithm::getMergedStats() const
 InequalityJoinTransform::InequalityJoinTransform(
     InequalityJoinKind kind,
     const InequalityJoinConditions & conditions,
-    std::optional<InequalityJoinResidualCondition> residual,
+    std::optional<BoundJoinPredicate> residual,
     bool inputs_sorted_by_first_key,
     SharedHeaders & input_headers,
     SharedHeader output_header,
@@ -1331,7 +1335,7 @@ InequalityJoinTransform::InequalityJoinTransform(
     size_t max_block_bytes)
     : IMergingTransform<InequalityJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         /* limit_hint_= */ 0,
         /* always_read_till_end_= */ false,

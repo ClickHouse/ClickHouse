@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
-# Tag no-replicated-database: a DDL entry is executed with the `dialect` of the session, so `clickhouse_json` fails to parse the SQL text, https://github.com/ClickHouse/ClickHouse/issues/123323
 # An index type with an empty list of parameters is rejected, because its metadata `TYPE minmax()()` would not parse.
 # The same for an index of `CREATE TABLE` or `ALTER TABLE ... ADD INDEX` marked as the index of a standalone `CREATE INDEX`.
 
