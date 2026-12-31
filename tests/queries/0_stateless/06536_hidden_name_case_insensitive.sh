@@ -23,6 +23,8 @@ u_show="u_show_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 function cleanup()
 {
     ${CLICKHOUSE_CLIENT} -mq "
+        DROP TABLE IF EXISTS $db.OneBuf, $db.OneTab, $db.onetab, $db.ONETAB, $db.HidTab, $db.TwoTab, $db.TWOTAB, $db.exact_tab, $db.HidJoin;
+        DROP VIEW IF EXISTS $db.OneView, $db.HidView;
         DROP DATABASE IF EXISTS $hid_db;
         DROP DATABASE IF EXISTS $twin_db;
         DROP DATABASE IF EXISTS $twin_db2;
