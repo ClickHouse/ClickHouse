@@ -82,7 +82,6 @@ CI_DB_READ_USER = "play"
 CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"
 
 EVENT_FEED_S3_PATH = "clickhouse-test-reports-private/slack_feed"
-CLOUD_INFRASTRUCTURE_CONFIG_PATH = "./ci/infrastructure/projects.py"
 
 # Report viewer page kept outside the vendored ci/praktika so this copy can
 # diverge from praktika's and is not clobbered by framework syncs.
