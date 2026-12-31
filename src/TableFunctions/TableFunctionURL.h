@@ -46,6 +46,8 @@ public:
     bool hasStaticStructure() const override;
     bool hasUnreplicatedTableDataOnDisk() const override;
 
+    void setLoadingStrictnessLevel(LoadingStrictnessLevel mode) override { loading_mode = mode; }
+
     static void updateStructureAndFormatArgumentsIfNeeded(
         ASTs & args,
         const String & structure_,
@@ -124,6 +126,7 @@ protected:
     bool is_relative_url = false;
     /// Whether the structure is a `NOT OVERRIDABLE` "auto" of a named collection, so it cannot be sent to the nodes of a cluster.
     bool is_structure_not_overridable = false;
+    LoadingStrictnessLevel loading_mode = LoadingStrictnessLevel::CREATE;
 
     /// How the surface the user invoked is named when a glob in the URL generates more addresses
     /// than allowed. `urlCluster` overrides it so that the shared code paths (schema inference,

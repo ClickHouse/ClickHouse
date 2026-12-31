@@ -2587,6 +2587,47 @@ def test_s3_server_credentials_anonymous_on_reload(started_cluster):
     instance.query("DROP TABLE IF EXISTS t_server_credentials_reload")
 
 
+def test_s3_table_function_server_credentials_anonymous_on_reload(started_cluster):
+    # A table stored as `AS s3(...)` or `AS url('s3://...')` has the same fallback as `ENGINE = S3`.
+    instance = started_cluster.instances["s3_environment_credentials_restricted"]
+    endpoint = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}"
+    path = f"{started_cluster.minio_restricted_bucket}/table_function_reload.csv"
+    tables = {
+        "t_s3_function_reload": f"s3('{endpoint}/{path}', 'CSV', 'x UInt8')",
+        "t_url_function_reload": f"url('s3://{path}', 'CSV', 'x UInt8')",
+    }
+    # Sorted after `use_environment_credentials.xml`.
+    config_path = "/etc/clickhouse-server/config.d/zz_table_function_reload.xml"
+
+    def write_config(use_environment_credentials):
+        instance.replace_config(
+            config_path,
+            f"<clickhouse><s3><use_environment_credentials>{use_environment_credentials}</use_environment_credentials></s3>"
+            f"<url_scheme_mappers><s3><to>{endpoint}/{{bucket}}</to></s3></url_scheme_mappers></clickhouse>",
+        )
+
+    try:
+        write_config(0)
+        instance.query("SYSTEM RELOAD CONFIG")
+        for table, function in tables.items():
+            instance.query(f"CREATE TABLE {table} (x UInt8) AS {function}")
+
+        write_config(1)
+        instance.restart_clickhouse()
+
+        for table, function in tables.items():
+            error = instance.query_and_get_error(f"SELECT * FROM {table}")
+            assert "HTTP response code: 403" in error and "(S3_ERROR)" in error, error
+            # A new table is still refused.
+            error = instance.query_and_get_error(f"CREATE TABLE {table}_new (x UInt8) AS {function}")
+            assert "(ACCESS_DENIED)" in error, error
+    finally:
+        instance.exec_in_container(["rm", "-f", config_path])
+        instance.query("SYSTEM RELOAD CONFIG")
+        for table in tables:
+            instance.query(f"DROP TABLE IF EXISTS {table}")
+
+
 def test_stored_table_sends_own_headers_after_restart(started_cluster):
     # The mock refuses a request without the header of the table, or with the `Authorization` of `defaultS3.xml`.
     node = started_cluster.instances["dummy_without_named_collections"]
