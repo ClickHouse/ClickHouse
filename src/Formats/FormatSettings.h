@@ -718,7 +718,7 @@ struct FormatSettings : FormatSettingsEnums
     } geojson{};
 
     [[nodiscard]] const FormatSettings & getInferredJSONSettings() const &;
-    const FormatSettings & getInferredJSONSettings() const && = delete;
+    [[nodiscard]] const FormatSettings & getInferredJSONSettings() const && = delete;
 };
 
 /// A declared timestamp round-trips as a number even during a DST overlap.

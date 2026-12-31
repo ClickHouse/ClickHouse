@@ -2056,7 +2056,7 @@ struct JSONLiteralSerializer
     {
     }
 
-    String serialize(const IColumn & column, size_t row) const
+    [[nodiscard]] String serialize(const IColumn & column, size_t row) const
     {
         WriteBufferFromOwnString buf;
         serialization->serializeTextJSON(column, row, buf, settings);
@@ -2071,7 +2071,8 @@ struct ExactLiteralSerializer
 {
     bool escape_dots_in_keys;
 
-    ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers) const;
+    [[nodiscard]] ASTPtr columnConstantToExactLiteralASTImpl(
+        const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers) const;
 };
 
 ASTPtr ExactLiteralSerializer::columnConstantToExactLiteralASTImpl(
