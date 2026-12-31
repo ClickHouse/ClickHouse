@@ -146,6 +146,16 @@ ConstDeleteBitmapPtr DeleteBitmapStore::readLatestBitmap(const MergeTreePartInfo
     return readBitmap(part, UNBOUNDED_CSN).first;
 }
 
+/// The bitmaps in `part`'s pack, with the one for its own rows under the part's name.
+static std::vector<DeleteBitmapFileOps::BitmapFile> enumerateBitmaps(const IMergeTreeDataPart & part)
+{
+    auto files = DeleteBitmapFileOps::enumerateFiles(part.getDeleteBitmapsPackReader());
+    for (auto & file : files)
+        if (file.target == DeleteBitmapFileOps::OWN_TARGET && !file.isCarried())
+            file.target = part.info.getPartNameV1();
+    return files;
+}
+
 /// Deliberately the part's pack and not the index: this is `system.parts` introspection, and
 /// what it must show is the bitmaps physically present -- including the ones this part stages for
 /// others, which are versions of those targets and appear nowhere in this part's index entry.
@@ -158,7 +168,7 @@ DeleteBitmapStore::listBitmaps(const MergeTreePartInfo & part_info) const
     if (!part)
         return {};
 
-    auto files = DeleteBitmapFileOps::enumerateFiles(part->getDeleteBitmapsPackReader());
+    auto files = enumerateBitmaps(*part);
     DeleteBitmapFileOps::sortByVersion(files);
     return files;
 }
@@ -262,7 +272,7 @@ void DeleteBitmapStore::dropParts(const std::vector<DataPartPtr> & parts, const 
 void DeleteBitmapStore::loadPart(const IMergeTreeDataPart & part)
 {
     std::vector<BitmapLink> links;
-    for (const auto & file : DeleteBitmapFileOps::enumerateFiles(part.getDeleteBitmapsPackReader()))
+    for (const auto & file : enumerateBitmaps(part))
     {
         const auto target = MergeTreePartInfo::tryParsePartName(
             file.target, MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING);
@@ -428,12 +438,17 @@ DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, 
 
     chassert(version.held_in);
 
-    /// One name, no fallback. Nothing moves a bitmap after its part is published, so the index
-    /// knows exactly where the bytes are -- and a resolver that tried the other names could not
-    /// tell a wrong name from a missing file, which is how a lost bitmap reads as an empty one.
-    const auto file = version.fileFor(name);
-    if (auto held = DeleteBitmapFileOps::tryReadBitmap(
-            version.held_in->getDataPartStorage(), version.held_in->getDeleteBitmapsPackReader(), file))
+    const auto & storage = version.held_in->getDataPartStorage();
+    const auto * pack = version.held_in->getDeleteBitmapsPackReader();
+
+    /// An older server wrote the part's own name instead of `OWN_TARGET`: the read below finds that one.
+    if (version.held_in->info == part.info)
+        if (auto own = DeleteBitmapFileOps::tryReadBitmap(storage, pack, {0, DeleteBitmapFileOps::OWN_TARGET}))
+            return own;
+
+    /// Nothing moves a bitmap after its part is published, so the index knows its name. With other names to try, a
+    /// lost bitmap would read as an empty one.
+    if (auto held = DeleteBitmapFileOps::tryReadBitmap(storage, pack, version.fileFor(name)))
         return held;
 
     if (!findPart(part.info))

@@ -21,6 +21,9 @@ namespace DeleteBitmapFileOps
     /// Holds all of a part's bitmaps, each as a member named by `BitmapFile::memberName`
     constexpr auto PACKED_FILE_NAME = "delete_bitmaps.packed";
 
+    /// The target name of a part's bitmap for its own rows. Not a part name: the part may have none yet.
+    constexpr auto OWN_TARGET = "self";
+
     /// One bitmap: which part it kills into, and at which version. A carried one records its
     /// version; a staged one records 0 and takes its holder's. This type is what knows the
     /// difference, so the member name, the `system.parts` string and the sort order all come from here.
