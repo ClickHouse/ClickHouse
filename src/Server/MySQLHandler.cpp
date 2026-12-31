@@ -1083,7 +1083,7 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
                 if (auto connection_id_str = killQueryConnectionId(query); connection_id_str && tryParse(kill_connection_id, *connection_id_str))
                     cancelled_admissions = query_context->getProcessList().cancelAdmissionOfMySQLConnection(
                         kill_connection_id,
-                        query_context->getClientInfo().current_user,
+                        query_context->getUserID(),
                         query_context->getAccess()->isGranted(AccessType::KILL_QUERY));
             }
 

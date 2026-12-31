@@ -2102,7 +2102,7 @@ size_t ProcessList::cancelAdmissionWaitersLocked(const std::function<bool(const 
     return cancelled;
 }
 
-size_t ProcessList::cancelAdmissionOfMySQLConnection(UInt64 connection_id, const String & current_user, bool may_kill_other_users)
+size_t ProcessList::cancelAdmissionOfMySQLConnection(UInt64 connection_id, const std::optional<UUID> & current_user_id, bool may_kill_other_users)
 {
     const String query_id_prefix = fmt::format("mysql:{}:", connection_id);
 
@@ -2110,7 +2110,7 @@ size_t ProcessList::cancelAdmissionOfMySQLConnection(UInt64 connection_id, const
     return cancelAdmissionWaitersLocked([&](const AdmissionWaiter & waiter)
     {
         return waiter.interface == ClientInfo::Interface::MYSQL && waiter.query_id.starts_with(query_id_prefix)
-            && (may_kill_other_users || waiter.user == current_user);
+            && (may_kill_other_users || (current_user_id && waiter.user_id && *waiter.user_id == *current_user_id));
     });
 }
 
