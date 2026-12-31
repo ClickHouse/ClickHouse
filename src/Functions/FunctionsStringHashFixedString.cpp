@@ -13,15 +13,13 @@
 #    include <llvm/Support/BLAKE3.h>
 #endif
 
-#if USE_SSL
-#    include <openssl/evp.h>
-#    include <openssl/ripemd.h>
-#    include <openssl/sha.h>
-#    include <openssl/md4.h>
-#    include <openssl/md5.h>
-#    include <Common/OpenSSLHelpers.h>
-#    include <Common/Crypto/OpenSSLInitializer.h>
-#endif
+#include <openssl/evp.h>
+#include <openssl/ripemd.h>
+#include <openssl/sha.h>
+#include <openssl/md4.h>
+#include <openssl/md5.h>
+#include <Common/OpenSSLHelpers.h>
+#include <Common/Crypto/OpenSSLInitializer.h>
 
 
 /// Instatiating only the functions that require FunctionStringHashFixedString in a separate file
@@ -40,7 +38,6 @@ namespace ErrorCodes
 }
 
 
-#if USE_SSL
 using EVP_MD_CTX_ptr = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
 
 /// Initializes a context with the right provider in the constructor.
@@ -174,7 +171,6 @@ struct Keccak256Impl
         return md;
     }
 };
-#endif
 
 template <typename Impl>
 class GenericProvider
@@ -304,10 +300,8 @@ public:
     }
 };
 
-#if USE_SSL || USE_BLAKE3
 REGISTER_FUNCTION(HashFixedStrings)
 {
-#    if USE_SSL
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
     /// MD5 is registered separately in FunctionMD5.cpp (multi-buffer SIMD implementation).
     /// SHA1 is registered separately in FunctionSHA1.cpp (multi-buffer SIMD implementation).
@@ -460,10 +454,7 @@ SELECT HEX(SHA512_256('abc'));
 
     factory.registerFunction<FunctionSHA512_256>(documentation_SHA512_256);
 
-
-#    endif
-
-#    if USE_BLAKE3
+#if USE_BLAKE3
     using FunctionBLAKE3 = FunctionStringHashFixedString<GenericProvider<ImplBLAKE3>>;
 
 
@@ -498,9 +489,8 @@ SELECT hex(BLAKE3('ABC'))
     FunctionDocumentation documentation_BLAKE3 = {description_BLAKE3, syntax_BLAKE3, arguments_BLAKE3, {}, returned_value_BLAKE3, example_BLAKE3, introduced_in_BLAKE3, category_BLAKE3};
 
     factory.registerFunction<FunctionBLAKE3>(documentation_BLAKE3);
-#    endif
+#endif
 
-#    if USE_SSL
     using FunctionKeccak256 = FunctionStringHashFixedString<OpenSSLProvider<Keccak256Impl>>;
 
     FunctionDocumentation::Description description_keccak256 = R"(
@@ -532,7 +522,5 @@ SELECT hex(keccak256('hello'))
     FunctionDocumentation documentation_keccak256 = {description_keccak256, syntax_keccak256, arguments_keccak256, {}, returned_value_keccak256, example_keccak256, introduced_in_keccak256, category_keccak256};
 
     factory.registerFunction<FunctionKeccak256>(documentation_keccak256);
-#    endif
 }
-#endif
 }

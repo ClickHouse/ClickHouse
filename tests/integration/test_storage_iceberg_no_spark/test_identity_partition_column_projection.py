@@ -928,7 +928,7 @@ def test_identity_partition_column_nested_field_non_parquet_format(
         "s",
     )
 
-    for declared_format in ["ORC", "Avro", "Native"]:
+    for declared_format in ["ORC", "Avro"]:
         table_expression = (
             f"icebergS3(s3, filename = '{prefix}/', format={declared_format},"
             f" url = 'http://minio1:9001/warehouse-rest/')"

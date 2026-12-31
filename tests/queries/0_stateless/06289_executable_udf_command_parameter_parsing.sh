@@ -6,10 +6,7 @@
 # stays in the command line as it is written.
 # Expected behaviour: docs/reference/functions/regular-functions/udf.mdx, section
 # "Use parameters in `command` setting" (#udf-parameters-in-command).
-# A repeated parameter name is only recognised as the same parameter while the list of
-# parameters is not relocated, so with several distinct names a repetition can be counted
-# as a new parameter: https://github.com/ClickHouse/ClickHouse/issues/141893 . This test
-# therefore uses at most one distinct name per command and asserts nothing of that case.
+# A name repeated after another parameter is covered by 06251_executable_udf_repeated_parameter.
 # Parameters need `execute_direct`, which is on by default, so the command line is built
 # without a shell. `args.sh` prints its own arguments, so every value printed below is the
 # argument vector the server built from <command>.
