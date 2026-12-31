@@ -81,15 +81,16 @@ SELECT k, count() FROM (SELECT k FROM t1 UNION ALL SELECT k FROM t1) GROUP BY k 
 SETTINGS max_threads = 4, max_streams_for_union_step = 0, max_streams_for_union_step_to_max_threads_ratio = 0,
     max_threads_min_free_memory_per_thread = 0, distributed_plan_force_shuffle_aggregation = 1, log_comment = '05453_union_scatter_p16c';
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
-SELECT log_comment, max(streams) FROM
+SELECT ql.log_comment, max(ppl.streams) FROM
 (
-    SELECT ql.log_comment AS log_comment, ppl.query_id, count() AS streams
-    FROM system.processors_profile_log AS ppl
-    JOIN (SELECT DISTINCT query_id, log_comment FROM system.query_log WHERE current_database = currentDatabase() AND log_comment LIKE '05453_union_scatter_p16%' AND type = 'QueryFinish') AS ql
-        ON ppl.initial_query_id = ql.query_id
-    WHERE ppl.name = 'AggregatingTransform'
-    GROUP BY ql.log_comment, ppl.query_id
-)
-GROUP BY log_comment ORDER BY log_comment SETTINGS make_distributed_plan = 0;
+    SELECT initial_query_id, query_id, count() AS streams
+    FROM system.processors_profile_log
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND name = 'AggregatingTransform'
+        AND initial_query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase() AND log_comment LIKE '05453_union_scatter_p16%' AND is_initial_query AND type = 'QueryFinish')
+    GROUP BY initial_query_id, query_id
+) AS ppl
+JOIN (SELECT DISTINCT query_id, log_comment FROM system.query_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase() AND log_comment LIKE '05453_union_scatter_p16%' AND is_initial_query AND type = 'QueryFinish') AS ql
+    ON ppl.initial_query_id = ql.query_id
+GROUP BY ql.log_comment ORDER BY ql.log_comment SETTINGS make_distributed_plan = 0;
 
 DROP TABLE t1, t2, t3, t_small;
