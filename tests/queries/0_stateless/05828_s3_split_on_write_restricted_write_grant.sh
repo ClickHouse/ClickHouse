@@ -38,9 +38,20 @@ GRANT WRITE ON S3('${URL}/part/p[^/]+/data[.]tsv') TO $user;
 # so an insert of more than one block rolls over into a numbered object.
 SETTINGS="max_threads = 1, max_insert_threads = 1, max_block_size = 100, min_insert_block_size_rows = 100, min_insert_block_size_bytes = 0, s3_split_on_write_by_size_bytes = 100"
 
+# Prints `OK` only when the query succeeds, `ACCESS_DENIED` for the expected refusal, and the whole output
+# for any other error, so that the test fails on it.
 function as_user()
 {
-    ${CLICKHOUSE_CLIENT} --user "$user" -q "$1" 2>&1 | grep -o -m1 'ACCESS_DENIED' || echo 'OK'
+    local output
+    if output=$(${CLICKHOUSE_CLIENT} --user "$user" -q "$1" 2>&1)
+    then
+        echo 'OK'
+    elif grep -q 'ACCESS_DENIED' <<< "$output"
+    then
+        echo 'ACCESS_DENIED'
+    else
+        echo "$output"
+    fi
 }
 
 function objects()
