@@ -73,6 +73,11 @@ SELECT x FROM %T PREWHERE x
 -- A condition leaves out a view that the user cannot read
 SELECT x FROM %T WHERE _table = 'plain'
     1
+-- An exact count does not leave out a view that the user cannot read
+SELECT count() FROM %T SETTINGS optimize_trivial_count_query = 1, apply_mutations_on_fly = 0, apply_patch_parts = 0
+    SELECT ON default.{table}. (ACCESS_DENIED)
+SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'
+    \N	\N
 -- The read is denied on the table behind a Buffer, an Alias or a materialized view
 SELECT x FROM %T
     SELECT ON default.{table}. (ACCESS_DENIED)

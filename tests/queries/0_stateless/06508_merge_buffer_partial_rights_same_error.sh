@@ -192,6 +192,10 @@ section "The read is denied on the matched table itself"
     section "A condition leaves out a view that the user cannot read"
     reader="$u_see"
     same "SELECT x FROM %T WHERE _table = 'plain'" merge_plain_mv_ $denied_early
+
+    section "An exact count does not leave out a view that the user cannot read"
+    same "SELECT count() FROM %T SETTINGS optimize_trivial_count_query = 1, apply_mutations_on_fly = 0, apply_patch_parts = 0" merge_plain_mv_ $denied_early
+    same "SELECT total_rows, total_bytes FROM system.tables WHERE database = currentDatabase() AND name = '%T'" merge_plain_mv_ $denied_early
 }
 
 section "The read is denied on the table behind a Buffer, an Alias or a materialized view"

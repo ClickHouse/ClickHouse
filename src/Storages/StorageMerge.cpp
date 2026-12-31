@@ -499,7 +499,7 @@ StoragePtr StorageMerge::traverseVisibleTablesUntil(const ContextPtr & query_con
             granted_show_on_all_tables = access->isGranted(AccessType::SHOW_TABLES, id.database_name);
         }
         return (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
-            && canAskForMetadata(*table, query_context) && predicate(table);
+            && predicate(table);
     });
 }
 
@@ -3276,7 +3276,8 @@ void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) co
     traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
         /// `ReadFromMerge::getSelectedTables` checks the target of such a view: a condition on `_table` can leave the view out.
-        if (const auto * view = table->as<StorageMaterializedView>(); view && !view->targetReadsFromOtherTables(query_context))
+        if (const auto * view = table->as<StorageMaterializedView>();
+            view && (!canAskForMetadata(*table, query_context) || !view->targetReadsFromOtherTables(query_context)))
             return false;
 
         /// A condition on `_table` can leave out a view that the user cannot read,
@@ -4137,6 +4138,10 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
     auto access = ctx->getAccess();
     return traverseVisibleTablesUntil(ctx, [&](const auto & table)
     {
+        /// Only a read denies such a view, and `totalRows` must not leave it out.
+        if (!canAskForMetadata(*table, ctx))
+            return true;
+
         /// Like a direct `SELECT count()`, counting a child needs `SELECT` on at least one of its columns.
         auto id = table->getStorageID();
         bool has_select_access = access->isGranted(AccessType::SELECT, id.database_name);
