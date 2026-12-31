@@ -32,6 +32,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Parsers/parseQuery.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -971,6 +972,9 @@ namespace
         String query_text;
         ASTPtr ast;
         ASTInsertQuery * insert_query = nullptr;
+        ASTCreateQuery * create_query = nullptr;
+        const char * inline_data_begin = nullptr;
+        const char * inline_data_end = nullptr;
         String input_format;
         String input_data_delimiter;
         CompressionMethod input_compression_method = CompressionMethod::None;
@@ -1199,15 +1203,27 @@ namespace
         /// `QueryInfo.settings`) win over the `INSERT`'s `FORMAT` clause, matching the server query
         /// path (`InterpreterSetQuery::applySettingsFromQuery` -> `setInsertFormat`).
         insert_query = ast->as<ASTInsertQuery>();
-        if (insert_query)
+        if (auto * create = ast->as<ASTCreateQuery>(); create && (create->has_as_insert || create->has_and_insert))
+            create_query = create;
+        if (insert_query || create_query)
         {
+            if (insert_query)
+            {
+                inline_data_begin = insert_query->data;
+                inline_data_end = insert_query->end;
+            }
+            else
+            {
+                inline_data_begin = create_query->insert_data;
+                inline_data_end = create_query->insert_data_end;
+            }
             if (const String & input_format_setting = settings[Setting::input_format]; !input_format_setting.empty())
                 input_format = input_format_setting;
             else if (const String & format_setting = settings[Setting::format]; !format_setting.empty())
                 input_format = format_setting;
             else
             {
-                input_format = insert_query->format;
+                input_format = insert_query ? insert_query->format : create_query->insert_format;
                 if (input_format.empty())
                     input_format = "Values";
             }
@@ -1278,10 +1294,8 @@ namespace
 
         /// Start executing the query.
         const auto * query_end = end;
-        if (insert_query && insert_query->data)
-        {
-            query_end = insert_query->data;
-        }
+        if (inline_data_begin)
+            query_end = inline_data_begin;
         String query(begin, query_end);
         io = ::DB::executeQuery(query, query_context).second;
     }
@@ -1291,11 +1305,11 @@ namespace
         if (!io.pipeline.pushing())
             return;
 
-        bool has_data_to_insert = (insert_query && insert_query->data)
+        bool has_data_to_insert = inline_data_begin
                                   || !query_info.input_data().empty() || query_info.next_query_info();
         if (!has_data_to_insert)
         {
-            if (!insert_query)
+            if (!insert_query && !create_query)
                 throw Exception(ErrorCodes::NO_DATA_TO_INSERT, "Query requires data to insert, but it is not an INSERT query");
 
             const auto & settings = query_context->getSettingsRef();
@@ -1333,10 +1347,10 @@ namespace
             if (need_input_data_from_insert_query)
             {
                 need_input_data_from_insert_query = false;
-                if (insert_query && insert_query->data && (insert_query->data != insert_query->end))
+                if (inline_data_begin && inline_data_begin != inline_data_end)
                 {
                     need_input_data_delimiter = !input_data_delimiter.empty();
-                    return {insert_query->data, insert_query->end - insert_query->data};
+                    return {inline_data_begin, inline_data_end - inline_data_begin};
                 }
             }
 
