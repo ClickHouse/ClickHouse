@@ -28,12 +28,13 @@
 -- an expression has the name of its argument: above UNION ALL
 1	2
 2	0
--- a key of GROUP BY in the branches of UNION ALL
-1	0
-2	2
+-- an equality above UNION ALL, GROUP BY in the branches
+1	20
+2	\N
+-- an equality above UNION ALL, UNION ALL in the branches
+1	40
+2	\N
 -- plan: the same name at all levels
 0
 -- plan: two names are swapped
-0
--- plan: a key of GROUP BY in the branches of UNION ALL
 0

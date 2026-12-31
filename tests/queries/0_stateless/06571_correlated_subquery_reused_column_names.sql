@@ -8,10 +8,12 @@ CREATE TABLE t1 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t2 (v UInt64, w UInt64) ENGINE = MergeTree ORDER BY v;
 CREATE TABLE t3 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE t4 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t5 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t1 VALUES (1, 10), (2, 20);
 INSERT INTO t2 VALUES (1, 10), (1, 12), (2, 20), (2, 2);
 INSERT INTO t3 VALUES (1, 11), (2, 20);
 INSERT INTO t4 VALUES (1, 2), (2, 1);
+INSERT INTO t5 VALUES (1, 10), (3, 0);
 
 SELECT '-- two names are swapped: scalar subquery';
 SELECT t.k, (SELECT (sum(q.a), sum(q.b)) FROM (SELECT s.b AS a, s.a AS b FROM (SELECT w AS b, v AS a FROM t2 WHERE v = t.k) AS s) AS q) AS r
@@ -68,11 +70,20 @@ SELECT t.k, (SELECT count() FROM (
     SELECT u.w + 1 AS w FROM (SELECT w FROM t2 WHERE v = t.k UNION ALL SELECT w FROM t2 WHERE v = t.k) AS u) AS q WHERE q.w = t.v) AS r
 FROM t3 AS t ORDER BY t.k;
 
-SELECT '-- a key of GROUP BY in the branches of UNION ALL';
-SELECT t.k, (SELECT count() FROM (
-    SELECT w, count() AS c FROM t2 WHERE v = t.k GROUP BY w
-    UNION ALL SELECT w, count() AS c FROM t2 WHERE v = t.k GROUP BY w) AS u WHERE u.w = t.v AND u.c = 1) AS r
-FROM t3 AS t ORDER BY t.k;
+-- `intDiv` must not run for the row of t5 with v = 0, which matches no outer row.
+SELECT '-- an equality above UNION ALL, GROUP BY in the branches';
+SELECT t.k, (SELECT sum(u.c) FROM (
+    SELECT v, sum(intDiv(100, v)) AS c FROM t5 WHERE k = t.k GROUP BY v
+    UNION ALL SELECT v, sum(intDiv(100, v)) AS c FROM t5 WHERE k = t.k GROUP BY v) AS u WHERE u.v = t.v) AS r
+FROM t1 AS t ORDER BY t.k SETTINGS enable_join_runtime_filters = 0;
+
+SELECT '-- an equality above UNION ALL, UNION ALL in the branches';
+SELECT t.k, (SELECT sum(u.c) FROM (
+    SELECT * FROM (SELECT v, intDiv(100, v) AS c FROM t5 WHERE k = t.k UNION ALL SELECT v, intDiv(100, v) AS c FROM t5 WHERE k = t.k)
+    UNION ALL
+    SELECT * FROM (SELECT v, intDiv(100, v) AS c FROM t5 WHERE k = t.k UNION ALL SELECT v, intDiv(100, v) AS c FROM t5 WHERE k = t.k)
+    ) AS u WHERE u.v = t.v) AS r
+FROM t1 AS t ORDER BY t.k SETTINGS enable_join_runtime_filters = 0;
 
 -- The plans below have no JOIN with the outer values (`ReadFromCommonBuffer`): a column that is only renamed is still found.
 SET explain_query_plan_default = 'legacy';
@@ -92,11 +103,4 @@ SELECT countIf(explain LIKE '%ReadFromCommonBuffer%') FROM (EXPLAIN PLAN actions
     SELECT t.k FROM t1 AS t
     WHERE EXISTS (SELECT 1 FROM (SELECT s.b AS a, s.a AS b FROM (SELECT w AS b, v AS a FROM t2) AS s) AS q WHERE q.a = t.v AND q.b = t.k));
 
-SELECT '-- plan: a key of GROUP BY in the branches of UNION ALL';
-SELECT countIf(explain LIKE '%ReadFromCommonBuffer%') FROM (EXPLAIN PLAN actions = 1
-    SELECT t.k FROM t1 AS t
-    WHERE EXISTS (SELECT 1 FROM (
-        SELECT w, count() AS c FROM t2 WHERE v = t.k GROUP BY w
-        UNION ALL SELECT w, count() AS c FROM t2 WHERE v = t.k GROUP BY w) AS u WHERE u.w = t.v AND u.c = 1));
-
-DROP TABLE t1, t2, t3, t4;
+DROP TABLE t1, t2, t3, t4, t5;
