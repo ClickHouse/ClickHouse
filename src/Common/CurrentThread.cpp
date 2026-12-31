@@ -79,6 +79,8 @@ std::shared_ptr<InternalTextLogsQueue> CurrentThread::getInternalTextLogsQueue()
     if (unlikely(!current_thread))
         return nullptr;
 
+    if (current_thread->client_log_forwarding_blocked)
+        return nullptr;
     return current_thread->getInternalTextLogsQueue();
 }
 
@@ -96,6 +98,21 @@ void CurrentThread::attachInternalTextLogsQueue(const std::shared_ptr<InternalTe
     if (unlikely(!current_thread))
         return;
     current_thread->attachInternalTextLogsQueue(logs_queue, client_logs_level);
+}
+
+CurrentThread::BlockClientLogForwarding::BlockClientLogForwarding(bool block)
+{
+    if (block && current_thread && !current_thread->client_log_forwarding_blocked)
+    {
+        thread = current_thread;
+        thread->client_log_forwarding_blocked = true;
+    }
+}
+
+CurrentThread::BlockClientLogForwarding::~BlockClientLogForwarding()
+{
+    if (thread)
+        thread->client_log_forwarding_blocked = false;
 }
 
 CurrentThread::HideLogsFromClientScope::HideLogsFromClientScope()

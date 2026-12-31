@@ -1,13 +1,47 @@
+#include <Processors/Sources/ShellCommandSource.h>
+
+#include <Common/Exception.h>
+#include <Poco/Util/AbstractConfiguration.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int UNSUPPORTED_METHOD;
+}
+
+std::optional<std::string_view> findSharedMemoryConfigurationKey(
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, bool except_the_switch)
+{
+    for (const auto & shared_memory_key : SHARED_MEMORY_CONFIGURATION_KEYS)
+    {
+        if (except_the_switch && shared_memory_key == SHARED_MEMORY_CONFIGURATION_KEYS.front())
+            continue;
+        if (config.has(config_prefix + "." + std::string(shared_memory_key)))
+            return shared_memory_key;
+    }
+    return std::nullopt;
+}
+
+void checkSharedMemoryIsNotConfigured(
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, const std::string & surface)
+{
+    if (const auto shared_memory_key = findSharedMemoryConfigurationKey(config, config_prefix, /*except_the_switch=*/ false))
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "{}: `{}` is not supported here - the shared-memory transport is available for executable "
+            "user defined functions only",
+            surface, *shared_memory_key);
+}
+
+}
+
 /// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
 /// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
 /// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
 /// can reach this. The two out-of-line members are defined so that the executable table function
 /// and dictionaries, which do get built, still link.
 #if defined(OS_WINDOWS)
-
-#include <Processors/Sources/ShellCommandSource.h>
-
-#include <Common/Exception.h>
 
 namespace DB
 {
@@ -38,20 +72,17 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
 #else
 
-#include <Processors/Sources/ShellCommandSource.h>
-
-#include <poll.h>
+#include <Processors/Sources/ShellCommandHolder.h>
+#include <Processors/Sources/ShellCommandSourceHelpers.h>
+#include <Processors/Sources/TimeoutPipeBuffers.h>
+#include <Processors/Sources/ShellCommandSharedMemorySource.h>
 
 #include <Common/CurrentThread.h>
-#include <Common/Exception.h>
 #include <Common/Stopwatch.h>
 #include <Common/UDFProcessSubtreeSampler.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
-#include <Common/ErrnoException.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/scope_guard_safe.h>
 
 #include <IO/WriteHelpers.h>
@@ -63,471 +94,25 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/ISimpleTransform.h>
 #include <QueryPipeline/Pipe.h>
+#include <Core/Block.h>
 #include <Core/Field.h>
 
-#include <boost/circular_buffer.hpp>
-#include <fmt/ranges.h>
-
+#include <algorithm>
+#include <atomic>
 #include <csignal>
-#include <ranges>
-
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int UNSUPPORTED_METHOD;
     extern const int TIMEOUT_EXCEEDED;
-    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
-    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
-    extern const int CANNOT_FCNTL;
-    extern const int CANNOT_POLL;
 }
-
-static bool tryMakeFdNonBlocking(int fd)
-{
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (-1 == flags)
-        return false;
-    if (-1 == fcntl(fd, F_SETFL, flags | O_NONBLOCK))
-        return false;
-
-    return true;
-}
-
-static void makeFdNonBlocking(int fd)
-{
-    bool result = tryMakeFdNonBlocking(fd);
-    if (!result)
-        throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot set non-blocking mode of pipe");
-}
-
-static bool tryMakeFdBlocking(int fd)
-{
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (-1 == flags)
-        return false;
-
-    if (-1 == fcntl(fd, F_SETFL, flags & (~O_NONBLOCK)))
-        return false;
-
-    return true;
-}
-
-static void makeFdBlocking(int fd)
-{
-    bool result = tryMakeFdBlocking(fd);
-    if (!result)
-        throw ErrnoException(ErrorCodes::CANNOT_FCNTL, "Cannot set blocking mode of pipe");
-}
-
-static int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds)
-{
-    auto logger = getLogger("TimeoutReadBufferFromFileDescriptor");
-    auto describe_fd = [](const auto & pollfd) { return fmt::format("(fd={}, flags={})", pollfd.fd, fcntl(pollfd.fd, F_GETFL)); };
-
-    int res = 0;
-
-    /// Account against one anchor in microseconds: the per-iteration millisecond stopwatch this
-    /// replaces truncated a sub-millisecond interruption to 0, so a signal arriving faster than once
-    /// per millisecond - the query profiler under load - left the budget untouched and the poll never
-    /// expired. Same accounting as `ReadBufferFromFileDescriptor::poll` and `Epoll::getManyReady`.
-    /// Clamp before scaling: `timeout_milliseconds` comes from the unrestricted `command_read_timeout` /
-    /// `command_write_timeout` settings, so a huge value would wrap in the multiplication and could then
-    /// round a non-zero remainder down to zero.
-    const UInt64 timeout_microseconds
-        = std::min<UInt64>(timeout_milliseconds, std::numeric_limits<UInt64>::max() / 1000) * 1000;
-    UInt64 remaining_microseconds = timeout_microseconds;
-    Stopwatch watch;
-
-    while (true)
-    {
-        LOG_TEST(logger, "Polling descriptors: {}", fmt::join(std::span(pfds, pfds + num) | std::views::transform(describe_fd), ", "));
-
-        res = poll(
-            pfds,
-            static_cast<nfds_t>(num),
-            static_cast<int>(std::min<UInt64>(
-                (remaining_microseconds + 999) / 1000, static_cast<UInt64>(std::numeric_limits<int>::max()))));
-
-        if (res < 0)
-        {
-            if (errno != EINTR)
-                throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll");
-
-            /// A zero timeout is a non-blocking readiness probe, so there is no deadline to exhaust:
-            /// retry it rather than letting a signal report the descriptor as not ready.
-            if (timeout_microseconds == 0)
-                continue;
-
-            const UInt64 elapsed_microseconds = watch.elapsedMicroseconds();
-            if (elapsed_microseconds >= timeout_microseconds)
-            {
-                LOG_TEST(logger, "Timeout exceeded: elapsed={}us, timeout={}us", elapsed_microseconds, timeout_microseconds);
-                res = 0;
-                break;
-            }
-            remaining_microseconds = timeout_microseconds - elapsed_microseconds;
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    LOG_TEST(
-        logger,
-        "Poll for descriptors: {} returned {}",
-        fmt::join(std::span(pfds, pfds + num) | std::views::transform(describe_fd), ", "),
-        res);
-
-    return res;
-}
-
-static bool pollFd(int fd, size_t timeout_milliseconds, int events)
-{
-    pollfd pfd{};
-    pfd.fd = fd;
-    pfd.events = static_cast<int16_t>(events);
-    pfd.revents = 0;
-
-    return pollWithTimeout(&pfd, 1, timeout_milliseconds) > 0;
-}
-
-class TimeoutReadBufferFromFileDescriptor : public BufferWithOwnMemory<ReadBuffer>
-{
-public:
-    explicit TimeoutReadBufferFromFileDescriptor(
-        int stdout_fd_,
-        int stderr_fd_,
-        size_t timeout_milliseconds_,
-        ExternalCommandStderrReaction stderr_reaction_,
-        UDFProcessSubtreeSampler * sampler_)
-        : stdout_fd(stdout_fd_)
-        , stderr_fd(stderr_fd_)
-        , timeout_milliseconds(timeout_milliseconds_)
-        , stderr_reaction(stderr_reaction_)
-        , sampler(sampler_)
-    {
-        makeFdNonBlocking(stdout_fd);
-        makeFdNonBlocking(stderr_fd);
-
-        pfds[0].fd = stdout_fd;
-        pfds[0].events = POLLIN;
-        pfds[1].fd = stderr_fd;
-        pfds[1].events = POLLIN;
-
-        if (stderr_reaction == ExternalCommandStderrReaction::NONE)
-            num_pfds = 1;
-        else
-            num_pfds = 2;
-    }
-
-    bool nextImpl() override
-    {
-        size_t bytes_read = 0;
-
-        while (!bytes_read)
-        {
-            pfds[0].revents = 0;
-            pfds[1].revents = 0;
-            int num_events = pollWithTimeout(pfds, num_pfds, timeout_milliseconds);
-            if (num_events <= 0)
-                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe read timeout exceeded {} milliseconds", timeout_milliseconds);
-
-            bool has_stdout = pfds[0].revents > 0;
-            bool has_stderr = pfds[1].revents > 0;
-
-            if (has_stderr)
-            {
-                if (stderr_read_buf == nullptr)
-                    stderr_read_buf.reset(new char[BUFFER_SIZE]);
-                ssize_t res = ::read(stderr_fd, stderr_read_buf.get(), BUFFER_SIZE);
-                if (res > 0)
-                {
-                    std::string_view str(stderr_read_buf.get(), res);
-                    if (stderr_reaction == ExternalCommandStderrReaction::THROW)
-                    {
-                        /// Accumulate stderr up to safety limit
-                        size_t current_size = stderr_full_output ? stderr_full_output->size() : 0;
-                        if (current_size < MAX_STDERR_SIZE)
-                        {
-                            if (!stderr_full_output)
-                                stderr_full_output.emplace();
-                            size_t bytes_to_append = std::min(static_cast<size_t>(res), MAX_STDERR_SIZE - current_size);
-                            stderr_full_output->append(str.begin(), str.begin() + bytes_to_append);
-                        }
-                    }
-                    else if (stderr_reaction == ExternalCommandStderrReaction::LOG)
-                    {
-                        LOG_WARNING(getLogger("TimeoutReadBufferFromFileDescriptor"), "Executable generates stderr: {}", str);
-                    }
-                    else if (stderr_reaction == ExternalCommandStderrReaction::LOG_FIRST)
-                    {
-                        res = std::min(ssize_t(stderr_result_buf.reserve()), res);
-                        if (res > 0)
-                            stderr_result_buf.insert(stderr_result_buf.end(), str.begin(), str.begin() + res);
-                    }
-                    else if (stderr_reaction == ExternalCommandStderrReaction::LOG_LAST)
-                    {
-                        stderr_result_buf.insert(stderr_result_buf.end(), str.begin(), str.begin() + res);
-                    }
-                }
-            }
-
-            if (has_stdout)
-            {
-                ssize_t res = ::read(stdout_fd, internal_buffer.begin(), internal_buffer.size());
-
-                if (-1 == res && errno != EINTR)
-                    throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from pipe");
-
-                if (res == 0)
-                {
-                    /// EOF on stdout - drain remaining stderr before returning
-                    if (stderr_reaction != ExternalCommandStderrReaction::NONE
-                        && stderr_reaction != ExternalCommandStderrReaction::LOG)
-                    {
-                        static constexpr int STDERR_DRAIN_TIMEOUT_MS = 100;  /// Short timeout for remaining stderr after stdout EOF
-
-                        while (true)
-                        {
-                            pfds[1].revents = 0;
-                            int stderr_events = pollWithTimeout(&pfds[1], 1, STDERR_DRAIN_TIMEOUT_MS);
-                            if (stderr_events <= 0)
-                                break;
-
-                            if (pfds[1].revents <= 0)
-                                break;
-
-                            if (stderr_read_buf == nullptr)
-                                stderr_read_buf.reset(new char[BUFFER_SIZE]);
-                            ssize_t stderr_res = ::read(stderr_fd, stderr_read_buf.get(), BUFFER_SIZE);
-                            if (stderr_res <= 0)
-                                break;
-
-                            std::string_view str(stderr_read_buf.get(), stderr_res);
-                            if (stderr_reaction == ExternalCommandStderrReaction::THROW)
-                            {
-                                size_t current_size = stderr_full_output ? stderr_full_output->size() : 0;
-                                if (current_size >= MAX_STDERR_SIZE)
-                                    break;
-                                if (!stderr_full_output)
-                                    stderr_full_output.emplace();
-                                size_t bytes_to_append = std::min(static_cast<size_t>(stderr_res), MAX_STDERR_SIZE - current_size);
-                                stderr_full_output->append(str.begin(), str.begin() + bytes_to_append);
-                            }
-                            else if (stderr_reaction == ExternalCommandStderrReaction::LOG_FIRST)
-                            {
-                                ssize_t to_insert = std::min(ssize_t(stderr_result_buf.reserve()), stderr_res);
-                                if (to_insert > 0)
-                                    stderr_result_buf.insert(stderr_result_buf.end(), str.begin(), str.begin() + to_insert);
-                            }
-                            else if (stderr_reaction == ExternalCommandStderrReaction::LOG_LAST)
-                            {
-                                stderr_result_buf.insert(stderr_result_buf.end(), str.begin(), str.begin() + stderr_res);
-                            }
-                        }
-                    }
-                    break;
-                }
-
-                if (res > 0)
-                {
-                    bytes_read += res;
-                    if (sampler)
-                    {
-                        sampler->recordOutputBytes(static_cast<size_t>(res));
-                        /// The child produced this output, so it was running; sample its subtree VmHWM.
-                        /// It may have already exited (short-lived UDF) — then the read finds no VmHWM
-                        /// and this is a harmless no-op. Also a no-op on the pool path (executable_root_pid <= 0).
-                        sampler->sampleExecutablePeak();
-                    }
-                }
-            }
-        }
-
-        if (bytes_read > 0)
-        {
-            setWorkingBufferFromInternal();
-            working_buffer.resize(bytes_read);
-        }
-        else
-        {
-            /// Concluding best-effort tail sample. The function has closed stdout, so
-            /// this is the last point it is typically still alive; take one final
-            /// subtree sample (bypassing the throttle) to catch a peak reached after
-            /// the last IO sample but before EOF. Fired once; a no-op on the pool path
-            /// and harmless if the child has already exited. This is a single tail
-            /// attempt, not continuous sampling during the post-output reap.
-            /// This concluding sample is best-effort and is intentionally NOT covered
-            /// by a deterministic test — whether the child is still resident when EOF
-            /// is detected is timing-dependent, so any assertion on it would be
-            /// flaky; the deterministic guarantees (output-phase capture, max-not-sum,
-            /// parent-independence) are covered by the integration tests.
-            if (sampler && !final_sample_taken)
-            {
-                final_sample_taken = true;
-                sampler->sampleExecutablePeak(/*is_final=*/true);
-            }
-            return false;
-        }
-
-        return true;
-    }
-
-    ~TimeoutReadBufferFromFileDescriptor() override
-    {
-        /// Do not touch stdout_fd/stderr_fd here: they are owned by the ShellCommand, which may
-        /// already have closed them (`ShellCommand::wait` closes the streams), and the numbers may
-        /// be recycled by another thread. An fcntl on them would corrupt an unrelated descriptor.
-
-        // Handle LOG_FIRST and LOG_LAST cases with circular buffer
-        if (!stderr_result_buf.empty())
-        {
-            String stderr_result;
-            stderr_result.reserve(stderr_result_buf.size());
-            stderr_result.append(stderr_result_buf.begin(), stderr_result_buf.end());
-
-            if (stderr_reaction == ExternalCommandStderrReaction::LOG_FIRST || stderr_reaction == ExternalCommandStderrReaction::LOG_LAST)
-            {
-                LOG_WARNING(
-                    getLogger("ShellCommandSource"),
-                    "Executable generates stderr at the {}: {}",
-                    stderr_reaction == ExternalCommandStderrReaction::LOG_FIRST ? "beginning" : "end",
-                    stderr_result);
-            }
-        }
-    }
-
-    /// Check if stderr was accumulated (for THROW mode)
-    [[nodiscard]] bool hasStderr() const { return stderr_full_output.has_value(); }
-
-    /// Get accumulated stderr content (for THROW mode)
-    [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
-
-    /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
-    /// Clears the buffer to prevent duplicate logging in destructor
-    String consumeBufferedStderr()
-    {
-        if (stderr_result_buf.empty())
-            return {};
-        String result;
-        result.reserve(stderr_result_buf.size());
-        result.append(stderr_result_buf.begin(), stderr_result_buf.end());
-        stderr_result_buf.clear();
-        return result;
-    }
-
-private:
-    int stdout_fd;
-    int stderr_fd;
-    size_t timeout_milliseconds;
-    ExternalCommandStderrReaction stderr_reaction;
-    UDFProcessSubtreeSampler * sampler;
-    bool final_sample_taken = false;
-
-    static constexpr size_t BUFFER_SIZE = 4_KiB;
-    static constexpr size_t MAX_STDERR_SIZE = 1_MiB;  /// Safety limit for stderr accumulation
-    pollfd pfds[2]{};
-    size_t num_pfds;
-    std::unique_ptr<char[]> stderr_read_buf;
-    boost::circular_buffer_space_optimized<char> stderr_result_buf{BUFFER_SIZE};
-    std::optional<String> stderr_full_output;  /// For THROW mode: accumulate stderr up to MAX_STDERR_SIZE
-};
-
-class TimeoutWriteBufferFromFileDescriptor : public BufferWithOwnMemory<WriteBuffer>
-{
-public:
-    explicit TimeoutWriteBufferFromFileDescriptor(int fd_, size_t timeout_milliseconds_, UDFProcessSubtreeSampler * sampler_)
-        : fd(fd_), timeout_milliseconds(timeout_milliseconds_), sampler(sampler_)
-    {
-        makeFdNonBlocking(fd);
-    }
-
-    void nextImpl() override
-    {
-        if (!offset())
-            return;
-
-        size_t bytes_written = 0;
-
-        while (bytes_written != offset())
-        {
-            if (!pollFd(fd, timeout_milliseconds, POLLOUT))
-                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Pipe write timeout exceeded {} milliseconds", timeout_milliseconds);
-
-            ssize_t res = ::write(fd, working_buffer.begin() + bytes_written, offset() - bytes_written);
-
-            if ((-1 == res || 0 == res) && errno != EINTR)
-                throw ErrnoException(ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, "Cannot write into pipe");
-
-            if (res > 0)
-            {
-                bytes_written += res;
-                if (sampler)
-                {
-                    sampler->recordInputBytes(static_cast<size_t>(res));
-                    /// The child's stdin is still open (this write succeeded), so it was
-                    /// running; sample its subtree VmHWM. It may exit before we sample — a
-                    /// harmless no-op. Also a no-op on the pool path (executable_root_pid <= 0).
-                    sampler->sampleExecutablePeak();
-                }
-            }
-        }
-    }
-
-    /// Restore blocking mode before the command is returned to the process pool.
-    /// Safe only while the fd is provably open (the send-data task calls this right
-    /// before closing/returning); the destructor must not do it, see
-    /// ~TimeoutReadBufferFromFileDescriptor.
-    void reset() const
-    {
-        makeFdBlocking(fd);
-    }
-
-private:
-    int fd;
-    size_t timeout_milliseconds;
-    UDFProcessSubtreeSampler * sampler;
-};
-
-class ShellCommandHolder
-{
-public:
-    using ShellCommandBuilderFunc = std::function<std::unique_ptr<ShellCommand>()>;
-
-    explicit ShellCommandHolder(ShellCommandBuilderFunc && func_)
-        : func(std::move(func_))
-    {}
-
-    std::unique_ptr<ShellCommand> buildCommand()
-    {
-        if (returned_command)
-            return std::move(returned_command);
-
-        return func();
-    }
-
-    void returnCommand(std::unique_ptr<ShellCommand> command)
-    {
-        returned_command = std::move(command);
-    }
-
-private:
-    std::unique_ptr<ShellCommand> returned_command;
-    ShellCommandBuilderFunc func;
-};
 
 namespace
 {
-    /** A stream, that get child process and sends data using tasks in background threads.
-    * For each send data task background thread is created. Send data task must send data to process input pipes.
-    * ShellCommandPoolSource receives data from process stdout.
-    *
-    * If process_pool is passed in constructor then after source is destroyed process is returned to pool.
-    */
+    /// Each input pipeline sends data to the command on a separate thread.
+    /// The source reads stdout and returns a completed pooled command to its holder.
     class ShellCommandSource final : public ISource
     {
     public:
@@ -542,37 +127,22 @@ namespace
             bool check_exit_code_,
             SharedHeader sample_block_,
             std::unique_ptr<ShellCommand> && command_,
-            VectorWithMemoryTracking<SendDataTask> && send_data_tasks = {},
-            const ShellCommandSourceConfiguration & configuration_ = {},
-            std::unique_ptr<ShellCommandHolder> && command_holder_ = nullptr,
-            std::shared_ptr<ProcessPool> process_pool_ = nullptr)
+            VectorWithMemoryTracking<SendDataTask> && send_data_tasks,
+            const ShellCommandSourceConfiguration & configuration_,
+            BorrowedShellCommandHolder && command_holder_)
             : ISource(std::make_shared<const Block>(sample_block_->cloneEmpty()))
             , context(context_)
             , format(format_)
             , sample_block(sample_block_)
+            , command_holder(std::move(command_holder_))
             , command(std::move(command_))
             , configuration(configuration_)
             , timeout_command_out(command->out.getFD(), command->err.getFD(), command_read_timeout_milliseconds, stderr_reaction, configuration_.sampler.get())
-            , process_pool(process_pool_)
             , check_exit_code(check_exit_code_)
         {
             try
             {
-                /// Not in the initializer list: if a member throws, the caller still owns the holder and returns it.
-                command_holder = std::move(command_holder_);
-
-                auto context_for_reading = Context::createCopy(context);
-                /// Currently parallel parsing input format cannot read exactly max_block_size rows from input,
-                /// so it will be blocked on ReadBufferFromFileDescriptor because this file descriptor represent pipe that does not have eof.
-                if (configuration.read_fixed_number_of_rows)
-                    context_for_reading->setSetting("input_format_parallel_parsing", false);
-                /// Here header auto detection can only cause troubles, since if it
-                /// will find "header" the number of input and output rows will not
-                /// match.
-                context_for_reading->setSetting("input_format_csv_detect_header", false);
-                context_for_reading->setSetting("input_format_tsv_detect_header", false);
-                context_for_reading->setSetting("input_format_custom_detect_header", false);
-                context = context_for_reading;
+                context = makeContextForReadingCommandOutput(context, configuration.read_fixed_number_of_rows);
 
                 for (auto && send_data_task : send_data_tasks)
                 {
@@ -633,68 +203,15 @@ namespace
                 if (thread.joinable())
                     thread.join();
 
-            /// Record this borrow's resource usage before the child is gone. The two
-            /// executable UDF types measure it differently.
-            if (configuration.sampler)
-            {
-                if (process_pool)
-                {
-                    /// Resource accounting must observe the borrow's resident set before
-                    /// the worker is torn down or the slot is handed back to the pool —
-                    /// either path destroys `/proc/<pid>/{stat,status}` and the sampler
-                    /// would then read zero CPU and zero `VmHWM`.
-                    /// `recordReleased` reads procfs and may throw, but `cleanup` is
-                    /// called from the destructor — swallow any exception so the
-                    /// destructor stays noexcept.
-                    try
-                    {
-                        configuration.sampler->recordReleased();
-                    }
-                    catch (...)
-                    {
-                        tryLogCurrentException("ShellCommandSource");
-                    }
-                }
-                else if (command)
-                {
-                    /// Peak memory was sampled from /proc VmHWM during IO, while the child
-                    /// was provably alive; by cleanup the child has closed stdout and is
-                    /// exiting, so its `/proc` mm fields are gone — no useful sample here.
-                    ///
-                    /// Capture wait4 rusage for CPU. When `prepare` already waited the child
-                    /// via its blocking `wait` (`check_exit_code=true`), `isWaitCalled()` is
-                    /// true and this is skipped. A child lingering past the poll budget is left
-                    /// to `~ShellCommand`'s bounded `command_termination_timeout` + SIGTERM, so
-                    /// profiling cannot turn cleanup into a query hang. No status check: a
-                    /// non-zero exit must not raise CHILD_WAS_NOT_EXITED_NORMALLY here.
-                    if (!command->isWaitCalled())
-                    {
-                        try
-                        {
-                            command->tryWaitWithoutStatusCheck();
-                        }
-                        catch (...)
-                        {
-                            tryLogCurrentException("ShellCommandSource");
-                        }
-                    }
-
-                    /// Peak memory is independent of the wait: it comes from /proc VmHWM
-                    /// sampled during IO and stamped by recordExecutableElapsed. CPU requires
-                    /// the wait4 rusage and is recorded only when the wait succeeded.
-                    configuration.sampler->recordExecutableElapsed();
-
-                    if (command->wasChildResourceUsageCaptured())
-                        configuration.sampler->recordExecutableFinished(
-                            command->getChildUserTimeMicroseconds(),
-                            command->getChildSystemTimeMicroseconds());
-                }
-            }
+            if (command_holder)
+                recordPooledReleaseNoThrow(configuration.sampler.get(), true, "ShellCommandSource");
+            else if (command && configuration.sampler)
+                recordNonPooledUsage(*configuration.sampler, *command, "ShellCommandSource");
 
             if (command_is_invalid)
                 command = nullptr;
 
-            if (command_holder && process_pool)
+            if (command_holder)
             {
                 /// The default row count is not final until the output header has been read.
                 /// `prepare` intentionally keeps the old check: it must not wait on a live pooled worker.
@@ -702,21 +219,12 @@ namespace
                     && (!configuration.read_number_of_rows_from_process_output || executor)
                     && current_read_rows >= configuration.number_of_rows_to_read;
 
-                LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-
                 /// A worker that will not be reused is reaped before its slot is published.
                 if (command && valid_command)
                     command_holder->returnCommand(std::move(command));
                 else
                     command = nullptr;
-                try
-                {
-                    process_pool->returnObject(std::move(command_holder));
-                }
-                catch (...)
-                {
-                    tryLogCurrentException("ShellCommandSource");
-                }
+                command_holder.returnToPool();
             }
         }
 
@@ -783,7 +291,7 @@ namespace
                 {
                     try
                     {
-                        if (process_pool)
+                        if (command_holder)
                         {
                             bool valid_command
                                 = configuration.read_fixed_number_of_rows && current_read_rows >= configuration.number_of_rows_to_read;
@@ -829,15 +337,14 @@ namespace
         std::string format;
         SharedHeader sample_block;
 
+        /// Destroy the worker before returning its slot if construction fails.
+        BorrowedShellCommandHolder command_holder;
         std::unique_ptr<ShellCommand> command;
         ShellCommandSourceConfiguration configuration;
 
         TimeoutReadBufferFromFileDescriptor timeout_command_out;
 
         size_t current_read_rows = 0;
-
-        ShellCommandHolderPtr command_holder;
-        std::shared_ptr<ProcessPool> process_pool;
 
         bool check_exit_code = false;
 
@@ -884,6 +391,100 @@ ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration
         process_pool = std::make_shared<ProcessPool>(configuration.pool_size ? configuration.pool_size : std::numeric_limits<size_t>::max());
 }
 
+namespace
+{
+
+/// How a process is started for `createPipe`. It is given the descriptors the child has to inherit -
+/// the shared-memory region, if any - so that the same builder serves both transports: the pipe
+/// transport passes none. The command's extra inputs, past the first one on stdin, are written to
+/// descriptors 3, 4, ...
+ShellCommandHolder::ShellCommandBuilderFunc makeCommandBuilder(
+    const ShellCommandSourceCoordinator::Configuration & configuration,
+    const std::string & command,
+    const VectorWithMemoryTracking<std::string> & arguments,
+    size_t num_inputs,
+    bool collect_resource_usage)
+{
+    ShellCommand::Config command_config(command);
+    command_config.arguments = arguments;
+    command_config.pipe_capacity = configuration.command_pipe_capacity;
+    for (size_t i = 1; i < num_inputs; ++i)
+        command_config.write_fds.emplace_back(i + 2);
+
+    command_config.terminate_in_destructor_strategy
+        = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
+    command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
+
+    /// A shared-memory command shares its region with the server, and the server stops charging
+    /// for the region when it drops the process. A process that outlived its termination signal,
+    /// or a descendant that inherited the descriptor, could still write into the region after that
+    /// and take pages nobody is charged for. So such a command runs in a process group of its own,
+    /// and its group is ended with `SIGKILL` before the region goes - when the command exits, or
+    /// when it is dropped (see `ShellCommand::Config::own_process_group`).
+    command_config.own_process_group = configuration.use_shared_memory;
+    command_config.collect_resource_usage = collect_resource_usage;
+
+    const bool execute_direct = configuration.execute_direct;
+    return [command_config, execute_direct](const std::vector<std::pair<int, int>> & inherited_fds) mutable // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the type of `ShellCommand::Config::inherited_fds`
+    {
+        command_config.inherited_fds = inherited_fds;
+        if (execute_direct)
+            return ShellCommand::executeDirect(command_config);
+        return ShellCommand::execute(command_config);
+    };
+}
+
+/// Borrows a holder from the pool, waiting up to `max_command_execution_time`; a holder the pool
+/// allocates anew starts its processes with `build_process`. The holder is owned by a
+/// `BorrowedShellCommandHolder` from the moment it is borrowed, so whatever throws after that
+/// returns it to the pool.
+BorrowedShellCommandHolder borrowHolderFromPool(
+    const std::shared_ptr<ProcessPool> & process_pool,
+    const ShellCommandSourceCoordinator::Configuration & configuration,
+    const ShellCommandHolder::ShellCommandBuilderFunc & build_process,
+    UDFProcessSubtreeSampler * sampler)
+{
+    /// Check cancellation between waits for a shared-memory worker. The pipe transport
+    /// waits once for the configured `max_command_execution_time`.
+    static constexpr UInt64 cancellation_check_ms = 100;
+    const UInt64 timeout_ms = std::min(configuration.max_command_execution_time_seconds, std::numeric_limits<size_t>::max() / 1000) * 1000;
+    const UInt64 deadline_ns = monotonicDeadlineNs(timeout_ms);
+    UInt64 remaining_ms = timeout_ms;
+    /// Include timed-out and cancelled waits. Worker startup follows this function
+    /// and is accounted for separately in `ElapsedMicroseconds`.
+    SCOPE_EXIT({
+        if (sampler)
+            sampler->recordPoolWaitDone();
+    });
+    ShellCommandHolderPtr borrowed;
+    do
+    {
+        if (process_pool->tryBorrowObject(
+                borrowed,
+                [&build_process]() { return std::make_unique<ShellCommandHolder>(ShellCommandHolder::ShellCommandBuilderFunc(build_process)); },
+                configuration.use_shared_memory ? std::min(remaining_ms, cancellation_check_ms) : remaining_ms))
+            break;
+        if (!configuration.use_shared_memory)
+            break;
+        CurrentThread::checkIfNotCancelled();
+        remaining_ms = millisecondsUntil(deadline_ns);
+    }
+    while (remaining_ms);
+
+    /// Empty when the borrow timed out.
+    BorrowedShellCommandHolder holder(std::move(borrowed), process_pool);
+
+    if (!holder)
+        throw Exception(
+            ErrorCodes::TIMEOUT_EXCEEDED,
+            "Could not get process from pool, max command execution timeout exceeded {} seconds",
+            configuration.max_command_execution_time_seconds);
+
+    return holder;
+}
+
+}
+
 Pipe ShellCommandSourceCoordinator::createPipe(
     const std::string & command,
     const VectorWithMemoryTracking<std::string> & arguments,
@@ -892,99 +493,48 @@ Pipe ShellCommandSourceCoordinator::createPipe(
     ContextPtr context,
     const ShellCommandSourceConfiguration & source_configuration)
 {
-    ShellCommand::Config command_config(command);
-    command_config.arguments = arguments;
-    command_config.pipe_capacity = configuration.command_pipe_capacity;
-    for (size_t i = 1; i < input_pipes.size(); ++i)
-        command_config.write_fds.emplace_back(i + 2);
+    UDFProcessSubtreeSampler * sampler = source_configuration.sampler.get();
+
+    if (configuration.use_shared_memory && input_pipes.size() != 1)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "Shared-memory mode supports exactly one input pipe, got {}", input_pipes.size());
+
+    const bool is_executable_pool = (process_pool != nullptr);
+    auto build_process = makeCommandBuilder(
+        configuration, command, arguments, input_pipes.size(), /*collect_resource_usage=*/ !is_executable_pool && sampler != nullptr);
+
+    BorrowedShellCommandHolder process_holder;
+    if (is_executable_pool)
+        process_holder = borrowHolderFromPool(process_pool, configuration, build_process, sampler);
+
+    if (configuration.use_shared_memory)
+    {
+        /// The region and the process are both created inside the source, in that order: the
+        /// process inherits the region's descriptor at `exec`, so it has to exist first. Doing
+        /// it there also means a failure anywhere along the way - reserving a region, charging its
+        /// memory, starting the process - is handled by the source's constructor cleanup, which
+        /// decides what goes back to the pool with the borrowed holder.
+        return createShellCommandSharedMemoryPipe(
+            context,
+            configuration,
+            std::make_shared<const Block>(std::move(sample_block)),
+            std::move(build_process),
+            std::move(input_pipes[0]),
+            source_configuration,
+            std::move(process_holder));
+    }
 
     std::unique_ptr<ShellCommand> process;
-    std::unique_ptr<ShellCommandHolder> process_holder;
-
-    SCOPE_EXIT_SAFE({
-        if (process_holder && process_pool)
-        {
-            process.reset();
-            process_pool->returnObject(std::move(process_holder));
-        }
-    });
-
-    auto destructor_strategy = ShellCommand::DestructorStrategy{true /*terminate_in_destructor*/, SIGTERM, configuration.command_termination_timeout_seconds};
-    command_config.terminate_in_destructor_strategy = destructor_strategy;
-
-    command_config.register_in_udf_process_registry = configuration.is_user_defined_function;
-
-    bool is_executable_pool = (process_pool != nullptr);
     if (is_executable_pool)
     {
-        bool execute_direct = configuration.execute_direct;
-
-        bool result = process_pool->tryBorrowObject(
-            process_holder,
-            [command_config, execute_direct]()
-            {
-                ShellCommandHolder::ShellCommandBuilderFunc func = [command_config, execute_direct]() mutable
-                {
-                    if (execute_direct)
-                        return ShellCommand::executeDirect(command_config);
-                    return ShellCommand::execute(command_config);
-                };
-
-                return std::make_unique<ShellCommandHolder>(std::move(func));
-            },
-            configuration.max_command_execution_time_seconds * 1000);
-
-        /// Pool wait is frozen here on both the success and the timeout-failure
-        /// paths so that `PoolWaitMicroseconds` always records contention for a
-        /// slot. Any time spent below in `buildCommand` (cold spawn) lands in
-        /// `ElapsedMicroseconds` instead.
-        if (source_configuration.sampler)
-            source_configuration.sampler->recordPoolWaitDone();
-
-        if (!result)
-            throw Exception(
-                ErrorCodes::TIMEOUT_EXCEEDED,
-                "Could not get process from pool, max command execution timeout exceeded {} seconds",
-                configuration.max_command_execution_time_seconds);
-
         process = process_holder->buildCommand();
-
-        /// Borrow acquired: capture pid for procfs sampling. The pre-snapshot
-        /// runs here so `clear_refs` and the utime/stime baseline cover only
-        /// the work attributable to this borrow.
-        ///
-        /// `recordPidAcquired` allocates (vector return from `walkSubtree`,
-        /// `unordered_set` and `unordered_map` inserts) and is not noexcept.
-        /// If it throws here, `process_holder` is still a local — ownership
-        /// does not transfer to `ShellCommandSource` until further below — so
-        /// stack unwinding would destroy it without calling `returnObject`,
-        /// permanently shrinking the pool's effective capacity by one. Swallow
-        /// the exception so the local stays intact for the normal hand-off;
-        /// sampling is best-effort and dropping one pre baseline is harmless.
-        if (source_configuration.sampler)
-        {
-            try
-            {
-                source_configuration.sampler->recordPidAcquired(process->getPid());
-            }
-            catch (...)
-            {
-                tryLogCurrentException("ShellCommandSource");
-            }
-        }
+        recordPooledAcquisitionNoThrow(sampler, *process);
     }
     else
     {
-        command_config.collect_resource_usage = (source_configuration.sampler != nullptr);
-        if (configuration.execute_direct)
-            process = ShellCommand::executeDirect(command_config);
-        else
-            process = ShellCommand::execute(command_config);
-
-        /// Record the child pid so sampleExecutablePeak can walk the subtree
-        /// during IO. No-op when sampler is null.
-        if (source_configuration.sampler)
-            source_configuration.sampler->recordExecutablePid(process->getPid());
+        process = build_process({});
+        if (sampler)
+            sampler->recordExecutablePid(process->getPid());
     }
 
     VectorWithMemoryTracking<ShellCommandSource::SendDataTask> tasks;
@@ -1012,7 +562,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
         /// Only the primary stdin pipe (i == 0) contributes to InputBytes.
         /// Additional write descriptors carry side-channel data that isn't
         /// part of the UDF's observable input.
-        UDFProcessSubtreeSampler * write_sampler = (i == 0) ? source_configuration.sampler.get() : nullptr;
+        UDFProcessSubtreeSampler * write_sampler = (i == 0) ? sampler : nullptr;
         auto timeout_write_buffer
             = std::make_shared<TimeoutWriteBufferFromFileDescriptor>(write_buffer_fd, configuration.command_write_timeout_milliseconds, write_sampler);
 
@@ -1066,8 +616,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
         std::move(process),
         std::move(tasks),
         source_configuration,
-        std::move(process_holder),
-        process_pool);
+        std::move(process_holder));
 
     return Pipe(std::move(source));
 }

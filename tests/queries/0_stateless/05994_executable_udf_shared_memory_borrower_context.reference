@@ -1,0 +1,9 @@
+--- stored partition expression
+0
+65536
+2
+--- secondary queries under one cluster account
+Key 0
+0
+Key 0
+65536

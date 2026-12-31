@@ -158,6 +158,24 @@ void CurrentMemoryTracker::check()
         std::ignore = memory_tracker->allocImpl(0, true);
 }
 
+void CurrentMemoryTracker::takeOwnershipFromServer(Int64 size)
+{
+    DB::CurrentThread::flushUntrackedMemory();
+    if (auto * memory_tracker = DB::CurrentThread::getMemoryTracker())
+        std::ignore = memory_tracker->allocImpl(size, true, nullptr, 0.0, /*already_charged_to_server=*/ true);
+}
+
+void CurrentMemoryTracker::returnOwnershipToServer(Int64 size) noexcept
+{
+    DB::CurrentThread::flushUntrackedMemory();
+    for (auto * tracker = DB::CurrentThread::getMemoryTracker(); size > 0 && tracker && tracker->level != VariableContext::Global;
+         tracker = tracker->getParent())
+    {
+        if (!MemoryTrackerBlockerInThread::isBlocked(tracker->level))
+            size = tracker->adjustLocally(size);
+    }
+}
+
 AllocationTrace CurrentMemoryTracker::alloc(Int64 size)
 {
     return allocImpl(size, /*enforce_memory_limit=*/ true);

@@ -42,7 +42,7 @@ A function configuration contains the following settings:
 | `return_name`                 | Name of returned value. Specifying return name is necessary if return name is part of serialization for user defined function format like [Native](/reference/formats/Native) or [JSONEachRow](/reference/formats/JSON/JSONEachRow)                                                                                                                                                      | Optional  | `result`              |
 | `type`                        | An executable type. If `type` is set to `executable` then single command is started. If it is set to `executable_pool` then a pool of commands is created                                                                                                                                                                                                                                     | Yes       | -                     |
 | `max_command_execution_time`  | Maximum execution time in seconds for processing block of data. This setting is valid for `executable_pool` commands only                                                                                                                                                                                                                                                                     | Optional  | `10`                  |
-| `command_termination_timeout` | Time in seconds during which a command should finish after its pipe is closed. After that time `SIGTERM` is sent to the process executing the command                                                                                                                                                                                                                                         | Optional  | `10`                  |
+| `command_termination_timeout` | Time in seconds for the command to exit after its input pipe is closed. ClickHouse then sends `SIGTERM` to the command. With `use_shared_memory`, ClickHouse sends `SIGKILL` to the whole process group. See [Command termination and exit code](#executable-udf-termination)                                                                                                                                                                                 | Optional  | `10`                  |
 | `command_read_timeout`        | Timeout for reading data from command stdout in milliseconds                                                                                                                                                                                                                                                                                                                                  | Optional  | `10000`               |
 | `command_write_timeout`       | Timeout for writing data to command stdin in milliseconds                                                                                                                                                                                                                                                                                                                                     | Optional  | `10000`               |
 | `pool_size`                   | The size of a command pool                                                                                                                                                                                                                                                                                                                                                                    | Optional  | `16`                  |
@@ -52,8 +52,11 @@ A function configuration contains the following settings:
 | `deterministic`               | If the function is deterministic (returns the same result for the same input)                                                                                                                                                                                                                                                                                                                 | Optional  | `false`               |
 | `stderr_reaction`             | How to handle the command's stderr output. Values: `none` (ignore), `log` (log all stderr immediately), `log_first` (log first 4 KiB after exit), `log_last` (log last 4 KiB after exit), `throw` (throw exception immediately on any stderr output). When using `log_first` or `log_last` with a non-zero exit code, the stderr content is included in the exception message              | Optional  | `log_last`            |
 | `check_exit_code`             | If true, ClickHouse will check the exit code of the command. A non-zero exit code causes an exception                                                                                                                                                                                                                                                                                         | Optional  | `true`                |
+| `use_shared_memory`           | Exchange the data through a shared-memory region instead of the `stdin`/`stdout` pipes, which then carry only small control messages. Linux-only. Incompatible with `send_chunk_header`. See [Shared memory mode](#shared-memory-mode)                                                                                                                                                                                                                        | Optional  | `false`               |
+| `shared_memory_size`          | Initial size in bytes of the shared-memory region of each command process. The whole size is reserved when the process starts. Must be greater than zero when `use_shared_memory` is enabled                                                                                                                                                                                                                                                                  | Required when `use_shared_memory` is enabled | `0`                   |
+| `shared_memory_max_size`      | Upper bound in bytes to which the region may grow when a chunk does not fit. `0` means `shared_memory_size`: the region never grows and an oversized chunk causes an exception. Must not be smaller than `shared_memory_size`. See [Region size](#shared-memory-region-size)                                                                                                                                                                                  | Optional  | `0`                   |
 
-The command must read arguments from `STDIN` and must output the result to `STDOUT`. The command must process arguments iteratively. That is after processing a chunk of arguments it must wait for the next chunk.
+When `use_shared_memory` is disabled, the command must read arguments from `STDIN` and output the result to `STDOUT`. The command must process arguments iteratively: after processing a chunk of arguments, it must wait for the next chunk. When `use_shared_memory` is enabled, the command implements the [control protocol](#shared-memory-protocol) instead.
 
 <Note>
 With the `TabSeparated` format, ClickHouse escapes special characters in the arguments it sends and unescapes the command output, following the [TabSeparated escaping rules](/reference/formats/TabSeparated/TabSeparated#tabseparated-data-formatting). For example, a backslash in an argument reaches the command as `\\`, and a tab or a line feed as `\t` or `\n`. The command must escape its output in the same way. Otherwise, a backslash in the output, for example in JSON text, is read as the start of an escape sequence, and the result is wrong or fails to parse.
@@ -62,6 +65,148 @@ If the command does not escape its output, use one of these formats instead:
 - [`TabSeparatedRaw`](/reference/formats/TabSeparated/TabSeparatedRaw): values are not escaped, so they must not contain tabs or line feeds.
 - [`JSONEachRow`](/reference/formats/JSON/JSONEachRow): strings can contain backslashes, tabs and line feeds. See the [JSON example](#udf-stdin) below.
 </Note>
+
+### Shared memory mode {#shared-memory-mode}
+
+With `use_shared_memory`, the bulk data is placed in a shared-memory region that both the server and the command `mmap`, and the `stdin`/`stdout` pipes carry only small control messages. The server serializes the input directly into the region and parses the output where the command left it, avoiding the copies and per-pipeful syscalls of the pipes. The mode is most useful with `executable_pool`, where the same process and region are reused across invocations.
+
+Requirements: Linux with `memfd_create` and file sealing, `/proc/self/fd`, and `/sys/kernel/mm` (not available in a chroot or a container without `/sys`). The loader checks them when the function is loaded; a function with `use_shared_memory` fails to load where they are missing.
+
+If `use_shared_memory` is disabled or omitted, ClickHouse rejects `shared_memory_size` and `shared_memory_max_size` even when set to `0`. You can explicitly set `use_shared_memory` to `0`.
+
+#### Region {#shared-memory-region}
+
+- Each command process gets one region, initially of `shared_memory_size` bytes. The region is an anonymous file created with `memfd_create`, with no name in any filesystem.
+- The process inherits the region's descriptor as descriptor `3`, and requests name it by the path `/proc/self/fd/3`.
+- For `type` `executable`, the region is released when the command finishes. For `type` `executable_pool`, it is kept across invocations and released when the process is discarded or the pool is destroyed; `SYSTEM RELOAD FUNCTION` drops the pool and all its regions.
+- The region exists as long as any descriptor to it is open: in the server, in the command, or in anything the command started. A server killed without shutdown (by `SIGKILL` or the OOM killer) leaves no files behind. The command sees EOF on `stdin` when the server dies and is expected to exit; a command that keeps running holds the region's pages until it closes the descriptor.
+
+#### Protocol {#shared-memory-protocol}
+
+Control values use the ClickHouse native binary encoding (varints and length-prefixed strings). For each chunk, the server serializes the input into the region in the configured `format` and writes a **request** to the command's `STDIN`:
+
+| Field        | Encoding                 | Description                                                     |
+|--------------|--------------------------|-----------------------------------------------------------------|
+| `version`    | varint                   | Protocol version, currently `1`                                 |
+| `request_id` | varint                   | Identifies this request; the command must echo it in its response |
+| `path`       | length-prefixed string   | Path under which the command can open the region: `/proc/self/fd/N`, where `N` is the descriptor the command inherited |
+| `offset`     | varint                   | Start offset of the serialized input (typically `0`)            |
+| `size`       | varint                   | Size of the serialized input in bytes                           |
+
+The command opens and `mmap`s the file at the given path (or `mmap`s the inherited descriptor directly), parses the input, computes the result, writes it into the region (typically after the input), and writes a **response** to its `STDOUT`:
+
+| Field           | Encoding               | Description                                                                       |
+|-----------------|------------------------|-----------------------------------------------------------------------------------|
+| `request_id`    | varint                 | The `request_id` of the request being answered, echoed unchanged                  |
+| `status`        | varint                 | `0` on success, `2` to ask for a larger region, any other value reports an error  |
+| `offset`        | varint                 | Present when `status` is `0`: start offset of the serialized output               |
+| `size`          | varint                 | Present when `status` is `0`: size of the serialized output in bytes              |
+| `required_size` | varint                 | Present when `status` is `2`: total size in bytes the region must have            |
+| `message`       | length-prefixed string | Present for any other `status`: an error message of at most 64 KiB, surfaced by the server |
+
+Rules for the command:
+
+- A command that does not recognize `version` must answer with an error `status`.
+- A response with a different `request_id` (or none) fails the query, and the process is not returned to the pool.
+- For a function without arguments, the command receives a request with `size` set to `0`. The command still has to return one row per input row, but the request carries no row count. For a single-row query without `FROM`, return one row. To evaluate the function over a table, pass a column as an argument.
+- Map the file for every request at its current size (`fstat` it, or map the request's `size` plus room for the output). Do not keep a mapping across requests: the region may have grown since.
+- If the result does not fit, answer with `status` `2` and the total size needed, which must be larger than the current size. The server enlarges the region, preserving its contents, and sends the request again with a new `request_id` and the same `offset` and `size`. If the region cannot grow that far (`shared_memory_max_size`, a memory limit), the query fails.
+- Compute every answer from the input the request names, as the region holds it now. Do not treat a request as the continuation of an earlier one: after an abandoned request, the next query's request may name an input with the same offset and size but different contents.
+- The response frame is the only thing the command may write to `STDOUT`. A stray byte after it would be read as the start of the next response. Write diagnostics to `STDERR`, before the response (see [Handling of stderr](#executable-udf-stderr)).
+- Do not resize the region. Shrinking fails with `EPERM`. Extending is possible but is charged at the next hand-over and can cost the process (see [The size cap](#shared-memory-size-cap)).
+- Exit when `STDIN` reaches EOF. For `type` `executable`, this happens after the last chunk.
+
+What the server does:
+
+- `command_write_timeout` applies to writing the control request. After each request, ClickHouse must receive the entire response frame within `command_read_timeout`. Each retry after a region resize starts a new timeout.
+- The returned `offset` and `size` are validated, so a command cannot make the server read past the mapping.
+- For `type` `executable_pool`, the server checks both pipes before returning a process to the pool, and again before sending the next request. A process that left unread output on its `stdout`, or on its `stderr` under `stderr_reaction` `throw`, is discarded and replaced (counted in `ExecutableUDFSharedMemoryDirtyChannelDiscards`); under the other reactions leftover `stderr` is handled as described in [Handling of stderr](#executable-udf-stderr). These checks are not a safety net: a byte written just before the next request still fails that query through `request_id`.
+- The server zeroes the whole region before reuse unless it can establish that both calls ran for the same user with the same current roles. For calls through a `SQL SECURITY DEFINER` view, it checks both the invoker and the effective user. Calls from stored expressions with no access context for the current query, such as a `MergeTree` partition key, and calls on shards executing secondary queries always get a cleared region on reuse. Clearing frees and re-commits the pages, counts toward `ExecutableUDFSharedMemoryScrubbedBytes`, and is charged to the query.
+- Clearing the region does not isolate users from the command: the process already received every input written there and can keep it, and a pooled process serves the queries of every user that can call the function, whichever transport it uses. What clearing prevents is a command bug, such as answering with the `offset` of a previous response or reading past its own input, silently returning one user's data in another user's result.
+
+#### Command termination and exit code {#executable-udf-termination}
+
+Each shared-memory command runs in its own process group. When ClickHouse closes the command's `stdin`, the command normally has `command_termination_timeout` seconds to exit. Query cancellation ends this grace period early. ClickHouse sends `SIGKILL` to the whole group before releasing the region, even if the command itself has exited.
+
+With `check_exit_code` enabled, a non-zero exit status fails the query. The wait for the exit status depends on the command type.
+
+- For `executable`, ClickHouse waits without a timeout after reading the complete answer. Cancelling the query interrupts the wait. If ClickHouse stops reading before the answer is complete, the wait is limited to `command_termination_timeout`.
+- For `executable_pool`, ClickHouse keeps the worker running between requests. If it discards a worker after reading its answer, for example because the worker closed `stdout`, it checks the exit status within `command_termination_timeout`. The query fails if the worker has not exited by then. A timeout of `0` gives the worker no grace period. If a worker exits while idle, ClickHouse replaces it on the next call.
+
+#### Handling of stderr {#executable-udf-stderr}
+
+Write diagnostics to `stderr` before sending the response. ClickHouse reads `stderr` while waiting for the response and discards the bytes when `stderr_reaction` is `none`.
+
+If a shared-memory exchange fails, the query exception includes up to 1 MiB of available `stderr` for `throw`, the first 4 KiB for `log_first`, or the last 4 KiB for `log_last`. The two buffered logging modes also write their diagnostic to the server log.
+
+When `check_exit_code` is disabled and `stderr_reaction` is set to a value other than `none`, ClickHouse still waits up to `command_termination_timeout` for diagnostics from an exiting command.
+
+For `executable_pool`, ClickHouse checks `stderr` again before returning the worker to the pool. With `throw`, diagnostics received by this point fail the current query. ClickHouse does not read `stderr` while a worker is idle, so a worker that keeps writing can block. Before sending the next request, ClickHouse discards any idle output under `none` and logs it under the other reactions. It replaces the worker under `throw` or if it cannot drain the output in time under a logging reaction. These replacements count toward `ExecutableUDFSharedMemoryDirtyChannelDiscards`. Diagnostics written while the next request is running belong to that request.
+
+#### Region size {#shared-memory-region-size}
+
+If a chunk's serialized input does not fit, and `shared_memory_max_size` is larger than the current size, the region is grown in place by doubling until the chunk fits, up to `shared_memory_max_size`. A command that needs more room for its output asks for it with `status` `2` and the size it needs, and the region is grown to exactly that size. The descriptor does not change, so the command sees the larger region the next time it maps the file. When the region cannot grow any further, an exception is raised.
+
+The region is reserved in full: `shared_memory_size` is committed when a process starts, and every growth is committed when it happens.
+
+For `type` `executable_pool`, a region never shrinks. It keeps the size of the largest chunk it held for as long as its process lives, and that size stays charged while the process is idle. Therefore:
+
+- `shared_memory_max_size` is what every pooled process may end up holding permanently. Size it with `pool_size` in mind.
+- Set `shared_memory_size` to the size of a typical block and let growth handle the occasional larger one. An oversized initial region costs memory for every process and time for every process start.
+
+#### Memory accounting {#shared-memory-accounting}
+
+- The server counts the region's footprint once towards `max_server_memory_usage`, including while a pooled process is idle. The charge for retained pages stays in the server-wide memory tracker through each hand-over. The `CurrentMetrics` metric `ExecutableUDFSharedMemoryPooledBytes` shows the idle share of the charge.
+- While a query uses a region, the footprint also counts towards the query's `max_memory_usage` and its user's `max_memory_usage_for_user`. Returning the region to the pool removes those charges.
+- Region pages are shared memory, which the background memory worker's measurement (`memory_worker_correct_memory_tracker`) does not see. The charges are therefore also counted in the `CurrentMetrics` metric `MemoryTrackingUnmeasured`, which the memory worker adds to its measurement.
+- ClickHouse tracks the largest footprint it has observed for the region. Each measurement takes the larger of the file length rounded up to whole pages and the bytes committed, including pages committed past the end of the file (`fallocate` with `FALLOC_FL_KEEP_SIZE`). ClickHouse measures the region at every hand-over and before and after growth. Freeing pages within the file does not reduce the retained charge.
+
+#### The size cap {#shared-memory-size-cap}
+
+The server checks the footprint against `shared_memory_max_size` before and after every growth, and at every hand-over:
+
+- If the command requests a size larger than `shared_memory_max_size`, the server refuses the request and the query fails. A pooled process can still serve the next query if its current region is within the cap and the command followed the protocol.
+- If the requested size is within the limit but pages already committed by the command would push the footprint past the cap on growth, the server refuses the growth and discards the process.
+- A growth commits only the new part of the region, so pages the command freed inside the region stay free. After a growth, the footprint is read again. If it has passed the cap anyway, because the command committed pages while the region was growing, those pages are already charged to the query's memory tracker. The query fails with an exception, and the process is discarded together with its region.
+- A region whose footprint has passed the cap at a hand-over is not returned to the pool: the process is discarded together with its region.
+
+The cap is enforced at those points, not continuously: between hand-overs, a command can commit pages into the region without the server's memory tracker seeing them, just as it can allocate memory of its own. For a trusted command, the cap bounds what a pooled process may keep; against a command that means harm it is advisory, like any limit on a process running as the server's user.
+
+Footprints and the cap are compared in whole pages of the unit in which the kernel backs the region, and the cap is rounded up to that unit. If transparent huge pages are enabled for `shmem` regardless of file size (`/sys/kernel/mm/transparent_hugepage/shmem_enabled` is `always` or `force`, or, from Linux 6.11, a per-size `hugepages-<size>kB/shmem_enabled` is `always`), the unit is a huge page (2 MiB on x86-64), and every region holds at least one. The file's length is compared in bytes, so a command that extends the file past the cap loses its process even if the file still fits in the last page.
+
+When planning growth, ClickHouse cannot tell whether extra pages committed by the command lie inside the extension or beyond it. It allows for both the existing pages and the full cost of filling the extension. This can temporarily count overlapping pages twice when checking the cap and reserving memory. After growth, ClickHouse adjusts the reservation to the measured footprint.
+
+A process is discarded when the cap is exceeded, on a protocol failure, when the command dies, when its answer does not parse, or when the query stops before the response frame has arrived. A query that stops after the frame arrived but before it has read the whole answer out of the region leaves the process at a protocol boundary, so the process is kept with its region. ClickHouse frees the region and releases its memory charge only after [terminating the process group](#executable-udf-termination) and reaping the command, so no process in the group can write into the region afterwards.
+
+Out of reach is a descendant that left the group (`setsid`, `setpgid`) while holding the inherited descriptor. The region's pages are freed under it anyway; whatever it writes there allocates new pages that are not tracked, like any other memory allocated by a process running as the server's user. Since the command's group is not the server's, signals sent to the server's process group (Ctrl-C in a terminal running `clickhouse-local`, `kill(0, ...)`) do not reach the command; the server ends it on its own shutdown.
+
+#### Security model {#shared-memory-security}
+
+An executable UDF is trusted server-side code: it is configured by the administrator and runs as the ClickHouse user, with everything that implies, including the ability to signal the server. The checks described above (region bounds, region size, row counts, exit status) keep a *mistake* in a command from taking the server down or corrupting a result. They do not contain a hostile command and do not replace reviewing what you configure as a UDF.
+
+The region is sealed with `F_SEAL_SHRINK`, so no process can shorten it, and with `F_SEAL_SEAL`, so the command cannot add seals of its own. A shortened file would make the server take an uncatchable `SIGBUS` when accessing the removed pages; the seal lets the server read and write the region without copying it and without checking that it is still whole.
+
+The seals do not prevent a command from:
+
+- extending the file (see [The size cap](#shared-memory-size-cap));
+- freeing pages inside it (`fallocate` with `FALLOC_FL_PUNCH_HOLE`, `madvise` with `MADV_REMOVE`). A freed page reads as zeros and is allocated again on the next access. The server does not re-commit such pages, so the function's next call pays for allocating them;
+- writing into the region at any moment, including while the server uses it.
+
+One hazard remains: a page the command freed has lost the server's reservation, and if the kernel refuses to allocate it again because the machine is out of memory, the server takes a `SIGBUS`. This requires both a command freeing pages inside the region and memory exhaustion at the moment the server writes there.
+
+Otherwise, a misbehaving command can only slow down or corrupt the results of its own function, which a command running as the server's user could do in simpler ways anyway.
+
+#### Observability {#shared-memory-observability}
+
+`ProfileEvents`:
+
+- `ExecutableUDFSharedMemoryCalls`, `ExecutableUDFSharedMemoryInputBytes`, `ExecutableUDFSharedMemoryOutputBytes`, `ExecutableUDFSharedMemoryRegionGrowths`, `ExecutableUDFSharedMemoryAllocatedBytes`.
+- `ExecutableUDFSharedMemoryScrubbedBytes` counts the bytes zeroed on reuse when the two calls cannot be established as belonging to the same user with the same roles.
+- `ExecutableUDFSharedMemoryDirtyChannelDiscards`: pooled processes discarded for leaving unread output behind. A command that costs itself a process on every call shows up here and nowhere else.
+
+`CurrentMetrics`:
+
+- `ExecutableUDFSharedMemoryPooledBytes`: the current charge for regions held by idle pooled processes.
 
 ## Examples {#examples}
 

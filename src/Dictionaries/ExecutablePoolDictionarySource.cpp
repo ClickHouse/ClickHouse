@@ -238,6 +238,8 @@ void registerDictionarySourceExecutablePool(DictionarySourceFactory & factory)
             command_arguments.erase(command_arguments.begin());
         }
 
+        checkSharedMemoryIsNotConfigured(config, settings_config_prefix, "Executable pool dictionary source");
+
         ExecutablePoolDictionarySource::Configuration configuration
         {
             .command = std::move(command_value),
