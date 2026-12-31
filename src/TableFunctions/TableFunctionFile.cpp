@@ -13,6 +13,11 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Formats/FormatFactory.h>
 #include <Storages/HivePartitioningUtils.h>
+#include <IO/CompressionMethod.h>
+#include <IO/PlatformFileIO.h>
+#include <Common/ErrnoException.h>
+
+#include <fcntl.h>
 
 
 namespace DB
@@ -26,6 +31,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_OPEN_FILE;
 }
 
 namespace
@@ -157,7 +163,7 @@ StoragePtr TableFunctionFile::getStorage(
     ContextPtr global_context,
     const std::string & table_name,
     const std::string & compression_method_,
-    bool /*is_insert_query*/,
+    bool is_insert_query,
     const ColumnsDescription & /*cached_columns*/) const
 {
     // For `file` table function, we are going to use format settings from the
@@ -178,6 +184,36 @@ StoragePtr TableFunctionFile::getStorage(
         return std::make_shared<StorageFile>(fd, args);
 
     chassert(file_source); /// TableFunctionFile::parseFirstArguments() initializes either `fd` or `file_source`.
+
+    /// A pipe, a socket or a device (e.g. `/dev/stdin` with piped input, or a named pipe) can be read only once.
+    /// With a path, the storage would open it twice: to infer the structure, and then for the query, which would
+    /// silently miss the data consumed by the inference. Open it once and read it like `file(stdin)`: the inference
+    /// reads from a buffer that the query reads again.
+    if (!is_insert_query && columns.empty() && global_context->getApplicationType() == Context::ApplicationType::LOCAL
+        && file_source->paths.size() == 1 && !file_source->archive_info)
+    {
+        const auto & path = file_source->paths.front();
+        struct stat file_stat{};
+        if (0 == platformStat(path, file_stat) && !S_ISREG(file_stat.st_mode) && !S_ISDIR(file_stat.st_mode))
+        {
+            /// Without a path, the storage cannot choose the compression method by the extension.
+            args.compression_method = toContentEncodingName(chooseCompressionMethod(path, compression_method_));
+
+            int path_fd = platformOpenFile(path, O_RDONLY | O_CLOEXEC);
+            if (path_fd < 0)
+                ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
+            try
+            {
+                return std::make_shared<StorageFile>(path_fd, args, /*owns_table_fd=*/ true);
+            }
+            catch (...)
+            {
+                ::close(path_fd);
+                throw;
+            }
+        }
+    }
+
     return std::make_shared<StorageFile>(*file_source, args);
 }
 

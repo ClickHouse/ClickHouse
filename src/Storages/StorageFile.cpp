@@ -2128,7 +2128,7 @@ size_t StorageFile::getMaxReadStreams(size_t num_streams, ContextPtr)
     return std::min(num_streams, std::max(1uz, files_to_read));
 }
 
-StorageFile::StorageFile(int table_fd_, const CommonArguments & args)
+StorageFile::StorageFile(int table_fd_, const CommonArguments & args, bool owns_table_fd_)
     : StorageFile(args)
 {
     /// This check goes before any use of the descriptor: otherwise the error would depend on whether
@@ -2148,6 +2148,15 @@ StorageFile::StorageFile(int table_fd_, const CommonArguments & args)
     use_table_fd = true;
     table_fd = table_fd_;
     setStorageMetadata(args);
+
+    /// Last, after everything that can throw: if the constructor throws, the caller still owns the descriptor.
+    owns_table_fd = owns_table_fd_;
+}
+
+StorageFile::~StorageFile()
+{
+    if (owns_table_fd)
+        ::close(table_fd);
 }
 
 StorageFile::StorageFile(FileSource file_source_, const CommonArguments & args)
