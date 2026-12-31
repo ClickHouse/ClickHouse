@@ -10,6 +10,7 @@
 #include <Parsers/StorageID.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
+#include <Common/logger_useful.h>
 
 namespace DataLake
 {
@@ -47,6 +48,7 @@ public:
 
     std::optional<DB::StorageCredentials> fetch() override
     {
+        LOG_DEBUG(getLogger("UnityTableCredentialsSource"), "Update {} credentials in the catalog", operation);
         return catalog->requestTableCredentials(unity_table_id, storage_type, operation);
     }
 
