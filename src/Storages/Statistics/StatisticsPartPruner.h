@@ -10,6 +10,10 @@ namespace DB
 /// The range of values the statistics describe, with the NULL sentinel when nullable; std::nullopt when unbounded.
 std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_nullable);
 
+/// The Nullable column whose NULL map `name` is (`IS NULL` is rewritten to `<col>.null` by `optimize_functions_to_subcolumns`).
+/// Nothing when `name` is a column, a path of a JSON column, or a subcolumn of another column.
+std::optional<String> tryResolveNullMapParent(const ColumnsDescription & columns, const String & name);
+
 /// Part pruner based on column statistics (min/max and NULL count from `Basic` statistics,
 /// plus the deprecated `MinMax` statistics).
 /// Similar to PartitionPruner but uses per-column statistics instead of partition keys.

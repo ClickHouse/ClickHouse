@@ -2,6 +2,7 @@
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
@@ -66,6 +67,22 @@ std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_
     return std::nullopt;
 }
 
+std::optional<String> tryResolveNullMapParent(const ColumnsDescription & columns, const String & name)
+{
+    if (!name.ends_with(".null"))
+        return std::nullopt;
+
+    /// Not the text before `.null`: `a.b.null` can be a column, or a path of a JSON column `a`, next to a column `a.b`.
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    if (!column || !column->isSubcolumn() || column->getSubcolumnName() != "null")
+        return std::nullopt;
+
+    const auto & parent_type = column->getTypeInStorage();
+    if (!parent_type->isNullable() || removeNullable(parent_type)->hasSubcolumn("null"))
+        return std::nullopt;
+    return column->getNameInStorage();
+}
+
 namespace
 {
 
@@ -81,23 +98,6 @@ bool statisticsHasMinMaxForPartPruning(const ColumnStatisticsDescription & stats
     if (stats_desc.types_to_desc.contains(StatisticsType::Basic))
         return removeLowCardinalityAndNullable(stats_desc.data_type)->isValueRepresentedByNumber();
     return false;
-}
-
-/// If `name` is the virtual `<parent>.null` null-map (from `IS NULL` rewritten by
-/// `optimize_functions_to_subcolumns`), return the parent column. A physical column
-/// literally named `foo.null` wins. A parent whose nested type owns a `null` subcolumn
-/// (e.g. `Nullable(JSON)`, where `json.null` is a `Dynamic` path) is excluded.
-std::optional<String> tryResolveNullMapParent(const ColumnsDescription & columns, const String & name)
-{
-    static constexpr std::string_view suffix = ".null";
-    if (!name.ends_with(suffix) || columns.tryGet(name))
-        return std::nullopt;
-
-    String parent = name.substr(0, name.size() - suffix.size());
-    const auto * parent_col = columns.tryGet(parent);
-    if (!parent_col || removeLowCardinalityAndNullable(parent_col->type)->hasSubcolumn("null"))
-        return std::nullopt;
-    return parent;
 }
 
 bool hasBasicStatsOnNullableType(const ColumnDescription & col)
