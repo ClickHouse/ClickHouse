@@ -1,6 +1,7 @@
--- Tags: no-fasttest, no-replicated-database
+-- Tags: no-fasttest, no-replicated-database, no-random-detach
 -- no-fasttest: needs the `MySQL` and `PostgreSQL` engines
 -- no-replicated-database: a refresh can run on another replica
+-- no-random-detach: a background refresh of a refreshable materialized view is lost while its tables are reattached
 
 -- `materialized_views_ignore_errors` also applies to a view whose target fails to create the sink.
 

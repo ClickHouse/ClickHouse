@@ -1,4 +1,5 @@
--- Tags: no-parallel, no-fasttest, no-parallel-replicas
+-- Tags: no-parallel, no-fasttest, no-parallel-replicas, no-random-detach
+-- no-random-detach: checks the vector similarity index cache, which is dropped on attach
 -- Cache clears affect other tests. Parallel replicas can add extra cache lookups.
 
 DROP TABLE IF EXISTS vs_cache_two_idx;

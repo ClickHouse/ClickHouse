@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
+# Tags: no-replicated-database, no-random-detach
 # Tag no-replicated-database: creates users and grants
+# no-random-detach: a background refresh of a refreshable materialized view fails while its source table is reattached
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

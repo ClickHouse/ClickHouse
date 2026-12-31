@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database
+# Tags: zookeeper, no-fasttest, no-ordinary-database, no-replicated-database, no-random-detach
 # Tag zookeeper, no-fasttest: the job status records are znodes in Keeper.
 # Tag no-ordinary-database, no-replicated-database: transactions need an Atomic database and MergeTree.
+# no-random-detach: reattaching tables inside an open transaction hangs
 #
 # A peer's takeover writes `invalid_jobs/<T>` while T is running: COMMIT must fail and write no
 # `succeeded_jobs/<T>`.
