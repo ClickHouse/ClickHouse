@@ -39,14 +39,16 @@ QueryPipelineBuilderPtr GatherSendStep::updatePipeline(QueryPipelineBuilders pip
     /// An all-constant description orders nothing, so any interleaving satisfies it. The merge is skipped
     /// there because it waits for every input to have data, which cannot complete while the streams share
     /// one upstream producer blocked on a stream the merge is not reading.
+    const auto sort_description
+        = maintain_sort_description ? bindSortDescription(*maintain_sort_description, pipeline.getHeader()) : PositionalSortDescription{};
     if (maintain_sort_description && pipeline.getNumStreams() > 1
-        && !sortDescriptionIsAllConstant(*maintain_sort_description, *pipeline.getSharedHeader()))
+        && !sortDescriptionIsAllConstant(sort_description, pipeline.getHeader()))
     {
         pipeline.addTransform(
             std::make_shared<MergingSortedTransform>(
                 pipeline.getSharedHeader(),
                 pipeline.getNumStreams(),
-                *maintain_sort_description,
+                sort_description,
                 /* merge_block_size_rows */ DEFAULT_BLOCK_SIZE,
                 /* merge_block_size_bytes */ 0,
                 /* max_dynamic_subcolumns */ std::nullopt,

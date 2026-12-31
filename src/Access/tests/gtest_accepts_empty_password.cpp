@@ -12,8 +12,6 @@
 
 #include <Poco/Net/IPAddress.h>
 
-#include "config.h"
-
 #include <chrono>
 #include <ctime>
 #include <vector>
@@ -64,14 +62,12 @@ AuthenticationData noPassword(std::optional<OneTimePasswordSecret> otp = {})
     return method;
 }
 
-#if USE_SSL
 AuthenticationData bcrypt(const String & password)
 {
     AuthenticationData method(AuthenticationType::BCRYPT_PASSWORD);
     method.setPasswordBcrypt(password, /* workfactor = */ 4, std::nullopt, /* validate = */ false);
     return method;
 }
-#endif
 
 AuthenticationData withValidUntil(AuthenticationData method, time_t valid_until)
 {
@@ -92,16 +88,14 @@ std::vector<AuthenticationData> baseMethods()
         withPassword(AuthenticationType::DOUBLE_SHA1_PASSWORD, "secret"),
         AuthenticationData(AuthenticationType::KERBEROS),
         AuthenticationData(AuthenticationType::SSL_CERTIFICATE),
+        withPassword(AuthenticationType::SHA256_PASSWORD, ""),
+        withSalt(AuthenticationType::SHA256_PASSWORD, "", "salt"),
+        withSalt(AuthenticationType::SHA256_PASSWORD, "secret", "salt"),
+        withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "", "salt"),
+        withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "secret", "salt"),
+        bcrypt(""),
+        bcrypt("secret"),
     };
-#if USE_SSL
-    methods.push_back(withPassword(AuthenticationType::SHA256_PASSWORD, ""));
-    methods.push_back(withSalt(AuthenticationType::SHA256_PASSWORD, "", "salt"));
-    methods.push_back(withSalt(AuthenticationType::SHA256_PASSWORD, "secret", "salt"));
-    methods.push_back(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "", "salt"));
-    methods.push_back(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "secret", "salt"));
-    methods.push_back(bcrypt(""));
-    methods.push_back(bcrypt("secret"));
-#endif
     return methods;
 }
 
@@ -211,7 +205,6 @@ TEST(AcceptsEmptyPassword, Methods)
     /// `VALID UNTIL` is not taken into account.
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(withValidUntil(noPassword(), past)));
 
-#if USE_SSL
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(withPassword(AuthenticationType::SHA256_PASSWORD, "")));
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SHA256_PASSWORD, "", "salt")));
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SHA256_PASSWORD, "secret", "salt")));
@@ -219,7 +212,6 @@ TEST(AcceptsEmptyPassword, Methods)
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(withSalt(AuthenticationType::SCRAM_SHA256_PASSWORD, "secret", "salt")));
     EXPECT_TRUE(Authentication::acceptsEmptyPassword(bcrypt("")));
     EXPECT_FALSE(Authentication::acceptsEmptyPassword(bcrypt("secret")));
-#endif
 }
 
 TEST(AcceptsEmptyPassword, Users)
@@ -256,14 +248,12 @@ TEST(AcceptsEmptyPassword, Users)
     EXPECT_EQ(valid_until, 0);
     EXPECT_TRUE(IAccessStorage::acceptsEmptyPassword(user_with({withValidUntil(plaintext, now)}), true, true, now));
 
-#if USE_SSL
     /// With `skip_bcrypt`, a `bcrypt_password` does not count, even if the login accepts the empty password.
     const auto accepts_skipping_bcrypt = [](const User & user)
     { return IAccessStorage::acceptsEmptyPassword(user, true, true, now, nullptr, /* skip_bcrypt = */ true); };
     EXPECT_TRUE(accepts(user_with({bcrypt("")})));
     EXPECT_FALSE(accepts_skipping_bcrypt(user_with({bcrypt("")})));
     EXPECT_TRUE(accepts_skipping_bcrypt(user_with({bcrypt(""), plaintext})));
-#endif
 }
 
 /// `IAccessStorage::acceptsEmptyPassword` must agree with the real authentication, which it re-implements without the
@@ -285,10 +275,8 @@ TEST(AcceptsEmptyPassword, AgreesWithLoginTwoMethods)
         withPassword(AuthenticationType::PLAINTEXT_PASSWORD, ""),
         withPassword(AuthenticationType::PLAINTEXT_PASSWORD, "secret"),
         withPassword(AuthenticationType::DOUBLE_SHA1_PASSWORD, ""),
+        withSalt(AuthenticationType::SHA256_PASSWORD, "", "salt"),
     };
-#if USE_SSL
-    base.push_back(withSalt(AuthenticationType::SHA256_PASSWORD, "", "salt"));
-#endif
     AccessControl access_control;
     const auto methods = withAllValidities(base);
     for (const auto & first : methods)

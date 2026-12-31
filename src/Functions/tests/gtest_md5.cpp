@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -415,5 +411,3 @@ TYPED_TEST(MD5MultiBufTest, StressRandom)
 }
 
 } // anonymous namespace
-
-#endif // USE_SSL
