@@ -12,7 +12,13 @@ cat > "${WORK_DIR}/cat.sh" <<'EOF'
 #!/bin/sh
 exec cat
 EOF
-chmod +x "${WORK_DIR}/cat.sh"
+
+cat > "${WORK_DIR}/late.sh" <<'EOF'
+#!/bin/sh
+cat
+sleep 1
+EOF
+chmod +x "${WORK_DIR}/cat.sh" "${WORK_DIR}/late.sh"
 
 cat > "${WORK_DIR}/config.xml" <<EOF
 <clickhouse>
@@ -38,6 +44,9 @@ EOF
 
 cat > "${WORK_DIR}/queries.sql" <<'EOF'
 SELECT count() FROM executable('cat.sh', 'TSV', 'x UInt64', (SELECT number + throwIf(number = 200000) FROM numbers(300000)), SETTINGS command_read_timeout = 60000); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+
+-- The command does not read the second input, so sending it fails too, but later.
+SELECT count() FROM executable('late.sh', 'TSV', 'x UInt64', (SELECT throwIf(sleepEachRow(0.3) = 0) FROM numbers(1)), (SELECT number FROM numbers(1000000)), SETTINGS command_read_timeout = 60000); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 -- An enum value without a name: the cast succeeds, writing it as text fails.
 SET check_conversion_from_numbers_to_enum = 0, output_format_json_validate_utf8 = 1;
