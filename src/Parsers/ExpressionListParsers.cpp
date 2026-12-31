@@ -3237,6 +3237,11 @@ private:
     bool if_permitted;
 };
 
+struct FailedEvalQueryReadings
+{
+    UnorderedSetWithMemoryTracking<const char *> positions;
+};
+
 /// Layer for table function `eval`, which accepts either a usual expression argument
 /// or a bare `SELECT` query argument. The query argument is wrapped into a subquery,
 /// so `eval(SELECT ...)` is just syntactic sugar for `eval((SELECT ...))`.
@@ -3249,27 +3254,36 @@ public:
         {
             state = 1;
 
-            ASTPtr query;
-            auto select_pos = pos;
-            auto select_expected = expected;
-            /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
-            select_expected.failed_keyword_readings = nullptr;
-            select_expected.failed_subquery_readings = nullptr;
-            select_expected.failed_literal_readings = nullptr;
-            select_expected.failed_data_type_readings = nullptr;
+            /// The reading as a query depends only on where the argument starts, and a failed one changes neither `pos` nor `expected`.
+            if (!expected.failed_eval_query_readings)
+                expected.failed_eval_query_readings = std::make_shared<FailedEvalQueryReadings>();
+            const auto failed_readings = expected.failed_eval_query_readings;
 
-            if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
-                && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+            if (!failed_readings->positions.contains(pos->begin))
             {
-                pos = select_pos;
-                select_expected.failed_keyword_readings = expected.failed_keyword_readings;
-                select_expected.failed_subquery_readings = expected.failed_subquery_readings;
-                select_expected.failed_literal_readings = expected.failed_literal_readings;
-                select_expected.failed_data_type_readings = expected.failed_data_type_readings;
-                expected = select_expected;
-                elements = {make_intrusive<ASTSubquery>(std::move(query))};
-                finished = true;
-                return true;
+                ASTPtr query;
+                auto select_pos = pos;
+                auto select_expected = expected;
+                /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
+                select_expected.failed_keyword_readings = nullptr;
+                select_expected.failed_subquery_readings = nullptr;
+                select_expected.failed_literal_readings = nullptr;
+                select_expected.failed_data_type_readings = nullptr;
+
+                if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
+                    && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+                {
+                    pos = select_pos;
+                    select_expected.failed_keyword_readings = expected.failed_keyword_readings;
+                    select_expected.failed_subquery_readings = expected.failed_subquery_readings;
+                    select_expected.failed_literal_readings = expected.failed_literal_readings;
+                    select_expected.failed_data_type_readings = expected.failed_data_type_readings;
+                    expected = select_expected;
+                    elements = {make_intrusive<ASTSubquery>(std::move(query))};
+                    finished = true;
+                    return true;
+                }
+                failed_readings->positions.insert(pos->begin);
             }
         }
 
@@ -4518,7 +4532,16 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         layers.push_back(std::make_unique<ArrayElementLayer>());
 
     if (op.type == OperatorType::StartBetween || op.type == OperatorType::StartNotBetween)
+    {
+        /// The subject of `BETWEEN` is in the AST twice, and the AST is walked as a tree, so nested `BETWEEN` double its size.
+        ASTPtr subject;
+        if (!layers.back()->popOperand(subject))
+            return Action::NONE;
+        pos.addBacktracks(subject->checkSize(std::numeric_limits<size_t>::max()));
+        layers.back()->pushOperand(std::move(subject));
+
         ++layers.back()->between_counter;
+    }
 
     return Action::OPERAND;
 }
@@ -4626,10 +4649,10 @@ SELECT
     avg(UserID IN
     (
         SELECT UserID
-        FROM test.hits
+        FROM datasets.metrica_hits
         WHERE EventDate = toDate('2014-03-17')
     )) AS ratio
-FROM test.hits
+FROM datasets.metrica_hits
 GROUP BY EventDate
 ORDER BY EventDate ASC
 ```
