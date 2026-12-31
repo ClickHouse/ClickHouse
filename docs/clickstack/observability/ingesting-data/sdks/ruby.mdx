@@ -37,6 +37,7 @@ Use the complete HTTPS endpoint, including its port:
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-ruby-app'
 ```
 
 </Tab>
@@ -48,6 +49,7 @@ Use your collector's OTLP HTTP endpoint and ingestion key. Use `http://` instead
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_COLLECTOR_HOST:4318'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=YOUR_INGESTION_API_KEY'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_SERVICE_NAME='my-ruby-app'
 ```
 
 </Tab>
@@ -55,6 +57,6 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 
 ## Verify ingestion {#verify-ingestion}
 
-Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and find your application's service name in Traces.
+Start your instrumented application and generate activity. In ClickHouse Observability, select a recent time range and search Traces for `my-ruby-app` (or the service name you configured).
 
 For instrumentation and exporter troubleshooting, see the [OpenTelemetry Ruby documentation](https://opentelemetry.io/docs/languages/ruby/).
