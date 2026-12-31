@@ -12,7 +12,17 @@ cat > "${WORK_DIR}/cat.sh" <<'EOF'
 #!/bin/sh
 exec cat
 EOF
-chmod +x "${WORK_DIR}/cat.sh"
+
+# Replies with one row before it reads the input.
+cat > "${WORK_DIR}/reply_first.sh" <<'EOF'
+#!/bin/sh
+echo warning >&2
+echo 1
+echo 1
+sleep 0.5
+exec cat > /dev/null
+EOF
+chmod +x "${WORK_DIR}/cat.sh" "${WORK_DIR}/reply_first.sh"
 
 cat > "${WORK_DIR}/config.xml" <<EOF
 <clickhouse>
@@ -48,9 +58,15 @@ SET check_conversion_from_numbers_to_enum = 0, output_format_json_validate_utf8 
 -- The format fails in the middle of a block, and it still holds a part of the block when it is destroyed.
 SELECT count() FROM executable('cat.sh', 'JSONEachRow', 'x String, e String', (SELECT toString(number) AS x, CAST(toInt8(number + 1) AS Enum8('a' = 1)) AS e FROM numbers(2)), SETTINGS command_read_timeout = 60000); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
 
--- The only worker of the pool is replaced after a failure.
+-- A pooled command does not wait for the read timeout either, and the pool stays usable.
 SELECT echo_pool(CAST(toInt8(number + 1) AS Enum8('a' = 1))) FROM numbers(2); -- { serverError UDF_EXECUTION_FAILED }
 SELECT echo_pool(CAST('a' AS Enum8('a' = 1)));
+
+-- The reply is complete when the input fails, but the command must not be reused: its input is closed.
+CREATE TABLE t_pool (x UInt64) ENGINE = ExecutablePool('reply_first.sh', 'TSV', (SELECT CAST(toInt8(1 + (number = 299999)) AS Enum8('a' = 1)) AS e, number FROM numbers(300000)))
+SETTINGS pool_size = 1, stderr_reaction = 'throw', command_read_timeout = 60000, command_write_timeout = 60000;
+SELECT count() FROM t_pool; -- { serverError UNSUPPORTED_METHOD, UNKNOWN_ELEMENT_OF_ENUM }
+SELECT count() FROM t_pool; -- { serverError UNSUPPORTED_METHOD, UNKNOWN_ELEMENT_OF_ENUM }
 EOF
 
 $CLICKHOUSE_LOCAL --config-file="${WORK_DIR}/config.xml" --queries-file="${WORK_DIR}/queries.sql" < /dev/null
