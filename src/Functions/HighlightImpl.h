@@ -45,7 +45,10 @@ struct HighlightImpl
             if (intervals[read].begin <= intervals[write].end)
                 intervals[write].end = std::max(intervals[write].end, intervals[read].end);
             else
-                intervals[++write] = intervals[read];
+            {
+                ++write;
+                intervals[write] = intervals[read];
+            }
         }
         intervals.resize(write + 1);
     }
