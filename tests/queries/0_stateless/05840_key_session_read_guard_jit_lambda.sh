@@ -29,6 +29,10 @@ SELECT 'baseline projection', count() FROM (
     EXPLAIN SELECT min(arrayCount(z -> isNull(z), arrayMap(a -> greatest(a, w) + 1, x))), max(arrayCount(z -> isNull(z), arrayMap(a -> greatest(a, w) + 1, x)))
     FROM t_captured SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1)
 WHERE explain LIKE '%_minmax_count_projection%';
+SELECT 'baseline key used', count() FROM (
+    EXPLAIN indexes = 1 SELECT v FROM t_folded WHERE arrayCount(z -> isNull(z), arrayMap((a, b) -> greatest(a, b) + 1, x, y)) = 0
+    SETTINGS optimize_use_implicit_projections = 0)
+WHERE explain ILIKE '%Condition: (arrayCount%';
 
 SET least_greatest_legacy_null_behavior = 0, use_query_condition_cache = 0, optimize_move_to_prewhere = 0;
 
