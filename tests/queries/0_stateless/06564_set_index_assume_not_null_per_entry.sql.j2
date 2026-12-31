@@ -1,0 +1,50 @@
+-- A `set` index keeps one entry for all NULLs of a granule, while `assumeNotNull` returns the value stored under each NULL:
+-- only that entry is unknown to the index, the other entries of the granule are evaluated.
+SET explain_query_plan_default = 'legacy', enable_parallel_replicas = 0;
+SET use_query_condition_cache = 0, optimize_use_implicit_projections = 0;
+SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
+
+DROP TABLE IF EXISTS t_set_index_assume_not_null;
+-- nullable_serialization_version = 'basic': a sparse Nullable column does not keep the value stored under a NULL
+CREATE TABLE t_set_index_assume_not_null (n UInt64, k Nullable(UInt64), j Nullable(UInt64), INDEX i (k, j) TYPE set(0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY n
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0, nullable_serialization_version = 'basic';
+
+-- k and j are the number of the granule, except:
+-- granules 0..9 start with two NULLs in k and granule 10 has only NULLs in k, over the values 1000 and 2000,
+-- granules 70..79 have only NULLs in j, over the number of the granule
+INSERT INTO t_set_index_assume_not_null
+WITH
+    intDiv(number, 100) AS g,
+    g = 10 OR (g < 10 AND number % 100 < 2) AS k_is_null,
+    if(k_is_null, 1000 + 1000 * (number % 2), g) AS k_value
+SELECT number, nullIf(k_value, if(k_is_null, k_value, k_value + 1)), nullIf(g, if(g BETWEEN 70 AND 79, g, g + 1))
+FROM numbers(10000)
+SETTINGS max_block_size = 65536, max_insert_threads = 1;
+
+SELECT 'stored under NULL', arraySort(groupUniqArrayIf(assumeNotNull(k), isNull(k))), arraySort(groupUniqArrayIf(assumeNotNull(j), isNull(j)))
+FROM t_set_index_assume_not_null;
+
+{% for bulk in [0, 1] -%}
+SET secondary_indexes_enable_bulk_filtering = {{ bulk }};
+{% for condition in [
+    "assumeNotNull(k) = 2000",
+    "n >= 1000 AND n < 1100 AND NOT bitTest(assumeNotNull(k), 3)",
+    "assumeNotNull(k) = 77 AND assumeNotNull(j) = 77",
+    "has(arrayMap(x -> assumeNotNull(x), [k]), 2000)",
+] -%}
+SELECT 'bulk = {{ bulk }}, rows', '{{ condition }}', count() FROM t_set_index_assume_not_null WHERE {{ condition }};
+{% endfor -%}
+{% for granules, condition in [
+    (12, "assumeNotNull(k) = 77"),
+    (12, "assumeNotNull(k + 1) = 78"),
+    (13, "assumeNotNull(k) = 77 OR k = 55"),
+    (55, "NOT bitTest(assumeNotNull(k), 3)"),
+    (1, "assumeNotNull(k) = 77 AND isNotNull(k)"),
+    (1, "assumeNotNull(k) = 77 AND assumeNotNull(j) = 77"),
+] -%}
+SELECT 'bulk = {{ bulk }}, granules {{ granules }}/100', '{{ condition }}', count() FROM (EXPLAIN indexes = 1 SELECT n FROM t_set_index_assume_not_null WHERE {{ condition }}) WHERE explain ILIKE '%Granules: {{ granules }}/100%';
+{% endfor -%}
+{% endfor -%}
+
+DROP TABLE t_set_index_assume_not_null;

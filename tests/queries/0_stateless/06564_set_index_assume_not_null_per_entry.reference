@@ -1,0 +1,21 @@
+stored under NULL	[1000,2000]	[70,71,72,73,74,75,76,77,78,79]
+bulk = 0, rows	assumeNotNull(k) = 2000	60
+bulk = 0, rows	n >= 1000 AND n < 1100 AND NOT bitTest(assumeNotNull(k), 3)	50
+bulk = 0, rows	assumeNotNull(k) = 77 AND assumeNotNull(j) = 77	100
+bulk = 0, rows	has(arrayMap(x -> assumeNotNull(x), [k]), 2000)	60
+bulk = 0, granules 12/100	assumeNotNull(k) = 77	1
+bulk = 0, granules 12/100	assumeNotNull(k + 1) = 78	1
+bulk = 0, granules 13/100	assumeNotNull(k) = 77 OR k = 55	1
+bulk = 0, granules 55/100	NOT bitTest(assumeNotNull(k), 3)	1
+bulk = 0, granules 1/100	assumeNotNull(k) = 77 AND isNotNull(k)	1
+bulk = 0, granules 1/100	assumeNotNull(k) = 77 AND assumeNotNull(j) = 77	1
+bulk = 1, rows	assumeNotNull(k) = 2000	60
+bulk = 1, rows	n >= 1000 AND n < 1100 AND NOT bitTest(assumeNotNull(k), 3)	50
+bulk = 1, rows	assumeNotNull(k) = 77 AND assumeNotNull(j) = 77	100
+bulk = 1, rows	has(arrayMap(x -> assumeNotNull(x), [k]), 2000)	60
+bulk = 1, granules 12/100	assumeNotNull(k) = 77	1
+bulk = 1, granules 12/100	assumeNotNull(k + 1) = 78	1
+bulk = 1, granules 13/100	assumeNotNull(k) = 77 OR k = 55	1
+bulk = 1, granules 55/100	NOT bitTest(assumeNotNull(k), 3)	1
+bulk = 1, granules 1/100	assumeNotNull(k) = 77 AND isNotNull(k)	1
+bulk = 1, granules 1/100	assumeNotNull(k) = 77 AND assumeNotNull(j) = 77	1

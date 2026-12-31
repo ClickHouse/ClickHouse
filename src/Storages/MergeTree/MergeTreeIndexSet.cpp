@@ -9,6 +9,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/hasNullable.h>
 
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/PreparedSets.h>
@@ -619,6 +620,22 @@ static const ActionsDAG::NodeRawConstPtrs & getArguments(const ActionsDAG::Node 
     return *storage;
 }
 
+/// The index stores all NULLs of a granule as one entry, but `assumeNotNull` returns the value stored under each one.
+static bool readsValueUnderNull(const ActionsDAG::Node & node)
+{
+    /// a folded lambda still runs on the stored entries, any other constant does not
+    if (node.column && !WhichDataType(node.result_type).isFunction())
+        return false;
+    return QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(node);
+}
+
+/// The NULL arguments of an `assumeNotNull` in a lambda are not visible in the DAG.
+static bool readsValueUnderNullInLambda(const ActionsDAG::Node & node)
+{
+    const bool is_plain_call = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "assumeNotNull";
+    return !is_plain_call && readsValueUnderNull(node);
+}
+
 const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDAG::Node & node,
     ActionsDAG & result_dag,
     const ContextPtr & context,
@@ -671,6 +688,23 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
                     auto if_null_function = FunctionFactory::instance().get("ifNull", context);
                     result_node = &result_dag.addFunction(if_null_function, {result_node, &false_node}, {});
                 }
+
+                /// In the entry of the NULLs, the atom can be true for some rows and false for others: both bits, as `NOT` swaps them.
+                ActionsDAG::NodeRawConstPtrs assumed_not_null;
+                visitReachableNodes({atom_node_ptr}, [&](const ActionsDAG::Node * reachable)
+                {
+                    if (readsValueUnderNull(*reachable))
+                        assumed_not_null.push_back(reachable->children.at(0));
+                    return VisitResult::Continue;
+                });
+
+                for (const auto * argument : assumed_not_null)
+                {
+                    const auto & unknown_node = result_dag.addColumn(
+                        DataTypeUInt8().createColumnConst(1, UNKNOWN_FIELD), make_intrusive<DataTypeUInt8>(), calculateConstantActionNodeName(UNKNOWN_FIELD));
+                    const auto & is_null = result_dag.addFunction(FunctionFactory::instance().get("isNull", context), {argument}, {});
+                    result_node = &result_dag.addFunction(FunctionFactory::instance().get("if", context), {&is_null, &unknown_node, result_node}, {});
+                }
             }
             else
             {
@@ -692,15 +726,6 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
     return *result_node;
 }
 
-/// The index stores all NULLs of a granule as one entry, but `assumeNotNull` returns the value stored under each one.
-static bool readsValueUnderNull(const ActionsDAG::Node & node)
-{
-    /// a folded lambda still runs on the stored entries, any other constant does not
-    if (node.column && !WhichDataType(node.result_type).isFunction())
-        return false;
-    return QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(node);
-}
-
 const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDAG::Node & node, ActionsDAG & result_dag, const ContextPtr & context, std::unordered_map<String, const ActionsDAG::Node *> & key_column_inputs) const
 {
     /// Function, literal or column
@@ -711,7 +736,7 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
 
     if (node_to_check->column)
     {
-        if (readsValueUnderNull(*node_to_check))
+        if (readsValueUnderNullInLambda(*node_to_check))
             return nullptr;
 
         /// A function folded to a constant still keeps its argument subtree, which may
@@ -783,7 +808,7 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(const ActionsDA
         return result_node;
     }
 
-    if (node.type != ActionsDAG::ActionType::FUNCTION || readsValueUnderNull(node))
+    if (node.type != ActionsDAG::ActionType::FUNCTION || readsValueUnderNullInLambda(node))
         return nullptr;
 
     const auto & arguments = node.children;
@@ -897,7 +922,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
     }
     if (node.column)
     {
-        return readsValueUnderNull(*node_to_check) || (!atomic && tryGetConstantCondition(node).value_or(true));
+        return readsValueUnderNullInLambda(*node_to_check) || (!atomic && tryGetConstantCondition(node).value_or(true));
     }
     if (node_to_check->type == ActionsDAG::ActionType::FUNCTION && !node_to_check->function_base->isDeterministicInScopeOfQuery())
         return true;
@@ -906,7 +931,7 @@ bool MergeTreeIndexConditionSet::checkDAGUseless(const ActionsDAG::Node & node, 
         auto column_name = tree_node.getColumnName();
         if (key_columns.contains(column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(node_to_check))
             return false;
-        if (readsValueUnderNull(node))
+        if (readsValueUnderNullInLambda(node))
             return true;
 
         auto function_name = node.function_base->getName();
