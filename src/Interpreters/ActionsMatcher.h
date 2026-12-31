@@ -62,7 +62,6 @@ struct ScopeStack : WithContext
 
     void addColumn(ColumnConstPtr column, DataTypePtr type, std::string name);
     void addAlias(const std::string & name, std::string alias);
-    void addArrayJoin(const std::string & source_name, std::string result_name);
     void addFunction(const FunctionOverloadResolverPtr & function, const Names & argument_names, std::string result_name);
 
     ActionsDAG popLevel();
@@ -162,11 +161,6 @@ public:
         void addAlias(const std::string & name, std::string alias)
         {
             actions_stack.addAlias(name, std::move(alias));
-        }
-
-        void addArrayJoin(const std::string & source_name, std::string result_name)
-        {
-            actions_stack.addArrayJoin(source_name, std::move(result_name));
         }
 
         void addFunction(const FunctionOverloadResolverPtr & function,
