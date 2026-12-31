@@ -163,11 +163,13 @@ FROM youtube
 </Step>
 <Step title="Explore the data" id="explore-the-data">
 
+Run the following queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) or remove the `datasets.` prefix to use the table you loaded.
+
 Once the data is inserted, go ahead and count the number of dislikes of your favorite videos or channels. Let's see how many videos were uploaded by ClickHouse:
 
 ```sql
 SELECT count()
-FROM youtube
+FROM datasets.youtube
 WHERE uploader = 'ClickHouse';
 ```
 
@@ -190,7 +192,7 @@ SELECT
     title,
     like_count,
     dislike_count
-FROM youtube
+FROM datasets.youtube
 WHERE uploader = 'ClickHouse'
 ORDER BY dislike_count DESC;
 ```
@@ -219,7 +221,7 @@ SELECT
     dislike_count,
     concat('https://youtu.be/', id) AS url,
     title
-FROM youtube
+FROM datasets.youtube
 WHERE (title ILIKE '%ClickHouse%') OR (description ILIKE '%ClickHouse%')
 ORDER BY
     like_count DESC,
@@ -261,7 +263,7 @@ FROM
         power(10, CEILING(log10(view_count + 1))) AS view_range,
         sum(like_count + dislike_count) AS total_clicks,
         sum(view_count) AS num_views
-    FROM youtube
+    FROM datasets.youtube
     GROUP BY
         view_range,
         is_comments_enabled
@@ -308,7 +310,7 @@ SELECT
     uniq(uploader_id) AS uploaders,
     count() AS num_videos,
     sum(view_count) AS view_count
-FROM youtube
+FROM datasets.youtube
 GROUP BY month
 ORDER BY month ASC;
 ```
@@ -349,7 +351,7 @@ SELECT
     percent_subtitles - any(percent_subtitles) OVER (
         ORDER BY month ASC ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING
     ) AS previous
-FROM youtube
+FROM datasets.youtube
 GROUP BY month
 ORDER BY month ASC;
 ```
@@ -381,7 +383,7 @@ This prompted a very successful campaign to have creators add captions to their 
 WITH uploaders AS
     (
         SELECT uploader
-        FROM youtube
+        FROM datasets.youtube
         GROUP BY uploader
         ORDER BY sum(view_count) DESC
         LIMIT 10
@@ -391,7 +393,7 @@ SELECT
     uploader,
     sum(view_count) AS total_views,
     avg(dislike_count / like_count) AS like_to_dislike_ratio
-FROM youtube
+FROM datasets.youtube
 WHERE uploader IN (uploaders)
 GROUP BY
     toStartOfMonth(upload_date) AS month,
@@ -431,7 +433,7 @@ SELECT
     power(10, CEILING(log10(view_count + 1))) AS view_range,
     is_comments_enabled,
     avg(like_count / dislike_count) AS like_ratio
-FROM youtube WHERE dislike_count > 0
+FROM datasets.youtube WHERE dislike_count > 0
 GROUP BY
     view_range,
     is_comments_enabled HAVING view_range > 1
@@ -477,7 +479,7 @@ FROM
     SELECT
         quantiles(0.999, 0.99, 0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1)(view_count) AS quantiles,
         ['99.9th', '99th', '95th', '90th', '80th', '70th','60th', '50th', '40th', '30th', '20th', '10th'] AS labels
-    FROM youtube
+    FROM datasets.youtube
 )
 ARRAY JOIN
     quantiles,
