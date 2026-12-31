@@ -289,7 +289,8 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     auto structure_context = getStructureContext(context);
     auto columns = InterpreterCreateQuery::getColumnsDescription(
         *columns_list, structure_context, LoadingStrictnessLevel::CREATE, /*is_restore_from_backup=*/false,
-        /*check_defaults_over_virtual_columns=*/true, /*materialize_uuid_type_version=*/false);
+        /*check_defaults_over_virtual_columns=*/true, /*reject_always_failing_defaults=*/false,
+        /*materialize_uuid_type_version=*/false);
     auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
     {
@@ -336,7 +337,8 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         auto structure_context = getStructureContext(context);
         columns = InterpreterCreateQuery::getColumnsDescription(
             *columns_list, structure_context, LoadingStrictnessLevel::CREATE, /*is_restore_from_backup=*/false,
-            /*check_defaults_over_virtual_columns=*/true, /*materialize_uuid_type_version=*/false);
+            /*check_defaults_over_virtual_columns=*/true, /*reject_always_failing_defaults=*/false,
+            /*materialize_uuid_type_version=*/false);
         auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
         {

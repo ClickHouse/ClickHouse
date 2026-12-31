@@ -33,9 +33,9 @@ Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "New setting to keep the adaptive aggregator's local tables frozen whatever the repeats of the staged keys, ignoring a thaw verdict remembered in the hash-table statistics."}]}]}/>
 
-Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that threads in later runs of the query start with thawed tables. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with a `max(...) DESC` or `min(...) ASC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
+Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that threads in later runs of the query start with thawed tables. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with an `avg(...)` in either direction, `max(...) DESC`, `min(...) ASC`, `sum(...) DESC`, `countIf(...) DESC` or `sumIf(...) DESC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
 
-With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
+With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. A thread can still start a new local table.
 
 ## adaptive_aggregator_freeze_threshold {#adaptive_aggregator_freeze_threshold}
 
@@ -457,7 +457,6 @@ Which dialect will be used to parse query.
 Supported values:
 - `clickhouse` (default) — standard ClickHouse SQL.
 - `kusto` — Kusto Query Language. Requires the beta setting `enable_kusto_dialect`.
-- `prql` — PRQL. Requires the experimental setting `enable_prql_dialect`.
 - `polyglot` — transpiles SQL from other dialects (MySQL, PostgreSQL, etc.) into ClickHouse SQL. Requires the experimental setting `enable_polyglot_dialect`.
 - `promql` — PromQL (Prometheus Query Language) evaluated over a TimeSeries table, configured by the `promql_database`, `promql_table`, and `promql_evaluation_time` settings.
 - `clickhouse_json` — instead of SQL text, the query is interpreted as a JSON AST (the output of `parseQueryToJSON`). The `SET` query is still recognized in plain form so that the dialect can be switched back. Requires the experimental setting `enable_json_ast_dialect`.
@@ -1249,7 +1248,6 @@ Make distributed query plan.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
-- `correlated_subqueries_use_in_memory_buffer = 0`;
 - `compile_expressions = 0`;
 - `query_plan_direct_read_from_text_index = 0`.
 
@@ -1439,6 +1437,20 @@ Block at the query wait loop on the server for the specified number of seconds.
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": ""},{"label": "New setting to specify the source SQL dialect for the polyglot transpiler."}]}]}/>
 
 Source SQL dialect for the polyglot transpiler (e.g. 'sqlite', 'mysql', 'postgresql', 'snowflake', 'duckdb').
+
+## postgresql_decode_bytea {#postgresql_decode_bytea}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Read and write `bytea` columns of PostgreSQL as bytes instead of their text form."}]}]}/>
+
+Read `bytea` and `bytea[]` columns of PostgreSQL into `String` and `FixedString` as bytes, and write such columns from bytes.
+It applies to the `postgresql` table function, the `PostgreSQL` table and database engines, and dictionaries with the PostgreSQL source.
+A condition on such a column is evaluated by ClickHouse and is not sent to PostgreSQL.
+
+If disabled, a value of these types is read and written in its PostgreSQL text form, for example `\xdeadbeef` for four bytes.
+
+A dictionary takes the value of this setting when it is created or loaded from the metadata, not from the query that reads it.
 
 ## postgresql_fault_injection_probability {#postgresql_fault_injection_probability}
 
@@ -2093,6 +2105,16 @@ The maximum size of the set in the right-hand side of the `IN` operator for whic
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "The setting is no longer experimental. The default is unchanged."}]}]}/>
 
 On server startup, prevent scheduling of refreshable materialized views, as if with SYSTEM STOP VIEWS. You can manually start them with `SYSTEM START VIEWS` or `SYSTEM START VIEW <name>` afterwards. Also applies to newly created views. Has no effect on non-refreshable materialized views.
+
+## sync_request_timeout_ms {#sync_request_timeout_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "5000"},{"label": "New setting to configure the timeout of synchronous protocol requests such as `Ping` and `TablesStatusRequest` on server-side connections."}]}]}/>
+
+Timeout in milliseconds for synchronous request-response protocol calls, such as `Ping` and `TablesStatusRequest`, made by the server over its connections to other servers (for example, by the `remote` table function, `Distributed` tables, and parallel replicas).
+
+This setting does not affect `clickhouse-client`. For its own connection, `clickhouse-client` uses the `sync_request_timeout` key of its configuration file, in seconds (fractional values are allowed).
 
 ## tcp_keep_alive_timeout {#tcp_keep_alive_timeout}
 

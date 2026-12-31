@@ -3225,11 +3225,17 @@ void SchemaConverter::processPrimitiveColumn(
                 return;
             }
 
-            /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
-            if (!out_inferred_type)
+            std::shared_ptr<FixedSizeConverter> converter;
+            if (out_inferred_type)
+            {
+                converter = std::make_shared<NumberConverter>();
+            }
+            else
+            {
+                /// Default Fallback: If it's not a UUID or a BigInt hint, treat it as FixedString.
                 out_inferred_type = make_intrusive<DataTypeFixedString>(size_t(element.type_length));
-
-            auto converter = std::make_shared<FixedStringConverter>();
+                converter = std::make_shared<FixedStringConverter>();
+            }
             converter->input_size = size_t(element.type_length);
             out_decoder.fixed_size_converter = std::move(converter);
 

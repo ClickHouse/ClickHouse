@@ -275,25 +275,17 @@ PuffinColumnThetaSketch::PuffinColumnThetaSketch(const DataTypePtr & type_)
 
 void PuffinColumnThetaSketch::update(const IColumn & column)
 {
-    const ColumnPtr full_column = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    ColumnPtr nested = full_column;
-    std::optional<NullMapView> null_map;
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(full_column.get()))
-    {
-        /// `std::nullopt` if the column has no null map, which means it has no NULLs.
-        null_map = nullable->tryGetNullMapData();
-        nested = nullable->getNestedColumnPtr();
-    }
-    impl->update(nested, null_map);
+    const PuffinSketchInput input(column);
+    impl->update(input.nested, input.null_map);
 }
 
 namespace
 {
 
-PuffinColumnThetaSketch::Serialized serializeCompact(const datasketches::compact_theta_sketch & compact)
+PuffinSerializedSketch serializeCompact(const datasketches::compact_theta_sketch & compact)
 {
     const auto bytes = compact.serialize();
-    PuffinColumnThetaSketch::Serialized result{
+    PuffinSerializedSketch result{
         .bytes = String(reinterpret_cast<const char *>(bytes.data()), bytes.size()), .ndv = static_cast<UInt64>(compact.get_estimate())};
     if (static_cast<UInt8>(result.bytes[0]) >= 2)
         unalignedStoreLittleEndian<Float32>(result.bytes.data() + 12, 1.0f);
@@ -374,12 +366,12 @@ datasketches::compact_theta_sketch PuffinColumnThetaSketch::Impl::compact() cons
     return datasketches::compact_theta_sketch(result, /*ordered=*/ true);
 }
 
-PuffinColumnThetaSketch::Serialized PuffinColumnThetaSketch::serialize() const
+PuffinSerializedSketch PuffinColumnThetaSketch::serialize() const
 {
     return serializeCompact(impl->compact());
 }
 
-PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
+PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> & sketches)
 {
     /// A union keeps at most the default number of hashes, which would drop precision from a single larger sketch.
     if (sketches.size() == 1)
@@ -412,12 +404,12 @@ void PuffinColumnThetaSketch::update(const IColumn &)
 {
 }
 
-PuffinColumnThetaSketch::Serialized PuffinColumnThetaSketch::serialize() const
+PuffinSerializedSketch PuffinColumnThetaSketch::serialize() const
 {
     return {};
 }
 
-PuffinColumnThetaSketch::Serialized unionThetaSketches(const VectorWithMemoryTracking<std::string_view> &)
+PuffinSerializedSketch unionThetaSketches(const VectorWithMemoryTracking<std::string_view> &)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Theta sketches are disabled, ClickHouse was built without DataSketches");
 }
@@ -434,13 +426,7 @@ PuffinColumnThetaSketch::~PuffinColumnThetaSketch() = default;
 
 PuffinBlob makeThetaSketchBlobMetadata(Int32 field_id, Int64 snapshot_id, Int64 sequence_number, UInt64 ndv)
 {
-    PuffinBlob blob;
-    blob.type = PUFFIN_DATASKETCHES_THETA_BLOB_TYPE;
-    blob.fields = {field_id};
-    blob.snapshot_id = snapshot_id;
-    blob.sequence_number = sequence_number;
-    blob.properties.emplace("ndv", toString(ndv));
-    return blob;
+    return makeSketchBlobMetadata(PUFFIN_DATASKETCHES_THETA_BLOB_TYPE, field_id, snapshot_id, sequence_number, ndv);
 }
 
 #if USE_DATASKETCHES
