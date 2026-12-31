@@ -38,6 +38,8 @@ template <bool add_missing>
 size_t replicateAmacMatches(JoinRightColumnsData & data);
 template <bool keeps_rows_without_match>
 size_t compactAmacMatches(JoinRightColumnsData & data);
+/// `matched_rows` must have one element per row of the batch. Its last `missed` elements are the dropped rows, in any order.
+size_t compactAmacFewMisses(JoinRightColumnsData & data, size_t missed);
 /// `matched[0..rows)` must be a permutation of `[0, rows)`, and `words[j]` the word of row `matched[j]`. Moves each word
 /// to the position of its row and sets `matched[j] = j`.
 void putAmacRowsInOrder(UInt64 * matched, MatchWord * words, size_t rows);
