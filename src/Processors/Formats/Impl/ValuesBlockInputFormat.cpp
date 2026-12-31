@@ -195,11 +195,16 @@ static bool skipToEndOfRow(ReadBuffer & buf, int balance)
     if (buf.eof() || *buf.position() == ';')
         return false;
 
+    /// Whether the previous buffer ended inside a name.
+    bool in_name = false;
     while (!buf.eof())
     {
         buf.position() = findRowSymbol(buf.position(), buf.buffer().end());
         if (!buf.hasPendingData())
+        {
+            in_name = isWordCharASCII(buf.position()[-1]);
             continue;
+        }
 
         const char c = *buf.position();
         if (c == '(')
@@ -222,8 +227,13 @@ static bool skipToEndOfRow(ReadBuffer & buf, int balance)
         }
         else if (c == '\'' || c == '"' || c == '`')
             skipQuoted(buf);
-        /// A `$` inside a word is a part of an identifier.
-        else if (c == '$' && (buf.position() == buf.buffer().begin() || !isWordCharASCII(buf.position()[-1])))
+        else if (c == '$' && (buf.position() == buf.buffer().begin() ? in_name : isWordCharASCII(buf.position()[-1])))
+        {
+            /// It is a part of the name, and so are the next ones.
+            while (!buf.eof() && (isWordCharASCII(*buf.position()) || *buf.position() == '$'))
+                ++buf.position();
+        }
+        else if (c == '$')
             skipHeredoc(buf);
         else if (skipStringIfExists(buf, "\xE2\x80\x98"))
             findAndSkipNextDelimiter(buf, "\xE2\x80\x99");
@@ -231,6 +241,8 @@ static bool skipToEndOfRow(ReadBuffer & buf, int balance)
             findAndSkipNextDelimiter(buf, "\xE2\x80\x9D");
         else if (!skipSQLCommentIfExists(buf))
             ++buf.position();
+
+        in_name = false;
     }
 
     return true;
