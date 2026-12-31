@@ -14,8 +14,8 @@ CREATE EXTENSION
 
 # SELECT * FROM chdb_query('version()') AS (version text);
  version
-----------
- 26.7.2.1
+-----------
+ 26.11.2.4
 (1 row)
 ```
 
@@ -53,6 +53,12 @@ Executes a [chDB] query return its rows as a relation. Each call creates a
 temporary chDB database on disk and deletes it once the query completes. As a
 result, no objects created by previous `chdb_query()` calls, such as DDL,
 persist to subsequent calls.
+
+<Important>
+File system access via chdb is not supported on ClickHouse Managed Postgres.
+Attempts to execute functions such as `file()` will fail with a permission
+error.
+</Important>
 
 A column definition list (`AS (col type, ...)`) is required: PostgreSQL
 requires the row structure definition before fetching rows, and that structure

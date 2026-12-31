@@ -49,14 +49,12 @@ struct AggregatingTransformParams
     AggregatorListPtr aggregator_list_ptr;
     Aggregator & aggregator;
     bool final;
-    Block header;
 
     AggregatingTransformParams(SharedHeader header_, const Aggregator::Params & params_, bool final_)
         : params(params_)
         , aggregator_list_ptr(std::make_shared<AggregatorList>())
         , aggregator(*aggregator_list_ptr->emplace(aggregator_list_ptr->end(), *header_, params))
         , final(final_)
-        , header(*header_)
     {
     }
 
@@ -66,18 +64,22 @@ struct AggregatingTransformParams
         , aggregator_list_ptr(aggregator_list_ptr_)
         , aggregator(*aggregator_list_ptr->emplace(aggregator_list_ptr->end(), header_, params))
         , final(final_)
-        , header(header_)
     {
     }
 
-    [[nodiscard]] Block getHeader() const { return params.getHeader(header, final); }
+    [[nodiscard]] Block getHeader() const { return params.getHeader(final); }
 
-    [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+    [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(final_); }
+
+    /// Only a merge of aggregation states needs `AggregatedChunkInfo`, so the chunks that leave a final aggregation do
+    /// not have it, and later steps can combine them like any other rows. With an overflow row every chunk keeps the
+    /// info, because `TotalsHavingTransform` requires it.
+    [[nodiscard]] bool resultNeedsAggregatedChunkInfo() const { return !final || params.overflow_row; }
 };
 
 struct ManyAggregatedData
 {
-    /// Shared state of the kept-keys cutoff (`Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// Shared state of the kept-keys cutoff (`AggregationSettings::shared_kept_keys_for_overflow_any`).
     ///
     /// The streams aggregate completely normally until the first stream exceeds
     /// `max_rows_to_group_by` (`checkLimits` sets its `no_more_keys` in `ANY` mode). That stream

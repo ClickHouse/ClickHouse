@@ -300,7 +300,7 @@ public:
         AdaptivePartitionTails<RecordKey> & tails_,
         std::span<AdaptiveRowSelectionRanks> ordering_ranks_,
         AdaptiveRowArguments * row_arguments_,
-        AdaptiveTopKCountBins * count_bins_,
+        AdaptiveTopKBins * count_bins_,
         KeepKeyBytes keep_key_bytes_,
         const AdaptiveRowSelection * selection = nullptr)
         : Base(misses_, ordering_ranks_, row_arguments_, keep_key_bytes_, selection)
@@ -547,7 +547,7 @@ private:
 
     Tails & tails;
     const AdaptivePartitionLayout layout;
-    AdaptiveTopKCountBins * const count_bins;
+    AdaptiveTopKBins * const count_bins;
     /// The hits of the tails, the misses that combined into a tail (see `takeChunkLookups`), and what
     /// `takeChunkLookups` reported.
     size_t tail_hits = 0;

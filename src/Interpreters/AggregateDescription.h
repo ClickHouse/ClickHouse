@@ -9,6 +9,7 @@
 #include <Core/Names.h>
 #include <Core/SerializationVersions.h>
 #include <Core/Types.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -32,6 +33,15 @@ struct AggregateDescription
 };
 
 using AggregateDescriptions = std::vector<AggregateDescription>;
+
+/// An aggregate function with the positions of its arguments in the input.
+struct BoundAggregate
+{
+    AggregateFunctionPtr function;
+    ColumnNumbers arguments;
+};
+
+using BoundAggregates = VectorWithMemoryTracking<BoundAggregate>;
 
 void serializeAggregateDescriptions(
     const AggregateDescriptions & aggregates,
