@@ -1,6 +1,7 @@
 #pragma once
 #include <Core/Block_fwd.h>
 #include <Core/Names.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregationCellIndex.h>
 #include <Interpreters/AggregationMethod.h>
@@ -689,7 +690,7 @@ struct AggregatedDataVariants : private boost::noncopyable
     bool topKHeapInactive() const;
 
     /** Select the aggregation method based on the number and types of keys. */
-    static Type chooseMethod(const Block & header, const Names & keys, Sizes & out_key_sizes);
+    static Type chooseMethod(const DataTypes & key_types, Sizes & out_key_sizes);
 
 private:
     /// The index of the cells of the single-level table (see `indexCells`). It points into the table's

@@ -172,7 +172,7 @@ namespace
   * 4. Extract filters from ReadFromDummy query plan steps from query plan leaf nodes.
   */
 
-FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & query_tree, const TableExpressionNodes & table_nodes, const ContextPtr & query_context, const ActionsDAG * post_filter)
+FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & query_tree, const TableExpressionNodes & table_nodes, const ContextPtr & query_context, const SelectQueryOptions & select_query_options, const ActionsDAG * post_filter)
 {
     bool collect_filters = false;
 
@@ -277,8 +277,10 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
         dummy_storage_to_table.emplace(dummy_storage, from_table_expression);
     }
 
-    SelectQueryOptions select_query_options;
-    Planner planner(updated_query_tree, select_query_options);
+    SelectQueryOptions dummy_query_options;
+    dummy_query_options.is_subquery = select_query_options.is_subquery;
+    dummy_query_options.subquery_depth = select_query_options.subquery_depth;
+    Planner planner(updated_query_tree, dummy_query_options);
     planner.buildQueryPlanIfNeeded();
 
     auto & result_query_plan = planner.getQueryPlan();
@@ -437,7 +439,7 @@ AggregationSettings getAggregationSettings(
 
     /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET` keys.
     /// With aggregate functions, enable the shared kept-keys cutoff, which keeps the values of the kept keys
-    /// exact under parallel aggregation (see `Aggregator::Params::shared_kept_keys_for_overflow_any`).
+    /// exact under parallel aggregation (see `AggregationSettings::shared_kept_keys_for_overflow_any`).
     /// External aggregation stays configured as usual: before the kept keys are frozen a spill
     /// abandons the cutoff, and after the freeze a table already rebuilt to the kept keys still
     /// spills and is re-seeded with them (see `Aggregator::Params::SharedKeptKeysControl`), so a
@@ -729,7 +731,7 @@ void addInToJoinStepsIfPossible(
         subquery_options.forceMaterializeCTE();
         subquery_options.ignore_limits = false;
         Planner subquery_planner(subquery, subquery_options, std::make_shared<GlobalPlannerContext>(
-            nullptr, nullptr, nullptr, collectFiltersForAnalysis(subquery, select_query_options, /*post_filter=*/ nullptr)));
+            nullptr, nullptr, nullptr, collectFiltersForAnalysis(subquery, subquery_options, /*post_filter=*/ nullptr)));
         subquery_planner.buildQueryPlanIfNeeded();
         auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
 
@@ -795,7 +797,7 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     auto table_expressions_nodes
         = extractTableExpressions(static_pointer_cast<ITableExpressionNode>(query_tree_node), false /* add_array_join */, true /* recursive */);
 
-    return collectFiltersForAnalysis(query_tree_node, table_expressions_nodes, context, post_filter);
+    return collectFiltersForAnalysis(query_tree_node, table_expressions_nodes, context, select_query_options, post_filter);
 }
 
 void addExpressionStep(
