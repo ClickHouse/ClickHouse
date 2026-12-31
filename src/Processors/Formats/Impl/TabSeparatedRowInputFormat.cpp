@@ -89,12 +89,18 @@ TabSeparatedFormatReader::TabSeparatedFormatReader(PeekableReadBuffer & in_, con
     : FormatWithNamesAndTypesReader(in_, format_settings_), buf(&in_), is_raw(is_raw_)
 {
     /// To remove the `\r`, a field is cut out of the row before its value is read (see `readRawFieldCRLF`).
-    /// It is not possible with every representation of `NULL`: one with `\t` or `\n` in it is longer than a field,
-    /// and the last `\r` of one that ends with `\r` can be the `\r` of the line ending.
-    /// With such a representation the fields are read as they are, and the `\r` stays in the last field of a row.
-    const String & null_representation = format_settings.tsv.null_representation;
+    /// It is not possible with every custom representation of a value (of `NULL`, or of `true` and `false` of `Bool`):
+    /// one with `\t` or `\n` in it is longer than a field, and the last `\r` of one that ends with `\r` can be the `\r`
+    /// of the line ending. With such a representation the fields are read as they are, and the `\r` stays in the last
+    /// field of a row.
+    auto can_be_cut_out = [](const String & representation)
+    {
+        return !representation.contains('\t') && !representation.contains('\n') && !representation.ends_with('\r');
+    };
     remove_carriage_return_from_raw_fields = is_raw && format_settings.tsv.crlf_end_of_line_input
-        && !null_representation.contains('\t') && !null_representation.contains('\n') && !null_representation.ends_with('\r');
+        && can_be_cut_out(format_settings.tsv.null_representation)
+        && can_be_cut_out(format_settings.bool_true_representation)
+        && can_be_cut_out(format_settings.bool_false_representation);
 }
 
 void TabSeparatedFormatReader::skipRowEndDelimiter()

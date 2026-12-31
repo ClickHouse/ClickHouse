@@ -75,6 +75,11 @@ TSVRaw, a representation of NULL with a tab and with a carriage return at the en
 2	0
 1	1
 2	0
+TSVRaw, a representation of Bool with a tab and with a carriage return at the end
+1	7
+7	1
+0	7
+7	1
 TSVRaw, text after a value
 TSVRaw, a line ending at the end of a read buffer
 1	abcdefghijklm

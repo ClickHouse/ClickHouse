@@ -82,6 +82,13 @@ SELECT 'TSVRaw, a representation of NULL with a tab and with a carriage return a
 SELECT x, isNull(s) FROM format(TSVRaw, 'x UInt8, s Nullable(String)', '1\ta\tb\r\n2\tab\r\n') ORDER BY x SETTINGS format_tsv_null_representation = 'a\tb';
 SELECT x, isNull(s) FROM format(TSVRaw, 'x UInt8, s Nullable(String)', '1\tN\r\n2\tab\r\n') ORDER BY x SETTINGS format_tsv_null_representation = 'N\r';
 
+-- The same for a custom representation of a Bool value, also in a row that ends with '\n'.
+SELECT 'TSVRaw, a representation of Bool with a tab and with a carriage return at the end';
+SELECT toUInt8(b), n FROM format(TSVRaw, 'b Bool, n UInt8', 'is\ttrue\t7\n') SETTINGS bool_true_representation = 'is\ttrue';
+SELECT n, toUInt8(b) FROM format(TSVRaw, 'n UInt8, b Bool', '7\tis\ttrue\n') SETTINGS bool_true_representation = 'is\ttrue';
+SELECT toUInt8(b), n FROM format(TSVRaw, 'b Bool, n UInt8', 'no\tpe\t7\n') SETTINGS bool_false_representation = 'no\tpe';
+SELECT n, toUInt8(b) FROM format(TSVRaw, 'n UInt8, b Bool', '7\tY\r\n') SETTINGS bool_true_representation = 'Y\r';
+
 -- The text that the reader of a value has not read is an error, it must not be dropped along with the field.
 SELECT 'TSVRaw, text after a value';
 SELECT isNull(s) FROM format(TSVRaw, 's Nullable(String)', '\\N\rgarbage\r\n'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
