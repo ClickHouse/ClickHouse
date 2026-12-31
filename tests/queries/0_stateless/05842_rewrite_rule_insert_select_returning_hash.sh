@@ -32,3 +32,5 @@ $CLICKHOUSE_CLIENT --query "CREATE TABLE t (x UInt8) ENGINE = Memory"
 
 pair "INSERT INTO t FROM INFILE 'nonexistent_file' SELECT 1" "INSERT INTO t RETURNING (SELECT 1) FROM INFILE 'nonexistent_file'"
 pair "INSERT INTO t RETURNING (SELECT 1) FROM INFILE 'nonexistent_file'" "INSERT INTO t FROM INFILE 'nonexistent_file' SELECT 1"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t"

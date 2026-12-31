@@ -72,3 +72,5 @@ DROP RULE rule_2;
 SELECT * FROM system.query_rules WHERE name IN ('rule_1', 'rule_2') ORDER BY name FORMAT VERTICAL;
 
 SELECT date, hits FROM totals WHERE page = 'first' AND date = 'today';
+
+DROP TABLE totals;

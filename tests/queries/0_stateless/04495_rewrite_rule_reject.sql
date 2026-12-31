@@ -32,3 +32,5 @@ SELECT date, hits FROM totals WHERE page = 'first'; -- { serverError REWRITE_RUL
 SET query_rules = '';
 
 DROP RULE rule_1;
+
+DROP TABLE totals;
