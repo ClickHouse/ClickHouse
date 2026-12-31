@@ -628,6 +628,9 @@ namespace
                 if (thread.joinable())
                     thread.join();
 
+            /// Stops the parsing threads: they can still read the output of the command, which is closed below.
+            pipeline.cancel();
+
             /// Record this borrow's resource usage before the child is gone. The two
             /// executable UDF types measure it differently.
             if (configuration.sampler)

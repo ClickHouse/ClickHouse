@@ -13,6 +13,12 @@ cat > "${WORK_DIR}/cat.sh" <<'EOF'
 exec cat
 EOF
 
+cat > "${WORK_DIR}/close_input.sh" <<'EOF'
+#!/bin/sh
+exec 0</dev/null
+yes 1 | head -n 3000000
+EOF
+
 # Replies with one row before it reads the input.
 cat > "${WORK_DIR}/reply_first.sh" <<'EOF'
 #!/bin/sh
@@ -22,7 +28,7 @@ echo 1
 sleep 0.5
 exec cat > /dev/null
 EOF
-chmod +x "${WORK_DIR}/cat.sh" "${WORK_DIR}/reply_first.sh"
+chmod +x "${WORK_DIR}/cat.sh" "${WORK_DIR}/close_input.sh" "${WORK_DIR}/reply_first.sh"
 
 cat > "${WORK_DIR}/config.xml" <<EOF
 <clickhouse>
@@ -51,6 +57,9 @@ SELECT count() FROM executable('cat.sh', 'TSV', 'x UInt64', (SELECT number + thr
 
 -- The command does not read the second input, so sending it fails too, but later.
 SELECT count() FROM executable('cat.sh', 'TSV', 'x UInt64', (SELECT throwIf(sleepEachRow(0.3) = 0) FROM numbers(1)), (SELECT number FROM numbers(1000000)), SETTINGS command_read_timeout = 60000, command_write_timeout = 60000); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+
+-- The query fails while a thread still parses the output of the command.
+SELECT count() FROM executable('close_input.sh', 'TSV', 'x UInt64', (SELECT number FROM numbers(1000000)), SETTINGS command_read_timeout = 60000, command_write_timeout = 60000) SETTINGS max_parsing_threads = 4; -- { serverError CANNOT_WRITE_TO_FILE_DESCRIPTOR }
 
 -- An enum value without a name: the cast succeeds, writing it as text fails.
 SET check_conversion_from_numbers_to_enum = 0, output_format_json_validate_utf8 = 1;
