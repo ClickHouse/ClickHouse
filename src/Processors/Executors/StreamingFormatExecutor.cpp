@@ -9,10 +9,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int LOGICAL_ERROR;
-    extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int STD_EXCEPTION;
     extern const int UNKNOWN_EXCEPTION;
     extern const int QUERY_WAS_CANCELLED;
 }
@@ -20,16 +17,6 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char async_insert_flush_pause_in_executor[];
-}
-
-bool isMemoryAllocationError(const Exception & e)
-{
-    const int code = e.code();
-    if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
-        return true;
-
-    /// `execute` wraps a `std::exception` with its type name in front of the message.
-    return code == ErrorCodes::STD_EXCEPTION && e.message().starts_with("std::bad_alloc");
 }
 
 StreamingFormatExecutor::StreamingFormatExecutor(
@@ -137,8 +124,6 @@ size_t StreamingFormatExecutor::execute(ReadBuffer & buffer, size_t num_bytes)
 
 size_t StreamingFormatExecutor::execute(size_t num_bytes)
 {
-    last_num_skipped_rows_with_errors = 0;
-
     for (size_t i = 0; i < result_columns.size(); ++i)
         result_columns[i]->updateCheckpoint(*checkpoints[i]);
 
@@ -162,8 +147,6 @@ size_t StreamingFormatExecutor::execute(size_t num_bytes)
                     break;
 
                 case IProcessor::Status::Finished:
-                    /// Read the counter before `resetParser` clears it (or the format is recreated for the next input).
-                    last_num_skipped_rows_with_errors = format->getNumSkippedRowsWithErrors();
                     resetParser();
                     return new_rows;
 

@@ -6,7 +6,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_register.h>
-#include <Core/SortDescription.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -37,7 +36,7 @@ class TrackedMergeFunction : public IAggregateFunctionDataHelper<UInt64, Tracked
 {
 public:
     TrackedMergeFunction(MergeMode mode_, bool throws_)
-        : IAggregateFunctionDataHelper({}, {}, DB::make_intrusive<DataTypeUInt64>()), mode(mode_), throws(throws_)
+        : IAggregateFunctionDataHelper({}, {}, std::make_shared<DataTypeUInt64>()), mode(mode_), throws(throws_)
     {
     }
 
@@ -76,8 +75,7 @@ public:
 
     void mergeImpl(AggregateDataPtr, ConstAggregateDataPtr, Arena *) const override
     {
-        ++merge_calls;
-        if (merge_calls == 2 && throws)
+        if (++merge_calls == 2 && throws)
             throw std::runtime_error("State merge failed");
     }
 
@@ -143,12 +141,11 @@ Aggregator::Params makeAdaptiveParams(const Names & keys, const AggregateDescrip
         /*optimize_group_by_constant_keys_=*/true,
         /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5, StatsCollectingParams{},
         /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
-        /*enable_parallel_single_level_merge_=*/false,
+        /*serialize_string_with_zero_byte_=*/false, /*enable_parallel_single_level_merge_=*/false,
         /*enable_parallel_single_level_merge_by_index_=*/true,
         /*enable_packed_string_keys_=*/true, /*enable_fixed_and_packed_string_keys_=*/true, /*enable_adaptive_aggregator_=*/true,
         /*adaptive_aggregator_freeze_threshold_=*/1, /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
-        /*adaptive_aggregator_disable_thaw_=*/false, /*adaptive_aggregator_combine_rows_=*/false,
-        /*use_aggregation_memory_tracker_=*/true);
+        /*adaptive_aggregator_disable_thaw_=*/false, /*use_aggregation_memory_tracker_=*/true);
 }
 
 }
@@ -175,9 +172,9 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
         {
             auto params = makeAdaptiveParams({"k"}, aggregates);
             if (count_first)
-                params.bucket_top_k = BucketTopK::forAggregate(1, 0, aggregates.front(), SortColumnDescription("count", -1, -1));
+                params.bucket_top_k = 1;
 
-            const auto type = DB::make_intrusive<DataTypeUInt64>();
+            const auto type = std::make_shared<DataTypeUInt64>();
             const Block header({{type->createColumn(), type, "k"}});
             Aggregator aggregator(header, params);
             auto session = aggregator.createAdaptiveSession(3);
@@ -185,14 +182,14 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
             for (size_t i = 0; i < 3; ++i)
             {
                 auto source = std::make_shared<AggregatedDataVariants>();
-                AdaptiveAggregationProducer producer(session, /*index_=*/i);
+                AdaptiveAggregationProducer producer(session);
                 ColumnRawPtrs key_columns(1);
                 Aggregator::AggregateColumns aggregate_columns(aggregates.size());
                 auto key = ColumnUInt64::create();
                 key->insertValue(1);
                 bool no_more_keys = false;
                 ASSERT_TRUE(aggregator.executeOnBlock(
-                    {std::move(key)}, 0, 1, source, key_columns, aggregate_columns, no_more_keys, &producer));
+                    {std::move(key)}, 0, 1, *source, key_columns, aggregate_columns, no_more_keys, &producer));
                 ASSERT_TRUE(producer.isFrozen());
                 aggregator.finishAdaptiveProducer(*source, producer);
                 sources.push_back(std::move(source));
@@ -203,7 +200,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
             auto & table = sources.front()->key64->data;
             const auto bucket = static_cast<Int32>(
                 AggregatedDataWithUInt64KeyTwoLevel::getBucketFromHash(table.hash(UInt64{1})));
-            aggregator.prepareAdaptiveMerge(*session, /*collects_statistics=*/false);
+            aggregator.prepareAdaptiveTopK(*session, sources.size(), /*external_merge=*/false, /*collects_statistics=*/false);
             auto prepared = aggregator.prepareVariantsToMerge(std::move(sources), session.get());
             AdaptiveMergeTask task;
             std::atomic<bool> cancelled{false};
@@ -215,8 +212,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
                     task,
                     /*final=*/true,
                     bucket,
-                    /*buckets=*/1,
-                    aggregator.parallelMergeThreshold(session.get(), /*workers=*/1),
+                    aggregator.parallelMergeThreshold(session.get()),
                     cancelled,
                     /*updater=*/nullptr,
                     /*merged_group_count=*/nullptr);
@@ -246,9 +242,9 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     MainThreadStatus::getInstance();
     tryRegisterAggregateFunctions();
 
-    const auto number = DB::make_intrusive<DataTypeUInt64>();
-    const auto string = DB::make_intrusive<DataTypeString>();
-    const auto array = DB::make_intrusive<DataTypeArray>(number);
+    const auto number = std::make_shared<DataTypeUInt64>();
+    const auto string = std::make_shared<DataTypeString>();
+    const auto array = std::make_shared<DataTypeArray>(number);
     const AggregateDescriptions aggregates{makeAggregate("count", {}, {}), makeAggregate("sum", {"n"}, {number})};
     const Block header({{string->createColumn(), string, "s"}, {array->createColumn(), array, "k"}, {number->createColumn(), number, "n"}});
     Aggregator aggregator(header, makeAdaptiveParams({"s", "k"}, aggregates));
@@ -268,13 +264,13 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     for (size_t i = 0; i < 2; ++i)
     {
         auto source = std::make_shared<AggregatedDataVariants>();
-        AdaptiveAggregationProducer producer(session, /*index_=*/i);
+        AdaptiveAggregationProducer producer(session);
         ColumnRawPtrs key_columns(2);
         Aggregator::AggregateColumns aggregate_columns(aggregates.size());
         bool no_more_keys = false;
-        ASSERT_TRUE(aggregator.executeOnBlock(block('a', 1), 0, rows, source, key_columns, aggregate_columns, no_more_keys, &producer));
+        ASSERT_TRUE(aggregator.executeOnBlock(block('a', 1), 0, rows, *source, key_columns, aggregate_columns, no_more_keys, &producer));
         ASSERT_TRUE(producer.isFrozen());
-        ASSERT_TRUE(aggregator.executeOnBlock(block('b', 2), 0, rows, source, key_columns, aggregate_columns, no_more_keys, &producer));
+        ASSERT_TRUE(aggregator.executeOnBlock(block('b', 2), 0, rows, *source, key_columns, aggregate_columns, no_more_keys, &producer));
         EXPECT_EQ(producer.total_staged_records, rows);
         /// A copy of the key per record would have grown the buffer past the bytes of all the keys.
         EXPECT_LT(producer.misses.getKeys().allocated_bytes(), rows * 100);
@@ -282,7 +278,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
         sources.push_back(std::move(source));
     }
 
-    aggregator.prepareAdaptiveMerge(*session, /*collects_statistics=*/false);
+    aggregator.prepareAdaptiveTopK(*session, sources.size(), /*external_merge=*/false, /*collects_statistics=*/false);
     auto prepared = aggregator.prepareVariantsToMerge(std::move(sources), session.get());
     AdaptiveMergeTask task;
     std::atomic<bool> cancelled{false};
@@ -290,9 +286,8 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
     {
         const auto chunks = aggregator.mergeAndConvertAdaptiveBucket(
-            prepared, *session, task, /*final=*/true, static_cast<Int32>(bucket), /*buckets=*/1,
-            aggregator.parallelMergeThreshold(session.get(), /*workers=*/1), cancelled, /*updater=*/nullptr,
-            /*merged_group_count=*/nullptr);
+            prepared, *session, task, /*final=*/true, static_cast<Int32>(bucket), aggregator.parallelMergeThreshold(session.get()),
+            cancelled, /*updater=*/nullptr, /*merged_group_count=*/nullptr);
         for (const auto & converted : chunks)
         {
             const auto & columns = converted.chunk.getColumns();

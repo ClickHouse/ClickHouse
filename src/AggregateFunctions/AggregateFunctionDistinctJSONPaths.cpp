@@ -117,7 +117,7 @@ struct AggregateFunctionDistinctJSONPathsData
 
     static DataTypePtr getResultType()
     {
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     }
 };
 
@@ -256,7 +256,7 @@ struct AggregateFunctionDistinctJSONPathsAndTypesData
 
     static DataTypePtr getResultType()
     {
-        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()));
+        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()));
     }
 };
 

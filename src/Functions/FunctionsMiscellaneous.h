@@ -187,11 +187,6 @@ inline bool isLambdaBodyDeterministicInScopeOfQuery(const ExpressionActions & ex
     return allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 }
 
-inline bool isLambdaBodyDependentOnArgumentNames(const ExpressionActions & expression_actions)
-{
-    return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.dependsOnArgumentNames(); });
-}
-
 inline bool isLambdaBodyStateful(const ExpressionActions & expression_actions)
 {
     return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.isStateful(); });
@@ -308,7 +303,6 @@ public:
     bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
-    bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
     bool isSuitableForConstantFolding() const override { return isLambdaBodySuitableForConstantFolding(*expression_actions); }
@@ -385,9 +379,7 @@ public:
         /// Consequently, it allows to treat higher order functions with constant arrays and constant captured columns
         /// as constant expressions.
         /// Consequently, it allows its usage in contexts requiring constants, such as the right hand side of IN.
-        /// A body that is not suitable for constant folding is not folded here either, like in `FunctionCapture`.
         bool constant_folding = capture->allow_constant_folding
-            && isLambdaBodySuitableForConstantFolding(*expression_actions)
             && std::all_of(arguments.begin(), arguments.end(),
             [](const auto & arg) { return arg.column->isConst(); });
 
@@ -426,27 +418,13 @@ public:
     FunctionCapture(
         ExpressionActionsPtr expression_actions_,
         LambdaCapturePtr capture_,
-        DataTypePtr return_type_)
+        DataTypePtr return_type_,
+        String name_)
         : expression_actions(std::move(expression_actions_))
         , capture(std::move(capture_))
         , return_type(std::move(return_type_))
-        , name(composeName(*capture))
+        , name(std::move(name_))
     {
-    }
-
-    /// The name of a lambda is composed of its signature: the types of the captured columns, of the lambda arguments
-    /// and of the result. A lambda is never given a name from outside (`ActionsDAG::deserialize` does not take it from
-    /// the serialized data either), because functions are told apart by name: for example, a function with the name
-    /// `indexHint` is cast to `FunctionIndexHint`. So a lambda must not have the name of another function.
-    static String composeName(const LambdaCapture & capture)
-    {
-        DataTypes argument_types;
-        argument_types.reserve(capture.lambda_arguments.size());
-        for (const auto & lambda_argument : capture.lambda_arguments)
-            argument_types.push_back(lambda_argument.type);
-
-        return "Capture[" + toString(capture.captured_types) + "](" + toString(argument_types) + ") -> "
-            + capture.return_type->getName();
     }
 
     String getName() const override { return name; }
@@ -462,7 +440,6 @@ public:
     bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
-    bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
 
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
@@ -487,25 +464,6 @@ private:
     LambdaCapturePtr capture;
     DataTypePtr return_type;
     String name;
-
-    static String toString(const DataTypes & data_types)
-    {
-        std::string result;
-        {
-            WriteBufferFromString buffer(result);
-            bool first = true;
-            for (const auto & type : data_types)
-            {
-                if (!first)
-                    buffer << ", ";
-
-                first = false;
-                buffer << type->getName();
-            }
-        }
-
-        return result;
-    }
 };
 
 class FunctionCaptureOverloadResolver final : public IFunctionOverloadResolver
@@ -547,7 +505,10 @@ public:
         for (const auto & lambda_argument : lambda_arguments)
             argument_types.push_back(lambda_argument.type);
 
-        return_type = make_intrusive<DataTypeFunction>(argument_types, function_return_type);
+        return_type = std::make_shared<DataTypeFunction>(argument_types, function_return_type);
+
+        name = "Capture[" + toString(captured_types) + "](" + toString(argument_types) + ") -> "
+               + function_return_type->getName();
 
         capture = std::make_shared<LambdaCapture>(LambdaCapture{
             .captured_names = captured_names,
@@ -557,8 +518,6 @@ public:
             .return_type = function_return_type,
             .allow_constant_folding = allow_constant_folding,
         });
-
-        name = FunctionCapture::composeName(*capture);
 
         expression_actions = createLambdaExpressionActions(std::move(actions_dag), actions_settings, *capture);
     }
@@ -573,7 +532,7 @@ public:
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName &, const DataTypePtr &) const override
     {
-        return std::make_unique<FunctionCapture>(expression_actions, capture, return_type);
+        return std::make_unique<FunctionCapture>(expression_actions, capture, return_type, name);
     }
 
 private:
@@ -581,6 +540,25 @@ private:
     LambdaCapturePtr capture;
     DataTypePtr return_type;
     String name;
+
+    static String toString(const DataTypes & data_types)
+    {
+        std::string result;
+        {
+            WriteBufferFromString buffer(result);
+            bool first = true;
+            for (const auto & type : data_types)
+            {
+                if (!first)
+                    buffer << ", ";
+
+                first = false;
+                buffer << type->getName();
+            }
+        }
+
+        return result;
+    }
 };
 
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST.h>
+#include <Storages/ColumnDefault.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -20,6 +21,8 @@ enum class ColumnDefaultSpecifier : UInt8
 
 const char * toString(ColumnDefaultSpecifier kind);
 ColumnDefaultSpecifier columnDefaultSpecifierFromString(std::string_view str);
+ColumnDefaultSpecifier toColumnDefaultSpecifier(ColumnDefaultKind kind);
+ColumnDefaultKind toColumnDefaultKind(ColumnDefaultSpecifier specifier);
 
 /** Name, type, default-specifier, default-expression, comment-expression.
  *  The type is optional if default-expression is specified.
@@ -92,7 +95,6 @@ public:
     ASTPtr getSettings() const { return getChildOrNull(SETTINGS); }
 
     void setType(ASTPtr && node) { setChild(TYPE, std::move(node)); }
-    void resetType() { resetChild(TYPE); }
     void setDefaultExpression(ASTPtr && node) { setChild(DEFAULT_EXPR, std::move(node)); }
     void resetDefaultExpression() { resetChild(DEFAULT_EXPR); }
     void setComment(ASTPtr && node) { setChild(COMMENT, std::move(node)); }
@@ -109,9 +111,6 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// The display width of the column name as `formatImpl` writes it (with quotes, if any).
-    /// Used to align the types of the columns of `CREATE TABLE` (`FormatSettings::align_column_types`).
-    size_t getFormattedNameWidth(const FormatSettings & format_settings) const;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & format_settings, FormatState & state, FormatStateStacked frame) const override;

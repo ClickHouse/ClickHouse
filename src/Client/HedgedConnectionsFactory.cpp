@@ -43,7 +43,7 @@ HedgedConnectionsFactory::HedgedConnectionsFactory(
     , skip_unavailable_shards(skip_unavailable_shards_)
     , fail_if_replica_unprobed(fail_if_replica_unprobed_)
 {
-    shuffled_pools = pool->getShuffledPools(settings_, std::move(priority_func), /* use_slowdown_count */ true);
+    shuffled_pools = pool->getShuffledPools(settings_, priority_func, /* use_slowdown_count */ true);
 
     for (const auto & shuffled_pool : shuffled_pools)
         replicas.emplace_back(
@@ -288,7 +288,7 @@ int HedgedConnectionsFactory::getReadyFileDescriptor(bool blocking, AsyncCallbac
     {
         events_count = epoll.getManyReady(1, &event, !static_cast<bool>(async_callback));
         if (!events_count && async_callback)
-            async_callback(epoll.getFileDescriptor(), 0, AsyncEventTimeoutType::NONE, epoll.getDescription(), AsyncEvent::READ | AsyncEvent::ERROR);
+            async_callback(epoll.getFileDescriptor(), 0, AsyncEventTimeoutType::NONE, epoll.getDescription(), AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
     }
     return event.data.fd;
 }

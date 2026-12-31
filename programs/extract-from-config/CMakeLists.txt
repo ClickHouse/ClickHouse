@@ -7,7 +7,6 @@ set (CLICKHOUSE_EXTRACT_FROM_CONFIG_LINK
         clickhouse_common_io
         clickhouse_common_zookeeper_base
         clickhouse_common_zookeeper
-        dbms
 )
 
 clickhouse_program_add(extract-from-config)

@@ -1,8 +1,8 @@
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
-#include <Access/EnabledRowPolicies.h>
-#include <Common/Macros.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicated.h>
@@ -13,10 +13,10 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTHelpers.h>
@@ -45,62 +45,16 @@ namespace Setting
     extern const SettingsBool ignore_on_cluster_for_replicated_database;
 }
 
+namespace ServerSetting
+{
+    extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
+}
+
 namespace ErrorCodes
 {
-extern const int CLUSTER_DOESNT_EXIST;
 extern const int NOT_IMPLEMENTED;
 extern const int QUERY_IS_PROHIBITED;
 extern const int LOGICAL_ERROR;
-}
-
-
-std::optional<String> tryExpandReadableMacros(const String & str, const ContextPtr & context)
-{
-    if (!str.contains('{'))
-        return str;
-
-    auto access = context->getAccess();
-    auto row_policy_filter = access->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "macros", RowPolicyFilterType::SELECT_FILTER);
-    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-        return {};
-
-    auto macros = context->getMacros();
-    if (access->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"}))
-        return macros->expand(str);
-
-    auto public_macros = macros->getMacroMap();
-    std::erase_if(public_macros, [&](const auto & macro) { return !macros->isPublic(macro.first); });
-
-    Macros::MacroExpansionInfo info;
-    info.ignore_unknown = true;
-    auto expanded = Macros(std::move(public_macros)).expand(str, info);
-    if (info.has_unknown)
-        return {};
-    return expanded;
-}
-
-
-ClusterPtr getClusterExpandingMacros(String & cluster_name, const ContextPtr & context)
-{
-    String expanded;
-    try
-    {
-        expanded = context->getMacros()->expand(cluster_name);
-    }
-    catch (const Exception & e)
-    {
-        /// The error can contain the value of a macro. If the user can read it, this throws the same error.
-        tryExpandReadableMacros(cluster_name, context);
-        throw Exception(e.code(), "Cannot expand the macros in the cluster name '{}'", cluster_name);
-    }
-
-    auto cluster = context->tryGetCluster(expanded);
-    if (!cluster)
-        throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found",
-            tryExpandReadableMacros(cluster_name, context).value_or(cluster_name));
-
-    cluster_name = std::move(expanded);
-    return cluster;
 }
 
 
@@ -156,13 +110,32 @@ static bool isLiteralPartitionValue(const IAST & ast)
     return false;
 }
 
-/// The first partition whose value is not a literal; null if there is none. The partitions of the elements of `BACKUP` and
-/// `RESTORE` are among the children too.
+/// The first partition whose value is not a literal; null if there is none.
 static const ASTPartition * findPartitionWithNonLiteralValue(const IAST & ast)
 {
     if (const auto * partition = ast.as<ASTPartition>())
     {
         return partition->value && !isLiteralPartitionValue(*partition->value) ? partition : nullptr;
+    }
+
+    /// The partitions of the elements of `BACKUP` and `RESTORE` are not among the children.
+    if (const auto * backup_query = ast.as<ASTBackupQuery>())
+    {
+        for (const auto & element : backup_query->elements)
+        {
+            if (!element.partitions)
+            {
+                continue;
+            }
+
+            for (const auto & partition : *element.partitions)
+            {
+                if (const auto * found = findPartitionWithNonLiteralValue(*partition))
+                {
+                    return found;
+                }
+            }
+        }
     }
 
     for (const auto & child : ast.children)
@@ -185,8 +158,9 @@ void rejectPartitionValuesWithoutInitiatorUser(const IAST & ast)
             "initiating user, so it can only be a literal, or a tuple, an array or a CAST of literals. To use an "
             "expression, let every host "
             "run the query as the initiating user: enable the server setting distributed_ddl_use_initial_user_and_roles "
-            "on every host",
-            partition->value->formatForErrorMessage());
+            "on every host, and set distributed_ddl_entry_format_version to at least {}",
+            partition->value->formatForErrorMessage(),
+            DDLLogEntry::INITIATOR_USER_VERSION);
     }
 }
 
@@ -204,14 +178,11 @@ void rejectPartitionValuesInReplicatedDatabase(const IAST & ast, const StorageID
     }
 }
 
-static bool needsDefaultDatabaseForBareNameOnCluster(const ASTPtr & query_ptr)
+static bool needsDefaultDatabaseForBareDictionaryOnCluster(const ASTPtr & query_ptr)
 {
     const auto * system_query = query_ptr->as<ASTSystemQuery>();
     if (!system_query)
         return false;
-
-    if (system_query->type == ASTSystemQuery::Type::FLUSH_ASYNC_INSERT_QUEUE)
-        return std::ranges::any_of(system_query->tables, [](const auto & table) { return table.first.empty(); });
 
     if (system_query->type != ASTSystemQuery::Type::RELOAD_DICTIONARY
         && system_query->type != ASTSystemQuery::Type::UNLOAD_DICTIONARY)
@@ -262,7 +233,10 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     ClusterPtr cluster = params.cluster;
     if (!cluster)
-        cluster = getClusterExpandingMacros(query->cluster, context);
+    {
+        query->cluster = context->getMacros()->expand(query->cluster);
+        cluster = context->getCluster(query->cluster);
+    }
 
     span.addAttribute("clickhouse.cluster", query->cluster);
 
@@ -292,7 +266,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
         access_to_check.begin(),
         access_to_check.end(),
         [](const AccessRightsElement & elem) { return elem.isEmptyDatabase(); })
-        || needsDefaultDatabaseForBareNameOnCluster(query_ptr);
+        || needsDefaultDatabaseForBareDictionaryOnCluster(query_ptr);
 
     bool use_local_default_database = false;
     const String & current_database = context->getCurrentDatabase();
@@ -341,9 +315,6 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
 
-    /// The hosts have only these rights on named collections, see `DDLWorker::processTask`.
-    access_to_check.append_range(getNamedCollectionsOfQuery(query_ptr).getRights());
-
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);
 
@@ -359,7 +330,11 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     entry.setSettingsIfRequired(context);
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = context->getClientInfo().initial_query_id;
-    entry.setInitiatorUserIfRequired(context);
+    if (context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles])
+    {
+        entry.initiator_user = context->getUserName();
+        entry.initiator_user_roles = context->getAccessControl().tryReadNames(context->getCurrentRoles());
+    }
 
     /// The workers run the query as the initiator's user and roles only if the entry carries them.
     const bool workers_use_initiator_user = !entry.initiator_user.empty() && entry.version >= DDLLogEntry::INITIATOR_USER_VERSION;

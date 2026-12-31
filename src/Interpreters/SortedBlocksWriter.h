@@ -1,20 +1,23 @@
 #pragma once
 
-#include <functional>
 #include <mutex>
 #include <condition_variable>
 
-#include <Core/Block.h>
+#include <Core/Block_fwd.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Common/filesystemHelpers.h>
 
 namespace DB
 {
 
+class TableJoin;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
+
+class Pipe;
 
 class IVolume;
 using VolumePtr = std::shared_ptr<IVolume>;
@@ -51,6 +54,12 @@ struct SortedBlocksWriter
         }
     };
 
+    struct PremergedFiles
+    {
+        SortedFiles files;
+        Pipe pipe;
+    };
+
     static constexpr const size_t num_streams = 2;
 
     std::mutex insert_mutex;
@@ -73,7 +82,7 @@ struct SortedBlocksWriter
                        const SortDescription & description, size_t rows_in_block_, size_t num_files_to_merge_)
         : size_limits(size_limits_)
         , tmp_data(tmp_data_)
-        , sample_block(materializeBlock(sample_block_))
+        , sample_block(sample_block_)
         , sort_description(description)
         , rows_in_block(rows_in_block_)
         , num_files_for_merge(num_files_to_merge_)
@@ -86,7 +95,30 @@ struct SortedBlocksWriter
 
     void insert(Block && block);
     [[nodiscard]] TemporaryBlockStreamHolder flush(const BlocksList & blocks) const;
+    PremergedFiles premerge();
     SortedFiles finishMerge(std::function<void(const Block &)> callback);
+};
+
+
+class SortedBlocksBuffer
+{
+public:
+    SortedBlocksBuffer(const SortDescription & sort_description_, size_t max_bytes_)
+        : max_bytes(max_bytes_)
+        , current_bytes(0)
+        , sort_description(sort_description_)
+    {}
+
+    Block exchange(Block && block);
+
+private:
+    std::mutex mutex;
+    size_t max_bytes;
+    size_t current_bytes;
+    Blocks buffer;
+    const SortDescription & sort_description;
+
+    Block mergeBlocks(Blocks &&) const;
 };
 
 }

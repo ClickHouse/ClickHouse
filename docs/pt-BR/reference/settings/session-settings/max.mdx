@@ -72,8 +72,6 @@ O tamanho máximo dos blocos de dados não comprimidos antes de serem comprimido
 
 Não confunda blocos usados para compressão (um bloco de memória composto por bytes) com blocos usados no processamento de consultas (um conjunto de linhas de uma tabela).
 
-Um bloco comprimido contém no máximo 256 MiB de dados não comprimidos, portanto valores acima de 256 MiB são tratados como 256 MiB. O bloco é reduzido ainda mais quando o codec poderia comprimi-lo para mais de 512 MiB, o que só acontece com uma cadeia de codecs que expandem os dados. Dados gravados em blocos maiores por versões mais antigas não podem ser lidos.
-
 ## max_consume_snapshots {#max_consume_snapshots}
 
 <ExperimentalBadge />
@@ -86,15 +84,13 @@ Número máximo de snapshots do Paimon consumidos por leitura incremental. 0 sig
 
 ## max_estimated_execution_time {#max_estimated_execution_time}
 
-<SettingsInfoBlock type="Seconds" default_value="0" />
+<SettingsInfoBlock type="Segundos" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "0"},{"label": "Separados max_execution_time e max_estimated_execution_time"}]}]} />
 
 Tempo máximo estimado de execução da consulta, em segundos. É verificado em cada bloco de dados
 quando [`timeout_before_checking_execution_speed`](/pt-BR/reference/settings/session-settings/other#timeout_before_checking_execution_speed)
-expira. Baseia-se em uma extrapolação a partir da velocidade atual de execução da consulta.
-Se você definir `timeout_before_checking_execution_speed` como 0, esta configuração
-não será verificada.
+expira.
 
 ## max_expanded_ast_elements {#max_expanded_ast_elements}
 
@@ -103,18 +99,6 @@ não será verificada.
 Tamanho máximo da árvore de sintaxe da consulta, em número de nós, após a expansão de aliases e do asterisco.
 
 O mesmo limite também restringe o número de nós criados pela substituição de elementos `WITH` (expressões de tabela comuns e expressões com aliases) na consulta. Isso vale para todos os casos em que elementos `WITH` são substituídos, incluindo consultas `SELECT`, `CREATE VIEW` e `CREATE MATERIALIZED VIEW`, `ATTACH` com definição completa, `ALTER TABLE ... MODIFY QUERY`, expressões de mutação em `ALTER TABLE ... UPDATE/DELETE` e `UPDATE` leve, `INSERT ... SELECT` distribuído e a propagação de elementos `WITH` para todas as partes de uma `UNION`. Se o limite for excedido, a consulta falha com o erro `TOO_BIG_AST`.
-
-## max_external_merge_fan_in {#max_external_merge_fan_in}
-
-<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "Nova configuração para limitar o número de arquivos temporários mesclados simultaneamente na ordenação externa, incluindo a ordenação para JOINs `full_sorting_merge`, `DISTINCT` externo e `LIMIT BY` externo. Qualquer sequência in-memory restante participa apenas da mesclagem final e não é contabilizada nesse limite. O valor `0` mantém o fan-in ilimitado."}]}]} />
-
-Limita o número de arquivos temporários mesclados simultaneamente na ordenação externa, incluindo a ordenação para junções `full_sorting_merge`, `DISTINCT` externo e `LIMIT BY` externo. Qualquer sequência in-memory restante participa apenas da mesclagem final e não é contabilizada nesse limite. Conjuntos maiores de arquivos são reduzidos por meio de mesclagens intermediárias em disco, que combinam primeiro os arquivos menores para minimizar a quantidade de dados reescritos.
-
-Valores menores diferentes de zero reduzem o número de leitores ativos, mas podem exigir mais E/S de disco. Esta configuração não altera o limiar de spill nem limita a memória total da consulta.
-
-Os valores possíveis são `0`, para fan-in ilimitado, ou inteiros a partir de `2`. Com `0`, todos os arquivos temporários entram diretamente na mesclagem final, sem mesclagens intermediárias.
 
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
@@ -132,26 +116,6 @@ Valores possíveis:
 
 * Inteiro positivo.
 * 0 ou 1 — desativado. As consultas `SELECT` são executadas em uma única thread.
-
-## max_generic_compression_threads {#max_generic_compression_threads}
-
-<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para comprimir fluxos de saída gzip em várias threads, `auto` (o número de núcleos de CPU) por padrão. Versões anteriores faziam a compressão em uma única thread."}]}]} />
-
-O número máximo de threads usadas para comprimir saídas com compressão genérica em fluxo (atualmente `gzip`) ao gravar em formatos de saída, arquivos ou armazenamento, e ao comprimir respostas de consultas HTTP — tanto com `Content-Encoding: gzip` quanto com o codec do corpo da resposta selecionado pela configuração `compression`.
-
-A saída permanece no formato `gzip` padrão e pode ser lida por qualquer descompressor; apenas a gravação é paralelizada. Blocos independentes são comprimidos em paralelo no pool de threads de E/S compartilhado. A configuração tem um nome genérico para que outros métodos de compressão em fluxo possam adotá-la no futuro.
-
-Valores possíveis:
-
-* 0 ou `auto` - o número de núcleos de CPU (padrão). Para `INTO OUTFILE`, cuja compressão é feita pelo próprio `clickhouse-client` ou `clickhouse-local`, é o número de núcleos de CPU da máquina cliente.
-* 1 - compressão de thread única.
-* Inteiro positivo maior que 1 - compressão em até essa quantidade de threads.
-
-Cada fluxo de compressão armazena em buffer até essa quantidade de blocos de 256 KiB (no máximo 256): começa com um bloco e cresce à medida que a saída aumenta, de modo que valores mais altos resultam em maior uso de memória para saídas grandes. Níveis de `gzip` acima de `9` são sempre comprimidos em uma única thread.
-
-Para respostas de consultas HTTP, o buffer de compressão é configurado antes da execução da consulta, assim como as demais configurações de modelagem da resposta HTTP (`enable_http_compression`, `http_zlib_compression_level`, `compression`). Nesse caso, a configuração deve ser fornecida pelo parâmetro de URL HTTP ou por um perfil de usuário; uma cláusula `SETTINGS` dentro da consulta não afeta a compressão da própria resposta HTTP (mas continua valendo para arquivos e armazenamento gravados pela consulta, por exemplo, `INSERT INTO FUNCTION file(...)` ou `SELECT ... INTO OUTFILE`).
 
 ## max_http_get_redirects {#max_http_get_redirects}
 
@@ -192,8 +156,6 @@ Valores possíveis:
 **Informações adicionais**
 
 Esta opção pode produzir resultados diferentes, dependendo das configurações usadas.
-
-Com `parallel_replicas_mode` `sampling_key`, ou com o modo de chave personalizada em um cluster com mais de um shard, cada réplica retorna sua própria parte do resultado do shard. As réplicas de um shard só são usadas em conjunto quando o próprio iniciador agrega ou ordena completamente essas partes (por exemplo, em uma agregação sem chaves `GROUP BY`). Nos demais casos, como em `GROUP BY` com `distributed_aggregation_memory_efficient` ou em `ORDER BY`, o shard é lido a partir de uma única réplica.
 
 ### Processamento em paralelo usando a chave `SAMPLE` {#parallel-processing-using-sample-key}
 

@@ -17,7 +17,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Core/Block.h>
-#include <Core/DistributedExecutionFormats.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/ISource.h>
@@ -153,8 +152,7 @@ namespace
     std::shared_ptr<StreamingExchangeSource> makeSource(const Peer & peer, DistributedQueryCancellationPtr cancellation)
     {
         return std::make_shared<StreamingExchangeSource>(
-            std::make_shared<const Block>(), "query", "final_result__0_0", "127.0.0.1", peer.port(), std::move(cancellation),
-            DistributedExecutionFormatsVersion{});
+            std::make_shared<const Block>(), "query", "final_result__0_0", "127.0.0.1", peer.port(), std::move(cancellation));
     }
 
     /// Runs the source until it ends or throws; returns the code it threw with, if any.

@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Core/MySQL/PacketEndpoint.h>
+#include <Poco/Net/SocketAddress.h>
 
 #include "config.h"
 
@@ -11,7 +12,6 @@
 
 namespace DB
 {
-class Credentials;
 class Session;
 
 namespace MySQLProtocol
@@ -29,10 +29,9 @@ public:
 
     virtual String getAuthPluginData() = 0;
 
-    /// Runs the exchange with the client and returns the credentials it sent, without authenticating them.
-    virtual std::unique_ptr<Credentials> readCredentials(
-        const String & user_name, std::optional<String> auth_response,
-        std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection) = 0;
+    virtual void authenticate(
+        const String & user_name, Session & session, std::optional<String> auth_response,
+        std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection, const Poco::Net::SocketAddress & address) = 0;
 };
 
 /// https://dev.mysql.com/doc/internals/en/secure-password-authentication.html
@@ -47,9 +46,9 @@ public:
 
     String getAuthPluginData() override { return scramble; }
 
-    std::unique_ptr<Credentials> readCredentials(
-        const String & user_name, std::optional<String> auth_response,
-        std::shared_ptr<PacketEndpoint> packet_endpoint, bool /* is_secure_connection */) override;
+    void authenticate(
+        const String & user_name, Session & session, std::optional<String> auth_response,
+        std::shared_ptr<PacketEndpoint> packet_endpoint, bool /* is_secure_connection */, const Poco::Net::SocketAddress & address) override;
 
 private:
     String scramble;
@@ -67,9 +66,9 @@ public:
 
     String getAuthPluginData() override { return scramble; }
 
-    std::unique_ptr<Credentials> readCredentials(
-        const String & user_name, std::optional<String> auth_response,
-        std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection) override;
+    void authenticate(
+        const String & user_name, Session & session, std::optional<String> auth_response,
+        std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection, const Poco::Net::SocketAddress & address) override;
 
 private:
     KeyPair & private_key;

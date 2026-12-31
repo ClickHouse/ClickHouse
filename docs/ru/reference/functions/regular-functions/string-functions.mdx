@@ -851,41 +851,6 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 └─────────────┴─────────────┘
 ```
 
-## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
-
-Добавлено в: v26.12.0
-
-Объединяет значения по порядку через константный разделитель, пропуская значения `NULL` верхнего уровня.
-Пустые строки сохраняются. Если значения не переданы или все они равны `NULL`, то при разделителе, отличном от `NULL`, возвращается `''`.
-Значения типов, отличных от `String` и `FixedString`, преобразуются в строки с помощью стандартной текстовой сериализации.
-
-**Синтаксис**
-
-```sql
-concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
-```
-
-**Аргументы**
-
-* `separator` — константа типа `String` или `FixedString`, в том числе в вариантах Nullable и LowCardinality, либо литерал `NULL`. [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring) или [`Nullable(String)`](/ru/reference/data-types/nullable) или [`Nullable(FixedString)`](/ru/reference/data-types/nullable) или [`LowCardinality`](/ru/reference/data-types/lowcardinality) или [`NULL`](/ru/reference/syntax#null)
-* `value1, value2, ...` — значения для конкатенации. [`Any`](/ru/reference/data-types/index)
-
-**Возвращаемое значение**
-
-Возвращает конкатенированную строку. Результат имеет тип `Nullable(String)`, если тип разделителя допускает NULL (включая литерал `NULL`), и `String` в противном случае. Если разделитель равен `NULL`, возвращается `NULL`. [`String`](/ru/reference/data-types/string) или [`Nullable(String)`](/ru/reference/data-types/nullable)
-
-**Примеры**
-
-**Пропуск значений NULL**
-
-```sql title=Query
-SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
-```
-
-```response title=Response
-x,y
-```
-
 ## conv {#conv}
 
 Добавленный в: v25.10.0
@@ -1129,82 +1094,6 @@ SELECT editDistance('clickhouse', 'mouse')
 └─────────────────────────────────────┘
 ```
 
-## editDistanceRatio {#editDistanceRatio}
-
-Добавлено в: v26.11.0
-
-Вычисляет нормализованную меру сходства двух байтовых строк на основе [расстояния редактирования](https://en.wikipedia.org/wiki/Edit_distance):
-`1 - editDistance(s1, s2) / max(length(s1), length(s2))`.
-Возвращает значение от `0` (расстояние редактирования равно длине более длинной строки, как для `'ab'` и `'ba'`) до `1` (строки совпадают). Две пустые строки считаются равными.
-
-**Синтаксис**
-
-```sql
-editDistanceRatio(s1, s2)
-```
-
-**Псевдонимы**: `levenshteinRatio`
-
-**Аргументы**
-
-* `s1` — первая входная строка. [`String`](/ru/reference/data-types/string)
-* `s2` — вторая входная строка. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает нормализованную меру сходства двух строк на основе расстояния редактирования. [`Float64`](/ru/reference/data-types/float)
-
-**Примеры**
-
-**Пример использования**
-
-```sql title=Query
-SELECT editDistanceRatio('kitten', 'sitting')
-```
-
-```response title=Response
-┌─editDistanceRatio('kitten', 'sitting')─┐
-│                     0.5714285714285714 │
-└────────────────────────────────────────┘
-```
-
-## editDistanceRatioUTF8 {#editDistanceRatioUTF8}
-
-Добавлено в: v26.11.0
-
-Аналогична [`editDistanceRatio`](#editDistanceRatio), но предназначена для строк в кодировке UTF-8: расстояние редактирования и длины измеряются в кодовых точках.
-
-**Синтаксис**
-
-```sql
-editDistanceRatioUTF8(s1, s2)
-```
-
-**Псевдонимы**: `levenshteinRatioUTF8`
-
-**Аргументы**
-
-* `s1` — первая входная строка в кодировке UTF8. [`String`](/ru/reference/data-types/string)
-* `s2` — вторая входная строка в кодировке UTF8. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает нормализованную меру сходства двух строк в кодировке UTF8 на основе расстояния редактирования. [`Float64`](/ru/reference/data-types/float)
-
-**Примеры**
-
-**Пример использования**
-
-```sql title=Query
-SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
-```
-
-```response title=Response
-┌──────────────ratio─┐
-│ 0.6666666666666667 │
-└────────────────────┘
-```
-
 ## editDistanceUTF8 {#editDistanceUTF8}
 
 Добавленный в: v24.6.0
@@ -1424,156 +1313,6 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
-## extractHTMLAll {#extractHTMLAll}
-
-Добавлено в: v26.12.0
-
-Возвращает все фрагменты HTML-документа, соответствующие CSS-селектору, в порядке их следования в документе — аналогично `document.querySelectorAll` в JavaScript.
-Если совпавшие элементы вложены друг в друга, возвращаются оба.
-
-Селектор поддерживает подмножество CSS-селекторов, совместимое с `document.querySelector` в браузерах:
-
-* селекторы типа и универсальный селектор: `div`, `*`;
-* идентификаторы и классы: `#main`, `.item`;
-* селекторы атрибутов: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; значения сравниваются с учётом регистра, за исключением атрибутов, которые в стандарте HTML указаны как регистронезависимые (например, `type`, `rel`, `lang`, `method`); это поведение можно переопределить с помощью флагов `i` и `s`: `[title=hello i]`, `[type=text s]`;
-* комбинаторы: потомок (`div p`), дочерний элемент (`ul > li`), следующий соседний элемент (`h2 + p`), последующие соседние элементы (`h2 ~ p`);
-* псевдоклассы `:first-child`, `:nth-child(an+b)` (а также `odd` и `even`), `:not(...)` со списком составных селекторов, `:root`;
-* списки селекторов: `h1, h2`.
-
-Возвращаемый результат определяется необязательным псевдоэлементом в конце селектора (как в Scrapy):
-
-* по умолчанию совпавший элемент возвращается вместе с тегами и содержимым (как `outerHTML`);
-* `::text` возвращает текстовое содержимое элемента, извлечённое по правилам функции `extractTextFromHTML`, с той разницей, что содержимое элементов `script` и `style` возвращается как есть (это удобно для извлечения JSON-LD), а содержимое `title` и `textarea` — со схлопнутыми пробельными символами;
-* `::attr(name)` возвращает значение атрибута; элементы без этого атрибута пропускаются.
-
-HTML разбирается приближённо, за один проход, но с учётом наиболее важных правил HTML-парсеров:
-пустые элементы (`br`, `img`, ...), самозакрывающиеся теги (`<x/>`), комментарии, `CDATA`, элементы с исходным текстом (`script`, `style`, `textarea`, `title`),
-элементы без закрывающих тегов (`p`, `li`, `td`, `tr`, `option`, ...) и непарные закрывающие теги.
-Имена тегов и атрибутов регистронезависимы. Отсутствующие элементы `html`, `head` и `body` не вставляются.
-HTML-сущности не декодируются — для этого используйте функцию `decodeHTMLComponent`.
-
-**Синтаксис**
-
-```sql
-extractHTMLAll(html, selector)
-```
-
-**Аргументы**
-
-* `html` — HTML-документ или фрагмент. [`String`](/ru/reference/data-types/string)
-* `selector` — CSS-селектор. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает массив найденных фрагментов. [`Array(String)`](/ru/reference/data-types/array)
-
-**Примеры**
-
-**Элементы**
-
-```sql title=Query
-SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
-```
-
-```response title=Response
-['<li>One','<li>Two']
-```
-
-**Ссылки**
-
-```sql title=Query
-SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
-```
-
-```response title=Response
-['/a','/b']
-```
-
-**Ячейки таблицы**
-
-```sql title=Query
-SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
-```
-
-```response title=Response
-['2','4']
-```
-
-## extractHTMLOne {#extractHTMLOne}
-
-Добавлено в: v26.12.0
-
-Возвращает первый фрагмент HTML-документа, соответствующий CSS-селектору, аналогично `document.querySelector` в JavaScript.
-Если совпадений нет, возвращает пустую строку.
-
-Селектор поддерживает подмножество CSS-селекторов, совместимое с `document.querySelector` в браузерах:
-
-* селекторы типа и универсальный селектор: `div`, `*`;
-* идентификаторы и классы: `#main`, `.item`;
-* селекторы атрибутов: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; значения сравниваются с учётом регистра, за исключением атрибутов, которые стандарт HTML определяет как регистронезависимые (например, `type`, `rel`, `lang`, `method`); это поведение можно переопределить с помощью флагов `i` и `s`: `[title=hello i]`, `[type=text s]`;
-* комбинаторы: потомок (`div p`), дочерний элемент (`ul > li`), следующий соседний элемент (`h2 + p`), последующий соседний элемент (`h2 ~ p`);
-* псевдоклассы `:first-child`, `:nth-child(an+b)` (а также `odd` и `even`), `:not(...)` со списком составных селекторов, `:root`;
-* списки селекторов: `h1, h2`.
-
-Возвращаемый результат задаётся необязательным псевдоэлементом в конце селектора (как в Scrapy):
-
-* по умолчанию найденный элемент возвращается вместе с тегами и содержимым (как `outerHTML`);
-* `::text` возвращает текстовое содержимое элемента, извлечённое по правилам функции `extractTextFromHTML`, с той разницей, что содержимое элементов `script` и `style` возвращается как есть (это удобно для извлечения JSON-LD), а в содержимом `title` и `textarea` пробельные символы схлопываются;
-* `::attr(name)` возвращает значение атрибута; элементы без этого атрибута пропускаются.
-
-HTML разбирается приблизительно, за один проход, но с учётом наиболее важных правил HTML-парсеров:
-пустые элементы (`br`, `img`, ...), самозакрывающиеся теги (`<x/>`), комментарии, `CDATA`, элементы с исходным текстом (`script`, `style`, `textarea`, `title`),
-элементы без закрывающих тегов (`p`, `li`, `td`, `tr`, `option`, ...) и непарные закрывающие теги.
-Имена тегов и атрибутов регистронезависимы. Отсутствующие элементы `html`, `head` и `body` не вставляются.
-HTML-сущности не декодируются — для этого используйте функцию `decodeHTMLComponent`.
-
-**Синтаксис**
-
-```sql
-extractHTMLOne(html, selector)
-```
-
-**Аргументы**
-
-* `html` — HTML-документ или его фрагмент. [`String`](/ru/reference/data-types/string)
-* `selector` — CSS-селектор. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает первый найденный фрагмент или пустую строку. [`String`](/ru/reference/data-types/string)
-
-**Примеры**
-
-**Элемент**
-
-```sql title=Query
-SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
-```
-
-```response title=Response
-<li class="x">Two</li>
-```
-
-**Текст**
-
-```sql title=Query
-SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
-```
-
-```response title=Response
-Title here
-```
-
-**Атрибут**
-
-```sql title=Query
-SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
-```
-
-```response title=Response
-https://example.com/a.png
-```
-
 ## extractTextFromHTML {#extractTextFromHTML}
 
 Добавленный в: v21.3.0
@@ -1583,7 +1322,7 @@ https://example.com/a.png
 Эта функция удаляет HTML-теги, комментарии и элементы script/style, оставляя только текст. Она выполняет:
 
 * Удаление всех HTML/XML-тегов
-* Удаление комментариев (`<!-- -->`)
+* Удаление комментариев (`{/* */}`)
 * Удаление элементов script и style вместе с их содержимым
 * Обработку секций CDATA (копируются дословно)
 * Корректную обработку и нормализацию пробельных символов
@@ -1602,7 +1341,7 @@ extractTextFromHTML(html)
 
 **Возвращаемое значение**
 
-Возвращает извлечённый текст с нормализованными пробельными символами. [`String`](/ru/reference/data-types/string)
+Возвращает извлечённый текст с нормализованными пробелами. [`String`](/ru/reference/data-types/string)
 
 **Примеры**
 
@@ -2249,31 +1988,25 @@ münchen
 
 ## naturalSortKey {#naturalSortKey}
 
-Добавлено в: v26.3.0
+Добавленный в: v26.3.0
 
-Возвращает ключ для естественной сортировки: строки, упорядоченные по своим ключам, располагаются в естественном порядке, при котором последовательность цифр сравнивается как число, поэтому `a2` идёт перед `a10`.
-
-Необязательный аргумент `mode` определяет, как сравниваются символы, не являющиеся цифрами:
-
-* `0` (по умолчанию): символы сравниваются по одному с символами или числом в той же позиции другой строки. Поэтому `host-1` идёт перед `host2`, так как `-` сравнивается с числом `2`.
-* `1`: последовательность нецифровых символов сравнивается целиком с последовательностью в той же позиции другой строки, а число сравнивается только в том случае, если предшествующие ему последовательности равны. Поэтому `host2` идёт перед `host-1`, так как `host` сравнивается с `host-`. Такой порядок использует функция PromQL `sort_by_label`.
+Функция используется для естественной сортировки.
 
 **Синтаксис**
 
 ```sql
-naturalSortKey(s[, mode])
+naturalSortKey(s)
 ```
 
 **Псевдонимы**: `NATURAL_SORT_KEY`
 
 **Аргументы**
 
-* `s` — строка, которую нужно преобразовать в ключ естественной сортировки. [`String`](/ru/reference/data-types/string)
-* `mode` — необязательный аргумент. Способ сравнения нецифровых символов: `0` (по умолчанию) или `1`. [`const UInt*`](/ru/reference/data-types/int-uint)
+* `s` — строка, преобразуемая в ключ естественной сортировки. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
-Возвращает строку — ключ естественной сортировки для `s`. [`String`](/ru/reference/data-types/string)
+Возвращает строку ключа естественной сортировки, полученную из `s`. [`String`](/ru/reference/data-types/string)
 
 **Примеры**
 
@@ -2291,20 +2024,6 @@ SELECT s FROM t ORDER BY naturalSortKey(s);
 │ a1  │
 │ a02 │
 └─────┘
-```
-
-**Два режима**
-
-```sql title=Query
-SELECT
-    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
-    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
-```
-
-```response title=Response
-┌─default_mode────────────────┬─mode_1──────────────────────┐
-│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
-└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
@@ -3445,92 +3164,6 @@ SELECT stringJaccardIndexUTF8('我爱你', '我也爱你') AS jaccard_index
 ┌─jaccard_index─┐
 │          0.75 │
 └───────────────┘
-```
-
-## stringSimilarityRatio {#stringSimilarityRatio}
-
-Добавлено в: v26.11.0
-
-Вычисляет нормализованную меру сходства indel между двумя байтовыми строками — то же значение, что возвращает `Levenshtein.ratio` в Python:
-`2 * LCS / (length(s1) + length(s2))`, где `LCS` — длина [наибольшей общей подпоследовательности](https://en.wikipedia.org/wiki/Longest_common_subsequence).
-Эквивалентная формула: `1 - (insertions + deletions) / (length(s1) + length(s2))`.
-Возвращает значение от `0` (ничего общего) до `1` (строки совпадают). Две пустые строки считаются равными.
-
-**Синтаксис**
-
-```sql
-stringSimilarityRatio(s1, s2)
-```
-
-**Аргументы**
-
-* `s1` — первая входная строка. [`String`](/ru/reference/data-types/string)
-* `s2` — вторая входная строка. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает нормализованную меру сходства двух строк на основе indel-расстояния. [`Float64`](/ru/reference/data-types/float)
-
-**Примеры**
-
-**Пример использования**
-
-```sql title=Query
-SELECT stringSimilarityRatio('kitten', 'sitting')
-```
-
-```response title=Response
-┌─stringSimilarityRatio('kitten', 'sitting')─┐
-│                         0.6153846153846154 │
-└────────────────────────────────────────────┘
-```
-
-**Нечеткое сопоставление имен**
-
-```sql title=Query
-SELECT name FROM (SELECT arrayJoin(['Equinix', 'Equinix Inc.', 'Digital Realty']) AS name) WHERE stringSimilarityRatio(lower(name), 'equinix inc') > 0.7
-```
-
-```response title=Response
-┌─name─────────┐
-│ Equinix      │
-│ Equinix Inc. │
-└──────────────┘
-```
-
-## stringSimilarityRatioUTF8 {#stringSimilarityRatioUTF8}
-
-Добавлено в: v26.11.0
-
-Аналогична [`stringSimilarityRatio`](#stringSimilarityRatio), но работает со строками в кодировке UTF-8: длины считаются в кодовых точках.
-
-**Синтаксис**
-
-```sql
-stringSimilarityRatioUTF8(s1, s2)
-```
-
-**Аргументы**
-
-* `s1` — первая входная строка в кодировке UTF8. [`String`](/ru/reference/data-types/string)
-* `s2` — вторая входная строка в кодировке UTF8. [`String`](/ru/reference/data-types/string)
-
-**Возвращаемое значение**
-
-Возвращает нормализованную меру сходства indel для двух строк в кодировке UTF8. [`Float64`](/ru/reference/data-types/float)
-
-**Примеры**
-
-**Пример использования**
-
-```sql title=Query
-SELECT stringSimilarityRatioUTF8('我是谁', '我是我') AS ratio
-```
-
-```response title=Response
-┌──────────────ratio─┐
-│ 0.6666666666666667 │
-└────────────────────┘
 ```
 
 ## substring {#substring}

@@ -1,11 +1,11 @@
 import random
+import time
 import uuid
 from datetime import datetime
 
 import pandas as pd
 import pyarrow as pa
 import pytest
-import requests
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
@@ -69,11 +69,11 @@ def create_table(
 
 
 def create_clickhouse_iceberg_database(
-    started_cluster, node, name, additional_settings={}, url=BASE_URL
+    started_cluster, node, name, additional_settings={}
 ):
     settings = {
         "catalog_type": "rest",
-        "warehouse": "warehouse",
+        "warehouse": "warehouse", 
         "storage_endpoint": "http://minio1:9001/warehouse-rest",
     }
 
@@ -83,7 +83,7 @@ def create_clickhouse_iceberg_database(
         f"""
 DROP DATABASE IF EXISTS {name};
 SET allow_database_iceberg=true;
-CREATE DATABASE {name} ENGINE = DataLakeCatalog('{url}', 'minio', '{minio_secret_key}')
+CREATE DATABASE {name} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}')
 SETTINGS {",".join((k+"="+repr(v) for k, v in settings.items()))}
     """
     )
@@ -96,13 +96,13 @@ def get_nessie_local_url(cluster):
     return f"http://localhost:{cluster.iceberg_rest_catalog_port}/iceberg/"
 
 
-def load_catalog_impl(started_cluster, branch=""):
+def load_catalog_impl(started_cluster):
     s3_endpoint = f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}"
 
     return RestCatalog(
         name="my_catalog",
         warehouse=WAREHOUSE_NAME,
-        uri=get_nessie_local_url(started_cluster) + branch,
+        uri=get_nessie_local_url(started_cluster),
         token="dummy",
         **{
             "s3.endpoint": s3_endpoint,
@@ -131,10 +131,7 @@ def started_cluster():
 
         cluster.start()
 
-        cluster.wait_for_url(
-            f"{get_nessie_local_url(cluster)}v1/config?warehouse={WAREHOUSE_NAME}",
-            timeout=120,
-        )
+        time.sleep(15)
 
         yield cluster
 
@@ -203,7 +200,7 @@ def test_select(started_cluster):
 
     test_ref = f"test_select_{uuid.uuid4().hex[:8]}"
     test_namespace = (f"{test_ref}_namespace",)
-
+    
     catalog.create_namespace(test_namespace)
 
     test_table_name = f"{test_ref}_table"
@@ -262,7 +259,7 @@ def test_select(started_cluster):
 5	test
 """)
     assert csv_compare(result, expected), f"got\n{result}\nwant\n{expected}"
-
+    
 
 def test_hide_sensitive_info(started_cluster):
     node = started_cluster.instances["node1"]
@@ -378,7 +375,7 @@ def test_timestamps(started_cluster):
     table_name = f"{test_ref}_table"
     test_namespace = (f"{test_ref}_namespace",)
     test_table_identifier = (test_namespace[0], table_name)
-
+    
     catalog = load_catalog_impl(started_cluster)
     catalog.create_namespace(test_namespace)
 
@@ -390,7 +387,7 @@ def test_timestamps(started_cluster):
             field_id=2, name="timestamptz", field_type=TimestampType(), required=False
         ),
     )
-
+    
     table = catalog.create_table(
         test_table_identifier,
         schema=simple_schema,
@@ -409,11 +406,11 @@ def test_timestamps(started_cluster):
     table.append(df)
 
     # Extract the table path from S3 location for ClickHouse Iceberg ENGINE configuration
-    #
+    # 
     # The table metadata contains the full S3 URI which needs to be processed:
     # table.metadata.location:  s3://warehouse-rest/<test_namespace>/<test_table_uuid>
     # extracted_table_path: <test_namespace>/<test_table_uuid>
-
+    
     table_metadata = table.metadata
     table_location = table_metadata.location
     if "warehouse-rest/" in table_location:
@@ -520,59 +517,6 @@ def test_drop_table(started_cluster):
     assert test_table_name not in result
 
 
-def test_three_part_identifiers(started_cluster):
-    """Test 3-part identifiers (catalog.namespace.table) for DataLakeCatalog databases
-
-    verifies that queries like SELECT FROM catalog.namespace.table work without
-    needing to quote the table name as `namespace.table`
-    """
-    node = started_cluster.instances["node1"]
-
-    catalog = load_catalog_impl(started_cluster)
-
-    test_ref = f"test_3part_{uuid.uuid4().hex[:8]}"
-    test_namespace = f"{test_ref}_ns"
-
-    catalog.create_namespace((test_namespace,))
-
-    test_table_name = f"{test_ref}_tbl"
-    test_table_identifier = (test_namespace, test_table_name)
-
-    schema = Schema(
-        NestedField(field_id=1, name="id", field_type=DoubleType(), required=False),
-        NestedField(field_id=2, name="data", field_type=StringType(), required=False),
-    )
-
-    table = catalog.create_table(
-        test_table_identifier,
-        schema=schema,
-        properties={"write.metadata.compression-codec": "none"},
-    )
-
-    data = [{"id": float(i), "data": f"row_{i}"} for i in range(5)]
-    df = pa.Table.from_pylist(data)
-    table.append(df)
-
-    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
-
-    ns_settings = {"enable_table_namespaces": 1}
-    result = node.query(
-        f"SELECT id, data FROM {CATALOG_NAME}.{test_namespace}.{test_table_name} ORDER BY id",
-        settings=ns_settings,
-    )
-    expected = "\n".join([f"{i}\trow_{i}" for i in range(5)])
-    assert result.strip() == expected, f"SELECT failed: got {result}, expected {expected}"
-
-    result = node.query(f"EXISTS TABLE {CATALOG_NAME}.{test_namespace}.{test_table_name}", settings=ns_settings)
-    assert result.strip() == "1", f"EXISTS TABLE failed: got {result}"
-
-    result = node.query(f"DESCRIBE TABLE {CATALOG_NAME}.{test_namespace}.{test_table_name}", settings=ns_settings)
-    assert "id" in result and "data" in result, f"DESCRIBE failed: got {result}"
-
-    result = node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.{test_namespace}.{test_table_name}", settings=ns_settings)
-    assert f"`{test_namespace}.{test_table_name}`" in result, f"SHOW CREATE TABLE failed: got {result}"
-
-
 def test_invalid_auth_header_format(started_cluster):
     node = started_cluster.instances["node1"]
 
@@ -590,58 +534,3 @@ def test_invalid_auth_header_format(started_cluster):
             """
         )
     assert "Invalid auth header format" in str(err.value)
-
-
-def test_branch_url(started_cluster):
-    node = started_cluster.instances["node1"]
-    nessie_url = f"http://localhost:{started_cluster.iceberg_rest_catalog_port}"
-    branch = f"branch_{uuid.uuid4().hex[:8]}"
-
-    main = requests.get(f"{nessie_url}/api/v2/trees/main").json()["reference"]
-    requests.post(
-        f"{nessie_url}/api/v2/trees", params={"name": branch, "type": "BRANCH"}, json=main
-    ).raise_for_status()
-
-    schema = Schema(NestedField(field_id=1, name="id", field_type=DoubleType(), required=False))
-    main_table = (f"{branch}_main_ns", "t")
-    branch_table = (f"{branch}_branch_ns", "t")
-    for catalog, (namespace, table) in [
-        (load_catalog_impl(started_cluster), main_table),
-        (load_catalog_impl(started_cluster, branch), branch_table),
-    ]:
-        catalog.create_namespace((namespace,))
-        catalog.create_table(
-            (namespace, table), schema=schema, properties={"write.metadata.compression-codec": "none"}
-        )
-
-    # `auth_header` makes the database alterable; Nessie runs without authentication.
-    create_clickhouse_iceberg_database(
-        started_cluster, node, "nessie_branch", {"auth_header": "Authorization: Bearer dummy"}, url=BASE_URL + branch
-    )
-
-    def check_tables():
-        tables = node.query("SHOW TABLES FROM nessie_branch").split()
-        assert ".".join(branch_table) in tables
-        assert ".".join(main_table) not in tables
-
-    check_tables()
-    # Reloads the config, which must again be the one of the branch.
-    node.query("ALTER DATABASE nessie_branch MODIFY SETTING auth_header = 'Authorization: Bearer dummy2'")
-    check_tables()
-
-    # Writes go to the branch as well: a new namespace, commits, a schema change and a drop.
-    namespace = f"{branch}_clickhouse_ns"
-    table = f"nessie_branch.`{namespace}.w`"
-    settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
-    node.query(f"CREATE TABLE {table} (id Int32) ENGINE = Iceberg", settings=settings)
-    node.query(f"INSERT INTO {table} VALUES (1)", settings=settings)
-    node.query(f"ALTER TABLE {table} ADD COLUMN data Nullable(String)", settings=settings)
-    node.query(f"INSERT INTO {table} VALUES (2, 'new')", settings=settings)
-
-    branch_catalog = load_catalog_impl(started_cluster, branch)
-    assert node.query(f"SELECT id, data FROM {table} ORDER BY id") == "1\t\\N\n2\tnew\n"
-    assert (namespace,) not in load_catalog_impl(started_cluster).list_namespaces()
-
-    node.query(f"DROP TABLE {table}", settings=settings)
-    assert (namespace, "w") not in branch_catalog.list_tables((namespace,))
-    node.query("DROP DATABASE nessie_branch")

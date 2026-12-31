@@ -34,11 +34,6 @@ public:
     /// "pending" state waiting for the unavailable replica to send the announcement.
     void markReplicaAsUnavailable(size_t replica_number);
 
-    /// The same for a replica that has not been given ranges to read: its share is not lost. Returns false, and leaves
-    /// the replica as it is, if it has been given some, or if it is the last replica that could read: then the error of
-    /// the replica, not a lost connection, is why the query cannot run.
-    bool markReplicaAsUnavailableIfUnused(size_t replica_number);
-
     /// needed to report total rows to read
     void setProgressCallback(ProgressCallback callback);
 
@@ -55,27 +50,18 @@ public:
 
     void setReadCompletedCallback(ReadCompletedCallback callback);
 
-    /// Sent to each replica along with the query, see `ParallelReplicasDataflowStatistics`.
-    void setDataflowStatistics(ParallelReplicasDataflowStatistics statistics);
-    std::optional<ParallelReplicasDataflowStatistics> getDataflowStatistics() const;
-
 private:
-    /// `markReplicaAsUnavailable` with `mutex` held.
-    void markReplicaAsUnavailableLocked(size_t replica_number);
-
     bool isReadingCompleted() const;
     std::shared_ptr<ImplInterface> getCoordinator(const String & stream_id) const;
     std::shared_ptr<ImplInterface> getOrCreateCoordinator(const String & stream_id, CoordinationMode mode);
 
-    mutable std::mutex mutex;
+    std::mutex mutex;
     const size_t replicas_count{0};
     ProgressCallback progress_callback; // store the callback only to bypass it to coordinator implementation
     SetWithMemoryTracking<size_t> replicas_used;
     std::optional<size_t> snapshot_replica_num;
     std::optional<ReadCompletedCallback> read_completed_callback;
     std::atomic_bool is_reading_completed{false};
-
-    std::optional<ParallelReplicasDataflowStatistics> dataflow_statistics;
 
     /// `markReplicaAsUnavailable` might be called before any coordinator is created.
     /// In this case we remember the unavailable replicas and apply when coordinators are created.

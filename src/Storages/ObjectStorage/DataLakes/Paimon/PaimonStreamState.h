@@ -3,6 +3,7 @@
 
 #if USE_AVRO
 
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -30,7 +31,7 @@ class PaimonProcessingLock
 public:
     PaimonProcessingLock(
         zkutil::ZooKeeperPtr keeper_,
-        String path_,
+        std::filesystem::path path_,
         String token_,
         Int64 session_id_,
         Int32 version_);
@@ -48,11 +49,11 @@ public:
     /// mutated through it, never through PaimonStreamState::keeper.
     [[nodiscard]] zkutil::ZooKeeper & getKeeper() const { return *keeper; }
 
-    [[nodiscard]] const String & getPath() const { return path; }
+    [[nodiscard]] const std::filesystem::path & getPath() const { return path; }
 
 private:
     zkutil::ZooKeeperPtr keeper;
-    String path;
+    std::filesystem::path path;
     String token;
     Int64 session_id;
     Int32 version;
@@ -172,6 +173,7 @@ private:
     zkutil::ZooKeeperPtr keeper;
     const String keeper_path;
     const String replica_name;
+    const std::filesystem::path fs_keeper_path;
     LoggerPtr log;
     /// Unique identifier for this server instance, used for ownership
     /// checks when reclaiming stale is_active ephemeral nodes.

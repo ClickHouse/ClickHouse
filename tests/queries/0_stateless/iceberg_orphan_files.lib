@@ -69,11 +69,7 @@ list_files()
 
 exists()
 {
-    # Wait for the whole listing: a reader that stops at the first match (`grep -q`) lets the client exit
-    # while the server-side AST fuzzer still re-runs the listing, which then races with the next statement.
-    local files
-    files=$(list_files)
-    if grep -qxF "$1" <<< "${files}"; then echo "$1 present"; else echo "$1 absent"; fi
+    if list_files | grep -qxF "$1"; then echo "$1 present"; else echo "$1 absent"; fi
 }
 
 data()

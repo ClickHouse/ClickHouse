@@ -33,9 +33,9 @@ private:
 namespace DB
 {
 
-ObjectStorageKeyGeneratorPtr createObjectStorageKeyGeneratorByPrefix(const String & key_prefix)
+ObjectStorageKeyGeneratorPtr createObjectStorageKeyGeneratorByPrefix(String key_prefix)
 {
-    return std::make_shared<GeneratorWithTemplate>(DB::appendObjectStorageKeySegment(RE2::QuoteMeta(key_prefix), "[a-z]{3}/[a-z]{29}"));
+    return std::make_shared<GeneratorWithTemplate>(std::filesystem::path(RE2::QuoteMeta(key_prefix)) / "[a-z]{3}/[a-z]{29}");
 }
 
 ObjectStorageKeyGeneratorPtr createObjectStorageKeyGeneratorByTemplate(String key_template)

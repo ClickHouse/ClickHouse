@@ -14,8 +14,6 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 
-#include <base/pathToString.h>
-
 #include <filesystem>
 
 namespace ProfileEvents
@@ -137,17 +135,14 @@ void MergeCheckpointState::write(WriteBuffer & out) const
         const auto it = statistics.find(column.name);
         writeBinary(it != statistics.end(), out);
         if (it != statistics.end())
-            it->second->serialize(out, LATEST_STATISTICS_FILE_VERSION);
+            it->second->serialize(out);
     }
     writeBinary(minmax_index.has_value(), out);
     if (minmax_index)
     {
         size_t i = 0;
         for (const auto & column : identity.minmax_columns)
-        {
-            MergeTreePartMinMaxIndex::writeRange(minmax_index->at(i), *column.type, out);
-            ++i;
-        }
+            MergeTreePartMinMaxIndex::writeRange(minmax_index->at(i++), *column.type, out);
     }
 }
 
@@ -205,8 +200,8 @@ void MergeCheckpoint::save(IDataPartStorage & part, const MergeCheckpointState &
     {
         const std::filesystem::path directory = getDirectory();
         part.rename(
-            pathToGenericString(directory.parent_path()),
-            pathToGenericString(directory.filename()),
+            directory.parent_path(),
+            directory.filename(),
             /*log=*/nullptr,
             /*remove_new_dir_if_exists=*/false,
             /*fsync_part_dir=*/false);

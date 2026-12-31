@@ -252,10 +252,10 @@ bool guardsHold(const ReadFromMergeTree & reading)
         return false;
 
     /// A pending DROP COLUMN (a metadata mutation) makes the reader return defaults, so the cardinalities are stale.
-    /// Parts with a lightweight-delete mask are read as rows below; a mask in patch parts is covered by `hasPatchParts`.
     if (const auto & mutations = reading.getMutationsSnapshot();
         mutations
-        && (mutations->hasDataMutations() || mutations->hasMetadataMutations() || mutations->hasPatchParts()))
+        && (mutations->hasDataMutations() || mutations->hasMetadataMutations() || mutations->hasPatchParts()
+            || mutations->hasLightweightDeletedMask()))
         return false;
 
     if (reading.getStorageMetadata()->hasUniqueKey())
@@ -291,8 +291,8 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
             return {};
 
-        /// Pattern/LIKE needs a posting scan. An exact phrase is matched from the positions in the index.
-        if (!query->getPatterns().empty())
+        /// Phrase needs positions; pattern/LIKE needs a posting scan.
+        if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
             return {};
 
         if (query->getTokens().empty())
@@ -304,24 +304,22 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
     return {};
 }
 
-/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])"
-/// or "... (idx, phrase = ["alpha", "zeta"])".
+/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
 String makeStepDescription(const ResolvedQuery & resolved)
 {
-    const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
-    const auto & query_tokens = is_phrase ? resolved.query->getPhraseTokens() : resolved.query->getTokens();
+    const auto & query_tokens = resolved.query->getTokens();
     const auto & tokenizer = *resolved.condition->getTokenizer();
 
     WriteBufferFromOwnString description;
     description << "Trivial count from text index (" << resolved.index.index->index.name << ", ";
 
-    if (!is_phrase && query_tokens.size() == 1)
+    if (query_tokens.size() == 1)
     {
         description << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
     }
     else
     {
-        description << (is_phrase ? "phrase = [" : "tokens = [");
+        description << "tokens = [";
         for (size_t i = 0; i < query_tokens.size(); ++i)
             description << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
         description << "]";
@@ -383,9 +381,6 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
     const auto & text_index = *search_query->index.index;
     auto is_materialized_part = [&](const RangesInDataPart & part_with_ranges)
     {
-        /// The index still holds the rows a lightweight delete masked, so such a part is read like an unindexed one.
-        if (part_with_ranges.data_part->hasLightweightDelete())
-            return false;
         return !!text_index.getDeserializedFormat(*part_with_ranges.data_part, text_index.getFileName());
     };
 
@@ -394,11 +389,10 @@ bool optimizeTrivialCountFromTextIndex(QueryPlan::Node & node, QueryPlan::Nodes 
 
     if (num_materialized_parts == 0)
     {
-        LOG_DEBUG(logger, "Cannot apply the optimization because no part has the text index materialized without a lightweight delete");
+        LOG_DEBUG(logger, "Cannot apply the optimization because the text index is not materialized in any part");
         return false;
     }
-    LOG_DEBUG(logger, "Applying the optimization: {} parts counted from the index, {} read as rows",
-        num_materialized_parts, all_parts.size() - num_materialized_parts);
+    LOG_DEBUG(logger, "Applying the optimization: {} indexed parts, {} unindexed parts", num_materialized_parts, all_parts.size() - num_materialized_parts);
 
     const bool is_fully_materialized = num_materialized_parts == all_parts.size();
 

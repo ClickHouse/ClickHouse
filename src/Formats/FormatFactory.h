@@ -8,14 +8,13 @@
 #include <Common/Allocator_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/NamePrompter.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/noncopyable.hpp>
 
 #include <functional>
 #include <memory>
+#include <set>
+#include <unordered_map>
 
 
 namespace DB
@@ -56,9 +55,6 @@ using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResourc
 
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
-
-class FormatEncodingRunner;
-using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
 
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
@@ -160,14 +156,6 @@ private:
         const FormatSettings & settings,
         FormatFilterInfoPtr format_filter_info)>;
 
-    /// For the formats that encode in several threads.
-    using OutputCreatorWithEncodingRunner = std::function<OutputFormatPtr(
-        WriteBuffer & buf,
-        const Block & sample,
-        const FormatSettings & settings,
-        FormatFilterInfoPtr format_filter_info,
-        FormatEncodingRunnerPtr encoding_runner)>;
-
     /// Some input formats can have non trivial readPrefix() and readSuffix(),
     /// so in some cases there is no possibility to use parallel parsing.
     /// The checker should return true if parallel parsing should be disabled.
@@ -207,10 +195,6 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
-    /// The number of rows read from the same data can depend on the column names and types of the read
-    /// (e.g. a header row is detected by matching the names, a binary row is read with the types).
-    using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
-
     struct Creators
     {
         String name;
@@ -220,19 +204,13 @@ private:
         RandomAccessInputCreator random_access_input_creator;
         RandomAccessInputCreatorWithMetadata random_access_input_creator_with_metadata;
         OutputCreator output_creator;
-        OutputCreatorWithEncodingRunner output_creator_with_encoding_runner;
         FileSegmentationEngineCreator file_segmentation_engine_creator;
         SchemaReaderCreator schema_reader_creator;
         ExternalSchemaReaderCreator external_schema_reader_creator;
         bool supports_parallel_formatting{false};
         bool supports_reset_parser{false};
-        /// If true, the input of the format is text. Text input encoded in UTF-16 or UTF-32 with a byte order mark
-        /// is converted to UTF-8 on the fly (see `input_format_detect_utf_bom`). Binary formats must not be marked,
-        /// because their data can start with the bytes of a byte order mark.
-        bool is_text_input{false};
         bool prefers_large_blocks{false};
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
-        bool supports_utf8_bom{true}; /// If false, `output_format_write_utf8_bom` has no effect, the same as for the formats that are not TTY-friendly.
         /// If true, the output can contain arbitrary bytes that are not guaranteed to be valid UTF-8 text
         /// (raw passthrough formats such as `RawBLOB`, `TSVRaw`, `LineAsString`). Such output cannot be
         /// embedded into a text framing format (see `IFramingFormat::requiresTextPayload`), even though the
@@ -246,12 +224,11 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
-        NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
 
-    using FormatsDictionary = UnorderedMapWithMemoryTracking<String, Creators>;
-    using FileExtensionFormats = UnorderedMapWithMemoryTracking<String, String>;
+    using FormatsDictionary = std::unordered_map<String, Creators>;
+    using FileExtensionFormats = std::unordered_map<String, String>;
 
     InputFormatPtr getInputImpl(
         const String & name,
@@ -381,7 +358,6 @@ public:
     void registerRandomAccessInputFormat(const String & name, RandomAccessInputCreator input_creator, bool supports_reset_parser = false);
     void registerRandomAccessInputFormatWithMetadata(const String & name, RandomAccessInputCreatorWithMetadata input_creator_with_metadata);
     void registerOutputFormat(const String & name, OutputCreator output_creator);
-    void registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator);
 
     /// Attach embedded documentation to a format by its name.
     void setDocumentation(const String & name, Documentation documentation);
@@ -401,7 +377,7 @@ public:
     /// `WithNames`/`WithNamesAndTypes` base format, in a deterministic order. The lowercased
     /// format name is always a part of the result, because format names are registered as
     /// extensions of the format itself.
-    [[nodiscard]] VectorWithMemoryTracking<String> getFileExtensionsForFormat(const String & format_name) const;
+    [[nodiscard]] std::vector<String> getFileExtensionsForFormat(const String & format_name) const;
     String getFormatFromFileName(String file_name);
     std::optional<String> tryGetFormatFromFileName(String file_name);
     String getFormatFromFileDescriptor(int fd);
@@ -414,7 +390,6 @@ public:
     void markOutputFormatSupportsParallelFormatting(const String & name);
     void markOutputFormatPrefersLargeBlocks(const String & name);
     void markOutputFormatNotTTYFriendly(const String & name);
-    void markOutputFormatDoesNotSupportUTF8BOM(const String & name);
     void markOutputFormatMayProduceRawBytes(const String & name);
     void registerOutputFormatMayProduceRawBytesChecker(const String & name, MayProduceRawBytesChecker checker);
 
@@ -428,11 +403,6 @@ public:
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    void markInputFormatIsText(const String & name);
-    [[nodiscard]] bool checkIfInputFormatIsText(const String & name) const;
-    void registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker);
-    [[nodiscard]] bool checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
-
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
@@ -445,12 +415,10 @@ public:
     [[nodiscard]] bool checkIfFormatIsRandomAccessInput(
         const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    [[nodiscard]] bool checkParallelizeOutputAfterReading(
-        const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkParallelizeOutputAfterReading(const String & name, const ContextPtr & context) const;
     /// The same check for a read whose files can have any format, such as the data files of a data
     /// lake snapshot: it allows parallelizing only when every format would.
-    [[nodiscard]] bool checkParallelizeOutputAfterReadingForAnyFormat(
-        const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkParallelizeOutputAfterReadingForAnyFormat(const ContextPtr & context) const;
 
     void registerAdditionalInfoForSchemaCacheGetter(const String & name, AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter);
     String getAdditionalInfoForSchemaCache(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt);
@@ -460,7 +428,7 @@ public:
         return dict;
     }
 
-    [[nodiscard]] VectorWithMemoryTracking<String> getAllInputFormats() const;
+    [[nodiscard]] std::vector<String> getAllInputFormats() const;
 
     [[nodiscard]] bool isInputFormat(const String & name) const;
     [[nodiscard]] bool isOutputFormat(const String & name) const;
@@ -480,13 +448,13 @@ private:
     FileExtensionFormats file_extension_formats;
     /// Lowercased format name -> all extensions registered for it (including the ones with
     /// used_for_format_inference = false, which are absent from file_extension_formats).
-    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_file_extensions;
+    std::unordered_map<String, std::set<String>> format_file_extensions;
     /// Lowercased alias -> lowercased canonical format name, see registerFormatAlias.
-    UnorderedMapWithMemoryTracking<String, String> format_aliases;
+    std::unordered_map<String, String> format_aliases;
     /// The reverse of format_aliases: lowercased canonical format name -> all of its aliases.
     /// Every spelling of a format is a format of its own and carries its own name as a file
     /// extension, so the lookup has to walk the aliases in both directions.
-    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_alias_groups;
+    std::unordered_map<String, std::set<String>> format_alias_groups;
 
     [[nodiscard]] const Creators & getCreators(const String & name) const;
     Creators & getOrCreateCreators(const String & name);

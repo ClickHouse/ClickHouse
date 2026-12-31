@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <numeric>
 
 #include <Common/FieldVisitors.h>
 
@@ -206,7 +207,7 @@ TEST(ColumnSparse, Expand)
         /// A mask of twice the size with exactly n bytes set, one for each row, at random positions.
         IColumn::Filter mask(n * 2, 0);
         std::vector<size_t> positions(n * 2);
-        iota(positions.data(), positions.size(), size_t{0});
+        std::iota(positions.begin(), positions.end(), 0);
         std::shuffle(positions.begin(), positions.end(), rng);
         positions.resize(n);
         for (size_t position : positions)
@@ -513,8 +514,7 @@ TEST(ColumnSparse, IndexSortedRows)
 
         /// A copy of the column's own offsets: equal values in a distinct object.
         auto own_rows = ColumnUInt64::create();
-        const auto sparse_offsets = sparse.getOffsetsData();
-        own_rows->getData().assign(sparse_offsets.begin(), sparse_offsets.end());
+        own_rows->getData().assign(sparse.getOffsetsData());
 
         auto sparse_dst = sparse.index(*own_rows, 0);
         auto full_dst = full_src->index(*own_rows, 0);

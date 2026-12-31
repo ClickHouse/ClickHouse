@@ -11,7 +11,6 @@
 #include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,7 +25,7 @@ namespace ErrorCodes
 namespace
 {
 
-[[clang::no_destroy]] const UnorderedMapWithMemoryTracking<TypeIndex, String> protobuf_simple_type_names =
+[[clang::no_destroy]] const std::unordered_map<TypeIndex, String> protobuf_simple_type_names =
 {
     {TypeIndex::Int8, "int32"},
     {TypeIndex::UInt8, "uint32"},
@@ -40,15 +39,12 @@ namespace
     {TypeIndex::UInt128, "bytes"},
     {TypeIndex::Int256, "bytes"},
     {TypeIndex::UInt256, "bytes"},
-    {TypeIndex::Int512, "bytes"},
-    {TypeIndex::UInt512, "bytes"},
     {TypeIndex::Float32, "float"},
     {TypeIndex::Float64, "double"},
     {TypeIndex::Decimal32, "bytes"},
     {TypeIndex::Decimal64, "bytes"},
     {TypeIndex::Decimal128, "bytes"},
     {TypeIndex::Decimal256, "bytes"},
-    {TypeIndex::Decimal512, "bytes"},
     {TypeIndex::String, "bytes"},
     {TypeIndex::FixedString, "bytes"},
     {TypeIndex::UUID, "bytes"},
@@ -78,8 +74,7 @@ void startMessage(WriteBuffer & buf, const String & message_name, size_t indent)
 void writeFieldDefinition(WriteBuffer & buf, const String & type_name, const String & column_name, size_t & field_index, size_t indent)
 {
     writeIndent(buf, indent);
-    writeString(fmt::format("{} {} = {};\n", type_name, getSchemaFieldName(column_name), field_index), buf);
-    ++field_index;
+    writeString(fmt::format("{} {} = {};\n", type_name, getSchemaFieldName(column_name), field_index++), buf);
 }
 
 String prepareAndGetProtobufTypeName(WriteBuffer & buf, const DataTypePtr & data_type, const String & column_name, size_t indent);

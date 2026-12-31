@@ -8,6 +8,3 @@ PROTECTED_FILE
 definer	[http://definer.example/]	[s3://definer-bucket/]
 none	[]	[]
 invoker	[http://invoker.example/]	[s3://invoker-bucket/]
---- a dictionary keeps the url_base and s3_base of its own SETTINGS ---
-d_base	http://dictionary.example/	s3://dictionary-bucket/
-d_base_none	http://dictionary.example/	s3://dictionary-bucket/

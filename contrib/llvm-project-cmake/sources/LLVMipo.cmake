@@ -5,6 +5,7 @@ set(LLVMIPO_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ArgumentPromotion.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/AttributorAttributes.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/Attributor.cpp
+    ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/BarrierNoopPass.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/BlockExtractor.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/CalledValuePropagation.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ConstantMerge.cpp
@@ -13,6 +14,7 @@ set(LLVMIPO_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ElimAvailExtern.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/EmbedBitcodePass.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ExpandVariadics.cpp
+    ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ExtractGV.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/FatLTOCleanup.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ForceFunctionAttrs.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/FunctionAttrs.cpp
@@ -29,6 +31,7 @@ set(LLVMIPO_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/InstrumentorStubPrinter.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/InstrumentorUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/Internalize.cpp
+    ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/IPO.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/IROutliner.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/LoopExtractor.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/LowerTypeTests.cpp
@@ -47,8 +50,3 @@ set(LLVMIPO_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ThinLTOBitcodeWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/WholeProgramDevirt.cpp
 )
-
-# The RISC-V backend adds the barrier no-op pass before instruction selection.
-if (ARCH_RISCV64)
-    list(APPEND LLVMIPO_SOURCES ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/BarrierNoopPass.cpp)
-endif()

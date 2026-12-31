@@ -20,7 +20,6 @@ class Context;
 class StorageS3Configuration;
 class StorageAzureConfiguration;
 class StorageHDFSConfiguration;
-class StorageSFTPConfiguration;
 class StorageLocalConfiguration;
 struct S3StorageSettings;
 struct AzureStorageSettings;
@@ -37,8 +36,6 @@ public:
         StorageObjectStorageSettings>;
 
     String getName() const override { return name; }
-
-    String getUsedNamedCollectionName() const override { return configuration ? configuration->named_collection_name : String{}; }
 
     bool hasStaticStructure() const override { return configuration->structure != "auto"; }
 
@@ -58,9 +55,7 @@ public:
 
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)
     {
-        auto configuration_to_initialize = getConfiguration(context);
-        configuration_to_initialize->arguments_from_stored_definition = arguments_from_stored_definition;
-        StorageObjectStorageConfiguration::initialize(*configuration_to_initialize, args, context, true);
+        StorageObjectStorageConfiguration::initialize(*getConfiguration(context), args, context, true);
     }
 
     static void updateStructureAndFormatArgumentsIfNeeded(
@@ -123,10 +118,6 @@ using TableFunctionAzureBlob = TableFunctionObjectStorage<AzureDefinition, Stora
 
 #if USE_HDFS
 using TableFunctionHDFS = TableFunctionObjectStorage<HDFSDefinition, StorageHDFSConfiguration>;
-#endif
-
-#if USE_SSH
-using TableFunctionSFTP = TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>;
 #endif
 
 

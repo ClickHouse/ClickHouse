@@ -50,21 +50,16 @@ class PartialSortingTransform final : public ISimpleTransform
 {
 public:
     /// limit - if not 0, then you can sort each block not completely, but only `limit` first rows by order.
-    /// sorted_prefix_size - the input is already sorted by this many leading columns of the description.
     PartialSortingTransform(
         SharedHeader header_,
         const SortDescription & description_,
         UInt64 limit_ = 0,
         TopKThresholdTrackerPtr threshold_tracker_ = nullptr,
-        TopKThresholdCollectorPtr threshold_collector_ = nullptr,
-        bool with_ties_ = false,
-        size_t sorted_prefix_size_ = 0);
+        TopKThresholdCollectorPtr threshold_collector_ = nullptr);
 
     String getName() const override { return "PartialSortingTransform"; }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { read_rows.swap(counter); }
-
-    [[nodiscard]] UInt64 getLimit() const { return limit; }
 
     /// If limit < min_limit_for_partial_sort_optimization, skip optimization with threshold_block.
     /// Because for small LIMIT partial sorting may be very faster then additional work
@@ -78,11 +73,6 @@ private:
     const SortDescription description;
     SortDescriptionWithPositions description_with_positions;
     const UInt64 limit;
-    /// also keep the rows equal to the last of the first limit rows
-    const bool with_ties;
-    /// the threshold filter compares bytes, which is not the order of a collation
-    const bool has_collation;
-    const size_t sorted_prefix_size;
     RowsBeforeStepCounterPtr read_rows;
 
     Columns sort_description_threshold_columns;

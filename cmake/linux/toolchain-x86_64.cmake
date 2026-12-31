@@ -59,20 +59,6 @@ if (USE_MUSL)
     # musl itself.
     set (MUSL_SOURCE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../contrib/musl")
     set (MUSL_STUB_INCLUDE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../contrib/musl-cmake/include")
-    # Two of these directories are in the build directory: the generated musl headers
-    # (contrib/musl-cmake) and the kernel-headers symlinks (cmake/musl.cmake). They are
-    # filled later in the configure, but they must exist already when CMake detects the
-    # compiler: clang omits a missing directory from its include search list, and then
-    # CMake does not count it in CMAKE_<LANG>_IMPLICIT_INCLUDE_DIRECTORIES. The `musl`
-    # target exports the generated directory as an include directory, so it would be
-    # passed a second time to every compilation. The command line would differ from a
-    # build directory that was configured again later, and ccache would not share hits
-    # between them. The detection result is cached in CMakeFiles, so the extra flag
-    # stays until that directory is removed. The try_compile projects get the flags of
-    # the main project, so they do not need the directories in their own binary dir.
-    if (NOT CMAKE_IN_TRY_COMPILE)
-        file (MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/contrib/musl-cmake/include" "${CMAKE_BINARY_DIR}/contrib/musl-cmake/kernel-headers")
-    endif ()
     set (MUSL_INCLUDE_FLAGS "-nostdlibinc -isystem ${MUSL_STUB_INCLUDE_PATH} -isystem ${CMAKE_BINARY_DIR}/contrib/musl-cmake/include -isystem ${MUSL_SOURCE_PATH}/include -isystem ${MUSL_SOURCE_PATH}/arch/x86_64 -isystem ${MUSL_SOURCE_PATH}/arch/generic -isystem ${CMAKE_BINARY_DIR}/contrib/musl-cmake/kernel-headers")
 
     set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${MUSL_INCLUDE_FLAGS} --no-default-config")

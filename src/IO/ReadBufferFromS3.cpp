@@ -497,13 +497,7 @@ std::optional<size_t> ReadBufferFromS3::tryGetFileSize()
     if (file_size)
         return file_size;
 
-    /// Without `Content-Length` in the `HEAD` response (e.g. GCS decompressive transcoding) the size is unknown,
-    /// and the zero in `ObjectInfo::size` must not be taken for an empty object.
-    const auto object_info = S3::getObjectInfo(*client_ptr, bucket, key, version_id, /*with_metadata=*/ false, /*with_tags=*/ false);
-    if (!object_info.is_size_known)
-        return std::nullopt;
-
-    file_size = object_info.size;
+    file_size = getObjectSizeFromS3();
     return file_size;
 }
 
@@ -706,7 +700,7 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
 
         /// With only the hash there is no If-Match, so nothing else pins this GET: an empty response
         /// ETag fails too.
-        if (version_id.empty() && expected_etag_hash && getCacheTokenHash(String(response_etag)) != expected_etag_hash)
+        if (version_id.empty() && expected_etag_hash && getETagHash(String(response_etag)) != expected_etag_hash)
             throw Exception(
                 ErrorCodes::S3_OBJECT_CHANGED_DURING_READ,
                 "S3 object {}/{} was replaced during read (expected etag hash {}, got etag {}); retry the query",

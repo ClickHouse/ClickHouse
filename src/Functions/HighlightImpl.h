@@ -45,10 +45,7 @@ struct HighlightImpl
             if (intervals[read].begin <= intervals[write].end)
                 intervals[write].end = std::max(intervals[write].end, intervals[read].end);
             else
-            {
-                ++write;
-                intervals[write] = intervals[read];
-            }
+                intervals[++write] = intervals[read];
         }
         intervals.resize(write + 1);
     }
@@ -60,8 +57,8 @@ struct HighlightImpl
     };
 
     static void execute(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const VectorWithMemoryTracking<std::string_view> & needles,
         const String & open_tag,
         const String & close_tag,

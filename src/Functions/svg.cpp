@@ -3,8 +3,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/geometryConverters.h>
 #include <Columns/ColumnString.h>
-#include <Common/Geometry/Measures.h>
-#include <Common/Geometry/SVG.h>
 
 #include <string>
 #include <memory>
@@ -44,39 +42,14 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// The arity and the second argument's type are the signature's business; the geometry kind of
-    /// the first argument is not expressible there, so it is checked in `getReturnTypeImpl`.
     [[nodiscard]] String getSignatureString() const override
     {
         return "(Any, [String]) -> String";
     }
 
-    /// Both overloads run the base implementation, which checks the call against the signature above,
-    /// and then add the geometry-domain check the signature cannot express.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        /// `svg` is variadic, so `checkNumberOfArguments` lets any arity through and the base
-        /// implementation is the only thing that checks the call against the signature. Run it first,
-        /// so that `svg()` reports `NUMBER_OF_ARGUMENTS_DOESNT_MATCH` instead of reaching the
-        /// first argument's type of an empty vector.
-        auto return_type = IFunction::getReturnTypeImpl(arguments);
-
-        checkGeometryArgumentIsGeometry(arguments[0].type);
-        return return_type;
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
-    {
-        /// Same as above: the signature check guards `arguments[0]` and validates the optional style.
-        auto return_type = IFunction::getReturnTypeImpl(arguments);
-
-        checkGeometryArgumentIsGeometry(arguments[0]);
-        return return_type;
-    }
-
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
@@ -87,22 +60,19 @@ public:
         if (has_style)
             style = arguments[1].column;
 
-        callOnGeometryDataType(arguments[0].type, [&] (const auto & type)
+        callOnGeometryDataType<CartesianPoint>(arguments[0].type, [&] (const auto & type)
         {
             using TypeConverter = std::decay_t<decltype(type)>;
             using Converter = typename TypeConverter::Type;
 
             auto figures = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
 
-            String serialized;
             for (size_t i = 0; i < input_rows_count; ++i)
             {
-                /// Rings are closed and oriented before they are drawn; points and lines are drawn as they are.
-                if constexpr (requires { Geo::correct<Geo::Cartesian>(figures[i]); })
-                    Geo::correct<Geo::Cartesian>(figures[i]);
-
-                serialized.clear();
-                Geo::writeSVG(figures[i], has_style ? style->getDataAt(i) : std::string_view{}, serialized);
+                std::stringstream str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+                boost::geometry::correct(figures[i]);
+                str << boost::geometry::svg(figures[i], has_style ? std::string{style->getDataAt(i)} : "");
+                std::string serialized = str.str();
                 res_column->insertData(serialized.data(), serialized.size());
             }
         }

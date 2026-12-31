@@ -1,7 +1,6 @@
 #include <IO/CompressionLibraryErrors.h>
 #include <IO/LZMAInflatingReadBuffer.h>
 #include <IO/WithFileName.h>
-#include <Common/Exception.h>
 
 namespace DB
 {
@@ -11,45 +10,51 @@ namespace ErrorCodes
 }
 
 LZMAInflatingReadBuffer::LZMAInflatingReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment)
-    : CompressedReadBufferWrapper(std::move(in_), buf_size, existing_memory, alignment)
+    : CompressedReadBufferWrapper(std::move(in_), buf_size, existing_memory, alignment), eof_flag(false)
 {
-    /// The dictionary of the decoder can be large, this is the limit for it: 500 MiB.
-    UInt64 memory_limit = 500ULL << 20;
+    lstr = LZMA_STREAM_INIT;
+    lstr.allocator = nullptr;
+    lstr.next_in = nullptr;
+    lstr.avail_in = 0;
+    lstr.next_out = nullptr;
+    lstr.avail_out = 0;
 
-    LZMA::Status status = LZMA::Status::Ok;
-    decoder = LZMA::createStreamDecoder(memory_limit, LZMA::DECODER_CONCATENATED, status);
-    if (!decoder)
+    // 500 mb
+    uint64_t memlimit = 500ULL << 20;
+
+    lzma_ret ret = lzma_stream_decoder(&lstr, memlimit, LZMA_CONCATENATED);
+    if (ret != LZMA_OK)
         throw Exception(
             ErrorCodes::LZMA_STREAM_DECODER_FAILED,
-            "lzma_stream_decoder initialization failed: {}",
-            lzmaErrorToString(status, /* is_encoder= */ false));
+            "lzma_stream_decoder initialization failed: {}; lzma version: {}",
+            lzmaErrorToString(ret, /* is_encoder= */ false),
+            LZMA_VERSION_STRING);
 }
 
-LZMAInflatingReadBuffer::~LZMAInflatingReadBuffer() = default;
+LZMAInflatingReadBuffer::~LZMAInflatingReadBuffer()
+{
+    lzma_end(&lstr);
+}
 
 bool LZMAInflatingReadBuffer::nextImpl()
 {
     if (eof_flag)
         return false;
 
-    LZMA::Action action = LZMA::Action::Run;
-    LZMA::Status status = LZMA::Status::Ok;
-
-    UInt8 * const output_begin = reinterpret_cast<UInt8 *>(internal_buffer.begin());
-    UInt8 * const output_end = output_begin + internal_buffer.size();
-    UInt8 * output_pos = nullptr;
+    lzma_action action = LZMA_RUN;
+    lzma_ret ret = {};
 
     do
     {
-        if (input_pos == input_end)
+        if (!lstr.avail_in)
         {
             in->nextIfAtEnd();
-            input_pos = reinterpret_cast<const UInt8 *>(in->position());
-            input_end = reinterpret_cast<const UInt8 *>(in->buffer().end());
+            lstr.next_in = reinterpret_cast<unsigned char *>(in->position());
+            lstr.avail_in = in->buffer().end() - in->position();
 
             /// If the inner stream is completely empty (e.g. a URL returned 404
             /// and http_skip_not_found_url_for_globs is set), there is nothing to decompress.
-            if (input_pos == input_end && in->eof() && !has_read_input)
+            if (!lstr.avail_in && in->eof() && lstr.total_in == 0)
             {
                 eof_flag = true;
                 return false;
@@ -57,20 +62,21 @@ bool LZMAInflatingReadBuffer::nextImpl()
         }
 
         if (in->eof())
-            action = LZMA::Action::Finish;
+        {
+            action = LZMA_FINISH;
+        }
 
-        if (input_pos != input_end)
-            has_read_input = true;
+        lstr.next_out = reinterpret_cast<unsigned char *>(internal_buffer.begin());
+        lstr.avail_out = internal_buffer.size();
 
-        output_pos = output_begin;
-        status = decoder->code(input_pos, input_end, output_pos, output_end, action);
-        in->position() = const_cast<char *>(reinterpret_cast<const char *>(input_pos));
+        ret = lzma_code(&lstr, action);
+        in->position() = in->buffer().end() - lstr.avail_in;
     }
-    while (status == LZMA::Status::Ok && output_pos == output_begin);
+    while (ret == LZMA_OK && lstr.avail_out == internal_buffer.size());
 
-    working_buffer.resize(output_pos - output_begin);
+    working_buffer.resize(internal_buffer.size() - lstr.avail_out);
 
-    if (status == LZMA::Status::StreamEnd)
+    if (ret == LZMA_STREAM_END)
     {
         if (in->eof())
         {
@@ -84,11 +90,12 @@ bool LZMAInflatingReadBuffer::nextImpl()
             getExceptionEntryWithFileName(*in));
     }
 
-    if (status != LZMA::Status::Ok)
+    if (ret != LZMA_OK)
         throw Exception(
             ErrorCodes::LZMA_STREAM_DECODER_FAILED,
-            "lzma_stream_decoder failed: {}{}",
-            lzmaErrorToString(status, /* is_encoder= */ false),
+            "lzma_stream_decoder failed: {}; lzma version: {}{}",
+            lzmaErrorToString(ret, /* is_encoder= */ false),
+            LZMA_VERSION_STRING,
             getExceptionEntryWithFileName(*in));
 
     return true;

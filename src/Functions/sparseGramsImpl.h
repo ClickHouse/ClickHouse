@@ -76,8 +76,7 @@ private:
 
             right_iterator = getNextPosition(right_iterator);
 
-            ++num_increments;
-            if (num_increments >= n)
+            if (++num_increments >= n)
                 left_iterator = getNextPosition(left_iterator);
 
             return true;
@@ -193,8 +192,7 @@ private:
                 return false;
         }
 
-        out = result[iter_result];
-        ++iter_result;
+        out = result[iter_result++];
         return true;
     }
 
@@ -222,9 +220,9 @@ public:
         };
 
         FunctionArgumentDescriptors optional_args{
-            {"min_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
-            {"max_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
-            {"min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), &isConstArgumentColumn, "const Number"},
+            {"min_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
+            {"max_ngram_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
+            {"min_cutoff_length", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeInteger), isColumnConst, "const Number"},
         };
 
         validateFunctionArguments(func, arguments, mandatory_args, optional_args);

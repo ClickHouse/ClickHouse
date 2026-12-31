@@ -26,7 +26,7 @@
 #include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/parseQuery.h>
 #include <Common/logger_useful.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 #include <fmt/ranges.h>
 
 namespace DB
@@ -50,10 +50,7 @@ String serializeAccessEntity(const IAccessEntity & entity)
     ASTs queries;
     queries.push_back(InterpreterShowCreateAccessEntityQuery::getAttachQuery(entity));
     if ((entity.getType() == AccessEntityType::USER) || (entity.getType() == AccessEntityType::ROLE))
-    {
-        auto grant_queries = InterpreterShowGrantsQuery::getAttachGrantQueries(entity);
-        queries.insert(queries.end(), grant_queries.begin(), grant_queries.end());
-    }
+        boost::range::push_back(queries, InterpreterShowGrantsQuery::getAttachGrantQueries(entity));
 
     /// Serialize the list of ATTACH queries to a string.
     WriteBufferFromOwnString buf;

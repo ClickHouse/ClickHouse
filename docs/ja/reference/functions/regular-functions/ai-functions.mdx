@@ -29,12 +29,10 @@ AI 関数は ClickHouse の組み込み関数で、AI の呼び出しや埋め�
 * **クォータの適用**: トークン ([`ai_function_max_input_tokens_per_query`](/ja/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ja/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) および API 呼び出し ([`ai_function_max_api_calls_per_query`](/ja/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)) に対するクエリ単位の上限。
 * **バックオフ付き再試行**: 一時的な障害は、指数バックオフ ([`ai_function_retry_initial_delay_ms`](/ja/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)) を使用して再試行 ([`ai_function_max_retries`](/ja/reference/settings/session-settings/ai-function#ai_function_max_retries)) されます。
 * **同時実行リクエスト**: リクエストはサーバー全体で共有されるスレッドプールから、複数同時に発行されます ([`ai_function_max_concurrent_requests_per_thread`](/ja/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread) で制御) 。
-* **空白文字のトリミング**: `aiClassify`、`aiExtract`、`aiFilter` は構造化された出力を要求し、モデルの応答の先頭と末尾にある空白文字を除去します。たとえば、`\n\nbug` という応答は `bug` になります。
-* **結果キャッシュ**: サーバーが送信済みのリクエストは再送信せず、そのリクエストに対して受信した応答を再利用します ([AI 呼び出し結果キャッシュ](#ai-call-result-cache) を参照) 。
 
-## 設定 {#configuration}
+## Configuration {#configuration}
 
-AI 関数を使用するには `AI FUNCTIONS` 権限が必要です ([アクセス制御](#access-control) を参照)。また、AI 関数は、プロバイダーの認証情報と設定を格納した **名前付きコレクション** を参照します。関数ごと、または関数呼び出しごとに、異なる 名前付きコレクション を作成して使い分けることができます。たとえば、テキスト関数 (`aiGenerate`、`aiClassify`、`aiFilter`、`aiExtract`、`aiTranslate`、`aiRedact`) で使用する 名前付きコレクション と、異なるエンドポイントが必要で通常は異なるモデルを使用する埋め込み関数 (`aiEmbed`、`aiSimilarity`) で使用する 名前付きコレクション を、別々に定義したい場合があります。
+AI 関数は、プロバイダーの認証情報と設定を格納した **名前付きコレクション** を参照します。関数ごと、または関数呼び出しごとに、異なる 名前付きコレクション を作成して使い分けることができます。たとえば、テキスト関数 (`aiGenerate`、`aiClassify`、`aiFilter`、`aiExtract`、`aiTranslate`、`aiRedact`) で使用する 名前付きコレクション と、異なるエンドポイントが必要で通常は異なるモデルを使用する埋め込み関数 (`aiEmbed`、`aiSimilarity`) で使用する 名前付きコレクション を、別々に定義したい場合があります。
 
 プロバイダーの認証情報を含む 名前付きコレクション を作成するための例のステートメントを以下に示します。1 つはチャット用エンドポイント、もう 1 つは埋め込み用エンドポイントです。
 
@@ -52,41 +50,6 @@ CREATE NAMED COLLECTION ai_embedding_credentials AS
     provider = 'openai',
     endpoint = 'https://api.openai.com/v1/embeddings',
     api_key = 'sk-...';
-```
-
-### アクセス制御 {#access-control}
-
-AI 関数を呼び出すには、次の 2 つの権限が必要です。
-
-* 関数の権限: 関数ごとの権限 (例: `aiGenerate`) または `AI FUNCTIONS` グループのいずれか ([`GRANT`](/ja/reference/statements/grant#ai-functions) を参照)。
-* 選択した認証情報に対する `NAMED COLLECTION` 権限。
-
-```sql
-GRANT AI FUNCTIONS ON *.* TO ai_user_role;
-GRANT aiGenerate, aiClassify ON *.* TO ai_analyst_role;
-GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
-```
-
-設定 [`allow_ai_functions`](/ja/reference/settings/session-settings/allow#allow_ai_functions) (デフォルトで有効) を `0` に設定すると、AI関数は無効になります。この設定は、たとえば設定プロファイルや制約 (constraint) で指定できます。`CONST` を指定した場合、そのプロファイルのユーザーは AI関数を有効化できません。
-
-```sql
-CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
-```
-
-AI関数は、ユーザーが実行するクエリ内でのみ実行されます。ミューテーション (`ALTER TABLE ... UPDATE`、`ALTER TABLE ... DELETE`) や、テーブルのキー、有効期限 (TTL)、スキップ索引、プロジェクションはバックグラウンドで実行されるため、これらの中で AI関数を使用すると拒否されます。また、`Buffer` の flush では、AI関数を評価すると例外がスローされます。`DEFAULT` および `MATERIALIZED` カラムは挿入時に評価されます。このようなカラムを `ALTER TABLE` で追加した場合、既存のパーツではその値がバックグラウンドで計算されますが、バックグラウンドでは AI関数は実行されません。
-
-既存の行のカラムを補完するには、軽量な [`UPDATE`](/ja/reference/statements/update) を使用してください。これはクエリとして実行され、更新対象のカラムのみを書き込みます。
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-[論理更新の要件](/ja/reference/statements/update#lightweight-update-requirements)を満たさないテーブルでは、`INSERT ... SELECT` を使用してください。たとえば、次のように 1 パーティションずつ処理します。
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 ```
 
 ### 名前付きコレクションのパラメータ {#named-collection-parameters}
@@ -151,7 +114,7 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 ### クエリレベルの設定 {#query-level-settings}
 
-すべての AI 関連の設定は、[AI 呼び出し結果キャッシュ](#ai-call-result-cache)の設定を除き、`ai_function_` プレフィックスで [Settings](/ja/reference/settings/session-settings) に一覧表示されています。
+すべての AI 関連の設定は、`ai_function_` プレフィックスで [Settings](/ja/reference/settings/session-settings) に一覧表示されています。
 
 ### サーバー構成 {#server-configuration}
 
@@ -195,37 +158,6 @@ AI 名前付きコレクション の `endpoint` URL は、サーバーが自身
 
 いずれの場合も、プロバイダー は TLS 終端後の入力データを平文で受け取る点に注意してください。TLS が保護するのは、server と プロバイダー の間のネットワーク経路上のデータのみです。
 
-### AI 呼び出し結果キャッシュ {#ai-call-result-cache}
-
-サーバーは、AIプロバイダーから受け取った応答を、すべてのクエリで共有されるキャッシュに保持します。AI 関数が送信しようとするリクエストをサーバーがすでに送信済みの場合 (たとえば、カーディナリティの低いカラムで繰り返し現れる値、結合によって重複した行、後続のクエリにおける同一データなど)、リクエストを再送信せず、キャッシュされた応答を再利用します。再利用された応答はトークンを消費せず、クエリごとのクォータにもカウントされず、プロバイダーの応答を待つこともありません。
-
-リクエストは、ユーザー、関数、名前付きコレクションのプロバイダー・エンドポイント・API バージョン・API キー、モデル、その他のパラメータ (たとえば `max_tokens` や `dimensions`)、定数引数から導出される指示 (たとえば `aiClassify` のカテゴリ)、および入力によって識別されます。これらのいずれかが異なるリクエストはプロバイダーに送信されます。キャッシュされた応答はユーザーごとに保持されるため、別のユーザーのリクエストに対してキャッシュされた応答を受け取ることはありません。`aiEmbed` と `aiSimilarity` は同じテキストに対して同一のリクエストを送信するため、キャッシュされた埋め込みを共有します。
-
-`temperature` が 0 以外のリクエストは、キャッシュから応答されることも、キャッシュに保存されることもありません。`temperature` が 0 以外の場合、モデルには毎回新しいサンプルが要求されるためです。`aiGenerate` (`0.7`) と `aiTranslate` (`0.3`) はデフォルトで 0 以外の `temperature` を使用します。これらの関数でキャッシュを利用するには、パラメーターマップで `temperature` を `0` に設定してください。
-
-次の場合、キャッシュは効果がありません。
-
-* すべての入力が異なる場合。
-* リクエストが失敗した場合、またはクォータを使い切ったために行がスキップされた場合。失敗はキャッシュされません。失敗したリクエストを共有する同じ入力の行もデフォルト値となり、後続のリクエストでは入力が再度送信されます。
-* 複数のスレッドが同時に同じリクエストを行う場合。スレッドは他のスレッドの応答を待たないため、それぞれが個別にリクエストを送信する可能性があります。
-
-キャッシュは次の 3 つの設定で設定します。
-
-* [`use_ai_call_result_cache`](/ja/reference/settings/session-settings) は、クエリでキャッシュを使用するかどうかを切り替えます。デフォルトで有効です。
-* [`ai_call_result_cache_size`](/ja/reference/settings/server-settings/settings) は、キャッシュの最大サイズをバイト単位で指定するサーバー設定で、デフォルトは 64 MiB です。キャッシュが満杯になると、空きを確保するために一部の応答が破棄されます。`0` を指定するとキャッシュが無効になり、すべての応答が破棄されます。この設定はランタイムに変更できます。
-* [`ai_call_result_cache_ttl`](/ja/reference/settings/server-settings/settings) は、キャッシュされた応答を使用する期間を秒単位で指定するサーバー設定です。キャッシュされた応答がこれより古い場合、リクエストは再度プロバイダーに送信されます。これは、プロバイダーが同じ名前のままモデルを更新する可能性がある場合に役立ちます。デフォルトの `0` は、応答が期限切れにならないことを意味します。この設定はランタイムに変更でき、すでにキャッシュにある応答にも適用されます。
-
-[`SYSTEM CLEAR AI CALL RESULT CACHE`](/ja/reference/statements/system) は、キャッシュされたすべての応答を削除します。
-
-たとえば、次のクエリは異なるレビューをそれぞれ 1 回だけ翻訳し、同じレビューを翻訳する後続のクエリはリクエストを一切送信しません。
-
-```sql
-SELECT aiTranslate(review, 'French', map('credentials', 'ai_credentials', 'temperature', '0'))
-FROM reviews;
-```
-
-`AICallResultCacheHits` と `AICallResultCacheMisses` ([オブザーバビリティ](#observability) を参照) は、キャッシュされた応答を再利用したリクエストの数と、再利用しなかったリクエストの数を示します。`AICallResultCacheEvictions` は、キャッシュが満杯になったか、有効期限 (TTL) を過ぎたために削除された応答の数を示します。キャッシュのサイズは、[`system.metrics`](/ja/reference/system-tables/metrics) の現在値メトリクス `AICallResultCacheBytes` と `AICallResultCacheCells` で確認できます。
-
 ### スループット {#throughput}
 
 AI関数は、そのスループットがローカルの CPU や I/O ではなく、リクエスト送信先のリモートエンドポイントによってほぼ完全に左右されるという点で、従来の多くの ClickHouse 関数とは異なります。そのため、ClickHouse 全体で使用される標準の `max_threads` を超えて同時実行度を高めることで、大きな効果が得られます。こうした理由から、リクエストはサーバー全体で共有される専用のスレッドプールから発行されます。そのサイズ (サーバー設定 `ai_function_max_thread_pool_size`) によって、すべてのクエリを合わせてサーバー全体で同時に処理中にできる AIプロバイダーへのリクエスト数の上限が決まります。
@@ -257,73 +189,41 @@ AI関数は、そのスループットがローカルの CPU や I/O ではな�
 
 ## サポートされているプロバイダー {#supported-providers}
 
-| プロバイダー                | `provider` の値 | チャット関数 | 注記                                                                                                                                                                        |
-| --------------------- | ------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OpenAI                | `'openai'`    | はい     | デフォルトのプロバイダーです。                                                                                                                                                           |
-| Anthropic             | `'anthropic'` | はい     | `/v1/messages` エンドポイント を使用します。                                                                                                                                            |
-| HuggingFace TEI       | `'openai'`    | いいえ    | `aiEmbed` および `aiSimilarity` 用の OpenAI-compatible な埋め込みサーバーです。トークン使用量は報告しません。                                                                                             |
-| OpenRouter            | `'openai'`    | はい     | OpenAI-compatible です。テキスト関数には `https://openrouter.ai/api/v1/chat/completions` を、埋め込み関数には `https://openrouter.ai/api/v1/embeddings` を使用します。モデル名は `<vendor>/<model>` の形式です。 |
-| vLLM, Ollama, LiteLLM | `'openai'`    | はい     | OpenAI-compatible なサーバーです。                                                                                                                                                |
+| プロバイダー    | `provider` の値 | チャット関数 | 注記                              |
+| --------- | ------------- | ------ | ------------------------------- |
+| OpenAI    | `'openai'`    | はい     | デフォルトのプロバイダーです。                 |
+| Anthropic | `'anthropic'` | はい     | `/v1/messages` endpoint を使用します。 |
 
 ## オブザーバビリティ {#observability}
 
-AI 関数のアクティビティは、ClickHouse の [ProfileEvents](/ja/reference/system-tables/query_log) で追跡されます。
+AI 関数のアクティビティは、ClickHouse の [ProfileEvents](/ja/reference/system-tables/query_log) で追跡できます。
 
-| ProfileEvent                 | 説明                                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `AIAPICalls`                 | AIプロバイダーに送信されたHTTPリクエストの数。                                                                                   |
-| `AIInputTokens`              | 消費された入力トークンの合計 (キャッシュの読み取りおよび書き込みを含む)。                                                                       |
-| `AIOutputTokens`             | 消費された出力トークンの合計。                                                                                              |
-| `AICacheReadTokens`          | プロバイダーのプロンプトキャッシュから読み取られた入力トークン。                                                                             |
-| `AICacheWriteTokens`         | プロバイダーのプロンプトキャッシュに書き込まれた入力トークン。                                                                              |
-| `AIRequestMicroseconds`      | AIプロバイダーの呼び出しに費やされた合計時間 (リクエストのシリアライゼーション、HTTP の往復、応答のパースを含む)。失敗した試行の時間を含み、再試行のバックオフ時間は含みません。                |
-| `AIRetryBackoffMicroseconds` | 失敗したAIプロバイダー呼び出しを再試行するまでの待機に費やされた合計時間。                                                                       |
-| `AIRowsProcessed`            | 結果を受け取った行の数。                                                                                                 |
-| `AIRowsSkipped`              | スキップされた行の数 (クォータ超過時、または `ai_function_throw_on_error = 0` でエラーが発生した場合)。                                       |
-| `AICallResultCacheHits`      | [AI 呼び出し結果キャッシュ](#ai-call-result-cache)から応答が返されたリクエストの数。                                                     |
-| `AICallResultCacheMisses`    | [AI 呼び出し結果キャッシュ](#ai-call-result-cache)に見つからなかったリクエストの数。                                                     |
-| `AICallResultCacheEvictions` | キャッシュが満杯になったため、または `ai_call_result_cache_ttl` より古くなったために [AI 呼び出し結果キャッシュ](#ai-call-result-cache)から削除された応答の数。 |
+| ProfileEvent      | Description                                                       |
+| ----------------- | ----------------------------------------------------------------- |
+| `AIAPICalls`      | AI provider に送信された HTTP リクエスト数。                                   |
+| `AIInputTokens`   | 消費された入力トークンの合計数。                                                  |
+| `AIOutputTokens`  | 消費された出力トークンの合計数。                                                  |
+| `AIRowsProcessed` | 結果が返された行数。                                                        |
+| `AIRowsSkipped`   | スキップされた行数 (クォータ超過、または `ai_function_throw_on_error = 0` の場合のエラー) 。 |
 
-時間は実行およびスレッドをまたいで合算されるため、クエリの実経過時間を超えることがあります。
-`AIRequestMicroseconds` を `AIAPICalls` で割ると、失敗した試行を含む平均リクエストレイテンシを求められます。
-これらのカウンターはクエリ単位の値であり、リクエストごとのレイテンシ情報は得られません。
-1 つのクエリで複数のAI関数を呼び出した場合、それぞれの値は合算されます。
-
-`AICacheReadTokens` と `AICacheWriteTokens` は `AIInputTokens` の部分集合であり、別途加算されるトークンではありません。これらはプロバイダーが報告したキャッシュの読み取り/書き込みを示すもので、ClickHouse の [AI 呼び出し結果キャッシュ](#ai-call-result-cache)とは無関係です。キャッシュ使用量を報告しないプロバイダーの場合、キャッシュトークンは
-0 として計上されます。
-
-これらのイベントは、次のようにクエリできます。
+これらのイベントをクエリします。
 
 ```sql
-SYSTEM FLUSH LOGS;
-
 SELECT
-    query_duration_ms,
     ProfileEvents['AIAPICalls'] AS api_calls,
-    ProfileEvents['AIRequestMicroseconds'] / 1000 AS request_ms,
-    request_ms / nullIf(api_calls, 0) AS mean_request_ms,
-    ProfileEvents['AIRetryBackoffMicroseconds'] / 1000 AS retry_backoff_ms,
-    ProfileEvents['AIRowsProcessed'] AS rows_processed,
-    ProfileEvents['AIRowsSkipped'] AS rows_skipped,
     ProfileEvents['AIInputTokens'] AS input_tokens,
-    ProfileEvents['AIOutputTokens'] AS output_tokens,
-    ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
-    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
-    ProfileEvents['AICallResultCacheHits'] AS result_cache_hits
+    ProfileEvents['AIOutputTokens'] AS output_tokens
 FROM system.query_log
 WHERE query_id = 'query_id'
-AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+AND type = 'QueryFinish'
 ORDER BY event_time DESC;
 ```
 
-`log_queries` と `log_profile_events` はデフォルトで有効になっており、これらのイベントは `system.query_log` に記録されます。
-サーバー全体の累計値は `system.events` でも確認できます。
-
 {/*
-    以下のタグ内の内容は、ドキュメントフレームワークのビルド時に
-    system.functions から生成されたドキュメントに置き換えられます。タグを変更または削除しないでください。
-    参照: https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
-    */}
+  以下のタグ内の内容は、ドキュメントフレームワークのビルド時に
+  system.functions から生成されたドキュメントに差し替えられます。タグは変更したり削除したりしないでください。
+  参照: https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
+  */}
 
 {/*AUTOGENERATED_START*/}
 

@@ -67,8 +67,6 @@ do
     filter "$table" "as_int = 1 OR as_string = '0'"
 done
 
-# The latest metadata indexes no columns (`delta.dataSkippingNumIndexedCols` is 0), and the kernel reads the stats of
-# the indexed columns only, so the stats of the older files skip nothing.
 table=data-skipping-change-stats-collected-across-versions
 filter "$table" "1"
 filter "$table" "col1 = 0"

@@ -3,7 +3,7 @@
 name: AutoReleases
 on:
   schedule:
-    - cron: 45 5 * * *
+    - cron: 45 11 * * *
   workflow_dispatch:
     inputs:
       dry-run:
