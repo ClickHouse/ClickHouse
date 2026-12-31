@@ -51,6 +51,8 @@ ALTER TABLE dst_d ADD COLUMN `n.a` Array(UInt8) DEFAULT [7];
 CREATE TABLE buf_d (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt8)), `n.c` Array(String))
 ENGINE = Buffer(currentDatabase(), dst_d, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT k, n.b FROM buf_d;
+SELECT k, n.a, n.b FROM buf_d;
+SELECT k, n.c, n.b FROM buf_d PREWHERE has(n.a, 7);
 
 SELECT '-- a Memory destination';
 CREATE TABLE dst_m (k UInt8, `n.a` Array(UInt8)) ENGINE = Memory;

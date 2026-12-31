@@ -599,31 +599,33 @@ void StorageBuffer::read(
                 {
                     /// With the types of the elements, because `getSmallestColumn` does not tell arrays apart.
                     NamesAndTypesList sources;
-                    /// Parts that do not store such an array evaluate its default, which can have other sizes.
-                    NamesAndTypesList sources_with_default;
                     for (const auto & [name, _] : getNestedSizesSourcesInPart(
                              {nested_name}, our_table_columns, destination_table_columns, nullptr, share_nested_offsets))
                     {
                         if (Nested::splitName(name).second.empty())
                             continue;
 
-                        const auto type = destination_table_columns.getPhysical(name).type;
-                        NameAndTypePair source(name, assert_cast<const DataTypeArray &>(*type).getNestedType());
-                        if (std::ranges::contains(columns_intersection, name))
-                        {
-                            sources = {source};
-                            break;
-                        }
-
-                        if (local_context->getAccess()->isGranted(
+                        if (std::ranges::contains(columns_intersection, name)
+                            || local_context->getAccess()->isGranted(
                                 AccessType::SELECT, storage_id.getDatabaseName(), storage_id.getTableName(),
                                 destination_table_columns.getColumnNamesForSelectAccessCheck({name}, local_context, storage_id)))
-                            (destination_table_columns.hasDefault(name) ? sources_with_default : sources).push_back(source);
+                        {
+                            const auto type = destination_table_columns.getPhysical(name).type;
+                            sources.emplace_back(name, assert_cast<const DataTypeArray &>(*type).getNestedType());
+                        }
                     }
                     if (sources.empty())
-                        sources = std::move(sources_with_default);
-                    if (sources.empty())
                         continue;
+
+                    auto prefer = [&](auto && is_preferred)
+                    {
+                        if (std::ranges::any_of(sources, is_preferred))
+                            sources.remove_if([&](const auto & source) { return !is_preferred(source); });
+                    };
+                    /// Parts that do not store an array with a default evaluate the default, which can have other sizes.
+                    prefer([&](const auto & source) { return !destination_table_columns.hasDefault(source.name); });
+                    /// An array that the query reads anyway costs nothing.
+                    prefer([&](const auto & source) { return std::ranges::contains(columns_intersection, source.name); });
 
                     const auto name = ExpressionActions::getSmallestColumn(sources).name;
                     if (!std::ranges::contains(columns_intersection, name))
@@ -781,15 +783,21 @@ void StorageBuffer::read(
                     if (!nested_members_to_fill.empty())
                     {
                         const auto read_header = query_plan.getCurrentHeader();
+                        /// Only the chosen arrays: the query can read other arrays of the `Nested`, with other sizes.
+                        Block sizes_header;
                         NamesAndTypesList columns;
-                        for (const auto & column : *read_header)
-                            if (!nested_sizes_sources_to_drop.contains(column.name))
-                                columns.emplace_back(column.name, column.type);
+                        for (const auto & name : nested_sizes_sources)
+                        {
+                            const auto & source = read_header->getByName(name);
+                            sizes_header.insert(source);
+                            if (!nested_sizes_sources_to_drop.contains(name))
+                                columns.emplace_back(source.name, source.type);
+                        }
                         for (const auto & member : nested_members_to_fill)
                             if (!columns.contains(member.getNameInStorage()))
                                 columns.emplace_back(member.getNameInStorage(), member.getTypeInStorage());
 
-                        auto filling_dag = addMissingDefaults(*read_header, columns, our_table_columns, local_context);
+                        auto filling_dag = addMissingDefaults(sizes_header, columns, our_table_columns, local_context);
                         auto extracting_dag = createSubcolumnsExtractionActions(
                             Block(filling_dag.getResultColumns()), nested_members_to_fill.getNames(), local_context, &our_table_columns, /*with_ephemeral=*/ false);
 
