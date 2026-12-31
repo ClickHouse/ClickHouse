@@ -423,14 +423,25 @@ SinkPtr PartitionedStorageObjectStorageSink::createSinkForPartition(const String
     /// started writing the first object of the partition, so that an insert that cannot even start it
     /// fails without deleting a part of the old data. In HDFS, starting the first file of a rewrite already
     /// truncates it, see `StorageObjectStorage::createSink`.
+    /// If the cleanup fails, the sink is cancelled before it is destroyed, see `StorageObjectStorage::createSink`.
     if (query_settings.split_on_write_by_size_bytes && query_settings.truncate_on_insert && !names_are_generated)
-        removeStaleSplitObjectsByNumber(
-            *object_storage,
-            *configuration,
-            numbered_keys,
-            query_settings.create_new_file_on_insert,
-            getLogger("PartitionedStorageObjectStorageSink"),
-            check_key);
+    {
+        try
+        {
+            removeStaleSplitObjectsByNumber(
+                *object_storage,
+                *configuration,
+                numbered_keys,
+                query_settings.create_new_file_on_insert,
+                getLogger("PartitionedStorageObjectStorageSink"),
+                check_key);
+        }
+        catch (...)
+        {
+            sink->cancel();
+            throw;
+        }
+    }
 
     return sink;
 }

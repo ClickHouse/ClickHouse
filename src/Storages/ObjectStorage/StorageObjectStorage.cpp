@@ -1406,62 +1406,75 @@ SinkToStoragePtr StorageObjectStorage::createSink(
     /// does not replace the old one in S3 or Azure - that happens only when the object is committed - so a failed
     /// cleanup leaves the first object intact as well. HDFS is different: opening the first file for a rewrite
     /// truncates it immediately, exactly as for any insert with `hdfs_truncate_on_insert`, so there a failed cleanup
-    /// leaves the base file already emptied - the same as an insert that fails in the middle of writing the data.
+    /// loses the base file - the same as an insert that fails in the middle of writing the data.
     /// Running the cleanup first would not help: a failure to open the file would then lose the tail instead.
+    ///
+    /// If the cleanup fails, the sink is cancelled before it is destroyed: an uncancelled HDFS buffer would
+    /// finalize the starting file on destruction, leaving an empty file that a glob reads, and that a plain insert
+    /// would refuse as an existing one. A cancelled HDFS write deletes the file instead, and a cancelled S3 or Azure
+    /// upload leaves the previous object. The sink keeps the reservations of its keys alive while it cleans up.
     if (settings.truncate_on_insert)
     {
-        /// The same logger the storage uses; the sink is created from a static context.
-        const auto log = getLogger(fmt::format("Storage{}({})", configuration->getEngineName(), storage_id.getFullTableName()));
-
-        /// The cleanup set is taken from the live list of the paths, after the starting key has been reserved
-        /// above, and not from the snapshot taken at the beginning: a concurrent insert into the same table can
-        /// complete and publish its keys between that snapshot and the reservation, and this insert overwrites
-        /// the table, so it has to delete them as well. The inserts that have not completed yet still hold the
-        /// reservations of their keys, and the cleanup steps over them, see `removeStaleSplitObjects`.
-        const auto live_paths = configuration->getPaths();
-
-        /// A truncating insert split by size claims the whole numbered sequence, and so deletes every key
-        /// after the first one. An insert that is not split deletes only the keys written by a previous split
-        /// insert: the keys that an insert stepped aside into with `*_create_new_file_on_insert` alone are kept,
-        /// as before the splitting by size existed.
-        std::vector<String> stale_keys;
-        if (settings.split_on_write_by_size_bytes)
+        try
         {
-            stale_keys.reserve(live_paths.size() - 1);
-            for (auto it = live_paths.begin() + 1; it != live_paths.end(); ++it)
-                stale_keys.push_back(it->path);
+            /// The same logger the storage uses; the sink is created from a static context.
+            const auto log = getLogger(fmt::format("Storage{}({})", configuration->getEngineName(), storage_id.getFullTableName()));
+
+            /// The cleanup set is taken from the live list of the paths, after the starting key has been reserved
+            /// above, and not from the snapshot taken at the beginning: a concurrent insert into the same table can
+            /// complete and publish its keys between that snapshot and the reservation, and this insert overwrites
+            /// the table, so it has to delete them as well. The inserts that have not completed yet still hold the
+            /// reservations of their keys, and the cleanup steps over them, see `removeStaleSplitObjects`.
+            const auto live_paths = configuration->getPaths();
+
+            /// A truncating insert split by size claims the whole numbered sequence, and so deletes every key
+            /// after the first one. An insert that is not split deletes only the keys written by a previous split
+            /// insert: the keys that an insert stepped aside into with `*_create_new_file_on_insert` alone are kept,
+            /// as before the splitting by size existed.
+            std::vector<String> stale_keys;
+            if (settings.split_on_write_by_size_bytes)
+            {
+                stale_keys.reserve(live_paths.size() - 1);
+                for (auto it = live_paths.begin() + 1; it != live_paths.end(); ++it)
+                    stale_keys.push_back(it->path);
+            }
+            else
+            {
+                stale_keys = configuration->getSplitTailPaths();
+            }
+
+            if (!stale_keys.empty())
+            {
+                /// These objects were written by this table, and are deleted whatever their keys are - unless
+                /// a concurrent insert is still writing them, see `removeStaleSplitObjects`.
+
+                /// A key is dropped from the list of the paths only after the object is gone, so that a failure to
+                /// remove one leaves the table reading exactly the objects that are still there: neither the whole
+                /// tail when nothing could be removed, nor a key whose object the cleanup has already deleted.
+                removeStaleSplitObjects(
+                    *object_storage,
+                    *configuration,
+                    stale_keys,
+                    [&](const String & removed_key) { configuration->retirePath(removed_key); },
+                    log);
+            }
+            else if (settings.split_on_write_by_size_bytes && live_paths.size() == 1)
+            {
+                /// The table has no numbered tail of its own to delete - it either never had one, or lost it
+                /// on a reload. Only a truncating insert that is split by size claims the numbered sequence.
+                removeStaleSplitObjectsByNumber(
+                    *object_storage,
+                    *configuration,
+                    getNumberedFileNames(live_paths.front().path),
+                    settings.create_new_file_on_insert,
+                    log,
+                    check_key);
+            }
         }
-        else
+        catch (...)
         {
-            stale_keys = configuration->getSplitTailPaths();
-        }
-
-        if (!stale_keys.empty())
-        {
-            /// These objects were written by this table, and are deleted whatever their keys are - unless
-            /// a concurrent insert is still writing them, see `removeStaleSplitObjects`.
-
-            /// A key is dropped from the list of the paths only after the object is gone, so that a failure to
-            /// remove one leaves the table reading exactly the objects that are still there: neither the whole
-            /// tail when nothing could be removed, nor a key whose object the cleanup has already deleted.
-            removeStaleSplitObjects(
-                *object_storage,
-                *configuration,
-                stale_keys,
-                [&](const String & removed_key) { configuration->retirePath(removed_key); },
-                log);
-        }
-        else if (settings.split_on_write_by_size_bytes && live_paths.size() == 1)
-        {
-            /// The table has no numbered tail of its own to delete - it either never had one, or lost it
-            /// on a reload. Only a truncating insert that is split by size claims the numbered sequence.
-            removeStaleSplitObjectsByNumber(
-                *object_storage,
-                *configuration,
-                getNumberedFileNames(live_paths.front().path),
-                settings.create_new_file_on_insert,
-                log,
-                check_key);
+            sink->cancel();
+            throw;
         }
     }
 
