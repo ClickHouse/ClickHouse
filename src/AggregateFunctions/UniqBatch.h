@@ -28,7 +28,8 @@ void addBatchUniq(size_t row_begin, size_t row_end, AggregateDataPtr * places, s
                 continue;
 
             hashes[count] = get_hash(row);
-            sets[count++] = get_set(places[row] + place_offset);
+            sets[count] = get_set(places[row] + place_offset);
+            ++count;
         }
 
         for (size_t i = 0; i < count; ++i)

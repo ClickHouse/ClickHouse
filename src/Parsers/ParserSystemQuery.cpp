@@ -243,12 +243,12 @@ enum class SystemQueryTargetType : uint8_t
         }
         else
             return false;
-
-        if (database && ParserKeyword{Keyword::WITH_TABLES}.ignore(pos, expected))
-            res->with_tables = true;
     }
     else
         res->is_drop_whole_replica = true;
+
+    if (database && ParserKeyword{Keyword::WITH_TABLES}.ignore(pos, expected))
+        res->with_tables = true;
 
     return true;
 }
@@ -315,6 +315,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP COLUMNS CACHE", Type::CLEAR_COLUMNS_CACHE},
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
+            {"DROP AUTOMATIC PARALLEL REPLICAS CACHES", Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES},
             {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
@@ -1067,32 +1068,21 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     return false;
             }
 
-            ParserToken s_dot(TokenType::Dot);
-            ParserIdentifier table_parser(true);
-
             do
             {
-                ASTPtr table_first;
-                if (!table_parser.parse(pos, table_first, expected))
+                Pos entry_pos = pos;
+                String database;
+                String table;
+                if (!parseDatabaseAndTableName(pos, expected, database, table))
                 {
-                    if (res->tables.empty())
+                    /// `parseDatabaseAndTableName` may advance `pos` past `db.` before failing;
+                    /// only an untouched position means the optional table list was omitted.
+                    if (res->tables.empty() && pos == entry_pos)
                         break;
                     return false;
                 }
 
-                if (!s_dot.ignore(pos))
-                {
-                    res->tables.emplace_back(String{}, table_first->as<ASTIdentifier &>().full_name);
-                }
-                else
-                {
-                    ASTPtr table_second;
-                    if (!table_parser.parse(pos, table_second, expected))
-                        return false;
-                    res->tables.emplace_back(table_first->as<ASTIdentifier &>().full_name, table_second->as<ASTIdentifier &>().full_name);
-                }
-
-
+                res->tables.emplace_back(std::move(database), std::move(table));
             } while (ParserToken{TokenType::Comma}.ignore(pos, expected));
 
             break;
@@ -1551,15 +1541,26 @@ The fourth one is useful to remove metadata of dead replica when all other repli
 
 ## SYSTEM DROP DATABASE REPLICA {#drop-database-replica}
 
-Dead replicas of `Replicated` databases can be dropped using following syntax:
+Removes an inactive replica of a `Replicated` database from Keeper.
 
 ```sql
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM DATABASE database;
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'];
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPATH '/path/to/table/in/zk';
+SYSTEM DROP DATABASE REPLICA [ON CLUSTER cluster_name] 'replica_name' [FROM SHARD 'shard_name']
+    [FROM DATABASE database | FROM ZKPATH '/path/to/database/in/zk'] [WITH TABLES];
 ```
 
-Similar to `SYSTEM DROP REPLICA`, but removes the `Replicated` database replica path from ZooKeeper when there's no database to run `DROP DATABASE`. Please note that it does not remove `ReplicatedMergeTree` replicas (so you may need `SYSTEM DROP REPLICA` as well). Shard and replica names are the names that were specified in `Replicated` engine arguments when creating the database. Also, these names can be obtained from `database_shard_name` and `database_replica_name` columns in `system.clusters`. If the `FROM SHARD` clause is missing, then `replica_name` must be a full replica name in `shard_name|replica_name` format.
+Use `FROM DATABASE` to name a local database or `FROM ZKPATH` to specify its Keeper path when the database is no longer available locally.
+If you omit both clauses, the command applies to all `Replicated` databases on the server.
+
+Use the shard and replica names from the `Replicated` engine arguments or the `database_shard_name` and `database_replica_name` columns of `system.clusters`.
+If you omit `FROM SHARD`, specify the full replica name as `shard_name|replica_name`.
+
+By default, the command leaves `ReplicatedMergeTree` table replicas in Keeper.
+Add `WITH TABLES` to remove table replicas whose name matches the replica name as written in the query.
+For example, the following command removes table replicas named `r1` from `db` and then removes the database replica `s1|r1`.
+
+```sql
+SYSTEM DROP DATABASE REPLICA 'r1' FROM SHARD 's1' FROM DATABASE db WITH TABLES;
+```
 
 ## SYSTEM CLEAR|DROP UNCOMPRESSED CACHE {#drop-uncompressed-cache}
 
@@ -1583,6 +1584,14 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 ## SYSTEM CLEAR|DROP QUERY CONDITION CACHE {#drop-query-condition-cache}
 
 Clears the query condition cache.
+
+## SYSTEM CLEAR|DROP AUTOMATIC PARALLEL REPLICAS CACHES {#drop-automatic-parallel-replicas-caches}
+
+Clears everything that automatic parallel replicas (see the setting [`automatic_parallel_replicas_mode`](/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)) remembers from earlier executions of queries: the collected statistics and the outcomes of comparing query plans.
+The next execution of a query collects its statistics again before a decision is made for it.
+Queries that are running when the caches are cleared, including their parts on other replicas, can still store statistics after that.
+
+The caches are local to a server. Use `ON CLUSTER` to clear them on all servers of a cluster.
 
 ## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
 
@@ -2699,7 +2708,7 @@ SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFT
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
 SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
-SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]
+SYSTEM DROP DATABASE REPLICA [ON CLUSTER cluster_name] 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...] [WITH TABLES]
 SYSTEM FLUSH LOGS [table [, ...]]
 SYSTEM FLUSH ASYNC INSERT QUEUE [[db.]table [, ...]]
 SYSTEM FLUSH DISTRIBUTED [db.]name

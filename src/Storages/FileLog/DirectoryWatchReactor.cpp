@@ -635,7 +635,10 @@ size_t DirectoryWatchReactor::waitForEvents(std::array<struct kevent, max_events
         if (events[i].udata == this)
             has_commands = true;
         else
-            events[watcher_events++] = events[i];
+        {
+            events[watcher_events] = events[i];
+            ++watcher_events;
+        }
     }
     return watcher_events;
 }
