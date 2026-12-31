@@ -25,11 +25,11 @@
     <fill_query>OPTIMIZE TABLE fsm_unique_two_keys_left FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_two_keys_right FINAL</fill_query>
 
-    <!-- The second key column is the same everywhere, and every second key is missing on the right: no two keys in a row match. -->
+    <!-- The second key column is the same everywhere, and each side has a key of its own after every shared key: the keys two rows ahead match, the next ones do not. -->
     <create_query>CREATE TABLE fsm_unique_const_left (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)</create_query>
     <create_query>CREATE TABLE fsm_unique_const_right (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)</create_query>
-    <fill_query>INSERT INTO fsm_unique_const_left SELECT number, 7 FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO fsm_unique_const_right SELECT number, 7 FROM numbers_mt(10000000) WHERE number % 2 != 0</fill_query>
+    <fill_query>INSERT INTO fsm_unique_const_left SELECT number, 7 FROM numbers_mt(15000000) WHERE number % 3 != 2</fill_query>
+    <fill_query>INSERT INTO fsm_unique_const_right SELECT number, 7 FROM numbers_mt(15000000) WHERE number % 3 != 1</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_const_left FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_const_right FINAL</fill_query>
 
