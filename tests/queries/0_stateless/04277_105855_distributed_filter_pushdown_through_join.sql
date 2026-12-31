@@ -16,6 +16,8 @@ SET allow_push_predicate_ast_for_distributed_subqueries = 1;
 SET prefer_localhost_replica = 0;
 SET enable_parallel_replicas = 0;
 SET joined_subquery_requires_alias = 0;
+-- The check below reads the SQL text sent to the shards, which a serialized query plan does not have.
+SET serialize_query_plan = 0;
 
 DROP TABLE IF EXISTS t_left_join_pushdown_left;
 DROP TABLE IF EXISTS t_left_join_pushdown_right;
