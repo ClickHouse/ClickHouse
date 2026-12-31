@@ -1167,7 +1167,8 @@ String MergeTreeLeaderElection::buildReaderFileContent()
     writeString(R"(,"incarnation":)", out);
     writeJSONString(incarnation, out, format_settings);
     writeString(R"(,"sequence":)", out);
-    writeIntText(++reader_write_sequence, out);
+    ++reader_write_sequence;
+    writeIntText(reader_write_sequence, out);
     /// The leader must not consider this file expired sooner than this, even if its own `session_timeout` is shorter.
     writeString(R"(,"session_timeout_ms":)", out);
     writeIntText(session_timeout_ms, out);

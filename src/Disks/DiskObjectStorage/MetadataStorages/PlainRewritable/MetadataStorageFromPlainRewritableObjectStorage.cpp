@@ -1869,7 +1869,8 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
                 /// The condition tells one file from another only if no two files have the same ETag, and two files
                 /// with the same state would have (see `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID`). The token is
                 /// unique among the writers, and the number among the files of this one.
-                publication_id = fmt::format("{}.{}", snapshot_writer_token, ++snapshot_publication_number);
+                ++snapshot_publication_number;
+                publication_id = fmt::format("{}.{}", snapshot_writer_token, snapshot_publication_number);
 
                 /// Whatever happens to the request, the file is not known until it is looked at again: the request may
                 /// fail because another server replaced the file, or fail after the object storage has applied it.
