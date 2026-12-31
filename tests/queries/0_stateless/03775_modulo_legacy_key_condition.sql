@@ -137,6 +137,28 @@ SELECT count() FROM t_modulo_legacy_pruned WHERE c0 % 16 = -3;
 EXPLAIN indexes = 1
 SELECT count() FROM t_modulo_legacy_pruned WHERE c0 % 16 = -3;
 
+-- Inside another function the type matters as well: `hex` of the `Int16` from `modulo` is `FFFD`, of the stored `Int8` it is `FD`.
+DROP TABLE IF EXISTS t_modulo_legacy_wrapped;
+CREATE TABLE t_modulo_legacy_wrapped (c0 Int32) ENGINE = MergeTree PARTITION BY hex(c0 % 16) ORDER BY c0;
+INSERT INTO t_modulo_legacy_wrapped SELECT number - 20 FROM numbers(40);
+SELECT count() FROM t_modulo_legacy_wrapped WHERE hex(c0 % 16) = 'FFFD';
+SELECT count() FROM t_modulo_legacy_wrapped WHERE c0 % 16 = -3;
+SET analyze_index_match_key_by_structure = 1;
+SELECT count() FROM t_modulo_legacy_wrapped WHERE hex(c0 % 16) = 'FFFD';
+SELECT count() FROM t_modulo_legacy_wrapped WHERE c0 % 16 = -3;
+SET analyze_index_match_key_by_structure = 0;
+
+-- An unsigned dividend and a positive signed constant divisor agree at any widths.
+DROP TABLE IF EXISTS t_modulo_legacy_signed_constant;
+CREATE TABLE t_modulo_legacy_signed_constant (x UInt32) ENGINE = MergeTree PARTITION BY moduloLegacy(x, toInt32(16)) ORDER BY x SETTINGS index_granularity = 1;
+INSERT INTO t_modulo_legacy_signed_constant SELECT number FROM numbers(20);
+SELECT count() FROM t_modulo_legacy_signed_constant WHERE x % toInt32(16) = 3;
+
+EXPLAIN indexes = 1
+SELECT count() FROM t_modulo_legacy_signed_constant WHERE x % toInt32(16) = 3;
+
+DROP TABLE t_modulo_legacy_wrapped;
+DROP TABLE t_modulo_legacy_signed_constant;
 DROP TABLE t_modulo_legacy_unsigned_divisor;
 DROP TABLE t_modulo_legacy_wide_divisor;
 DROP TABLE t_modulo_legacy_narrow_result;
