@@ -351,6 +351,7 @@ namespace Setting
     extern const SettingsMilliseconds async_insert_poll_timeout_ms;
     extern const SettingsBool azure_allow_parallel_part_upload;
     extern const SettingsString cluster_for_parallel_replicas;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool cloud_mode;
     extern const SettingsString default_format;
@@ -439,6 +440,7 @@ namespace Setting
     extern const SettingsBool use_page_cache_with_distributed_cache;
     extern const SettingsUInt64 use_structure_from_insertion_table_in_table_functions;
     extern const SettingsString workload;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsDouble weight;
     extern const SettingsDouble weight_lowering_factor;
     extern const SettingsDouble weight_lowering_age_seconds;
@@ -2137,17 +2139,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
     }
 
     return common_warnings;
-}
-
-/// TODO: remove, use `getTempDataOnDisk`
-VolumePtr Context::getGlobalTemporaryVolume() const
-{
-    SharedLockGuard lock(shared->mutex);
-    /// Calling this method we just bypass the `temp_data_on_disk` and write to the file on the volume directly.
-    /// Volume is the same for `root_temp_data_on_disk` (always set) and `temp_data_on_disk` (if it's set).
-    if (shared->temporary_volume_legacy)
-        return shared->temporary_volume_legacy;
-    return nullptr;
 }
 
 TemporaryDataOnDiskScopePtr Context::getTempDataOnDisk() const
@@ -3854,6 +3845,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4150,6 +4143,8 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4181,6 +4176,11 @@ StoragePtr Context::getViewSource() const
 void Context::clearViewSource()
 {
     view_source.reset();
+}
+
+bool Context::ignoresAdditionalTableFilters(const IStorage & storage) const
+{
+    return view_source_ignores_additional_table_filters && &storage == view_source.get();
 }
 
 bool Context::displaySecretsInShowAndSelect() const
@@ -4275,6 +4275,9 @@ void Context::applySettingChangeWithLock(const SettingChange & change, const std
         /// the check has to happen here, where the change is still whole.
         settings->checkShorthandChange(change);
         setSettingWithLock(change.name, change.value, lock);
+        /// Filters that a clause of the view's query sets, even to the value the caller has, are the view's own.
+        if (change.name == "additional_table_filters")
+            view_source_ignores_additional_table_filters = false;
         contextSanityClampSettingsWithLock(*this, *settings, lock);
         reportObsoleteSettingChange(change);
     }
@@ -4985,12 +4988,15 @@ void Context::makeQueryContext()
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
+    /// A merge or mutation is suspended between steps and would keep its CPU slots while it does not run, see #111347.
+    (*settings)[Setting::use_concurrency_control] = false;
     (*settings)[Setting::workload] = merge_tree_settings[MergeTreeSetting::merge_workload].value.empty() ? getMergeWorkload() : merge_tree_settings[MergeTreeSetting::merge_workload];
 }
 
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
+    (*settings)[Setting::use_concurrency_control] = false; /// See makeQueryContextForMerge
     (*settings)[Setting::workload]
         = merge_tree_settings[MergeTreeSetting::mutation_workload].value.empty() ? getMutationWorkload() : merge_tree_settings[MergeTreeSetting::mutation_workload];
 
@@ -9279,20 +9285,30 @@ void Context::setDashboardsConfig(const Poco::Util::AbstractConfiguration & conf
     }
 }
 
-CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+static const CompressionCodecSelector & getCompressionCodecSelector(const ContextSharedPart & shared)
 {
-    callOnce(shared->compression_codec_selector_initialized, [&]
+    callOnce(shared.compression_codec_selector_initialized, [&]
     {
         constexpr auto config_name = "compression";
-        auto config = shared->getConfig();
+        auto config = shared.getConfig();
 
         if (config->has(config_name))
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>(*config, config_name);
         else
-            shared->compression_codec_selector = std::make_unique<CompressionCodecSelector>();
+            shared.compression_codec_selector = std::make_unique<CompressionCodecSelector>();
     });
 
-    return shared->compression_codec_selector->choose(part_size, part_size_ratio);
+    return *shared.compression_codec_selector;
+}
+
+CompressionCodecPtr Context::chooseCompressionCodec(size_t part_size, double part_size_ratio) const
+{
+    return getCompressionCodecSelector(*shared).choose(part_size, part_size_ratio);
+}
+
+std::vector<CompressionCodecPtr> Context::getAllCompressionCodecs() const
+{
+    return getCompressionCodecSelector(*shared).getAllCodecs();
 }
 
 
@@ -10388,7 +10404,7 @@ StorageID Context::resolveStorageIDImpl(StorageID storage_id, StorageNamespace w
     return StorageID::createEmpty();
 }
 
-void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, [[maybe_unused]] bool attach_existing)
+void Context::initZooKeeperMetadataTransaction(ZooKeeperMetadataTransactionPtr txn, bool attach_existing)
 {
     chassert(!metadata_transaction);
     chassert(attach_existing || query_context.lock().get() == this);

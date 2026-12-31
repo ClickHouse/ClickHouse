@@ -127,6 +127,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int UNFINISHED;
     extern const int INCORRECT_QUERY;
     extern const int ALL_CONNECTION_TRIES_FAILED;
     extern const int NO_ACTIVE_REPLICAS;
@@ -238,6 +239,7 @@ DatabaseReplicated::DatabaseReplicated(
     const String & zookeeper_path_,
     const String & shard_name_,
     const String & replica_name_,
+    bool arguments_depend_on_database_name_,
     DatabaseReplicatedSettings db_settings_,
     bool loading_from_existing_metadata,
     ContextPtr context_)
@@ -247,6 +249,7 @@ DatabaseReplicated::DatabaseReplicated(
     , shard_name(shard_name_)
     , replica_name(replica_name_)
     , replica_path(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", getFullReplicaName(shard_name, replica_name)))
+    , arguments_depend_on_database_name(arguments_depend_on_database_name_)
     , db_settings(std::move(db_settings_))
     , tables_metadata_digest(0)
 {
@@ -531,7 +534,8 @@ DatabaseReplicated::Shards DatabaseReplicated::fetchClusterTopology(bool all_gro
     constexpr int max_retries = 10;
     int iteration = 0;
     bool success = false;
-    while (++iteration <= max_retries)
+    ++iteration;
+    while (iteration <= max_retries)
     {
         host_ids.resize(0);
         host_groups.resize(0);
@@ -602,6 +606,7 @@ DatabaseReplicated::Shards DatabaseReplicated::fetchClusterTopology(bool all_gro
             success = false;
         if (success)
             break;
+        ++iteration;
     }
     if (!success)
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot get consistent cluster snapshot, "
@@ -2449,7 +2454,7 @@ std::map<String, String> DatabaseReplicated::getConsistentMetadataSnapshotImpl(
 
     size_t iteration = 0;
     auto metadata_path = zookeeper_path + "/metadata";
-    while (++iteration <= max_retries)
+    for (++iteration; iteration <= max_retries; ++iteration)
     {
         table_name_to_metadata.clear();
 
@@ -2904,6 +2909,49 @@ void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String &
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::renameDatabase");
     DatabaseAtomic::renameDatabase(query_context, new_name);
     getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
+}
+
+void DatabaseReplicated::exchangeDatabase(ContextPtr query_context, IDatabase & other_database)
+{
+    auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::exchangeDatabase");
+
+    auto * other = typeid_cast<DatabaseReplicated *>(&other_database);
+    if (!other)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Exchanging databases of different engines is not supported");
+
+    /// The arguments of the engine are expanded on every load of the database, with the name it has by then.
+    if (arguments_depend_on_database_name || other->arguments_depend_on_database_name)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot exchange Replicated databases whose engine arguments contain the macro {{database}}");
+
+    {
+        /// The DDL workers apply the replication logs by the names of the databases. There is no wait for them,
+        /// because the caller holds the locks that the entries of the logs need.
+        std::unique_lock replay_lock{replay_mutex, std::try_to_lock};
+        std::unique_lock other_replay_lock{other->replay_mutex, std::try_to_lock};
+        if (!replay_lock || !other_replay_lock)
+            throw Exception(ErrorCodes::UNFINISHED,
+                "Cannot exchange databases {} and {}, because one of them is applying its replication log. Try again later",
+                backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(other->getDatabaseName()));
+
+        DatabaseAtomic::exchangeDatabase(query_context, other_database);
+    }
+
+    tryUpdateDatabaseNameInZooKeeper();
+    other->tryUpdateDatabaseNameInZooKeeper();
+}
+
+void DatabaseReplicated::tryUpdateDatabaseNameInZooKeeper() const
+{
+    /// The node is for introspection only, and it is also written when the database is loaded.
+    try
+    {
+        getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot write the new name of the database to ZooKeeper");
+    }
 }
 
 void DatabaseReplicated::onDatabaseRenamed()
@@ -3536,6 +3584,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             zookeeper_path,
             shard_name,
             replica_name,
+            info.expanded_database,
             std::move(database_replicated_settings), loading_from_existing_metadata, args.context);
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{

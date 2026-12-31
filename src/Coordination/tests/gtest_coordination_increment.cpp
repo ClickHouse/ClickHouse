@@ -38,7 +38,8 @@ public:
     /// Preprocesses the request. It is processed by `process` with the returned zxid.
     int64_t preprocess(const ZooKeeperRequestPtr & request)
     {
-        const int64_t new_zxid = ++zxid;
+        ++zxid;
+        const int64_t new_zxid = zxid;
         storage_ptr->preprocessRequest(request, SESSION_ID, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         return new_zxid;
     }

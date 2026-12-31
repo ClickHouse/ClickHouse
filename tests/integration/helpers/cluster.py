@@ -62,7 +62,7 @@ from docker.models.containers import Container
 from kazoo.exceptions import KazooException
 from minio import Minio
 
-from . import ci_logs_export, pytest_xdist_logging_to_separate_files
+from . import ci_logs_export, docker_memory_admission, pytest_xdist_logging_to_separate_files
 from .redact import is_secret_env_name, redact_docker_inspect, redact_env
 from .client import Client, QueryRuntimeException, set_transport_error_describer
 from .hdfs_api import HDFSApi
@@ -2492,13 +2492,17 @@ class ClickHouseCluster:
         self.prometheus_writer_native_histograms = True
         env_variables["PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS"] = "true"
 
-    def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
-        self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
-        handler_urls = []
-        for host, port, path in self.prometheus_remote_write_handlers:
-            handler_urls.append(f"http://{host}:{port}/{path.strip('/')}")
-        handler_options = ", 'send_native_histograms': true" if self.prometheus_writer_native_histograms else ""
-        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'{handler_options}}}" for url in handler_urls]) + ']'
+    def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path, protobuf_message=None):
+        self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path, protobuf_message))
+        handlers = []
+        for host, port, path, message in self.prometheus_remote_write_handlers:
+            handler = f"'url': 'http://{host}:{port}/{path.strip('/')}'"
+            if self.prometheus_writer_native_histograms:
+                handler += ", 'send_native_histograms': true"
+            if message:
+                handler += f", 'protobuf_message': '{message}'"
+            handlers.append("{" + handler + "}")
+        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join(handlers) + ']'
 
     def setup_prometheus_remote_read_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_read_handlers.append((instance.hostname, handler_port, handler_path))
@@ -2571,6 +2575,7 @@ class ClickHouseCluster:
         with_ytsaurus=False,
         with_letsencrypt_pebble=False,
         handle_prometheus_remote_write=None,
+        handle_prometheus_remote_write_v2=None,
         handle_prometheus_remote_read=None,
         use_distributed_plan=None,
         hostname=None,
@@ -3075,6 +3080,10 @@ class ClickHouseCluster:
             )
         if handle_prometheus_remote_write:
             self.setup_prometheus_remote_write_handler(instance, env_variables, *handle_prometheus_remote_write)
+        if handle_prometheus_remote_write_v2:
+            self.setup_prometheus_remote_write_handler(
+                instance, env_variables, *handle_prometheus_remote_write_v2, protobuf_message="io.prometheus.write.v2.Request"
+            )
         if handle_prometheus_remote_read:
             self.setup_prometheus_remote_read_handler(instance, env_variables, *handle_prometheus_remote_read)
 
@@ -4449,6 +4458,10 @@ class ClickHouseCluster:
                 instance.env_variables.update(coverage_env)
 
         try:
+            docker_memory_admission.reserve(
+                self.project_name,
+                len(self.instances) + (3 if self.with_zookeeper or self.with_zookeeper_secure else 0),
+            )
             for instance in list(self.instances.values()):
                 logging.debug(f"Setup directory for instance: {instance.name}")
                 instance.create_dir()
@@ -5153,10 +5166,12 @@ class ClickHouseCluster:
                     ci_logs_export.setup_for_instance(self, instance)
 
             self.is_up = True
+            docker_memory_admission.settle(self.project_name)
             started_clusters.append(self)
             self.save_logs()
 
         except BaseException as e:
+            docker_memory_admission.release(self.project_name)
             logging.debug("Failed to start cluster: ")
             logging.debug(str(e))
             logging.debug(traceback.format_exc())
@@ -5334,6 +5349,7 @@ class ClickHouseCluster:
             )
 
         self.cleanup()
+        docker_memory_admission.release(self.project_name)
 
         if self.with_net_trics:
             try:
