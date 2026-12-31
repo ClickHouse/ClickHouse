@@ -2125,11 +2125,6 @@ void FileCache::removeFileSegmentIfExists(const Key & key, size_t offset, const 
         locked_key->removeFileSegmentIfExists(offset);
 }
 
-void FileCache::removePathIfExists(const String & path, const UserID & user_id)
-{
-    removeKeyIfExists(Key::fromPath(path), user_id);
-}
-
 void FileCache::removeAllReleasable(const UserID & user_id)
 {
     assertInitialized();
@@ -2946,6 +2941,10 @@ void FileCache::assertCacheCorrectness()
     {
         for (const auto & [_, file_segment_metadata] : locked_key)
         {
+            /// The file of an evicting or removed file segment may be deleted already.
+            if (file_segment_metadata->isEvictingOrRemoved(locked_key))
+                continue;
+
             chassert(file_segment_metadata->file_segment->assertCorrectness());
         }
     }, getInternalOrigin().user_id);
