@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 #include <Core/Joins.h>
+#include <Interpreters/RowRefs.h>
 #include <Interpreters/joinDispatch.h>
 #include <Common/Exception.h>
 
@@ -39,7 +40,13 @@ public:
     /// Single-disjunct flags indexed by `FindResult` offset; accessed via `std::atomic_ref` during probing.
     std::vector<UInt8> per_offset_flags;
 
+    /// A RIGHT or FULL join with one disjunct and unique right keys uses `per_row_flags` instead and has no `per_offset_flags`.
+    bool marks_rows_of_keys = false;
+
     UInt8 * offsetFlags() { return per_offset_flags.data(); }
+
+    /// The flags indexed by block and row for a join that marks the right row of a key, else null.
+    UsedFlagsForColumns * rowFlagsOfKeys() { return marks_rows_of_keys ? per_row_flags.data() : nullptr; }
 
     /// Could be set simultaneously from different threads.
     static void setUsedAt(UInt8 * flags, size_t offset)
@@ -47,6 +54,20 @@ public:
         std::atomic_ref<UInt8> flag(flags[offset]);
         if (!flag.load(std::memory_order_relaxed))
             flag.store(1, std::memory_order_relaxed);
+    }
+
+    /// `word` is the match word of a unique key: the ref of its only row.
+    static std::atomic_bool & flagOfRow(UsedFlagsForColumns * flags, UInt64 word)
+    {
+        chassert(refWordIsInline(word));
+        return flags[refWordBlockNo(word)][refWordRowNo(word)];
+    }
+
+    static void setUsedRow(UsedFlagsForColumns * flags, UInt64 word)
+    {
+        auto & flag = flagOfRow(flags, word);
+        if (!flag.load(std::memory_order_relaxed))
+            flag.store(true, std::memory_order_relaxed);
     }
 
     static bool setUsedOnceAt(UInt8 * flags, size_t offset)
