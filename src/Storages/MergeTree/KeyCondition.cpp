@@ -5345,29 +5345,10 @@ public:
 
     IFunctionBase::Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
-        if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(func.get()))
+        if (kind == Kind::RIGHT_CONST && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*func))
         {
-            if (dynamic_cast<FunctionDateOrDateTimeBase *>(adaptor->getFunction().get()) && kind == Kind::RIGHT_CONST)
-            {
-                auto time_zone = extractTimeZoneNameFromColumn(const_arg.column.get(), const_arg.name);
-
-                const IDataType * type_ptr = &type;
-                if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type_ptr))
-                    type_ptr = low_cardinality_type->getDictionaryType().get();
-
-                if (type_ptr->isNullable())
-                    type_ptr = static_cast<const DataTypeNullable &>(*type_ptr).getNestedType().get();
-
-                DataTypePtr type_with_time_zone;
-                if (typeid_cast<const DataTypeDateTime *>(type_ptr))
-                    type_with_time_zone = make_intrusive<DataTypeDateTime>(time_zone);
-                else if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type_ptr))
-                    type_with_time_zone = make_intrusive<DataTypeDateTime64>(dt64->getScale(), time_zone);
-                else
-                    return {}; /// In case we will have other types with time zone
-
-                return func->getMonotonicityForRange(*type_with_time_zone, left, right);
-            }
+            auto time_zone = extractTimeZoneNameFromColumn(const_arg.column.get(), const_arg.name);
+            return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*func, type, time_zone, left, right);
         }
         return func->getMonotonicityForRange(type, left, right);
     }
@@ -5704,16 +5685,16 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
                     if (is_valid_chain)
                     {
                         FunctionBasePtr func_with_const_arg = cur_node->function_base;
-                        if (cur_node->children.size() == 2)
+                        if (cur_node->children.size() == 2 && cur_node->children[1]->column
+                            && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*cur_node->function_base))
                         {
-                            const bool left_is_const = cur_node->children[0]->column != nullptr;
-                            const auto * const_child = left_is_const ? cur_node->children[0] : cur_node->children[1];
-                            ColumnWithTypeAndName const_arg{
-                                const_child->result_type->createColumnConst(0, (*const_child->column)[0]), const_child->result_type, ""};
+                            const auto * const_child = cur_node->children[1];
+                            ColumnPtr const_column = const_child->column;
+                            if (!isColumnConst(*const_column))
+                                const_column = ColumnConst::create(const_column->cloneResized(1), 1);
+                            ColumnWithTypeAndName const_arg{const_column, const_child->result_type, const_child->result_name};
                             func_with_const_arg = std::make_shared<FunctionWithOptionalConstArg>(
-                                cur_node->function_base,
-                                const_arg,
-                                left_is_const ? FunctionWithOptionalConstArg::Kind::LEFT_CONST : FunctionWithOptionalConstArg::Kind::RIGHT_CONST);
+                                cur_node->function_base, const_arg, FunctionWithOptionalConstArg::Kind::RIGHT_CONST);
                         }
                         is_valid_chain = allow_key_function(*func_with_const_arg, *next_node->result_type);
                     }

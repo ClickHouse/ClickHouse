@@ -12,6 +12,8 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionDateOrDateTime.h>
+#include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
@@ -43,6 +45,24 @@ static bool hasNullConstantArgument(const ActionsDAG::Node & node)
 }
 
 using InputNameMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_view>;
+
+/// The monotonicity of the function of `node` on the whole domain of its argument number `arg_pos` of the type `type`.
+/// A date and time function with a constant time zone argument, like `toRelativeHourNum(d, 'UTC')`,
+/// is evaluated in that time zone, not in the time zone of the type of `d`, so check its monotonicity there.
+static IFunctionBase::Monotonicity getFunctionNodeMonotonicity(const ActionsDAG::Node & node, size_t arg_pos, const IDataType & type)
+{
+    const Field unbounded{};
+    if (arg_pos == 0 && node.children.size() == 2 && node.children[1]->column
+        && FunctionDateOrDateTimeBase::isDateOrDateTimeFunction(*node.function_base))
+    {
+        ColumnPtr time_zone_column = node.children[1]->column;
+        if (!isColumnConst(*time_zone_column))
+            time_zone_column = ColumnConst::create(time_zone_column->cloneResized(1), 1);
+        auto time_zone = extractTimeZoneNameFromColumn(time_zone_column.get(), node.children[1]->result_name);
+        return FunctionDateOrDateTimeBase::getMonotonicityForRangeWithTimeZone(*node.function_base, type, time_zone, unbounded, unbounded);
+    }
+    return node.function_base->getMonotonicityForRange(type, unbounded, unbounded);
+}
 
 static MatchedTrees::Matches matchTreesImpl(
     const ActionsDAG::NodeRawConstPtrs & inner_dag,
@@ -465,7 +485,8 @@ static MatchedTrees::Matches matchTreesImpl(
                         const auto & child_match = matches[monotonic_child];
                         if (child_match.node)
                         {
-                            auto info = frame.node->function_base->getMonotonicityForRange(*monotonic_child->result_type, {}, {});
+                            const size_t monotonic_child_pos = std::ranges::find(frame.node->children, monotonic_child) - frame.node->children.begin();
+                            auto info = getFunctionNodeMonotonicity(*frame.node, monotonic_child_pos, *monotonic_child->result_type);
                             if (info.is_monotonic)
                             {
                                 MatchedTrees::Monotonicity monotonicity;
@@ -614,8 +635,7 @@ static bool isMonotonicChain(const ActionsDAG::Node * node, PossiblyMonotonicCha
         if (!keepsNullAndNaN(type, node->result_type))
             break;
 
-        const Field field{};
-        auto monotonicity = node->function_base->getMonotonicityForRange(*type, field, field);
+        auto monotonicity = getFunctionNodeMonotonicity(*node, pos, *type);
         if (!monotonicity.is_monotonic)
             break;
 

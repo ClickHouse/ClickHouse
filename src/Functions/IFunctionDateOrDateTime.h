@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeNullable.h>
 
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/TransformDateTime64.h>
@@ -42,6 +43,35 @@ class FunctionDateOrDateTimeBase : public IFunction
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override
     {
         return true;
+    }
+
+    /// Whether `function` is a function of this family, which takes an optional constant time zone as its second argument.
+    static bool isDateOrDateTimeFunction(const IFunctionBase & function)
+    {
+        const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&function);
+        return adaptor && dynamic_cast<const FunctionDateOrDateTimeBase *>(adaptor->getFunction().get());
+    }
+
+    /// The monotonicity of the function on the range [left, right] of an argument of the type `type`,
+    /// when the function is evaluated in the time zone `time_zone`. `nullptr` means the time zone of
+    /// the type, or the default time zone if the type has none, as in `getMonotonicityForRange`.
+    [[nodiscard]] virtual Monotonicity getMonotonicityForRangeInTimeZone(
+        const IDataType & type, const Field & left, const Field & right, const DateLUTImpl * time_zone) const = 0;
+
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    {
+        return getMonotonicityForRangeInTimeZone(type, left, right, nullptr);
+    }
+
+    /// The monotonicity of `f(x, time_zone)` for a function `f` of this family, see `isDateOrDateTimeFunction`.
+    /// `getMonotonicityForRange` takes the time zone from the type of the argument, but the function
+    /// is evaluated in the time zone of its constant argument. `type` is the type of `x`.
+    static IFunctionBase::Monotonicity getMonotonicityForRangeWithTimeZone(
+        const IFunctionBase & function, const IDataType & type, const String & time_zone, const Field & left, const Field & right)
+    {
+        const auto & adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor &>(function);
+        const auto & date_function = dynamic_cast<const FunctionDateOrDateTimeBase &>(*adaptor.getFunction());
+        return date_function.getMonotonicityForRangeInTimeZone(type, left, right, &DateLUT::instance(time_zone));
     }
 
 protected:
@@ -108,7 +138,8 @@ public:
     static constexpr auto name = Transform::name;
     [[nodiscard]] String getName() const override { return name; }
 
-    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRangeInTimeZone(
+        const IDataType & type, const Field & left, const Field & right, const DateLUTImpl * time_zone) const override
     {
         if constexpr (std::is_same_v<typename Transform::FactorTransform, ZeroTransform>)
         {
@@ -161,7 +192,8 @@ public:
                         else
                             return is_not_monotonic;
 
-                        auto result = getMonotonicityForRange(type, left.isNull() ? domain_min : left, right.isNull() ? domain_max : right);
+                        auto result = getMonotonicityForRangeInTimeZone(
+                            type, left.isNull() ? domain_min : left, right.isNull() ? domain_max : right, time_zone);
                         /// The factor is constant on the whole domain of the type (for example, `DateTime` holds only
                         /// unsigned timestamps, which are all after the epoch), so the function is always monotonic.
                         if (result.is_monotonic && left.isNull() && right.isNull())
@@ -173,9 +205,13 @@ public:
             }
 
             /// `LowCardinality` and `Nullable` carry no time zone of their own.
-            const DateLUTImpl * date_lut = &DateLUT::instance();
-            if (const auto * timezone = dynamic_cast<const TimezoneMixin *>(type_ptr))
-                date_lut = &timezone->getTimeZone();
+            const DateLUTImpl * date_lut = time_zone;
+            if (!date_lut)
+            {
+                date_lut = &DateLUT::instance();
+                if (const auto * timezone = dynamic_cast<const TimezoneMixin *>(type_ptr))
+                    date_lut = &timezone->getTimeZone();
+            }
 
             /// The function is monotonous on the [left, right] segment, if the factor transformation returns the same values for them.
 
