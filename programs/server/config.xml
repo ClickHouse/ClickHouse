@@ -910,12 +910,13 @@
 
         <!-- "CREATE TABLE ... AS source_table" gives the new table the secrets from the definition of the source table
              (for example, a password of its engine), which "SHOW CREATE TABLE" does not show.
-             By default, for backward compatibility it requires SELECT on the source table and no row policies on it.
-             If this setting is true it requires the INHERIT TABLE SECRETS privilege on the source table instead.
+             If this setting is true it requires the INHERIT TABLE SECRETS privilege on the source table.
              A user who can see the secrets (has the displaySecretsInShowAndSelect privilege, and both
              display_secrets_in_show_and_select and the format setting format_display_secrets_in_show_and_select
-             are true) does not need it. -->
-        <inherit_table_secrets_requires_grant>false</inherit_table_secrets_requires_grant>
+             are true) does not need it.
+             If this setting is false it requires SELECT on the source table and no row policies on it instead.
+             By default this setting is true. -->
+        <inherit_table_secrets_requires_grant>true</inherit_table_secrets_requires_grant>
 
         <!-- Whether `SET ROLE` and `SET DEFAULT ROLE` are refused when the session or the query is readonly.
              By default this setting is true. -->

@@ -610,7 +610,6 @@ For `NULL`, the function returns `42`, matching Spark's seed behavior.
     FunctionDocumentation wyHash64_documentation = {wyHash64_description, wyHash64_syntax, wyHash64_argument, {}, wyHash64_returned_value, wyHash64_example, wyHash64_introduced_in, wyHash64_category};
     factory.registerFunction<FunctionWyHash64>(wyHash64_documentation);
 
-#if USE_SSL
     FunctionDocumentation::Description halfMD5_description = R"(
 [Interprets](/reference/functions/regular-functions/type-conversion-functions#reinterpretAsString) all the input
 parameters as strings and calculates the MD5 hash value for each of them. Then combines hashes, takes the first 8 bytes of the hash of the
@@ -643,6 +642,5 @@ SELECT HEX(halfMD5('abc', 'cde', 'fgh'));
     FunctionDocumentation::Category halfMD5_category = FunctionDocumentation::Category::Hash;
     FunctionDocumentation halfMD5_documentation = {halfMD5_description, halfMD5_syntax, halfMD5_arguments, {}, halfMD5_returned_value, halfMD5_examples, halfMD5_introduced_in, halfMD5_category};
     factory.registerFunction<FunctionHalfMD5>(halfMD5_documentation);
-#endif
 }
 }

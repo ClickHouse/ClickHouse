@@ -735,7 +735,8 @@ private:
             return;
         }
 
-        candidates.values[candidates.size++] = value;
+        candidates.values[candidates.size] = value;
+        ++candidates.size;
     }
 
     template <typename SourceType, auto Transform>
@@ -953,7 +954,10 @@ public:
                     const HashValue x = rhs.buf[rhs_pos];
                     ++rhs_pos;
                     if (x && good(x))
-                        hash_value[cnt++] = x;
+                    {
+                        hash_value[cnt] = x;
+                        ++cnt;
+                    }
                 }
 
                 std::array<size_t, insert_many_batch_size> place_value_batch; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled by the loop below before read

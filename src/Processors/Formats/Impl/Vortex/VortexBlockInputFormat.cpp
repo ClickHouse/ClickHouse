@@ -392,9 +392,16 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
         if (kept.empty())
             kept.assign(mask.begin(), mask.end());
         else
+        {
             for (size_t row = 0, step_row = 0; row < num_rows; ++row)
+            {
                 if (kept[row])
-                    kept[row] = mask[step_row++];
+                {
+                    kept[row] = mask[step_row];
+                    ++step_row;
+                }
+            }
+        }
         rows = passed;
     }
 
@@ -955,7 +962,8 @@ VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<
 Chunk VortexBlockInputFormat::takePendingPiece()
 {
     auto & split = *pending_split;
-    DeliveredPiece piece = std::move(split.pieces[split.next_piece++]);
+    DeliveredPiece piece = std::move(split.pieces[split.next_piece]);
+    ++split.next_piece;
 
     if (split.next_piece == split.pieces.size())
     {
@@ -1275,11 +1283,16 @@ void VortexFileBucketInfo::serialize(WriteBuffer & buffer, size_t /*protocol_ver
 
 void VortexFileBucketInfo::deserialize(ReadBuffer & buffer, size_t /*protocol_version*/)
 {
+    /// The count comes from the peer, so the list grows as the elements arrive.
     size_t size = 0;
     readVarUInt(size, buffer);
-    bucket_ids.resize(size);
-    for (auto & bucket : bucket_ids)
+    bucket_ids.clear();
+    for (size_t i = 0; i < size; ++i)
+    {
+        size_t bucket = 0;
         readVarUInt(bucket, buffer);
+        bucket_ids.push_back(bucket);
+    }
 }
 
 String VortexFileBucketInfo::getIdentifier() const

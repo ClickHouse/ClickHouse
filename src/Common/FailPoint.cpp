@@ -24,6 +24,7 @@ namespace DB
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(projection_calculation_ignore_lightweight_delete_mask) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
+    PAUSEABLE_ONCE(external_authenticators_pause_after_ldap_check) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
@@ -98,6 +99,7 @@ namespace DB
     ONCE(smt_lightweight_snapshot_table_path_session_expired) \
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
+    PAUSEABLE_ONCE(mt_column_defaultness_stats_pause_after_parts_snapshot) \
     ONCE(smt_merge_task_sleep_in_prepare) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
@@ -121,6 +123,7 @@ namespace DB
     ONCE(azure_inject_poco_network_error_once) \
     REGULAR(azure_inject_bad_request) \
     REGULAR(check_data_part_retryable_error) \
+    REGULAR(check_data_part_s3_access_denied) \
     ONCE(distributed_cache_fail_request_in_the_middle_of_request) \
     ONCE(object_storage_queue_fail_commit_once) \
     ONCE(object_storage_queue_fail_commit_after_success) \
@@ -128,6 +131,7 @@ namespace DB
     ONCE(object_storage_queue_cancel_in_generate) \
     ONCE(object_storage_queue_sleep_in_generate) \
     ONCE(object_storage_queue_fail_tags_fetch) \
+    ONCE(object_storage_queue_fail_register_once) \
     ONCE(distributed_cache_fail_continue_request) \
     ONCE(distributed_cache_temp_drop_publication_response) \
     ONCE(distributed_cache_temp_fail_owner_handoff) \
@@ -156,7 +160,10 @@ namespace DB
     REGULAR(distributed_cache_wait_gap_buffered_on_seek) \
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
+    PAUSEABLE(file_cache_pause_eviction_after_removing_files) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
+    PAUSEABLE(file_cache_pause_cleanup_of_emptied_key) \
     PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
@@ -261,6 +268,7 @@ namespace DB
     ONCE(framing_pump_logs_throw) \
     ONCE(framing_exception_packet_throw) \
     ONCE(framing_throw_after_final_progress) \
+    PAUSEABLE(autocomplete_pause_before_parsing_history_query) \
     ONCE(local_connection_receive_packet_throw) \
     ONCE(write_buffer_valid_utf8_finalize_throw) \
     ONCE(http_output_finalize_throw) \
@@ -346,6 +354,8 @@ namespace DB
     PAUSEABLE_ONCE(database_replicated_pause_before_initial_query_execution) \
     PAUSEABLE_ONCE(database_replicated_pause_after_reading_log_pointer) \
     PAUSEABLE_ONCE(database_replicated_pause_after_snapshot_identity_check) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_marking_replica) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_removing_replica) \
     PAUSEABLE(database_replicated_pause_after_database_name_fetch) \
     REGULAR(remove_merge_tree_part_delay) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
@@ -363,6 +373,7 @@ namespace DB
     REGULAR(pulling_async_pipeline_executor_delay_first_pull) \
     REGULAR(slowdown_skip_index_read_result_build) \
     REGULAR(slowdown_index_analysis_per_part) \
+    PAUSEABLE(pause_before_primary_key_exclusion_search) \
     REGULAR(slowdown_vector_similarity_index_load) \
     ONCE(iceberg_writes_cleanup) \
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
@@ -470,6 +481,7 @@ namespace DB
     PAUSEABLE(mt_alter_pause_after_metadata_publish) \
     PAUSEABLE(insert_pause_before_reading_serialization_hints) \
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
+    REGULAR(rmt_mutations_finalizing_task_skip) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
     REGULAR(text_index_preprocessor_analysis_throw) \
@@ -543,9 +555,11 @@ namespace DB
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
     REGULAR(transaction_force_unknown_state_after_commit) \
+    REGULAR(transaction_hold_snapshot) \
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
+    PAUSEABLE_ONCE(unique_key_insert_pause_before_partition_guard) \
     PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
     ONCE(unique_key_merge_throw_before_publish) \
     ONCE(attach_to_group_failure) \
