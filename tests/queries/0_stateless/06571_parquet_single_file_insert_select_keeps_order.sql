@@ -29,14 +29,20 @@ SYSTEM STOP MERGES t_file;
 SYSTEM STOP MERGES t_s3;
 SYSTEM STOP MERGES t_file_filter;
 
-INSERT INTO t_file SELECT id FROM file(currentDatabase() || '_06571.parquet', Parquet);
-INSERT INTO t_s3 SELECT id FROM s3(s3_conn, filename = currentDatabase() || '_06571.parquet', format = Parquet);
+INSERT INTO t_file SELECT id FROM file(currentDatabase() || '_06571.parquet', Parquet) SETTINGS log_comment = '06571_file';
+INSERT INTO t_s3 SELECT id FROM s3(s3_conn, filename = currentDatabase() || '_06571.parquet', format = Parquet) SETTINGS log_comment = '06571_s3';
 INSERT INTO t_file_filter SELECT id FROM file(currentDatabase() || '_06571.parquet', Parquet) WHERE id < 1000000;
 
 -- The rows of the last eighth of the file in the parts written first.
 SELECT 'file', countIf(id >= 56000) FROM (SELECT id FROM t_file ORDER BY _block_number LIMIT 24000);
 SELECT 's3', countIf(id >= 56000) FROM (SELECT id FROM t_s3 ORDER BY _block_number LIMIT 24000);
 SELECT 'file, filter', countIf(id >= 56000) > 0 FROM (SELECT id FROM t_file_filter ORDER BY _block_number LIMIT 24000);
+
+-- The reads without a filter were split.
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['EngineFileLikeReadFiles'] > 1 FROM system.query_log
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06571_file', '06571_s3')
+ORDER BY log_comment;
 
 SELECT count(), sum(id) FROM t_file;
 SELECT count(), sum(id) FROM t_s3;

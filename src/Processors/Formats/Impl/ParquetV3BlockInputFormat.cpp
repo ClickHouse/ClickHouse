@@ -1184,7 +1184,8 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
     iota(order.data(), order.size(), size_t{0});
     const auto larger_first = [&](size_t a, size_t b) { return bucket_sizes[a] > bucket_sizes[b]; };
     /// The largest go first, so that the smallest are taken last. Without a filter, only within each group of
-    /// `num_readers` consecutive buckets, which are read at about the same time.
+    /// `num_readers` consecutive buckets, which are read at about the same time. An incomplete group comes first,
+    /// so that the last one is complete.
     const size_t group_size = has_filter ? num_buckets : num_readers;
     for (size_t end = num_buckets; end > 0; end -= std::min(group_size, end))
         std::stable_sort(order.begin() + (end - std::min(group_size, end)), order.begin() + end, larger_first);
