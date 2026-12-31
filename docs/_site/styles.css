@@ -4617,3 +4617,16 @@ ch-docs-search .ch-search .ch-search-bar { height: 56px; }
   .ch-search input { font-size: 16px; }
   .ch-search .ch-search-keys { display: none; }
 }
+/* The original Shiki block remains available for print and without JavaScript. */
+@media screen {
+    .code-block:has(> ch-sql-example[ready]) {
+        padding: 0;
+        border-radius: 0 !important;
+    }
+    .code-block:has(> ch-sql-example[ready]) > :not(ch-sql-example) {
+        display: none !important;
+    }
+}
+@media print {
+    ch-sql-example { display: none !important; }
+}
