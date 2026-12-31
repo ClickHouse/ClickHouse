@@ -675,10 +675,6 @@ static size_t addChildQueryGraph(
         *node, RelationStatsOptions{.find_single_node_read = &graph.context->optimization_settings.find_single_node_read});
 
     std::optional<size_t> num_rows_from_cache = graph.context->statistics_context.getCachedHint(node);
-    /// A measured row count tells how close the upper bound is.
-    if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache)
-        stats.estimate_rests_on_upper_bound = false;
-
     if (graph.context->join_settings.use_hash_table_stats_for_join_reordering && num_rows_from_cache
         && (!stats.estimated_rows || num_rows_from_cache.value() < stats.estimated_rows.value()))
     {
@@ -1276,8 +1272,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats,
-            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key,
-            .estimate_rests_on_upper_bound = rel.estimate_rests_on_upper_bound};
+            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key};
 
         if (isMissingStatisticsSource(rel.source))
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
@@ -1452,7 +1447,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             bool swap_on_sizes = join_swap_table.has_value()
                 ? join_swap_table.value()
                 : entry->join_method == JoinMethod::Hash && lhs_estimation && rhs_estimation
-                    && lhs_estimation.value() < rhs_estimation.value() && !relation_infos[right_rels].estimate_rests_on_upper_bound;
+                    && lhs_estimation.value() < rhs_estimation.value();
 
             bool flip_join = has_prepared_storage_at_left || (!has_prepared_storage_at_right && swap_on_sizes);
             /// A merge join keeps the sides the optimizer chose, the later joins rely on the order of its left input.

@@ -75,7 +75,6 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
-    aggregation_stats.estimate_rests_on_upper_bound = input_stats.estimate_rests_on_upper_bound;
     aggregation_stats.source = input_stats.source;
     for (const auto & key : aggregator_params.keys)
     {
@@ -173,7 +172,6 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
     {
         stats.estimated_rows = limit;
         stats.estimate_assumes_unique_key = false;
-        stats.estimate_rests_on_upper_bound = false;
         if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
             stats.source = RowEstimateSource::NoStatistics;
     }
@@ -858,7 +856,6 @@ RelationStats estimateUnionStats(QueryPlan::Node & node, const UnionStep & union
         result.imprecise_estimate |= input_stats.imprecise_estimate;
         result.rows_exact &= input_stats.rows_exact;
         result.estimate_assumes_unique_key |= input_stats.estimate_assumes_unique_key;
-        result.estimate_rests_on_upper_bound |= input_stats.estimate_rests_on_upper_bound;
         /// One input without statistics makes the whole estimate one without statistics.
         if (input_stats.source != RowEstimateSource::Statistics && !isMissingStatisticsSource(result.source))
             result.source = input_stats.source;
@@ -903,7 +900,6 @@ RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const Inter
         }
     }
     result.imprecise_estimate = true;
-    result.estimate_rests_on_upper_bound = true;
     result.rows_exact = false;
     result.addTransformation(Unmodeled);
     keepOnlyEnclosingValueRanges(result.column_stats);
@@ -967,7 +963,6 @@ RelationStats estimateRelationStatsUnderFilter(
         if (isMissingStatisticsSource(stats->source))
             return {};
         stats->imprecise_estimate = true;
-        stats->estimate_rests_on_upper_bound = true;
     }
     return std::move(stats).value_or(RelationStats{});
 }

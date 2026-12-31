@@ -1247,17 +1247,12 @@ std::shared_ptr<DPJoinEntry> DPSubJoinOrderOptimizer::buildPhysicalPlan(const DP
     {
         const auto & left_rows = left->estimated_rows;
         const auto & right_rows = right->estimated_rows;
-        const auto rests_on_upper_bound = [&](const DPJoinEntry & input)
-        { return input.isLeaf() && query_graph.relation_stats[input.relation_id].estimate_rests_on_upper_bound; };
-        /// An upper bound can be far above the real count, so it does not prove that its side is the larger one.
-        const bool is_larger_side_known
-            = left_rows && right_rows && !rests_on_upper_bound(*left_rows < *right_rows ? *right : *left);
-        /// On equal estimates, or when an input has none (e.g. a `UNION ALL` subquery) or only an upper
-        /// bound that is the larger one, put the input with more relations on the left: the enumeration
-        /// reaches a lone relation against the rest first, and would otherwise build the hash table from
-        /// a whole subtree. Two single relations without an estimate keep their sides.
+        /// On equal estimates, or when an input has none (e.g. a `UNION ALL` subquery), put the input
+        /// with more relations on the left: the enumeration reaches a lone relation against the rest
+        /// first, and would otherwise build the hash table from a whole subtree. Two single
+        /// relations without an estimate keep their sides.
         const bool fewer_relations_left = std::popcount(entry.left) < std::popcount(entry.right);
-        const bool swap_sides = is_larger_side_known
+        const bool swap_sides = (left_rows && right_rows)
             ? (*left_rows < *right_rows || (*left_rows == *right_rows && fewer_relations_left))
             : fewer_relations_left;
 
