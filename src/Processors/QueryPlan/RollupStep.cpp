@@ -1,4 +1,4 @@
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -6,6 +6,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Port.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/RollupStep.h>
@@ -20,7 +21,6 @@ namespace QueryPlanSerializationSetting
 {
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
-    extern const QueryPlanSerializationSettingsBool enable_nullable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
@@ -54,39 +54,50 @@ static ITransformingStep::Traits getTraits()
     };
 }
 
-RollupStep::RollupStep(const SharedHeader & input_header_, Aggregator::Params params_, bool final_, bool use_nulls_)
-    : ITransformingStep(input_header_, std::make_shared<const Block>(generateOutputHeader(params_.getHeader(*input_header_, final_), params_.keys, use_nulls_)), getTraits())
-    , params(std::move(params_))
-    , keys_size(params.keys_size)
-    , final(final_)
-    , use_nulls(use_nulls_)
+RollupStep::RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_)
+    : ITransformingStep(description_.input_header, /*output_header=*/nullptr, getTraits()) /// The output header is made from the description below.
+    , description(std::move(description_))
+    , aggregation_settings(std::move(aggregation_settings_))
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `ROLLUP` levels (see
     /// `GroupByModifierTransform::merge`), and its aggregates carry no argument names, which the adaptive
     /// setup in the `Aggregator` constructor needs. So the switch is off for this step's own aggregator only.
-    params.enable_adaptive_aggregator = false;
+    aggregation_settings.enable_adaptive_aggregator = false;
+    output_header = makeOutputHeader();
 }
 
-ProcessorPtr addGroupingSetForTotals(SharedHeader header, const Names & keys, bool use_nulls, const BuildQueryPipelineSettings & settings, UInt64 grouping_set_number);
+ProcessorPtr addGroupingSetForTotals(SharedHeader header, size_t keys_size, bool use_nulls, const BuildQueryPipelineSettings & settings, UInt64 grouping_set_number);
 
 void RollupStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before RollupStep");
+
+    const size_t keys_size = description.keys.size();
+
     pipeline.resize(1);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
     {
         if (stream_type == QueryPipelineBuilder::StreamType::Totals)
-            return addGroupingSetForTotals(header, params.keys, use_nulls, settings, keys_size);
+            return addGroupingSetForTotals(header, keys_size, description.group_by_use_nulls, settings, keys_size);
 
-        auto transform_params = std::make_shared<AggregatingTransformParams>(header, std::move(params), true);
-        return std::make_shared<RollupTransform>(header, std::move(transform_params), use_nulls);
+        auto transform_params = std::make_shared<AggregatingTransformParams>(
+            header, makeGroupByModifierParams(description, aggregation_settings), true);
+        return std::make_shared<RollupTransform>(header, std::move(transform_params), description.group_by_use_nulls);
     });
 }
 
 void RollupStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(generateOutputHeader(params.getHeader(*input_headers.front(), final), params.keys, use_nulls));
+    description.rebind(input_headers.front());
+    output_header = makeOutputHeader();
+}
+
+SharedHeader RollupStep::makeOutputHeader() const
+{
+    return std::make_shared<const Block>(
+        generateOutputHeader(description.getAggregatedHeader(), description.keys.size(), description.group_by_use_nulls));
 }
 
 QueryPlanStepPtr RollupStep::clone() const
@@ -96,28 +107,21 @@ QueryPlanStepPtr RollupStep::clone() const
 
 void RollupStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    /// Only the parameters the transform's block merge reads; the reader rebuilds merge-only
-    /// `Aggregator::Params` from them, like `MergingAggregatedStep` does.
-    settings[QueryPlanSerializationSetting::max_block_size] = params.max_block_size;
-    settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = params.min_hit_rate_to_use_consecutive_keys_optimization;
+    /// Only the parameters the transform's block merge reads; the reader rebuilds
+    /// `AggregationSettings` from them, like `MergingAggregatedStep` does.
+    settings[QueryPlanSerializationSetting::max_block_size] = aggregation_settings.max_block_size;
+    settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization] = aggregation_settings.min_hit_rate_to_use_consecutive_keys_optimization;
     /// Always `false`, for every peer: see `AggregatingStep::serializeSettings`.
     settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = false;
     /// Every version that can read a `Rollup` step also knows this setting name (see the gate in
     /// `serialize`), so unlike `AggregatingStep` no old-peer narrowing applies.
-    settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = params.enable_packed_string_keys;
-    /// A later name: a peer that knows it merges with the method of the aggregation that feeds this
-    /// step. A peer below the setting's version uses the serialized method for both (see
-    /// `AggregatingStep::serializeSettings`). The plan default `false` is that method too, so the name goes
-    /// on the wire only when the setting is on and the keys can take the method: a peer at the setting's
-    /// version that predates the name throws on it, because the setting is `IMPORTANT`.
-    if (params.enable_fixed_and_packed_string_keys
+    settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation] = description.methods.enable_packed_string_keys;
+    /// A later name. The plan default `false` is the serialized method, so the name goes on the wire only when the
+    /// setting is on and the keys can take the method.
+    if (description.methods.enable_fixed_and_packed_string_keys
         && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FIXED_AND_PACKED_STRING_KEYS_SETTING
-        && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, {}))
+        && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), description.getKeyNames(), {}))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
-    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
-        && version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING
-        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, {}))
-        settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation] = true;
 }
 
 void RollupStep::serialize(Serialization & ctx) const
@@ -131,22 +135,22 @@ void RollupStep::serialize(Serialization & ctx) const
             "the receiving server is too old for it", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROLLUP_STEP);
 
     UInt8 flags = 0;
-    if (final)
+    if (description.final)
         flags |= 1;
-    if (params.overflow_row)
+    if (description.overflow_row)
         flags |= 2;
-    if (use_nulls)
+    if (description.group_by_use_nulls)
         flags |= 4;
     writeIntBinary(flags, ctx.out);
 
-    writeVarUInt(params.keys.size(), ctx.out);
-    for (const auto & key : params.keys)
+    writeVarUInt(description.keys.size(), ctx.out);
+    for (const auto & key : description.getKeyNames())
         ctx.writeColumnName(key);
 
     /// The planner builds the rollup aggregates without argument names (the transform only merges
     /// states, so the argument columns do not exist in its input), which the generic
     /// `serializeAggregateDescriptions` rejects.
-    serializeAggregateDescriptionsWithoutArguments(params.aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptionsWithoutArguments(description.getAggregateDescriptions(), ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 }
 
 QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
@@ -170,9 +174,9 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptionsWithoutArguments(aggregates, ctx.in, ctx.max_type_complexity);
@@ -180,25 +184,31 @@ QueryPlanStepPtr RollupStep::deserialize(Deserialization & ctx)
 
     const auto & query_settings = ctx.context->getSettingsRef();
 
-    Aggregator::Params params(
+    /// The step does not give two-level buckets to another process, so its own aggregation can use the latest hash
+    /// version (see `AggregationHashVersion`).
+    const AggregationMethods methods{
+        .hash_version = AggregationHashVersion::Latest,
+        .enable_packed_string_keys = ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
+        .enable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation],
+    };
+
+    AggregationDescription description(
+        ctx.input_headers.front(),
         keys,
         aggregates,
-        overflow_row,
-        query_settings[Setting::max_threads],
-        ctx.settings[QueryPlanSerializationSetting::max_block_size],
-        ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
-        ctx.settings[QueryPlanSerializationSetting::enable_packed_string_keys_in_aggregation],
-        ctx.settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation]);
+        /*grouping_sets_=*/{},
+        {.final = final, .only_merge = true, .overflow_row = overflow_row, .group_by_use_nulls = use_nulls},
+        methods);
 
-    /// The transform's `group_by_use_nulls` path builds an `Aggregator` over a finalized header;
-    /// with `only_merge` set, the aggregate state types would be read from that header's finalized
-    /// columns and the non-final output would be built over the wrong column type. The writer's
-    /// planner-built params carry `only_merge = false` as well.
-    params.only_merge = false;
-    params.enable_nullable_fixed_and_packed_string_keys
-        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation];
+    AggregationSettings settings{
+        .max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size],
+        .min_hit_rate_to_use_consecutive_keys_optimization
+        = ctx.settings[QueryPlanSerializationSetting::min_hit_rate_to_use_consecutive_keys_optimization],
+        .max_threads = query_settings[Setting::max_threads],
+    };
 
-    return std::make_unique<RollupStep>(ctx.input_headers.front(), std::move(params), final, use_nulls);
+    return std::make_unique<RollupStep>(std::move(description), std::move(settings));
 }
 
 void registerRollupStep(QueryPlanStepRegistry & registry);

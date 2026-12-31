@@ -50,6 +50,9 @@ public:
     /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
     void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
 
+    /// Leaves the virtual column `_headers` empty. For a caller that knows that it is not read.
+    void setSkipHeaders(bool value) { skip_headers = value; }
+
 private:
     StorageRabbitMQ & storage;
     StorageSnapshotPtr storage_snapshot;
@@ -66,6 +69,9 @@ private:
     bool wait_on_worker = false;
     const Block non_virtual_header;
     const Block virtual_header;
+    /// Absent if the table has its own column `_headers`.
+    const std::optional<size_t> headers_position;
+    bool skip_headers = false;
     const UInt64 cancel_epoch;
 
     LoggerPtr log;

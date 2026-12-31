@@ -131,6 +131,28 @@ TEST(PackedStringRef, LargeLayout)
     EXPECT_EQ(ref.getHash(), static_cast<uint32_t>(len));
 }
 
+TEST(PackedStringRef, HeapPointerHighBits)
+{
+    /// The same low 56 bits represent a high mapping on illumos and a low-half address on Linux.
+    /// Neither `FixedHash` nor the pointer accessors dereference this synthetic address.
+#if defined(OS_SUNOS) && defined(__x86_64__)
+    const auto * ptr = reinterpret_cast<const char *>(0xfffffc7fffdff4a8ULL);
+#else
+    const auto * ptr = reinterpret_cast<const char *>(0x00fffc7fffdff4a8ULL);
+#endif
+    auto medium = PackedStringRef::build(ptr, 24, FixedHash{1});
+    EXPECT_EQ(medium.getMediumPtr(), ptr);
+
+    auto large = UnhashedPackedStringRef::buildLong(ptr, 24);
+    EXPECT_EQ(large.getLargePtr(), ptr);
+    EXPECT_EQ(large.getHeapPtr(), ptr);
+
+    medium.setHeapPointer("a different string of at least 24 bytes");
+    medium.setHeapPointer(ptr);
+    EXPECT_EQ(medium.getHeapPtr(), ptr);
+    EXPECT_EQ(medium.getMediumSize(), 24u);
+}
+
 TEST(PackedStringRef, EqualitySmall)
 {
     const PaddedString a1("aa");
