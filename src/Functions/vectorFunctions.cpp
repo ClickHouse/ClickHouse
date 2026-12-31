@@ -1593,7 +1593,9 @@ public:
     /// so the string is surfaced via `system.functions` only.
     [[nodiscard]] String getSignatureString() const override
     {
-        if constexpr (requires { Traits::signature; })
+        if constexpr (IsTransposedTrait<Traits>::value)
+            return array_function->getSignatureString();
+        else if constexpr (requires { Traits::signature; })
             return Traits::signature;
         else
             return {};
@@ -1829,7 +1831,6 @@ struct L2DistanceTransposedTraits
 {
     static constexpr auto name = "L2DistanceTransposed";
     static constexpr bool is_transposed = true;
-    static constexpr auto signature = "(Array | QBit | FixedString, ...) -> Array(Float64)";
 
     /// Transposed distances are always array functions, but we still need CreateTupleFunction to compile
     static FunctionPtr CreateTupleFunction(ContextPtr) { return nullptr; } /// NOLINT(readability-identifier-naming)
@@ -1840,7 +1841,6 @@ struct CosineDistanceTransposedTraits
 {
     static constexpr auto name = "cosineDistanceTransposed";
     static constexpr bool is_transposed = true;
-    static constexpr auto signature = "(Array | QBit | FixedString, ...) -> Array(Float64)";
 
     static FunctionPtr CreateTupleFunction(ContextPtr) { return nullptr; } /// NOLINT(readability-identifier-naming)
     static constexpr auto CreateArrayFunction = createFunctionArrayCosineDistanceTransposed;

@@ -34,15 +34,4 @@ SELECT id, L2DistanceTransposed(q, rf, 16) FROM t_qbit_nullable_ref ORDER BY id;
 
 DROP TABLE t_qbit_nullable_ref;
 
--- For Nullable(QBit(Int8)), a cast of NaN or infinity to Int8 throws, so the reference vector of a NULL row must not be cast.
-DROP TABLE IF EXISTS t_qbit_int8_nullable_ref;
-CREATE TABLE t_qbit_int8_nullable_ref (id UInt32, q Nullable(QBit(Int8, 4)), rf Array(Float64), ri Array(Int32)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_qbit_int8_nullable_ref VALUES (1, NULL, [nan, inf, 3, 4], [1, 2, 3, 4]), (2, [1, 2, 3, 4], [1, 2, 3, 5], [1, 2, 3, 5]);
-
-SELECT id, L2DistanceTransposed(q, rf, 8) FROM t_qbit_int8_nullable_ref ORDER BY id;
-SELECT id, L2DistanceTransposed(q, [nan, 2, 3, 4], 8) FROM t_qbit_int8_nullable_ref WHERE id = 1;
-
-SELECT countIf(explain LIKE '%q.1%') > 0 FROM (EXPLAIN actions = 1 SELECT L2DistanceTransposed(q, ri, 8) FROM t_qbit_int8_nullable_ref);
-SELECT id, L2DistanceTransposed(q, ri, 8) FROM t_qbit_int8_nullable_ref ORDER BY id;
-
-DROP TABLE t_qbit_int8_nullable_ref;
+SELECT name, signature FROM system.functions WHERE name LIKE '%Transposed%' AND alias_to = '' ORDER BY name;

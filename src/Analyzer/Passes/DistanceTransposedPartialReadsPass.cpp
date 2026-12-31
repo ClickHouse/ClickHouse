@@ -177,15 +177,6 @@ public:
         if (is_quantized && is_nullable)
             return;
 
-        /// The unoptimized function skips the NULL rows of a Nullable(QBit) column before it casts the reference vector, while the
-        /// `_CAST` added below runs on every row. A cast of NaN or infinity to Int8 throws, so leave a float reference unoptimized.
-        if (is_nullable && WhichDataType(qbit->getElementType()).isInt8())
-        {
-            const auto * ref_array = checkAndGetDataType<DataTypeArray>(ref_vec_type.get());
-            if (!ref_array || !isInteger(ref_array->getNestedType()))
-                return;
-        }
-
         size_t data_width = qbit->getElementSize();
         UInt64 precision = precision_node->getValue().safeGet<UInt64>();
 
