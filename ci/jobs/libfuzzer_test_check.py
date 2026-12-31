@@ -841,31 +841,41 @@ def server_crash_report(out_txt: str):
     return "\n".join(report)
 
 
-# The first line of a report in `logical_errors.txt`, with the escaped format string.
-LOGICAL_ERROR_REPORT = re.compile(r'^LOGICAL_ERROR, the fuzzer continues: (".*")$')
+# The first line of a report in `logical_errors.txt`: the escaped format string, and a note if no stack follows.
+LOGICAL_ERROR_REPORT = re.compile(r'^LOGICAL_ERROR, the fuzzer continues: (".*")(.*)$')
 # More than `FINGERPRINT_FRAMES`: the first frames can be a check that many functions share.
 LOGICAL_ERROR_FRAMES = 5
 
 
 def logical_error_lines(reports_path: Path, stopped: str) -> list:
     """Report lines for the LOGICAL_ERRORs that `runner.py` collected, one for each different error."""
-    reports = []  # [(format_string, functions), ...]
+    reports = []  # [(format_string, note, frames), ...]
     with open(reports_path, "r", encoding="utf-8") as file:
         for line in file:
             line = line.rstrip("\n")
             match = LOGICAL_ERROR_REPORT.match(line)
             if match:
-                reports.append((match.group(1), []))
+                reports.append((match.group(1), match.group(2), []))
                 continue
             frame = parse_frame(line)
-            if frame and is_clickhouse_frame(*frame) and reports[-1][1][-1:] != [frame[0]]:
-                reports[-1][1].append(frame[0])
-    errors = list(
-        dict.fromkeys(
-            f"{format_string} in {' < '.join(functions[:LOGICAL_ERROR_FRAMES]) or 'an unknown function'}"
-            for format_string, functions in reports
-        )
-    )
+            if frame and is_clickhouse_frame(*frame):
+                frames = reports[-1][2]
+                if not frames or frames[-1][0] != frame[0]:
+                    frames.append(frame)
+
+    errors = []
+    for format_string, note, frames in reports:
+        if frames:
+            functions = [function for function, _ in frames[:LOGICAL_ERROR_FRAMES]]
+            if frames[0][1]:
+                functions[0] += f" ({frames[0][1]})"
+            error = f"{format_string} in {' < '.join(functions)}"
+            if error in errors:
+                continue
+        else:
+            # Two errors without functions can be different.
+            error = format_string + (note or " in an unknown function")
+        errors.append(error)
     return [
         f"LOGICAL_ERRORs that did not stop the {stopped}: {len(errors)}, stacks and inputs in {reports_path.name}"
     ] + errors

@@ -13,7 +13,8 @@ namespace DB::LogicalErrorReporter
 /// Call it before other threads throw exceptions.
 void install();
 
-/// The input that is printed with the errors from now on.
+/// The input that is printed with the errors from now on. An error of a background thread can come from an earlier
+/// input, as with the input that libFuzzer saves for a crash.
 void setInput(const uint8_t * data, size_t size);
 
 }

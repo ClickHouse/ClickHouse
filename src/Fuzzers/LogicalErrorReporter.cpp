@@ -56,21 +56,29 @@ void report(std::string_view format_string, int code, bool remote, const Excepti
 
     std::lock_guard lock(mutex);
     auto & traces = reported.try_emplace(String(format_string)).first->second;
-    if (traces.size() >= max_reports_per_format_string
+    if (traces.size() > max_reports_per_format_string
         || !traces.emplace(trace.begin(), trace.begin() + std::min(trace.size(), max_compared_frames)).second)
         return;
 
     /// The first line break ends a line that something else has started.
-    String text = fmt::format("\nLOGICAL_ERROR, the fuzzer continues: {:?}\nBase64: {}\n", format_string, base64Encode(input));
-    for (size_t i = 0; i < trace.size(); ++i)
+    String text = fmt::format("\nLOGICAL_ERROR, the fuzzer continues: {:?}", format_string);
+    if (traces.size() > max_reports_per_format_string)
     {
-        /// The address of the call, not the one it returns to.
-        const uintptr_t address = reinterpret_cast<uintptr_t>(trace[i]) - 1;
-        char module[4096] = "";
-        void * offset = nullptr;
-        if (__sanitizer_get_module_and_offset_for_pc)
-            __sanitizer_get_module_and_offset_for_pc(reinterpret_cast<void *>(address), module, sizeof(module), &offset);
-        text += fmt::format("    #{} {:#x} ({}+{:#x})\n", i, address, module, reinterpret_cast<uintptr_t>(offset));
+        text += fmt::format(" from more than {} different stacks, the others are not printed\n", max_reports_per_format_string);
+    }
+    else
+    {
+        text += fmt::format("\nBase64: {}\n", base64Encode(input));
+        for (size_t i = 0; i < trace.size(); ++i)
+        {
+            /// The address of the call, not the one it returns to.
+            const uintptr_t address = reinterpret_cast<uintptr_t>(trace[i]) - 1;
+            char module[4096] = "";
+            void * offset = nullptr;
+            if (__sanitizer_get_module_and_offset_for_pc)
+                __sanitizer_get_module_and_offset_for_pc(reinterpret_cast<void *>(address), module, sizeof(module), &offset);
+            text += fmt::format("    #{} {:#x} ({}+{:#x})\n", i, address, module, reinterpret_cast<uintptr_t>(offset));
+        }
     }
     text += '\n';
     writeRetry(STDERR_FILENO, text.data(), text.size());
