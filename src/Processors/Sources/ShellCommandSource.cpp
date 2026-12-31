@@ -812,10 +812,8 @@ namespace
 
         void storeExceptionDuringSendData(std::exception_ptr exception)
         {
-            /// The command got only a part of its input, and the input is closed.
             command_is_invalid = true;
             std::lock_guard lock(send_data_lock);
-            /// Another input can fail as a consequence, with a broken pipe.
             if (!exception_during_send_data)
                 exception_during_send_data = std::move(exception);
         }
