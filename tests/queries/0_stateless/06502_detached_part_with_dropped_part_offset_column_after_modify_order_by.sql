@@ -7,6 +7,8 @@
 -- the virtual column: `FINAL` and the merge refuse it instead of keeping another row of the rows with equal keys.
 
 SET allow_experimental_modify_sorting_key = 1, allow_reserved_column_names = 1;
+-- The rows with equal new keys are ordered by their positions in the part, so the part has to keep the order of `a`.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_detached_part_offset;
 
