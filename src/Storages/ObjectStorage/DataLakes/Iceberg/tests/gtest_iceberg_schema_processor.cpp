@@ -263,15 +263,15 @@ TEST(IcebergSchemaProcessor, ManifestSchemaWithNewIdRegistersNormally)
 /// per-field lookups and the cached transformation DAGs derived from it.
 TEST(IcebergSchemaProcessor, ManifestHeaderRegisteredFirstIsReplacedByMetadata)
 {
-    auto from_manifest = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"ts","required":false,"type":"timestamp"}]})json");
-    auto other = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"ts","required":false,"type":"timestamptz"},{"id":2,"name":"v","required":false,"type":"int"}]})json");
-    auto from_metadata = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"ts","required":false,"type":"timestamptz"}]})json");
+    auto from_manifest = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"int"}]})json");
+    auto other = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"long"},{"id":2,"name":"v","required":false,"type":"int"}]})json");
+    auto from_metadata = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"}]})json");
     IcebergSchemaProcessor processor;
     processor.addIcebergTableSchema(from_manifest, IcebergSchemaProcessor::SchemaSource::ManifestFile, /*tolerate_conflicting_manifest_schemas=*/true);
     processor.addIcebergTableSchema(other);
 
     /// Populate everything derived from the schema that came from the manifest.
-    EXPECT_EQ(processor.getFieldCharacteristics(0, 1).type->getName(), "Nullable(DateTime64(6))");
+    EXPECT_EQ(processor.getFieldCharacteristics(0, 1).type->getName(), "Nullable(Int32)");
     auto stale_dag = processor.getSchemaTransformationDagByIds(0, 1);
     ASSERT_NE(stale_dag, nullptr);
 
@@ -279,8 +279,8 @@ TEST(IcebergSchemaProcessor, ManifestHeaderRegisteredFirstIsReplacedByMetadata)
 
     auto schema = processor.getClickHouseTableSchemaById(0);
     ASSERT_EQ(schema->size(), 1u);
-    EXPECT_EQ(schema->front().type->getName(), "Nullable(DateTime64(6, 'UTC'))");
-    EXPECT_EQ(processor.getFieldCharacteristics(0, 1).type->getName(), "Nullable(DateTime64(6, 'UTC'))");
+    EXPECT_EQ(schema->front().type->getName(), "Nullable(Int64)");
+    EXPECT_EQ(processor.getFieldCharacteristics(0, 1).type->getName(), "Nullable(Int64)");
     EXPECT_NE(processor.getSchemaTransformationDagByIds(0, 1).get(), stale_dag.get());
 
     /// Once metadata.json has settled the schema-id, a later divergent schema from a manifest is handled like
@@ -291,7 +291,7 @@ TEST(IcebergSchemaProcessor, ManifestHeaderRegisteredFirstIsReplacedByMetadata)
         processor.addIcebergTableSchema(
             from_manifest, IcebergSchemaProcessor::SchemaSource::ManifestFile, /*tolerate_conflicting_manifest_schemas=*/false),
         DB::Exception);
-    EXPECT_EQ(processor.getClickHouseTableSchemaById(0)->front().type->getName(), "Nullable(DateTime64(6, 'UTC'))");
+    EXPECT_EQ(processor.getClickHouseTableSchemaById(0)->front().type->getName(), "Nullable(Int64)");
 }
 
 /// An identical metadata.json copy confirms a schema that came from a manifest and was registered before it; the schema-id then
@@ -462,6 +462,98 @@ TEST(IcebergSchemaProcessor, WidenDecimalAcrossSchemaIdsWithInnerWhitespace)
     const auto & outputs = dag->getOutputs();
     ASSERT_EQ(outputs.size(), 1u);
     EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Decimal(20, 2))");
+}
+
+/// Iceberg v3 allows promoting a date to a timestamp, so the change is not rejected. The column keeps its old type.
+TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIds)
+{
+    auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"date"}]})json");
+    auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"timestamp"}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+
+    auto dag = processor.getSchemaTransformationDagByIds(0, 1);
+    ASSERT_TRUE(dag);
+    const auto & outputs = dag->getOutputs();
+    ASSERT_EQ(outputs.size(), 1u);
+    EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Date32)");
+}
+
+/// `bigint` is another name of `long`: changing `long` to `bigint` is not a type change, and `int` to `bigint` is the promotion to `long`.
+TEST(IcebergSchemaProcessor, LongAndIntToBigintAcrossSchemaIds)
+{
+    auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"},{"id":2,"name":"c1","required":false,"type":"int"}]})json");
+    auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"bigint"},{"id":2,"name":"c1","required":false,"type":"bigint"}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+
+    auto dag = processor.getSchemaTransformationDagByIds(0, 1);
+    ASSERT_TRUE(dag);
+    const auto & outputs = dag->getOutputs();
+    ASSERT_EQ(outputs.size(), 2u);
+    EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Int64)");
+    EXPECT_EQ(outputs[1]->result_type->getName(), "Nullable(Int64)");
+}
+
+/// The geography algorithm defaults to `spherical` with any CRS and is case-insensitive,
+/// so spelling it out or changing its case is not a type change: the columns pass through without a cast.
+TEST(IcebergSchemaProcessor, GeographyAlgorithmCaseAndDefaultAcrossSchemaIds)
+{
+    auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"geography(EPSG:4326)"},{"id":2,"name":"c1","required":false,"type":"geography(OGC:CRS84,Karney)"}]})json");
+    auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"geography(EPSG:4326,spherical)"},{"id":2,"name":"c1","required":false,"type":"geography(OGC:CRS84,karney)"}]})json");
+    IcebergSchemaProcessor processor(/*allow_geo_parser_=*/true);
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+
+    auto dag = processor.getSchemaTransformationDagByIds(0, 1);
+    ASSERT_TRUE(dag);
+    const auto & outputs = dag->getOutputs();
+    ASSERT_EQ(outputs.size(), 2u);
+    EXPECT_EQ(outputs[0]->type, DB::ActionsDAG::ActionType::INPUT);
+    EXPECT_EQ(outputs[1]->type, DB::ActionsDAG::ActionType::INPUT);
+}
+
+/// A primitive type change that is not a valid Iceberg promotion, such as narrowing `long` to `int`,
+/// is rejected instead of reading the old values under the new type.
+TEST(IcebergSchemaProcessor, NarrowLongToIntAcrossSchemaIdsRejected)
+{
+    auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"}]})json");
+    auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"int"}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+    try
+    {
+        processor.getSchemaTransformationDagByIds(0, 1);
+        FAIL() << "expected ICEBERG_SPECIFICATION_VIOLATION";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION);
+    }
+}
+
+/// The same narrowing of a list element is rejected as well.
+TEST(IcebergSchemaProcessor, NarrowListElementLongToIntAcrossSchemaIdsRejected)
+{
+    auto old_schema = parseSchema(
+        R"json({"schema-id":0,"fields":[{"id":1,"name":"l","required":false,"type":{"type":"list","element-id":2,"element-required":false,"element":"long"}}]})json");
+    auto new_schema = parseSchema(
+        R"json({"schema-id":1,"fields":[{"id":1,"name":"l","required":false,"type":{"type":"list","element-id":2,"element-required":false,"element":"int"}}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+    try
+    {
+        processor.getSchemaTransformationDagByIds(0, 1);
+        FAIL() << "expected ICEBERG_SPECIFICATION_VIOLATION";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION);
+    }
 }
 
 /// Iceberg writers refuse map key updates, but a promoted map key from other metadata is converted like a map value.

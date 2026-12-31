@@ -38,4 +38,12 @@ bool hasLossyCodec(const ColumnDescription & column);
 /// serialization of the column count too.
 bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default, bool may_be_sparse);
 
+/// Gives a column of a projection or a patch part (`part_column`) the codecs declared for the table column it stores,
+/// adapted to the type of the part column. The writer of such a part keeps only their generic and encryption codecs.
+/// `default_codec` is the default codec of the part, nullptr if unknown.
+void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column, const CompressionCodecPtr & default_codec);
+
+/// The same for every column of `part_columns` that has a table column of the same name.
+void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns);
+
 }
