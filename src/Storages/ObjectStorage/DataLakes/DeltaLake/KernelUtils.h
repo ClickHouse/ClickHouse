@@ -53,6 +53,9 @@ namespace KernelUtils
 
     [[noreturn]] void throwError(::EngineError * error, const std::string & from);
 
+    /// Frees an error that the caller handles instead of throwing it, such as one that selects another way to build a snapshot.
+    void discardError(::EngineError * error);
+
     std::string rememberCallbackException(const void * owner, std::exception_ptr exception);
     void forgetCallbackExceptions(const void * owner);
 

@@ -188,6 +188,7 @@ bool UnityCatalog::tryGetTableMetadata(
         const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
         if (hasValueAndItsNotNone("name", object) && object->get("name").extract<String>() == table_name)
         {
+            result.setDeltaCatalogManaged(isUnityDeltaCatalogManagedTable(object));
             std::string location;
             if (result.requiresLocation())
             {
@@ -637,6 +638,12 @@ ICatalog::CredentialsRefreshCallback UnityCatalog::getCredentialsCallbackForOper
     };
 }
 
+DeltaCatalogCommits UnityCatalog::getDeltaCatalogCommits(const std::string & schema_name, const std::string & table_name) const
+{
+    const auto json = getJSONRequest(getUnityDeltaTableRoute(warehouse, schema_name, table_name)).first;
+    return parseDeltaCatalogCommits(
+        json.extract<Poco::JSON::Object::Ptr>(), fmt::format("{}.{}.{}", warehouse, schema_name, table_name));
+}
 
 }
 

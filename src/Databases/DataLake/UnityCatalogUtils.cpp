@@ -6,6 +6,9 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
 #include <Poco/String.h>
+#include <fmt/format.h>
+#include <algorithm>
+#include <array>
 
 namespace DB::ErrorCodes
 {
@@ -145,6 +148,80 @@ void checkUnityPageTokenIsNew(std::unordered_set<String> & seen_tokens, const St
     if (!seen_tokens.insert(token).second)
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Unity catalog returned `next_page_token` `{}` twice while listing {}", token, listing);
+}
+
+/// Delta table features that make the catalog the source of truth for the latest commits.
+/// Unity reports enabled table features as `delta.feature.<name>` table properties.
+static constexpr std::array DELTA_CATALOG_MANAGED_FEATURE_PROPERTIES
+    = {"delta.feature.catalogManaged", "delta.feature.catalogOwned-preview"};
+
+bool isUnityDeltaCatalogManagedTable(const Poco::JSON::Object::Ptr & table_json)
+{
+    if (!table_json->has("properties") || table_json->isNull("properties"))
+        return false;
+    const auto properties = table_json->getObject("properties");
+    if (!properties)
+        return false;
+    for (const auto * property : DELTA_CATALOG_MANAGED_FEATURE_PROPERTIES)
+        if (properties->has(property) && !properties->isNull(property))
+            return true;
+    return false;
+}
+
+std::string getUnityDeltaTableRoute(const std::string & catalog_name, const std::string & schema_name, const std::string & table_name)
+{
+    return fmt::format("delta/v1/catalogs/{}/schemas/{}/tables/{}", catalog_name, schema_name, table_name);
+}
+
+DeltaCatalogCommits parseDeltaCatalogCommits(const Poco::JSON::Object::Ptr & object, const std::string & full_table_name)
+{
+    if (!hasValueAndItsNotNone("latest-table-version", object))
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Unity catalog did not return `latest-table-version` for catalog-managed Delta table `{}`", full_table_name);
+
+    DeltaCatalogCommits result;
+    const auto latest_table_version = object->getValue<Int64>("latest-table-version");
+    if (latest_table_version < 0)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Unity catalog returned a negative `latest-table-version` {} for Delta table `{}`", latest_table_version, full_table_name);
+    result.max_catalog_version = static_cast<UInt64>(latest_table_version);
+
+    if (hasValueAndItsNotNone("commits", object))
+    {
+        const auto commits = object->getArray("commits");
+        result.commits.reserve(commits->size());
+        for (size_t i = 0; i < commits->size(); ++i)
+        {
+            const auto commit = commits->getObject(static_cast<unsigned>(i));
+            DeltaCatalogCommit & entry = result.commits.emplace_back();
+            entry.version = commit->getValue<UInt64>("version");
+            entry.file_name = commit->getValue<String>("file-name");
+            entry.file_size = commit->getValue<UInt64>("file-size");
+            entry.file_modification_timestamp = commit->getValue<Int64>("file-modification-timestamp");
+        }
+    }
+
+    /// The server returns commits newest first; delta-kernel expects the log tail in ascending order.
+    std::sort(
+        result.commits.begin(), result.commits.end(),
+        [](const DeltaCatalogCommit & lhs, const DeltaCatalogCommit & rhs) { return lhs.version < rhs.version; });
+
+    for (size_t i = 1; i < result.commits.size(); ++i)
+        if (result.commits[i].version != result.commits[i - 1].version + 1)
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "Unity catalog returned non-contiguous commits {} and {} for Delta table `{}`",
+                result.commits[i - 1].version, result.commits[i].version, full_table_name);
+
+    if (!result.commits.empty() && result.commits.back().version > result.max_catalog_version)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Unity catalog returned commit {} newer than `latest-table-version` {} for Delta table `{}`",
+            result.commits.back().version, result.max_catalog_version, full_table_name);
+
+    return result;
 }
 
 }

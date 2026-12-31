@@ -150,6 +150,7 @@ private:
 
     /// `context` is for reading the log natively, null for a snapshot which reads the log with delta-kernel-rs.
     [[nodiscard]] DeltaLake::ITableSnapshotPtr getTableSnapshotImpl(std::optional<SnapshotVersion> version, const ContextPtr & context) const;
+    [[nodiscard]] bool useNativeMetadataReader(const ContextPtr & context) const;
 
     std::string latestSnapshotVersionToStr() const TSA_REQUIRES(snapshots_mutex);
 };

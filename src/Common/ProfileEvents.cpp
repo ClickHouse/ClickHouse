@@ -644,6 +644,8 @@
     \
     M(DeltaLakePartitionPrunedFiles, "Number of skipped files during DeltaLake partition pruning", ValueType::Number) \
     M(DeltaLakeSnapshotInitializations, "Number of times a DeltaLake table snapshot was initialized (loaded from object storage)", ValueType::Number) \
+    M(DeltaLakeCatalogCommitsRequests, "Number of requests to a data lake catalog for the latest commits of a catalog-managed DeltaLake table", ValueType::Number) \
+    M(DeltaLakeCatalogCommitsRequestMicroseconds, "Total time spent in requests to a data lake catalog for the latest commits of a catalog-managed DeltaLake table", ValueType::Microseconds) \
     M(DeltaLakeScannedFiles, "Number of files scanned during DeltaLake scan callbacks", ValueType::Number) \
     \
     M(SlowRead, "Number of reads from a file that were slow. This indicate system overload. Thresholds are controlled by read_backoff_* settings.", ValueType::Number) \

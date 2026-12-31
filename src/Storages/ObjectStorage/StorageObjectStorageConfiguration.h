@@ -458,6 +458,10 @@ public:
         return 0;
     }
 
+    /// Set by a data lake catalog for a catalog-managed Delta table (`catalogManaged` table feature): the commits that
+    /// the catalog ratified, fetched once when a query looks the table up, so that all its reads see the same version.
+    std::optional<DataLake::DeltaCatalogCommits> delta_catalog_commits;
+
     String format = "auto";
     String compression_method = "auto";
     /// Set by the parsing paths when the user explicitly supplied a

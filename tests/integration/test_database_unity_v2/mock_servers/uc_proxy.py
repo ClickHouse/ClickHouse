@@ -14,6 +14,10 @@ It also emulates Databricks authentication:
   is either `PAT_TOKEN` or a minted OAuth token, and replies 401 otherwise;
 - `/control/*` endpoints let the test expire tokens and change the vended credentials.
 
+It emulates the Unity Delta-Tables API for catalog-managed Delta tables: `/control/catalog_managed`
+registers a table's unpublished commits, the table then reports the `catalogManaged` feature, and
+`GET delta/v1/catalogs/{catalog}/schemas/{schema}/tables/{table}` returns those commits.
+
 It vends the MinIO credentials from the command line, or the ones set by
 `/control/vend`, on `POST temporary-table-credentials`, and records the requested `operation`.
 """
@@ -56,6 +60,10 @@ STORAGE_ACCESS_KEY = ""
 STORAGE_SECRET_KEY = ""
 CREDENTIAL_OPERATIONS = []
 
+# Table name -> the Delta-Tables `load_table` response: `latest-table-version` and the unpublished `commits`.
+CATALOG_MANAGED_TABLES = {}
+DELTA_TABLES_PATH = re.compile(r"^/api/2\.1/unity-catalog/delta/v1/catalogs/[^/]+/schemas/[^/]+/tables/([^/?]+)$")
+
 
 def is_authorized(header):
     if not header or not header.startswith("Bearer "):
@@ -73,6 +81,8 @@ def normalize_scheme(data):
 def patch_table(table):
     if table.get("name") in UNIFORM_TABLES:
         table["securable_kind"] = ICEBERG_SECURABLE_KIND
+    if table.get("name") in CATALOG_MANAGED_TABLES:
+        table.setdefault("properties", {})["delta.feature.catalogManaged"] = "supported"
     return table
 
 
@@ -99,6 +109,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if not self._check_auth():
+            return
+
+        delta_table = DELTA_TABLES_PATH.match(self.path)
+        if delta_table:
+            name = delta_table.group(1)
+            if name in CATALOG_MANAGED_TABLES:
+                self._reply(200, json.dumps(CATALOG_MANAGED_TABLES[name]).encode())
+            else:
+                self._reply(404, b'{"error_code": "TABLE_DOES_NOT_EXIST"}')
             return
 
         if ICEBERG_REST_DENIED and "/iceberg-rest/" in self.path:
@@ -152,6 +171,10 @@ class Handler(BaseHTTPRequestHandler):
             params = urllib.parse.parse_qs(url.query)
             STORAGE_ACCESS_KEY = params["access_key"][0]
             STORAGE_SECRET_KEY = params["secret_key"][0]
+            self._reply(200, b"OK")
+        elif url.path == "/control/catalog_managed":
+            params = urllib.parse.parse_qs(url.query)
+            CATALOG_MANAGED_TABLES[params["table"][0]] = json.loads(params["load_table"][0])
             self._reply(200, b"OK")
         elif self.path == "/control/expire":
             VALID_TOKENS.clear()

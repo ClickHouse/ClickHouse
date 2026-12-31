@@ -6,6 +6,7 @@
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/RestCatalog.h>
+#include <Databases/DataLake/UnityCatalogUtils.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <Interpreters/Context_fwd.h>
 #include <filesystem>
@@ -86,6 +87,9 @@ public:
 
     ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
         const DB::StorageID & table_id, const TableMetadata & table_metadata) override;
+
+    /// Reads `delta/v1/catalogs/{warehouse}/schemas/{schema}/tables/{table}`.
+    DeltaCatalogCommits getDeltaCatalogCommits(const std::string & schema_name, const std::string & table_name) const override;
 
     /// Delta tables only: Iceberg tables get write credentials from the Iceberg REST catalog.
     ICatalog::CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & table_id) override;

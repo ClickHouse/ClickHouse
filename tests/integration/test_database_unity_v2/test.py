@@ -6,6 +6,7 @@
 the format per table.
 """
 
+import base64
 import json
 import os
 import shlex
@@ -1018,3 +1019,185 @@ FORMAT JSONEachRow
 
     for db_name in databases:
         node.query(f"DROP DATABASE {db_name}")
+
+
+CATALOG_MANAGED_PROTOCOL = {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": ["catalogManaged", "vacuumProtocolCheck"],
+    "writerFeatures": ["catalogManaged", "inCommitTimestamp", "vacuumProtocolCheck"],
+}
+ORDINARY_PROTOCOL = {
+    "minReaderVersion": 3,
+    "minWriterVersion": 7,
+    "readerFeatures": ["vacuumProtocolCheck"],
+    "writerFeatures": ["inCommitTimestamp", "vacuumProtocolCheck"],
+}
+CATALOG_MANAGED_SCHEMA = {
+    "type": "struct",
+    "fields": [
+        {"name": "id", "type": "long", "nullable": True, "metadata": {}},
+        {"name": "value", "type": "string", "nullable": True, "metadata": {}},
+    ],
+}
+
+
+class CatalogManagedDeltaTable:
+    """A Delta table with the `catalogManaged` feature, written the way a catalog-managed writer does:
+    version 0 is published to `_delta_log`, later versions are only staged in `_delta_log/_staged_commits`
+    and known to the catalog, which the proxy emulates."""
+
+    def __init__(self, node, schema_name, table_name, upgraded=False):
+        """With `upgraded`, version 0 is an ordinary Delta table, and the first staged commit enables `catalogManaged`."""
+        self.node = node
+        self.table_name = table_name
+        self.location = f"/var/lib/clickhouse/user_files/tmp/{schema_name}/{table_name}"
+        self.staged = []
+        self.schema = json.loads(json.dumps(CATALOG_MANAGED_SCHEMA))
+        self.metadata = {
+            "id": str(uuid.uuid4()),
+            "format": {"provider": "parquet", "options": {}},
+            "schemaString": json.dumps(self.schema),
+            "partitionColumns": [],
+            "configuration": {"delta.enableInCommitTimestamps": "true"},
+            "createdTime": 1,
+        }
+        self._write(
+            "_delta_log/00000000000000000000.json",
+            [self._commit_info(0), {"protocol": ORDINARY_PROTOCOL if upgraded else CATALOG_MANAGED_PROTOCOL},
+             {"metaData": self.metadata}, self._add(0)],
+        )
+        uc_api_post(node, "schemas", {"name": schema_name, "catalog_name": CATALOG})
+        uc_api_post(
+            node,
+            "tables",
+            {
+                "name": table_name,
+                "catalog_name": CATALOG,
+                "schema_name": schema_name,
+                "table_type": "EXTERNAL",
+                "data_source_format": "DELTA",
+                "storage_location": "file://" + self.location,
+                "columns": [
+                    {"name": f["name"], "type_name": f["type"].upper(), "type_text": f["type"],
+                     "type_json": json.dumps(f), "position": i, "nullable": True}
+                    for i, f in enumerate(self.schema["fields"])
+                ],
+            },
+        )
+        self.upgrade_pending = upgraded
+        self._publish_to_catalog()
+
+    def stage_commit(self, add_column=None):
+        """Stages version `len(staged) + 1`: one row with `id` equal to the version, optionally adding a string column."""
+        version = len(self.staged) + 1
+        actions = [self._commit_info(version)]
+        if self.upgrade_pending:
+            actions.append({"protocol": CATALOG_MANAGED_PROTOCOL})
+            self.upgrade_pending = False
+        if add_column:
+            self.schema["fields"].append({"name": add_column, "type": "string", "nullable": True, "metadata": {}})
+            self.metadata["schemaString"] = json.dumps(self.schema)
+            actions.append({"metaData": self.metadata})
+        actions.append(self._add(version, add_column))
+        file_name = f"{version:020d}.{uuid.uuid4()}.json"
+        size = self._write(f"_delta_log/_staged_commits/{file_name}", actions)
+        self.staged.append(
+            {"version": version, "timestamp": version + 1, "file-name": file_name, "file-size": size,
+             "file-modification-timestamp": version + 1}
+        )
+        self._publish_to_catalog()
+
+    def _publish_to_catalog(self):
+        load_table = {"latest-table-version": len(self.staged), "commits": list(reversed(self.staged))}
+        query = urllib.parse.urlencode({"table": self.table_name, "load_table": json.dumps(load_table)})
+        assert proxy_control(self.node, f"catalog_managed?{query}") == "OK"
+
+    @staticmethod
+    def _commit_info(version):
+        return {"commitInfo": {"inCommitTimestamp": version + 1, "timestamp": version + 1}}
+
+    def _add(self, row_id, extra_column=None):
+        name = f"part-{row_id:05d}-{uuid.uuid4()}.parquet"
+        extra = f", 'new' AS {extra_column}" if extra_column else ""
+        self.node.query(
+            f"INSERT INTO FUNCTION file('{self.location}/{name}', Parquet)"
+            f" SELECT {row_id}::Int64 AS id, 'row {row_id}' AS value{extra}"
+        )
+        size = int(self.node.exec_in_container(["stat", "-c", "%s", f"{self.location}/{name}"]).strip())
+        return {"add": {"path": name, "partitionValues": {}, "size": size, "modificationTime": 1, "dataChange": True}}
+
+    def _write(self, relative_path, actions):
+        data = "".join(json.dumps(a) + "\n" for a in actions)
+        path = f"{self.location}/{relative_path}"
+        encoded = base64.b64encode(data.encode()).decode()
+        self.node.exec_in_container(
+            ["bash", "-c", f"mkdir -p $(dirname {shlex.quote(path)}) && echo {encoded} | base64 -d > {shlex.quote(path)}"]
+        )
+        return len(data.encode())
+
+
+def test_catalog_managed_delta_table(started_cluster):
+    """A `catalogManaged` table is read up to the catalog's latest version, including commits
+    that are only staged, picks up new commits and schema changes on the next query, and its
+    data directory alone refuses to be read."""
+    node = started_cluster.instances["node1"]
+    skip_if_no_delta_kernel(node)
+    schema_name = unique_name("catalog_managed")
+    db_name = unique_name("catalog_managed_db")
+    table = CatalogManagedDeltaTable(node, schema_name, "t")
+    table.stage_commit()
+    table.stage_commit()
+    create_database(node, db_name, url=PROXY_URL, catalog_credential=PAT_TOKEN)
+    full_name = f"{db_name}.`{schema_name}.t`"
+
+    assert node.query(f"SELECT id, value FROM {full_name} ORDER BY id") == "0\trow 0\n1\trow 1\n2\trow 2\n"
+
+    table.stage_commit()
+    assert node.query(f"SELECT count(), max(id) FROM {full_name}") == "4\t3\n"
+
+    # The schema comes from the staged commit, not the catalog's columns.
+    table.stage_commit(add_column="extra")
+    assert node.query(f"SELECT id, extra FROM {full_name} WHERE id >= 3 ORDER BY id") == "3\t\\N\n4\tnew\n"
+
+    assert node.query(
+        f"SELECT count() FROM {full_name} SETTINGS delta_lake_snapshot_version = 2"
+    ) == "3\n"
+
+    # A commit must be ratified by the catalog, which the writer does not do: nothing is written.
+    for write_settings in ["", " SETTINGS allow_delta_lake_writes = 1"]:
+        assert "NOT_IMPLEMENTED" in node.query_and_get_error(
+            f"INSERT INTO {full_name}{write_settings} VALUES (100, 'row 100', 'new')"
+        )
+    assert node.query(f"SELECT count(), max(id) FROM {full_name}") == "5\t4\n"
+
+    assert "NOT_IMPLEMENTED" in node.query_and_get_error(
+        f"SELECT count() FROM {full_name}"
+        " SETTINGS delta_lake_snapshot_start_version = 1, delta_lake_snapshot_end_version = 2"
+    )
+
+    # Without the catalog, the staged commits are invisible, so the reader must refuse.
+    assert "catalog" in node.query_and_get_error(f"SELECT count() FROM deltaLakeLocal('{table.location}')").lower()
+
+
+def test_catalog_managed_delta_table_upgraded(started_cluster):
+    """A table that enables `catalogManaged` after it was created: its versions from before that
+    are read from `_delta_log` alone, the later ones through the catalog."""
+    node = started_cluster.instances["node1"]
+    skip_if_no_delta_kernel(node)
+    schema_name = unique_name("catalog_managed_upgraded")
+    db_name = unique_name("catalog_managed_upgraded_db")
+    table = CatalogManagedDeltaTable(node, schema_name, "t", upgraded=True)
+    table.stage_commit()
+    table.stage_commit()
+    create_database(node, db_name, url=PROXY_URL, catalog_credential=PAT_TOKEN)
+    full_name = f"{db_name}.`{schema_name}.t`"
+
+    assert node.query(f"SELECT count(), max(id) FROM {full_name}") == "3\t2\n"
+    for version, expected in [(0, "1\n"), (1, "2\n"), (2, "3\n")]:
+        assert node.query(
+            f"SELECT count() FROM {full_name} SETTINGS delta_lake_snapshot_version = {version}"
+        ) == expected
+    assert "BAD_ARGUMENTS" in node.query_and_get_error(
+        f"SELECT count() FROM {full_name} SETTINGS delta_lake_snapshot_version = 3"
+    )

@@ -24,6 +24,9 @@
 #include <Interpreters/Context.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <fmt/ranges.h>
+#include <algorithm>
+#include <array>
+#include <filesystem>
 #include <base/pathToString.h>
 
 namespace DB::ErrorCodes
@@ -71,6 +74,7 @@ namespace DataLake
 
 static const auto SCHEMAS_ENDPOINT = "schemas";
 static const auto TABLES_ENDPOINT = "tables";
+
 static const auto TEMPORARY_CREDENTIALS_ENDPOINT = "temporary-table-credentials";
 
 /// Formats handled by the Delta reader. UniForm (`DELTA_UNIFORM_ICEBERG`) can be read as either
@@ -663,6 +667,8 @@ bool UnityV2Catalog::tryGetDeltaTableMetadata(
     const Poco::JSON::Object::Ptr & object,
     TableMetadata & result) const
 {
+    result.setDeltaCatalogManaged(isUnityDeltaCatalogManagedTable(object));
+
     if (result.requiresLocation())
     {
         if (hasValueAndItsNotNone("storage_location", object))
@@ -1076,6 +1082,19 @@ ICatalog::Namespaces UnityV2Catalog::getSchemas(const std::string & base_prefix,
     } while (true);
 
     return schemas;
+}
+
+}
+
+
+namespace DataLake
+{
+
+DeltaCatalogCommits UnityV2Catalog::getDeltaCatalogCommits(const std::string & schema_name, const std::string & table_name) const
+{
+    const auto json = getJSONRequest(getUnityDeltaTableRoute(warehouse, schema_name, table_name)).first;
+    return parseDeltaCatalogCommits(
+        json.extract<Poco::JSON::Object::Ptr>(), fmt::format("{}.{}.{}", warehouse, schema_name, table_name));
 }
 
 }

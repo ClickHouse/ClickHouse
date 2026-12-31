@@ -77,6 +77,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
@@ -85,6 +86,8 @@
 namespace ProfileEvents
 {
     extern const Event DatabaseTablesEnumerated;
+    extern const Event DeltaLakeCatalogCommitsRequests;
+    extern const Event DeltaLakeCatalogCommitsRequestMicroseconds;
 }
 
 namespace DB
@@ -1652,7 +1655,12 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     const auto storage_type = table_engine_args.storage_type;
     const bool static_credentials_applied = table_engine_args.static_credentials_applied;
 
-    const auto columns = ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
+    /// The latest schema of a catalog-managed Delta table can be in a commit that the catalog has ratified but
+    /// whose columns it has not updated, such as a column mapping rename. A table that is read takes its schema
+    /// from the Delta snapshot, which replays those commits; a listing keeps the catalog's columns.
+    const auto columns = table_metadata.isDeltaCatalogManaged() && !lightweight
+        ? ColumnsDescription{}
+        : ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
 
     const bool catalog_manages_provider_chain = catalogManagesProviderChain(*catalog);
 
@@ -1747,6 +1755,17 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /* with_table_structure */ false,
         /* table_id */ nullptr,
         table_definition_mode);
+
+    /// A catalog-managed Delta table must be read with the commits that only the catalog knows about. They are fetched
+    /// once, for the query that looks the table up, so that all of its reads see the same version of the table.
+    /// A lightweight lookup does not read the table, so it does not fetch them.
+    if (table_metadata.isDeltaCatalogManaged() && !lightweight)
+    {
+        ProfileEvents::increment(ProfileEvents::DeltaLakeCatalogCommitsRequests);
+        Stopwatch watch;
+        configuration->delta_catalog_commits = catalog->getDeltaCatalogCommits(namespace_name, table_name);
+        ProfileEvents::increment(ProfileEvents::DeltaLakeCatalogCommitsRequestMicroseconds, watch.elapsedMicroseconds());
+    }
 
 #if USE_HDFS
     if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))

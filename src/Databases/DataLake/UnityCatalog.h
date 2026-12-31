@@ -46,6 +46,9 @@ public:
 
     [[nodiscard]] std::optional<StorageType> getStorageType() const override { return std::nullopt; }
 
+    /// Reads `delta/v1/catalogs/{warehouse}/schemas/{schema}/tables/{table}`.
+    DeltaCatalogCommits getDeltaCatalogCommits(const std::string & schema_name, const std::string & table_name) const override;
+
     [[nodiscard]] DB::DatabaseDataLakeCatalogType getCatalogType() const override
     {
         return DB::DatabaseDataLakeCatalogType::UNITY;

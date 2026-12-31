@@ -191,10 +191,17 @@ static std::optional<DeltaLake::TableChangesVersionRange> getChangeDataFeedVersi
     return version_range;
 }
 
+bool DeltaLakeMetadataDeltaKernel::useNativeMetadataReader(const ContextPtr & context) const
+{
+    /// The native reader lists `_delta_log` itself and cannot take the catalog's commits as the log tail,
+    /// so a catalog-managed table is always read through delta-kernel.
+    return context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader] && !kernel_helper->isCatalogManaged();
+}
+
 DeltaLake::ITableSnapshotPtr
 DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const
 {
-    if (context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader])
+    if (useNativeMetadataReader(context))
         return getTableSnapshotImpl(version, context);
     return getTableSnapshotImpl(version, /* context */ nullptr);
 }
@@ -328,7 +335,7 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
     if (!snapshot_version.has_value())
     {
-        const bool is_native = context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader];
+        const bool is_native = useNativeMetadataReader(context);
 
         std::lock_guard lock(snapshots_mutex);
         size_t version = 0;
@@ -341,6 +348,16 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
             native_snapshots.getOrSet(version, [&]() -> DeltaLake::ITableSnapshotPtr
             {
                 return std::make_shared<DeltaLake::NativeTableSnapshot>(std::move(segment), kernel_helper, object_storage, context, log);
+            });
+        }
+        else if (const auto & catalog_commits = kernel_helper->getCatalogCommits())
+        {
+            /// A catalog-managed table: the catalog knows the latest version, so an unchanged table
+            /// reuses its cached snapshot without listing `_delta_log` in the object storage.
+            version = catalog_commits->max_catalog_version;
+            snapshots.getOrSet(version, [&]()
+            {
+                return std::make_shared<DeltaLake::TableSnapshot>(version, kernel_helper, object_storage, log);
             });
         }
         else
@@ -366,7 +383,12 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
 DeltaLake::ITableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(
     const DeltaLake::TableChangesVersionRange & version_range, const ContextPtr & context) const
 {
-    if (context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader])
+    if (kernel_helper->isCatalogManaged())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Reading the change data feed of a catalog-managed Delta table (`catalogManaged` table feature) is not supported");
+
+    if (useNativeMetadataReader(context))
     {
         return std::make_shared<DeltaLake::NativeTableChanges>(
             getNativeTableSnapshot(version_range.first, context),
@@ -881,6 +903,11 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     std::shared_ptr<DataLake::ICatalog> catalog)
 {
     checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage_, context);
+    /// A commit to a catalog-managed table must be ratified by the catalog, which the writer does not do yet.
+    if (kernel_helper->isCatalogManaged())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Writing to a catalog-managed Delta table (the `catalogManaged` table feature) is not supported");
     if (!context->getSettingsRef()[Setting::allow_delta_lake_writes])
     {
         throw Exception(

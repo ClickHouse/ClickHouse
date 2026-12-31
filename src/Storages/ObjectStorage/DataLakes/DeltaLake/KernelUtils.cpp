@@ -224,9 +224,9 @@ void KernelUtils::forgetCallbackExceptions(const void * owner)
             from);
 
         ::FFIKernelError etype = error->etype;
-        delete error;
-
+        /// Forget the address before freeing it: once freed, another thread may get the same address in `allocateError`.
         std::string error_message = forgetKernelErrorAllocation(error_ptr);
+        delete error;
 
         if (auto exception = takeCallbackException(error_message))
         {
@@ -261,6 +261,21 @@ void KernelUtils::forgetCallbackExceptions(const void * owner)
             "Received unknown error from DeltaLake kernel. (EType: {}) (in {})",
             etype, from);
     }
+}
+
+void KernelUtils::discardError(::EngineError * error)
+{
+    if (error == nullptr)
+        return;
+    const uintptr_t error_ptr = ptrToInt(error);
+    if (isKernelErrorAllocation(error_ptr))
+    {
+        /// Forget the address before freeing it: once freed, another thread may get the same address in `allocateError`.
+        std::string error_message = forgetKernelErrorAllocation(error_ptr);
+        /// A callback may have stored the exception that caused this error; it is not rethrown, so drop it too.
+        (void)takeCallbackException(error_message);
+    }
+    delete error;
 }
 
 std::string appendToLogicalPath(const std::string & logical_path, const std::string & field_name)

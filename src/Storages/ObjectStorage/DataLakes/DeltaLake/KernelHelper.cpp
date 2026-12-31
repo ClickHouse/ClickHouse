@@ -831,6 +831,8 @@ DeltaLake::KernelHelperPtr getKernelHelper(
     auto helper = createKernelHelper(configuration, object_storage);
     if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
         helper->readThroughObjectStorage(object_storage);
+    if (configuration->delta_catalog_commits)
+        helper->setCatalogCommits(*configuration->delta_catalog_commits);
     return helper;
 }
 

@@ -1251,6 +1251,58 @@ std::shared_ptr<TableSnapshot::KernelSnapshotState> TableSnapshot::getKernelSnap
     return kernel_snapshot_state;
 }
 
+
+namespace
+{
+
+/// The location of a staged commit of a catalog-managed table: `{table location}/_delta_log/_staged_commits/{file name}`.
+std::string getStagedCommitLocation(std::string_view table_location, std::string_view file_name)
+{
+    constexpr std::string_view staged_commits_directory = "_delta_log/_staged_commits/";
+    const bool needs_slash = !table_location.ends_with('/');
+    std::string location;
+    location.reserve(table_location.size() + needs_slash + staged_commits_directory.size() + file_name.size());
+    location += table_location;
+    if (needs_slash)
+        location += '/';
+    location += staged_commits_directory;
+    location += file_name;
+    return location;
+}
+
+}
+
+template <typename SnapshotBuilder>
+SnapshotBuilder withCatalogCommits(
+    SnapshotBuilder snapshot_builder, std::string_view table_location, const DataLake::DeltaCatalogCommits & catalog_commits)
+{
+    if (!catalog_commits.commits.empty())
+    {
+        /// The kernel borrows the strings only for the duration of `snapshot_builder_with_log_tail`.
+        std::vector<std::string> locations;
+        std::vector<::FfiLogPath> log_tail;
+        locations.reserve(catalog_commits.commits.size());
+        log_tail.reserve(catalog_commits.commits.size());
+        for (const auto & commit : catalog_commits.commits)
+        {
+            locations.push_back(getStagedCommitLocation(table_location, commit.file_name));
+            log_tail.push_back(::FfiLogPath{
+                KernelUtils::toDeltaString(locations.back()),
+                commit.file_modification_timestamp,
+                commit.file_size});
+        }
+
+        /// `snapshot_builder_with_log_tail` consumes the builder even on error.
+        snapshot_builder = SnapshotBuilder(KernelUtils::unwrapResult(
+            ::snapshot_builder_with_log_tail(
+                snapshot_builder.release(), ::FfiSlice<::FfiLogPath>{log_tail.data(), log_tail.size()}),
+            "snapshot_builder_with_log_tail"));
+    }
+
+    return SnapshotBuilder(
+        ::snapshot_builder_with_max_catalog_version(snapshot_builder.release(), catalog_commits.max_catalog_version));
+}
+
 TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_)
 {
     fiu_do_on(DB::FailPoints::delta_kernel_force_stale_token_error,
@@ -1264,19 +1316,59 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
     engine = buildEngine(helper_.createReadBuilder(object_metadata_cache));
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
-    KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
-        ::get_snapshot_builder(
-            KernelUtils::toDeltaString(helper_.getTableLocation()),
-            engine.get()),
-        "get_snapshot_builder"));
-    /// `snapshot_builder_with_version` takes the builder and returns it.
-    if (snapshot_version_.has_value())
-        snapshot_builder = ::snapshot_builder_with_version(snapshot_builder.release(), snapshot_version_.value());
-    /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
-    /// from double-freeing on success. The destructor still frees on early exception paths.
-    snapshot = KernelUtils::unwrapResult(
-        ::snapshot_builder_build(snapshot_builder.release()),
-        "snapshot_builder_build");
+    auto make_snapshot_builder = [&]
+    {
+        KernelSnapshotBuilder builder(KernelUtils::unwrapResult(
+            ::get_snapshot_builder(
+                KernelUtils::toDeltaString(helper_.getTableLocation()),
+                engine.get()),
+            "get_snapshot_builder"));
+        /// `snapshot_builder_with_version` takes the builder and returns it.
+        if (snapshot_version_.has_value())
+            builder = ::snapshot_builder_with_version(builder.release(), snapshot_version_.value());
+        return builder;
+    };
+
+    /// A catalog-managed table: its latest commits may be known only to the catalog. Pass them to the
+    /// kernel as the log tail and bound the snapshot by the catalog's latest version, as the Delta
+    /// protocol requires for the `catalogManaged` table feature.
+    const auto & catalog_commits = helper_.getCatalogCommits();
+    if (!catalog_commits)
+    {
+        /// `snapshot_builder_build` consumes the handle, so release() prevents the RAII destructor
+        /// from double-freeing on success. The destructor still frees on early exception paths.
+        snapshot = KernelUtils::unwrapResult(
+            ::snapshot_builder_build(make_snapshot_builder().release()),
+            "snapshot_builder_build");
+    }
+    else
+    {
+        if (snapshot_version_.has_value() && *snapshot_version_ > catalog_commits->max_catalog_version)
+            throw DB::Exception(
+                DB::ErrorCodes::BAD_ARGUMENTS,
+                "Cannot read version {} of catalog-managed Delta table `{}`: the latest version its catalog reports is {}",
+                *snapshot_version_, helper_.getTableLocation(), catalog_commits->max_catalog_version);
+
+        auto result = ::snapshot_builder_build(
+            withCatalogCommits(make_snapshot_builder(), helper_.getTableLocation(), *catalog_commits).release());
+
+        /// A table can enable `catalogManaged` after it was created. Its versions from before that are not
+        /// catalog-managed, and the kernel refuses a catalog bound for them. With the requested version not
+        /// above the catalog's version, a `MaxCatalogVersionError` from the build means exactly that, so the
+        /// version is read from `_delta_log` alone, as for any other table.
+        if (snapshot_version_.has_value() && result.tag == decltype(result)::Tag::Err && result.err._0
+            && result.err._0->etype == ::FFIKernelError::MaxCatalogVersionError)
+        {
+            KernelUtils::discardError(result.err._0);
+            snapshot = KernelUtils::unwrapResult(
+                ::snapshot_builder_build(make_snapshot_builder().release()),
+                "snapshot_builder_build");
+        }
+        else
+        {
+            snapshot = KernelUtils::unwrapResult(result, "snapshot_builder_build");
+        }
+    }
 
     snapshot_version = ::version(snapshot.get());
     scan = KernelUtils::unwrapResult(
