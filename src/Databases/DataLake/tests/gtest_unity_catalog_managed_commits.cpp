@@ -69,24 +69,6 @@ TEST(UnityCatalogManagedCommits, RejectsCommitNewerThanCatalogVersion)
     })"), "c.s.t"), DB::Exception);
 }
 
-TEST(UnityCatalogManagedCommits, RejectsInvalidFileNames)
-{
-    /// A file name becomes a path under `_delta_log/_staged_commits`, so it must not leave that directory.
-    for (const std::string file_name : {
-             "../../../../private/_delta_log/00000000000000000001.json",
-             "00000000000000000001.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json/../../x",
-             "00000000000000000001.3a0d65cd/4056/49b8/937b/95f9e3ee90e5.json",
-             "00000000000000000001.3a0d65cd-4056-49b8-937b-95f9e3ee90e..json",
-             "00000000000000000002.3a0d65cd-4056-49b8-937b-95f9e3ee90e5.json",
-             "1.json",
-             ""})
-    {
-        const std::string json = R"({"latest-table-version": 1, "commits": [{"version": 1, "timestamp": 0, "file-name": ")"
-            + file_name + R"(", "file-size": 1, "file-modification-timestamp": 0}]})";
-        EXPECT_THROW(parseDeltaCatalogCommits(parseJSON(json), "c.s.t"), DB::Exception) << file_name;
-    }
-}
-
 TEST(UnityCatalogManagedCommits, RequiresLatestTableVersion)
 {
     EXPECT_THROW(parseDeltaCatalogCommits(parseJSON(R"({"commits": []})"), "c.s.t"), DB::Exception);

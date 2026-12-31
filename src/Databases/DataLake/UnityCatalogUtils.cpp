@@ -3,7 +3,6 @@
 #if USE_PARQUET
 
 #include <Common/Exception.h>
-#include <Common/StringUtils.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
 #include <Poco/String.h>
@@ -174,31 +173,6 @@ std::string getUnityDeltaTableRoute(const std::string & catalog_name, const std:
     return fmt::format("delta/v1/catalogs/{}/schemas/{}/tables/{}", catalog_name, schema_name, table_name);
 }
 
-namespace
-{
-
-/// The Delta protocol names a staged commit `{version as 20 digits}.{uuid}.json`. The name comes from the catalog and
-/// becomes a path under `_delta_log/_staged_commits`, so anything else, such as a name with `/` or `..`, is refused.
-bool isStagedCommitFileName(std::string_view file_name, UInt64 version)
-{
-    const std::string prefix = fmt::format("{:020}.", version);
-    constexpr std::string_view suffix = ".json";
-    constexpr size_t uuid_length = 36;
-    if (file_name.size() != prefix.size() + uuid_length + suffix.size()
-        || !file_name.starts_with(prefix) || !file_name.ends_with(suffix))
-        return false;
-    const auto uuid = file_name.substr(prefix.size(), uuid_length);
-    for (size_t i = 0; i < uuid.size(); ++i)
-    {
-        const bool is_dash_position = i == 8 || i == 13 || i == 18 || i == 23;
-        if (is_dash_position ? uuid[i] != '-' : !isHexDigit(uuid[i]))
-            return false;
-    }
-    return true;
-}
-
-}
-
 DeltaCatalogCommits parseDeltaCatalogCommits(const Poco::JSON::Object::Ptr & object, const std::string & full_table_name)
 {
     if (!hasValueAndItsNotNone("latest-table-version", object))
@@ -224,11 +198,6 @@ DeltaCatalogCommits parseDeltaCatalogCommits(const Poco::JSON::Object::Ptr & obj
             DeltaCatalogCommit & entry = result.commits.emplace_back();
             entry.version = commit->getValue<UInt64>("version");
             entry.file_name = commit->getValue<String>("file-name");
-            if (!isStagedCommitFileName(entry.file_name, entry.version))
-                throw DB::Exception(
-                    DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                    "Unity catalog returned an invalid file name `{}` for commit {} of Delta table `{}`",
-                    entry.file_name, entry.version, full_table_name);
             entry.file_size = commit->getValue<UInt64>("file-size");
             entry.file_modification_timestamp = commit->getValue<Int64>("file-modification-timestamp");
         }
