@@ -24,7 +24,7 @@ SELECT '-- forms of the matcher and of the subquery';
 SELECT * FROM (SELECT * FROM (SELECT number + 1 AS number, * FROM numbers(2))) ORDER BY ALL;
 SELECT s.*, * FROM (SELECT number + 1 AS number, * FROM numbers(2)) AS s ORDER BY ALL;
 SELECT COLUMNS('^number$'), * APPLY toString, * REPLACE (number + 100 AS number) FROM (SELECT number + 1 AS number, * FROM numbers(1));
-SELECT s.* FROM (SELECT toUInt32(number + 1) AS a FROM numbers(2)) AS t
+SELECT s.a, s.*, s.* APPLY toTypeName FROM (SELECT toUInt32(number + 1) AS a FROM numbers(2)) AS t
 JOIN (SELECT n AS a, * FROM (SELECT toUInt8(number + 1) AS n, toUInt8(number + 7) AS a FROM numbers(2))) AS s USING (a) ORDER BY ALL;
 SELECT (SELECT * FROM (SELECT number + 1 AS number, * FROM numbers(1))), (1, 0) IN (SELECT * FROM (SELECT number + 1 AS number, * FROM numbers(1)));
 WITH c AS (SELECT number + 1 AS number, * FROM numbers(1)) SELECT * FROM (SELECT * FROM c) AS x, (SELECT * FROM c) AS y;
@@ -52,6 +52,11 @@ SELECT '-- a nested * does not change what a name reads from a union';
 SELECT c FROM (SELECT * FROM (SELECT *, 'A' AS c FROM (SELECT materialize('base') AS c)) UNION ALL SELECT * FROM (SELECT *, 'B' AS c FROM (SELECT materialize('base') AS c)));
 SELECT c FROM (SELECT *, 'A' AS c FROM (SELECT materialize('base') AS c) UNION ALL SELECT *, 'B' AS c FROM (SELECT materialize('base') AS c));
 
+SELECT '-- a name after a filter, a window function and in LIMIT BY';
+SELECT c FROM (SELECT *, 'A' AS c FROM (SELECT toString(number) AS c FROM numbers(3))) WHERE materialize(1) ORDER BY ALL;
+SELECT c, count() OVER () FROM (SELECT *, 'A' AS c FROM (SELECT toString(number) AS c FROM numbers(3))) ORDER BY ALL;
+SELECT count() FROM (SELECT 1 FROM (SELECT *, 'A' AS c FROM (SELECT toString(number) AS c FROM numbers(3))) LIMIT 1 BY c);
+
 {% for prefer_localhost_replica in [1, 0] -%}
 SELECT '-- distributed, prefer_localhost_replica = {{ prefer_localhost_replica }}';
 SET prefer_localhost_replica = {{ prefer_localhost_replica }};
@@ -69,11 +74,14 @@ SELECT * FROM b4 AS d JOIN (SELECT number + 1 AS number, * FROM numbers(2)) AS s
 SELECT id FROM merge(currentDatabase(), '^(d4|t4)$') WHERE (id + 1, id) IN (SELECT number + 1 AS number, * FROM numbers(1));
 SELECT * FROM view(SELECT id FROM d4) WHERE (id + 1, id) IN (SELECT * FROM (SELECT 5, 5 UNION ALL SELECT 1, 0));
 SELECT id FROM b4 WHERE ('b', 'b', 'A') IN (SELECT s.c, s.* FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c)) AS s CROSS JOIN (SELECT 1 AS k) AS r) ORDER BY id;
--- Without a JOIN the name reads the constant, and the text of the query cannot tell this to a shard.
-SELECT id FROM b4 WHERE 'b' IN (SELECT c FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c))); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
-SELECT id FROM merge(currentDatabase(), '^(d4|t4)$') WHERE 'b' IN (SELECT c FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c))); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+-- A query that has only a list of expressions reads the constant by the name.
+{% for table in ["remote('127.0.0.1', currentDatabase(), t4)", "d4", "b4", "merge(currentDatabase(), '^d4$')", "view(SELECT id FROM d4)"] -%}
+WITH s AS (SELECT c, * FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c)))
+SELECT id FROM {{ table }} WHERE ('A', 'b', 'A') IN (s) AND ('b', 'b', 'A') NOT IN (s) ORDER BY id;
+SELECT id FROM {{ table }} WHERE 'A' IN (SELECT c FROM (SELECT * FROM (SELECT DISTINCT *, 'A' AS c FROM (SELECT materialize('b') AS c)))) ORDER BY id;
 {% endfor -%}
-SELECT id FROM view(SELECT id FROM d4) WHERE 'A' IN (SELECT c FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c))) SETTINGS serialize_query_plan = 0; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT id FROM b4 WHERE 'b' IN (SELECT max(c) FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c))); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+{% endfor -%}
 
 SELECT '-- parallel replicas';
 SELECT * FROM t1 AS l JOIN (SELECT a + 1 AS a, * FROM (SELECT a::Int64 AS a FROM t2)) AS r ON l.a + 1 = r.a

@@ -2482,6 +2482,83 @@ static bool hasWithFill(const QueryNode & query_node)
         query_node.getOrderBy().getNodes(), [](const QueryTreeNodePtr & node) { return node->as<SortNode &>().withFill(); });
 }
 
+/// Returns nullptr if the column of a subquery is not known to be constant.
+static const ConstantNode * tryGetConstantColumn(const QueryTreeNodePtr & query_or_union_node, size_t position)
+{
+    std::vector<QueryNode *> queries;
+    collectQueries(query_or_union_node, queries);
+
+    const ConstantNode * constant = nullptr;
+    for (const auto * query : queries)
+    {
+        if (hasWithFill(*query))
+            return nullptr;
+
+        const auto & projection_node = query->getProjection().getNodes()[position];
+        const auto * constant_in_query = projection_node->as<ConstantNode>();
+
+        const auto * column_node = projection_node->as<ColumnNode>();
+        const auto source = column_node ? column_node->getColumnSourceOrNull() : nullptr;
+        if (source && source == query->getJoinTreeNode() && isQueryOrUnionNode(source) && !query->hasGroupBy())
+        {
+            std::vector<QueryNode *> source_queries;
+            collectQueries(source, source_queries);
+
+            const auto & source_columns = source_queries.front()->getProjectionColumns();
+            const auto has_name = [&](const NameAndTypePair & column) { return column.name == column_node->getColumnName(); };
+            if (std::ranges::count_if(source_columns, has_name) == 1)
+                constant_in_query = tryGetConstantColumn(source, std::ranges::find_if(source_columns, has_name) - source_columns.begin());
+        }
+
+        if (!constant_in_query || (constant && !(constant->isEqual(*constant_in_query) && holdSameValues(*constant, *constant_in_query))))
+            return nullptr;
+        constant = constant_in_query;
+    }
+    return constant;
+}
+
+/// When columns of a subquery share a name, the first expression step over it reads the last constant one (see `duplicate_const_columns`
+/// in `ActionsDAG`), but the other steps can read the first one. The text of the query for a shard can give the name to one column only.
+/// If the query has no other steps, take the name away from the other columns.
+static void leaveRepeatedNamesToConstants(const QueryTreeNodePtr & query_node)
+{
+    auto & query = query_node->as<QueryNode &>();
+    const auto & subquery = query.getJoinTreeNode();
+    const auto * union_node = subquery->as<UnionNode>();
+    if (!isQueryOrUnionNode(subquery) || (union_node && union_node->hasRecursiveCTETable()))
+        return;
+
+    std::vector<QueryNode *> subquery_queries;
+    collectQueries(subquery, subquery_queries);
+
+    const auto columns = union_node ? union_node->computeProjectionColumns() : subquery_queries.front()->getProjectionColumns();
+    const auto repeated_columns = getRepeatedColumns(subquery, columns);
+    if (repeated_columns.empty() || query.hasPrewhere() || query.hasWhere() || query.hasGroupBy() || query.hasHaving() || query.hasQualify()
+        || query.hasOrderBy() || query.hasLimitBy() || hasAggregateFunctionNodes(query_node) || hasWindowFunctionNodes(query_node)
+        || containsCorrelatedSubquery(query_node))
+        return;
+
+    std::unordered_map<std::string_view, size_t> name_to_last_position;
+    for (size_t position = 0; position < columns.size(); ++position)
+        name_to_last_position[columns[position].name] = position;
+
+    for (const auto & [position, unique_name] : repeated_columns)
+    {
+        /// Only the last column with the name is safe to choose: the plan can make a later one constant, for example `hostName()`.
+        const size_t last_position = name_to_last_position[columns[position].name];
+        if (position == last_position || !isSameType(*columns[position].type, *columns[last_position].type)
+            || !tryGetConstantColumn(subquery, last_position))
+            continue;
+
+        for (auto * subquery_query : subquery_queries)
+        {
+            auto subquery_columns = subquery_query->getProjectionColumns();
+            subquery_columns[position].name = unique_name;
+            subquery_query->resolveProjectionColumns(std::move(subquery_columns));
+        }
+    }
+}
+
 /// With `enable_case_insensitive_syntax`: throws `AMBIGUOUS_IDENTIFIER` if a name listed in `COLUMNS`, `EXCEPT` or `REPLACE`
 /// matches several columns of one source.
 static void checkNamesListedInMatcherAreUnambiguous(
@@ -2624,12 +2701,8 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
 
-            /// The join changes the type of its key only, and an added output is never a key.
-            if (matched_column_node_typed.getColumnName() != matched_column_name)
-                continue;
-
             Identifier explicit_identifier = matched_qualified_identifier;
-            explicit_identifier.push_back(matched_column_node_typed.getColumnName());
+            explicit_identifier.push_back(matched_column_name);
             auto explicit_lookup = IdentifierLookup{explicit_identifier, IdentifierLookupContext::EXPRESSION};
 
             /// The column is looked up as an identifier of the query is: lower-cased. One of several that differ only in case is skipped.
@@ -2660,12 +2733,20 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
                 continue;
 
             auto it = node_to_projection_name.find(matched_column_node);
-            matched_column_node = matched_column_node->clone();
+            if (matched_column_node_typed.getColumnName() == matched_column_name)
+            {
+                matched_column_node = matched_column_node->clone();
+                matched_column_node->as<ColumnNode &>().setColumnType(resolved_type);
+                correctColumnExpressionType(matched_column_node->as<ColumnNode &>(), scope.context);
+            }
+            else
+            {
+                /// The join changes the type of its key only, not of an added output for a repeated column.
+                matched_column_node = buildCastFunction(matched_column_node, resolved_type, scope.context);
+            }
+
             if (it != node_to_projection_name.end())
                 node_to_projection_name.emplace(matched_column_node, it->second);
-
-            matched_column_node->as<ColumnNode &>().setColumnType(resolved_type);
-            correctColumnExpressionType(matched_column_node->as<ColumnNode &>(), scope.context);
         }
 
         return;
@@ -9368,6 +9449,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// Must be last: the hash of a column covers its source, and the maps of the scope are keyed by hashes.
     for (const auto & [table_expression_node, table_expression_data] : scope.table_expression_node_to_data)
         addOutputsForRepeatedColumns(table_expression_node, table_expression_data.repeated_column_nodes);
+    leaveRepeatedNamesToConstants(query_node);
 }
 
 void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, IdentifierResolveScope & scope)
