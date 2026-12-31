@@ -1202,7 +1202,7 @@ void resolveGatherNode(
     if (planes.shape == Variant)
     {
         /// A ref word's row field is 32 bits, and below an `Array` it names an element index, which
-        /// `addBlockToJoin`'s per-block row limit does not cover. This is that limit in elements.
+        /// `addChunk`'s per-block row limit does not cover. This is that limit in elements.
         if (column.size() > std::numeric_limits<UInt32>::max())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many Variant elements in right table block for HashJoin: {}", column.size());
         std::ranges::copy(planes.local_to_global, node.local_to_global_by_block.begin() + block_no * planes.children.size());
@@ -1312,8 +1312,7 @@ void gatherJoinOutputColumns(
 {
     chassert(columns.size() == gather.size());
 
-    /// Header derivation (`JoiningTransform::transformHeader`) runs the join over an empty block, and
-    /// reaches here with nothing recorded and nothing to append.
+    /// A join of an empty block reaches here with nothing recorded and nothing to append.
     if (selection.begin == selection.end)
         return;
 
