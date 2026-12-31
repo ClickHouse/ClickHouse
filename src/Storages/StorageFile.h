@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/FileRenamer.h>
 #include <Common/Logger.h>
@@ -81,16 +82,16 @@ public:
     };
 
     /// From file descriptor
-    StorageFile(int table_fd_, CommonArguments args);
+    StorageFile(int table_fd_, const CommonArguments & args);
 
     /// From user's file
-    StorageFile(FileSource file_source_, CommonArguments args);
+    StorageFile(FileSource file_source_, const CommonArguments & args);
     StorageFile(FileSource file_source_, bool distributed_processing_, CommonArguments args);
 
     /// From table in database
-    StorageFile(const std::string & relative_table_dir_path, CommonArguments args);
+    StorageFile(const std::string & relative_table_dir_path, const CommonArguments & args);
 
-    explicit StorageFile(CommonArguments args);
+    explicit StorageFile(const CommonArguments & args);
 
     std::string getName() const override { return "File"; }
 
@@ -173,7 +174,8 @@ public:
         const String & compression_method,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
-        const std::optional<ArchiveInfo> & archive_info = std::nullopt);
+        const std::optional<ArchiveInfo> & archive_info = std::nullopt,
+        bool structure_is_required = true);
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
@@ -210,9 +212,10 @@ private:
         const String & compression_method,
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
-        const std::optional<ArchiveInfo> & archive_info = std::nullopt);
+        const std::optional<ArchiveInfo> & archive_info = std::nullopt,
+        bool structure_is_required = true);
 
-    void setStorageMetadata(CommonArguments args);
+    void setStorageMetadata(const CommonArguments & args);
 
     Strings getPathsSnapshot() const;
 
@@ -404,7 +407,8 @@ private:
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
         TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         const UUID & query_condition_cache_table_id_ = UUIDHelpers::Nil,
-        SplitFilePtr split_file_ = nullptr);
+        SplitFilePtr split_file_ = nullptr,
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     /**
       * If specified option --rename_files_after_processing and files created by TableFunctionFile
@@ -497,6 +501,9 @@ private:
     /// If set, this source reads the buckets of `split_file` it takes; `split_file_bucket` is the current one.
     SplitFilePtr split_file;
     size_t split_file_bucket = 0;
+
+    /// Counts each file, or bucket of a split file, for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
 
     std::shared_ptr<IArchiveReader> archive_reader;
     std::unique_ptr<IArchiveReader::FileEnumerator> file_enumerator;

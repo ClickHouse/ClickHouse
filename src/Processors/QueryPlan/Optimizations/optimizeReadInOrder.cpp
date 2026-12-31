@@ -4,16 +4,20 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
+#include <Core/Field.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
@@ -53,6 +57,11 @@
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB::Setting
+{
+extern const SettingsBool parallel_replicas_plan_based;
+}
 
 namespace DB::QueryPlanOptimizations
 {
@@ -229,9 +238,10 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
     if (data.read_in_order_through_join)
     {
         const IJoin * join_ptr = nullptr;
-        if (const auto * join_step = typeid_cast<const JoinStep *>(step))
+        /// A sort column above a join with private labels can have the spelling of a column of the reading step.
+        if (const auto * join_step = typeid_cast<const JoinStep *>(step); join_step && !join_step->hasPrivateLabels())
             join_ptr = join_step->getJoin().get();
-        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step))
+        if (const auto * join_step = typeid_cast<const FilledJoinStep *>(step); join_step && !join_step->hasPrivateLabels())
         {
             join_ptr = join_step->getJoin().get();
             /// FilledJoinStep is expected to preserve left block order, thus no need to call
@@ -241,9 +251,9 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
 
         if (join_ptr)
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            auto kind = table_join.kind();
-            auto strictness = table_join.strictness();
+            const auto & join_spec = join_ptr->getJoinSpec();
+            auto kind = join_spec.kind;
+            auto strictness = join_spec.strictness;
             /// Grace hash join scatters rows into buckets by hash, destroying the input order, so
             /// it never preserves the left stream's order. `MergeJoin` and `SpillingHashJoin`
             /// preserve it only on request: `canPreserveLeftBlockOrder` reports whether the later
@@ -352,13 +362,8 @@ bool equalsMatchesSeveralValues(
     return false;
 }
 
-/// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
-/// so that `probe IN set` fixes `probe` to a single value.
-/// Only `FutureSetFromTuple` is filled at planning time; sets from subqueries or storages are not.
-/// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
-/// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
-/// and this conversion may be non-injective, so require the key type to be the probe type
-/// (up to `LowCardinality` and `Nullable`), so that the conversion is an identity.
+/// Whether `probe IN set_node` fixes `probe` to one value: the set is already built with one element (a tuple set, or a subquery
+/// set shipped to replicas as its values), and its element type equals the type of `probe`, ignoring `LowCardinality` and `Nullable`.
 bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const ActionsDAG::Node & probe)
 {
     if (set_node.type != ActionsDAG::ActionType::COLUMN || !set_node.column)
@@ -368,21 +373,27 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!column_set)
         return false;
 
-    const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
-    if (!set_from_tuple)
+    const auto & future_set = column_set->getData();
+    const auto * tuple_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+    const auto * subquery_set = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+    if (!tuple_set && !(subquery_set && subquery_set->isShippedAsValues()))
         return false;
 
-    auto set = set_from_tuple->get();
-    if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
+    auto set = future_set->get();
+    if (!set || !set->isCreated() || set->getTotalRowCount() != 1 || set->getElementsTypes().size() != 1)
         return false;
 
-    const auto & set_types = set->getDataTypes();
-    if (set_types.size() != 1)
+    auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
+    auto set_type = removeNullable(set->getElementsTypes().front());
+    /// `IN` casts the probe to a `Bool` key, which turns every non-zero value into `true`.
+    if (isBool(set_type) || !isSameType(*probe_type, *set_type))
         return false;
 
-    auto probe_type = removeLowCardinalityAndNullable(probe.result_type);
-    auto set_type = removeLowCardinalityAndNullable(set_types.front());
-    return probe_type->equals(*set_type);
+    /// A float zero matches both signs.
+    if (!hasTypeThatCanContainFloat(probe_type))
+        return true;
+    const auto elements = tuple_set ? tuple_set->getKeyColumns() : set->getSetElements();
+    return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
 
 void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_columns)
@@ -1505,6 +1516,12 @@ InputOrderInfoPtr buildInputOrderInfo(
         if (reading->isParallelReadingFromReplicas() && !find_reading_ctx.traversed_joins.empty())
             return nullptr;
 
+        /// With classic parallel replicas each replica plans the joins itself, so a merge join input that one replica sorts
+        /// may be a hash join input on another one: the coordinated read must be read the same way by all of them.
+        if (reading->isParallelReadingFromReplicas() && sorting.isSortingForMergeJoin()
+            && !reading->getContext()->getSettingsRef()[Setting::parallel_replicas_plan_based])
+            return nullptr;
+
         auto order_info = buildInputOrderFromSortDescription(
             reading,
             fixed_columns,
@@ -1536,9 +1553,9 @@ InputOrderInfoPtr buildInputOrderInfo(
                 find_reading_ctx.traversed_joins,
                 [](const IJoin * join)
                 {
-                    const auto & table_join = join->getTableJoin();
-                    const auto strictness = table_join.strictness();
-                    return table_join.kind() != JoinKind::Left
+                    const auto & join_spec = join->getJoinSpec();
+                    const auto strictness = join_spec.strictness;
+                    return join_spec.kind != JoinKind::Left
                         || (strictness != JoinStrictness::All && strictness != JoinStrictness::Any);
                 });
             if (join_requires_virtual_rows && optimization_settings.read_in_order_through_join != 2
@@ -1655,7 +1672,7 @@ InputOrder buildInputOrderInfo(
             return {};
 
         /// A follower forced to aggregate in order cannot use an aggregate projection and would read the base table.
-        if (reading->isParallelReadingFromReplicas() && aggregating.getParams().only_merge)
+        if (reading->isParallelReadingFromReplicas() && aggregating.getDescription().only_merge)
             return {};
 
         auto order_info = buildInputOrderFromUnorderedKeys(
@@ -1788,7 +1805,7 @@ bool canStopReadingEarly(const Stack & stack)
             return false;
         const auto * join = typeid_cast<const JoinStep *>(step);
         if (join && join->getJoin()->pipelineType() == JoinPipelineType::FillRightFirst
-            && stack[i + 1].node != node.children[join->swap_streams ? 1 : 0])
+            && stack[i + 1].node != node.children[0])
             return false;
     }
     return false;
@@ -1811,7 +1828,7 @@ InputOrder buildInputOrderInfo(
     if (!reading_node)
         return {};
 
-    const auto & keys = distinct.getColumnNames();
+    const auto keys = distinct.getColumnNames();
     const auto & header = *distinct.getInputHeaders().front();
     size_t limit = 0;
 
@@ -1921,7 +1938,7 @@ InputOrder buildInputOrderInfo(LimitByStep & limit_by, QueryPlan::Node & node, c
     if (!reading_node)
         return {};
 
-    const auto & keys = limit_by.getColumns();
+    const auto keys = limit_by.getColumns();
     size_t limit = 0;
 
     std::optional<ActionsDAG> dag;
@@ -2288,7 +2305,7 @@ void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
             /// A parallel join resizes its probe side to `max_streams`.
             const auto & join = join_step->getJoin();
             if (child->children.size() == 2 && join->pipelineType() == JoinPipelineType::FillRightFirst && !join->supportParallelJoin())
-                stack.push_back(child->children[join_step->swap_streams ? 1 : 0]);
+                stack.push_back(child->children[0]);
         }
         else if (!child->children.empty()
                  && (typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step) || typeid_cast<ArrayJoinStep *>(step)
@@ -2442,21 +2459,21 @@ void optimizeAggregationInOrder(
         return;
 
     /// It just does not work, see 02515_projections_with_totals
-    if (aggregating->getParams().overflow_row)
+    if (aggregating->getDescription().overflow_row)
         return;
 
     /// A single `uniqExact(x)` without `GROUP BY` over input sorted by `x` counts the changes of `x`.
-    if (aggregating->getParams().keys.empty())
+    if (aggregating->getDescription().keys.empty())
     {
         if (aggregating->hasUniqExactInOrder() || !aggregating->canUseRadixUniqExact())
             return;
 
         /// Sorting compares floats by value and `uniqExact` by bits; only top-level floats are counted by bits.
-        const auto argument_type = removeNullable(aggregating->getParams().aggregates[0].function->getArgumentTypes()[0]);
+        const auto argument_type = removeNullable(aggregating->getDescription().aggregates[0].function->getArgumentTypes()[0]);
         if (!isFloat(argument_type) && anyInTypeTree(*argument_type, [](const IDataType & type) { return isFloat(type); }))
             return;
 
-        const auto & argument_names = aggregating->getParams().aggregates[0].argument_names;
+        const Names argument_names = aggregating->getAggregateDescriptions()[0].argument_names;
         auto matches_argument = [&](const InputOrder & order_info)
         {
             return order_info.input_order && order_info.sort_description.size() == 1
@@ -2484,12 +2501,13 @@ void optimizeAggregationInOrder(
 
         order_info = buildInputOrderInfo(*aggregating, argument_names, *node.children.front(), optimization_settings);
         if (matches_argument(order_info))
-            aggregating->applyUniqExactInOrder(std::move(order_info.sort_description), layer_prefix);
+            aggregating->applyUniqExactInOrder(order_info.sort_description[0], layer_prefix);
         return;
     }
 
     /// TODO: maybe add support for UNION later.
-    auto order_info = buildInputOrderInfo(*aggregating, aggregating->getParams().keys, *node.children.front(), optimization_settings);
+    const Names keys = aggregating->getKeyNames();
+    auto order_info = buildInputOrderInfo(*aggregating, keys, *node.children.front(), optimization_settings);
     if (order_info.input_order)
     {
         UnorderedSetWithMemoryTracking<std::string_view> used_keys;
@@ -2498,11 +2516,11 @@ void optimizeAggregationInOrder(
 
         /// Append other GROUP BY keys to sort description.
         SortDescription group_by_sort_description = order_info.sort_description;
-        for (const auto & key : aggregating->getParams().keys)
+        for (const auto & key : keys)
             if (used_keys.emplace(key).second)
                 group_by_sort_description.push_back(SortColumnDescription(std::string(key)));
 
-        aggregating->applyOrder(std::move(order_info.sort_description), std::move(group_by_sort_description));
+        aggregating->applyOrder(order_info.sort_description, group_by_sort_description);
     }
 }
 
@@ -2510,13 +2528,13 @@ void optimizeAggregationInOrder(
 /// run one after another. Layers by a primary key prefix that the keys determine share no group and need no merge.
 static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPlan::Node & node)
 {
-    const auto & params = aggregating.getParams();
+    const auto & aggregation_settings = aggregating.getSettings();
     /// With a pushed-down limit the merged streams stop after the first keys, while every layer would aggregate its own.
     const size_t limit_hint = aggregating.getLimitHint();
     /// `max_rows_to_group_by` limits the groups of the whole query, not of a stream (see `applyStreamDisjointness`).
     if (!aggregating.inOrder() || aggregating.explicitSortingRequired() || aggregating.isMergingSkipped()
-        || aggregating.isGroupingSets() || aggregating.memoryBoundMergingWillBeUsed() || params.max_rows_to_group_by != 0
-        || (limit_hint != 0 && limit_hint <= params.max_block_size))
+        || aggregating.isGroupingSets() || aggregating.memoryBoundMergingWillBeUsed() || aggregation_settings.max_rows_to_group_by != 0
+        || (limit_hint != 0 && limit_hint <= aggregation_settings.max_block_size))
         return;
 
     std::optional<ActionsDAG> dag;
@@ -2535,7 +2553,7 @@ static void splitGroupByInOrderIntoLayers(AggregatingStep & aggregating, QueryPl
 
     /// Only table columns: a key computed by the query can differ from the stored one, as functions can depend on settings.
     NameSet table_column_keys;
-    for (const auto & name : params.keys)
+    for (const auto & name : aggregating.getKeyNames())
     {
         const auto * key_node = dag->tryFindInOutputs(name);
         while (key_node && key_node->type == ActionsDAG::ActionType::ALIAS)
@@ -2607,7 +2625,7 @@ void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const Quer
 
     auto order_info = buildInputOrderInfo(*distinct, *node.children.front(), optimization_settings, canStopReadingEarly(stack));
     if (order_info.input_order)
-        distinct->applyOrder(std::move(order_info.sort_description));
+        distinct->applyOrder(order_info.sort_description);
 }
 
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
@@ -2627,7 +2645,7 @@ void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const Qu
     /// key not covered by the prefix would be dropped from grouping.
     auto sort_prefix
         = getCollationAwareSortPrefixInColumns(order_info.sort_description, limit_by->getColumns(), *limit_by->getInputHeaders().front());
-    if (sort_prefix.size() != limit_by->getColumns().size())
+    if (sort_prefix.size() != limit_by->getColumnPositions().size())
         return;
 
     limit_by->applyOrder(sort_prefix);

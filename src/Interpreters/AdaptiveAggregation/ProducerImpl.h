@@ -23,7 +23,6 @@
 namespace ProfileEvents
 {
     extern const Event AggregationOptimizedEqualRangesOfKeys;
-    extern const Event AdaptiveAggregationProbeBypasses;
 }
 
 namespace DB
@@ -486,7 +485,7 @@ namespace adaptive_producer_detail
         size_t row = row_begin;
         if (tails.startBlock())
         {
-            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.isAllocated() ? &adaptive.count_bins : nullptr;
+            AdaptiveTopKBins * const count_bins = adaptive.top_k_bins.holdsRowCounts() ? &adaptive.top_k_bins : nullptr;
             AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
                 adaptive.misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes, selection);
             bool open = true;
@@ -723,12 +722,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     /// The kernel runs only while the producer is frozen, and phase transitions happen between
     /// blocks, so the reference stays valid for the whole block.
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
-    const auto record_local_probes = [&](size_t hits, size_t rows)
-    {
-        if (frozen.recordLocalProbeResults(hits, rows))
-            ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
-    };
-    const bool bypass_local_probe = frozen.bypass_local_probe;
+    const bool bypass_local_probe = frozen.bypassLocalProbe();
     auto & misses = adaptive.misses;
     const auto stage_misses = [&]
     {
@@ -847,7 +841,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             }
             stage_misses();
         }
-        record_local_probes(found ? row_end - row_begin : 0, row_end - row_begin);
+        frozen.recordLocalProbeResults(found ? row_end - row_begin : 0, row_end - row_begin);
         keyHolderDiscardKey(key_holder);
         return;
     }
@@ -870,7 +864,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
                     getInlineCountState(place) += probes.null_rows;
             }
         }
-        record_local_probes(probes.hits, row_end - row_begin - probes.null_rows);
+        frozen.recordLocalProbeResults(probes.hits, row_end - row_begin - probes.null_rows);
         stage_misses();
         return;
     }
@@ -879,10 +873,9 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     /// rows of the NULL key.
     if (bypass_local_probe && !local_find_state.mayHaveNullRows())
     {
-        const AdaptiveLocalProbes probes = collectArgumentMisses</*record_places=*/false, RecordKey>(
+        collectArgumentMisses</*record_places=*/false, RecordKey>(
             local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe,
             /*places_data=*/nullptr, emplace_null_key, stage_misses);
-        record_local_probes(probes.hits, row_end - row_begin);
         stage_misses();
         return;
     }
@@ -899,7 +892,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
     const AdaptiveLocalProbes probes = collectArgumentMisses</*record_places=*/true, RecordKey>(
         local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe, places.get(),
         emplace_null_key, stage_misses);
-    record_local_probes(probes.hits, row_end - row_begin - probes.null_rows);
+    frozen.recordLocalProbeResults(probes.hits, row_end - row_begin - probes.null_rows);
     stage_misses();
 
     /// With no local hits and no NULL rows every place is null and the batch pass would only skip rows; the
@@ -911,6 +904,12 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         if (local_memory_tracker)
             local_scope.emplace(local_memory_tracker);
 
+#if USE_EMBEDDED_COMPILER
+        const bool use_compiled_functions = compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+#else
+        const bool use_compiled_functions = false;
+#endif
+
         executeAggregateInstructions(
             aggregates_pool,
             row_begin,
@@ -921,7 +920,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
             /*has_only_one_value_since_last_reset=*/false,
             /*all_keys_are_const=*/false,
             /*all_places_are_non_null=*/false,
-            /*use_compiled_functions=*/false);
+            use_compiled_functions);
     }
 }
 

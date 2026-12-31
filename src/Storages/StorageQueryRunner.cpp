@@ -64,7 +64,6 @@ namespace Setting
     extern const SettingsUInt64 distributed_connections_pool_size;
     extern const SettingsURI format_avro_schema_registry_url;
     extern const SettingsLoadBalancing load_balancing;
-    extern const SettingsString log_comment;
     extern const SettingsBool log_queries;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
@@ -145,7 +144,8 @@ public:
     UInt64 issue()
     {
         std::lock_guard l(mutex);
-        UInt64 result = next_seq++;
+        UInt64 result = next_seq;
+        ++next_seq;
         in_progress.insert(result);
         return result;
     }
@@ -177,7 +177,8 @@ public:
         {
             std::lock_guard lock(mutex);
             chassert(remaining > 0);
-            if (--remaining > 0)
+            --remaining;
+            if (remaining > 0)
                 return;
         }
         cv.notify_all();
@@ -682,12 +683,12 @@ private:
             element.query_duration_ms = duration_ms;
             element.query = query_for_logging;
             element.current_database = job.database;
-            element.log_comment = settings[Setting::log_comment];
+            element.log_comment = logCommentForLogging(settings);
             element.client_info = job_context->getClientInfo();
             element.is_internal = true;
 
             if (settings[Setting::log_query_settings])
-                element.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                element.query_settings = settings.changedToPackedString();
 
             if (type == QueryLogElementType::EXCEPTION_WHILE_PROCESSING)
             {
@@ -725,7 +726,7 @@ public:
         bool synchronous_,
         ContextPtr job_context_,
         QueryStatusPtr query_status_)
-        : SinkToStorage(header)
+        : SinkToStorage(std::move(header))
         , dispatcher(dispatcher_)
         , synchronous(synchronous_)
         , job_context(std::move(job_context_))
@@ -978,6 +979,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
         .supports_sql_security = true,
         .has_builtin_setting_fn = QueryRunnerSettings::hasBuiltin,
         .get_create_access_fn = getQueryRunnerCreateAccess,
+        .stores_no_table_data = true,
     },
     Documentation{.description = R"DOC(A table engine whose write path runs queries instead of storing data. Rows inserted into a `QueryRunner` table are dispatched as queries to be executed (synchronously or asynchronously); it is used to orchestrate and run queries through an `INSERT` interface.)DOC"});
 }

@@ -8,6 +8,7 @@
 #include <IO/WriteHelpers.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Common/assert_cast.h>
 
 #include <deque>

@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 
 #include <Common/PODArray.h>
-#include <Common/StringUtils.h>
 
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -31,13 +30,6 @@ namespace ErrorCodes
 
 namespace
 {
-    constexpr std::string_view FILE_PREFIX = "delete_bitmap_";
-    /// Longer than FILE_PREFIX and sharing it, so every name check must try this one first.
-    constexpr std::string_view STAGED_FILE_PREFIX = "delete_bitmap_for_";
-    /// Separates the csn from the target in the carried form.
-    constexpr std::string_view CARRIED_INFIX = "_for_";
-    constexpr std::string_view FILE_SUFFIX = ".rbm";
-
     /// Keeps `memoryUsage()` non-zero for an empty bitmap so cache weighting works.
     constexpr size_t EMPTY_BITMAP_OVERHEAD = 64;
 
@@ -71,44 +63,6 @@ namespace
         std::memcpy(&value, src, sizeof(UInt32));
         transformEndianness<std::endian::native, std::endian::little>(value);
         return value;
-    }
-
-    /// The slice between `prefix` and the `.rbm` suffix, or an empty view if `file_name` does
-    /// not have that shape.
-    std::string_view extractSlice(std::string_view file_name, std::string_view prefix)
-    {
-        if (file_name.size() <= prefix.size() + FILE_SUFFIX.size())
-            return {};
-        if (!file_name.starts_with(prefix))
-            return {};
-        if (!file_name.ends_with(FILE_SUFFIX))
-            return {};
-        return file_name.substr(prefix.size(), file_name.size() - prefix.size() - FILE_SUFFIX.size());
-    }
-
-    bool isCanonicalDecimal(std::string_view digits)
-    {
-        /// `tryParse<UInt64>` accepts a leading `+` and ignores leading zeros, so a noncanonical
-        /// name would resolve to the same number as the canonical one and confuse the reader.
-        return !digits.empty() && std::ranges::all_of(digits, isNumericASCII);
-    }
-
-    /// The `{csn}` and `{target}` slices of a carried name, or two empty views if `file_name` is
-    /// not one. Splits on the FIRST `_for_`, because a partition id may itself contain one and the
-    /// csn may not -- `isCanonicalDecimal` is what rules the leading slice in or out.
-    std::pair<std::string_view, std::string_view> splitCarried(std::string_view file_name)
-    {
-        const auto slice = extractSlice(file_name, FILE_PREFIX);
-        const auto infix = slice.find(CARRIED_INFIX);
-        if (infix == std::string_view::npos)
-            return {};
-
-        const auto csn_part = slice.substr(0, infix);
-        const auto target = slice.substr(infix + CARRIED_INFIX.size());
-        if (!isCanonicalDecimal(csn_part) || target.empty())
-            return {};
-
-        return {csn_part, target};
     }
 
     /// Public `DeleteBitmap` methods dispatch into the right overload below via
@@ -549,7 +503,7 @@ DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
 
     char header[DeleteBitmap::HEADER_SIZE];
     if (in.read(header, DeleteBitmap::HEADER_SIZE) != DeleteBitmap::HEADER_SIZE)
-        return result; /// header_read stays false — too short to be a .rbm at all
+        return result; /// header_read stays false — too short to be a serialized bitmap at all
 
     result.header_read = true;
     const UInt32 magic = unpackUInt32LE(header + 0);
@@ -626,49 +580,6 @@ DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
     }
 
     return result;
-}
-
-std::string DeleteBitmap::fileNameForStagedTarget(std::string_view target_part_name)
-{
-    return fmt::format("{}{}{}", STAGED_FILE_PREFIX, target_part_name, FILE_SUFFIX);
-}
-
-bool DeleteBitmap::isStagedBitmapFile(std::string_view file_name)
-{
-    /// The target slice is a part name, not a number, so there is nothing to canonicalise --
-    /// the round-trip through the builder is the whole check.
-    auto target = extractSlice(file_name, STAGED_FILE_PREFIX);
-    return !target.empty() && fileNameForStagedTarget(target) == file_name;
-}
-
-std::string DeleteBitmap::parseStagedTargetFromFileName(std::string_view file_name)
-{
-    return std::string(extractSlice(file_name, STAGED_FILE_PREFIX));
-}
-
-std::string DeleteBitmap::fileNameForCarriedTarget(BitmapVersion csn, std::string_view target_part_name)
-{
-    return fmt::format("{}{}{}{}{}", FILE_PREFIX, csn, CARRIED_INFIX, target_part_name, FILE_SUFFIX);
-}
-
-bool DeleteBitmap::isCarriedBitmapFile(std::string_view file_name)
-{
-    const auto [csn_part, target] = splitCarried(file_name);
-    if (csn_part.empty())
-        return false;
-
-    BitmapVersion parsed = 0;
-    if (!tryParse<BitmapVersion>(parsed, csn_part))
-        return false;
-    return fileNameForCarriedTarget(parsed, target) == file_name;
-}
-
-DeleteBitmap::CarriedName DeleteBitmap::parseCarriedFromFileName(std::string_view file_name)
-{
-    /// Caller is expected to have screened the name via `isCarriedBitmapFile`; `parse` throws on a
-    /// malformed slice rather than silently returning csn 0, which would read as "no version".
-    const auto [csn_part, target] = splitCarried(file_name);
-    return {parse<BitmapVersion>(csn_part), std::string(target)};
 }
 
 }
