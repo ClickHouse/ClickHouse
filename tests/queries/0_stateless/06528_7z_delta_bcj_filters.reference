@@ -1,0 +1,12 @@
+delta 1	1
+delta 1	2
+delta 1	3
+delta 4	1
+delta 4	2
+delta 4	3
+delta 256	1
+delta 256	2
+delta 256	3
+bcj x86	1
+bcj x86	2
+bcj x86	3

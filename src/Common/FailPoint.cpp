@@ -99,6 +99,7 @@ namespace DB
     ONCE(smt_lightweight_snapshot_table_path_session_expired) \
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
+    PAUSEABLE_ONCE(mt_column_defaultness_stats_pause_after_parts_snapshot) \
     ONCE(smt_merge_task_sleep_in_prepare) \
     REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
     REGULAR(merge_tree_leader_election_stale_lease_before_commit) \
@@ -273,6 +274,7 @@ namespace DB
     ONCE(framing_pump_logs_throw) \
     ONCE(framing_exception_packet_throw) \
     ONCE(framing_throw_after_final_progress) \
+    PAUSEABLE(autocomplete_pause_before_parsing_history_query) \
     ONCE(local_connection_receive_packet_throw) \
     ONCE(write_buffer_valid_utf8_finalize_throw) \
     ONCE(http_output_finalize_throw) \
