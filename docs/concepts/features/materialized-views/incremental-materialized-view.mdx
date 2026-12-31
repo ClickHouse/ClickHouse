@@ -795,7 +795,7 @@ If all `SELECT`s of the union read the same source table, one materialized view 
 
 Since version 27.1, this also works for a `UNION ALL` at the top level of the view. Earlier versions can run only the first `SELECT` of such a view. There, put the union in a subquery: `SELECT * FROM (... UNION ALL ...)`.
 
-If the `SELECT`s read different tables, only inserts into the table of the first `SELECT` trigger the view. Each of these inserts reads the other tables in full. In this case, create a separate materialized view for each `SELECT` and write the results to a shared target table.
+If the `SELECT`s read different tables, only inserts into the table of the first `SELECT` trigger the view. Each of these inserts reads the other tables in full and writes their rows again, which creates duplicates. In this case, create a separate materialized view for each `SELECT` and write the results to a shared target table.
 
 For our example, we'll use the Stack Overflow dataset. Consider the `badges` and `comments` tables below, which represent the badges earned by a user and the comments they make on posts:
 

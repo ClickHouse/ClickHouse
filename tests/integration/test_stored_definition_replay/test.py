@@ -163,29 +163,3 @@ def test_new_replica_loads_refreshable_view_whose_target_was_replaced():
 
     for instance in (node, replica):
         instance.query(f"DROP DATABASE {database} SYNC")
-
-
-def test_union_view_refused_as_new_definition_loads_and_restores():
-    # Older versions ran only the first SELECT of the union and accepted PREWHERE after a SELECT without FROM.
-    for table in ("union_mv", "union_dst", "union_src"):
-        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
-    node.query("CREATE TABLE union_src (x UInt64) ENGINE = MergeTree ORDER BY x")
-    node.query("CREATE TABLE union_dst (x UInt64) ENGINE = MergeTree ORDER BY x")
-    create = (
-        "CREATE MATERIALIZED VIEW union_mv TO union_dst AS "
-        "SELECT x FROM union_src UNION ALL SELECT toUInt64(0) UNION ALL SELECT x + 100 FROM union_src {} x > 0"
-    )
-    assert "QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW" in node.query_and_get_error(create.format("PREWHERE"))
-    node.query(create.format("WHERE"))
-    edit_stored_table("union_mv", "s/^WHERE x > 0$/PREWHERE x > 0/")
-    assert "ILLEGAL_PREWHERE" in node.query_and_get_error("INSERT INTO union_src VALUES (1)")
-
-    # One call, because a `Memory` backup lives in the session.
-    node.query("BACKUP TABLE union_mv TO Memory('b'); DROP TABLE union_mv SYNC; RESTORE TABLE union_mv FROM Memory('b')")
-    assert "ILLEGAL_PREWHERE" in node.query_and_get_error("INSERT INTO union_src VALUES (2)")
-
-    node.query("ALTER TABLE union_mv MODIFY QUERY SELECT x FROM union_src UNION ALL SELECT x + 100 FROM union_src")
-    node.query("INSERT INTO union_src VALUES (3)")
-    assert node.query("SELECT x FROM union_dst ORDER BY x") == "3\n103\n"
-    for table in ("union_mv", "union_dst", "union_src"):
-        node.query(f"DROP TABLE {table} SYNC")

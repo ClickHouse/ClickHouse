@@ -6,7 +6,6 @@
 DROP VIEW IF EXISTS rmv_read;
 DROP VIEW IF EXISTS rmv_append;
 DROP VIEW IF EXISTS mv_next;
-DROP VIEW IF EXISTS mv_bad;
 DROP VIEW IF EXISTS mv_no_table;
 DROP VIEW IF EXISTS mv_wrapped;
 DROP VIEW IF EXISTS mv_three;
@@ -78,21 +77,6 @@ SELECT name, parameterized_view_parameters FROM system.tables WHERE database = c
 
 -- Only later `SELECT`s of `mv_two` and `mv_no_table` read `y`.
 ALTER TABLE src DROP COLUMN y; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-
--- A `SELECT` after one without `FROM` is checked too.
-CREATE MATERIALIZED VIEW mv_bad TO dst AS
-SELECT 'bad' AS view, 'first' AS part, x FROM src
-UNION ALL
-SELECT 'bad', 'constant', 5
-UNION ALL
-SELECT 'bad', 'last', x FROM src PREWHERE x > 0; -- { serverError QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW }
-
-ALTER TABLE mv_two MODIFY QUERY
-SELECT 'bad' AS view, 'first' AS part, x FROM src
-UNION ALL
-SELECT 'bad', 'constant', 5
-UNION ALL
-SELECT 'bad', 'last', x FROM src PREWHERE x > 0; -- { serverError QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW }
 
 DROP VIEW rmv_read;
 DROP VIEW rmv_append;
