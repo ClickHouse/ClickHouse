@@ -1,4 +1,4 @@
--- Tags: no-replicated-database
+-- Tags: shard, no-replicated-database
 -- no-replicated-database: a refreshable view with a non-replicated target is refused on a Replicated database
 
 -- An `additional_table_filters` entry keyed by a table's alias applies in the query of a materialized view and of `INSERT ... RETURNING`.
@@ -36,3 +36,32 @@ SELECT name, arraySort(groupArray(n)) FROM dst GROUP BY name ORDER BY name;
 DROP TABLE rmv_append, rmv_read;
 DROP TABLE mv_own, mv_own_join, mv_own_in, mv_join, mv_in, mv_source, mv_refresh;
 DROP TABLE a, o, a_refresh, dst;
+
+-- Two `IN` subqueries that differ only in the alias have different filters: https://github.com/ClickHouse/ClickHouse/issues/148205
+CREATE TABLE src (n UInt64) ENGINE = Memory;
+CREATE TABLE lookup (n UInt64) ENGINE = MergeTree ORDER BY n;
+CREATE TABLE dst (name String, n UInt64) ENGINE = Memory;
+INSERT INTO lookup VALUES (1), (2), (3);
+
+CREATE MATERIALIZED VIEW mv_t_u TO dst AS SELECT 'IN t OR IN u' AS name, n FROM src WHERE n IN (SELECT n FROM src AS t) OR n IN (SELECT n FROM src AS u)
+    SETTINGS additional_table_filters = {'t': 'n = 1', 'u': 'n > 1'};
+CREATE MATERIALIZED VIEW mv_u_t TO dst AS SELECT 'IN u OR IN t' AS name, n FROM src WHERE n IN (SELECT n FROM src AS u) OR n IN (SELECT n FROM src AS t)
+    SETTINGS additional_table_filters = {'t': 'n = 1', 'u': 'n > 1'};
+
+SELECT 'local insert';
+INSERT INTO src VALUES (1), (2), (3);
+SELECT name, arraySort(groupArray(n)) FROM dst GROUP BY name ORDER BY name;
+TRUNCATE TABLE dst;
+
+SELECT 'insert from another server';
+INSERT INTO FUNCTION remote('127.0.0.2', currentDatabase(), src) VALUES (1), (2), (3);
+SELECT name, arraySort(groupArray(n)) FROM dst GROUP BY name ORDER BY name;
+
+SET additional_table_filters = {'t': 'n = 1', 'u': 'n > 1'};
+
+SELECT 'RETURNING';
+INSERT INTO src RETURNING (SELECT arraySort(groupArray(n)) FROM src WHERE n IN (SELECT n FROM lookup AS t) OR n IN (SELECT n FROM lookup AS u)) VALUES (1), (2), (3);
+INSERT INTO src RETURNING (SELECT arraySort(groupArray(n)) FROM src WHERE n IN (SELECT n FROM lookup AS u) OR n IN (SELECT n FROM lookup AS t)) VALUES (1), (2), (3);
+
+DROP TABLE mv_t_u, mv_u_t;
+DROP TABLE src, lookup, dst;

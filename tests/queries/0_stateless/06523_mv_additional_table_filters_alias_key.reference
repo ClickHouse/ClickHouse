@@ -7,3 +7,12 @@ own filter, source	[1,3]
 own filter, source in IN	[1,3]
 own filters, self join	[3]
 refreshable reading the target	[1]
+local insert
+IN t OR IN u	[1,2,3]
+IN u OR IN t	[1,2,3]
+insert from another server
+IN t OR IN u	[1,2,3]
+IN u OR IN t	[1,2,3]
+RETURNING
+[1,2,3]
+[1,2,3]
