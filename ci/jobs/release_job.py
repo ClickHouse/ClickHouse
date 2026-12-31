@@ -39,6 +39,91 @@ from ci.jobs.scripts.create_release import (
 )
 from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
+
+def _release_slack_blocks(release_info, ok, title, mention=None):
+    """Build the Block Kit payload for the release notification posted via the
+    praktika `Slack` class. Mirrors the information of the former CIBuddy message
+    in a structured layout: a status header, a grid of release fields, and a link
+    to the workflow run. The install commands go into a threaded reply, see
+    `_release_install_blocks`."""
+    info = dataclasses.asdict(release_info)
+
+    icon = ":white_check_mark:" if ok else ":red_circle:"
+    status = "Completed" if ok else "Failed"
+    header = f"{icon}  *{status}: {title} — {release_info.release_tag}*"
+    if mention:
+        header = f"<@{mention}> {header}"
+
+    def field(key):
+        value = info.get(key, "")
+        if key == "commit_sha" and value:
+            value = f"<https://github.com/{GITHUB_REPOSITORY}/commit/{value}|{str(value)[:8]}>"
+        return {"type": "mrkdwn", "text": f"*{key}*\n{value if value != '' else '—'}"}
+
+    # Up to 10 fields per section block (Slack limit); these are the short scalars.
+    field_keys = [
+        "version",
+        "release_type",
+        "release_branch",
+        "commit_sha",
+        "codename",
+        "latest",
+        "is_bump_landed",
+        "is_tag_pushed",
+        "release_progress",
+    ]
+    blocks = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": header}},
+        {"type": "section", "fields": [field(k) for k in field_keys]},
+    ]
+
+    release_url = info.get("release_url", "")
+    if release_url and release_url != "dry-run":
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": f"*release:*  <{release_url}|{release_info.release_tag}>",
+                },
+            }
+        )
+
+    run_id = os.getenv("GITHUB_RUN_ID", "")
+    if run_id:
+        blocks.append(
+            {
+                "type": "context",
+                "elements": [
+                    {
+                        "type": "mrkdwn",
+                        "text": f"workflow <https://github.com/{GITHUB_REPOSITORY}/actions/runs/{run_id}|{run_id}>",
+                    }
+                ],
+            }
+        )
+    return blocks
+
+
+def _release_install_blocks(release_info):
+    """Block Kit for the install commands, posted as a threaded reply so they do
+    not clutter the main notification. Each manager is its own mrkdwn code block.
+    Returns an empty list when there are no commands (for example a new release
+    branch, or a dry run)."""
+    info = dataclasses.asdict(release_info)
+    install = [(k, info.get(k, "")) for k in ("debian", "rpm", "tgz", "docker")]
+    install_lines = "\n".join(f"*{k}*\n```{v}```" for k, v in install if v)
+    if not install_lines:
+        return []
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": ":package:  *Install commands*"},
+        },
+        {"type": "section", "text": {"type": "mrkdwn", "text": install_lines}},
+    ]
+
+
 _GH_TOKEN_SECRET = Secret.Config(
     name="/github-tokens/robot-1",
     type=Secret.Type.AWS_SSM_PARAMETER,
@@ -710,19 +795,23 @@ def main():
         release_info = ReleaseInfo.from_file()
         title = "New release branch" if release_info.is_new_release_branch() else "New release"
         print(f"{title}: {release_info.release_tag}")
-        # ci_buddy needs PyGithub and unidiff; importing here keeps the other steps free of them
-        from ci_buddy import CIBuddy
-        from slack_ids import LESHIKUS
 
-        buddy = CIBuddy(dry_run=args.dry_run)
-        if ok:
-            buddy.post_done(f"Completed: {title}", dataclasses.asdict(release_info))
-        else:
-            buddy.post_critical(
-                f"<@{LESHIKUS}> Failed: {title}",
-                dataclasses.asdict(release_info),
-                channels=[CIBuddy.Channels.ALERTS, CIBuddy.Channels.INFO],
-            )
+        from praktika import Slack
+        from slack_ids import CORE_CI_INFO, LESHIKUS
+
+        blocks = _release_slack_blocks(release_info, ok=ok, title=title, mention=None if ok else LESHIKUS)
+        status = "Completed" if ok else "Failed"
+        slack = Slack(dry_run=args.dry_run)
+        head = slack.post(
+            CORE_CI_INFO,
+            text=f"{status}: {title} {release_info.release_tag}",
+            blocks=blocks,
+        )
+        # Keep the install commands out of the main notification - post them as a
+        # threaded reply.
+        install_blocks = _release_install_blocks(release_info)
+        if install_blocks:
+            slack.reply(head, text="Install commands", blocks=install_blocks)
 
     # RELEASE_INFO_FILE exists only if "Prepare Release Info" ran this attempt
     if os.path.exists(RELEASE_INFO_FILE):
