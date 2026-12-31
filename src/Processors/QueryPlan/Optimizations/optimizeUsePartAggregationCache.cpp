@@ -300,7 +300,7 @@ void optimizeUsePartAggregationCache(
     if (parts.empty())
         return;
 
-    const auto & params = aggregating->getParams();
+    const auto params = aggregating->makeAggregatorParams();
 
     /// `group_by_overflow_mode` limits (`max_rows_to_group_by`) and `overflow_row` apply per
     /// aggregation invocation. The populator aggregates each part independently, so the limit would

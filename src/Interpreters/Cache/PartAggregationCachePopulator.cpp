@@ -181,7 +181,7 @@ void populatePartAggregationCache(
             params_copy.top_k.reset();
 
             Aggregator aggregator(aggregator_header, params_copy);
-            AggregatedDataVariants data_variants;
+            auto data_variants = std::make_shared<AggregatedDataVariants>();
             ColumnRawPtrs key_columns(params.keys_size);
             Aggregator::AggregateColumns aggregate_columns(params.aggregates_size);
             bool no_more_keys = false;
@@ -279,7 +279,7 @@ void populatePartAggregationCache(
                 continue;
             }
 
-            auto chunks = aggregator.convertToChunks(data_variants, /* final = */ false);
+            auto chunks = aggregator.convertToChunks(*data_variants, /* final = */ false);
 
             auto intermediate_header = Aggregator::Params::getHeader(
                 aggregator_header, params.only_merge, params.keys, params.aggregates, /* final = */ false);
@@ -317,7 +317,7 @@ void populatePartAggregationCache(
                     }
                 }
 
-                for (const auto & pool : data_variants.aggregates_pools)
+                for (const auto & pool : data_variants->aggregates_pools)
                     state_arena_bytes += pool->allocatedBytes();
             }
 
