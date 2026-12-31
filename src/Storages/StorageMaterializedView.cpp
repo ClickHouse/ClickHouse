@@ -493,6 +493,8 @@ StorageMaterializedView::StorageMaterializedView(
 
         /// We will create a query to create an internal table.
         auto create_context = Context::createCopy(local_context);
+        /// The setting is already applied to the columns of the view.
+        create_context->setSetting("data_type_default_nullable", false);
         auto manual_create_query = make_intrusive<ASTCreateQuery>();
         String db_name = getStorageID().database_name;
         String inner_name = generateInnerTableName(getStorageID());
@@ -974,12 +976,15 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// view, so they are changed only for the CREATE.
         Strings codec_setting_names = CompressionCodecFactory::instance().getGateSettingNames();
         codec_setting_names.emplace_back("allow_suspicious_codecs");
-        SettingsChanges query_codec_settings;
+        SettingsChanges query_settings;
         for (const auto & name : codec_setting_names)
         {
-            query_codec_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
+            query_settings.emplace_back(name, refresh_context->getSettingsRef().get(name));
             refresh_context->setSetting(name, Field(UInt64{1}));
         }
+        /// Applied to the columns when the target was created. It also affects the query of the view (table function structures).
+        query_settings.emplace_back("data_type_default_nullable", refresh_context->getSettingsRef().get("data_type_default_nullable"));
+        refresh_context->setSetting("data_type_default_nullable", Field(UInt64{0}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -987,7 +992,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         /// for other replicas to execute the query, only the current replica. Same in exchangeTargetTable() and dropTempTable().
         create_interpreter.execute();
 
-        for (const auto & change : query_codec_settings)
+        for (const auto & change : query_settings)
             refresh_context->setSetting(change.name, change.value);
 
         target_table = StorageID(db_name, new_table_name, create_query->uuid);
