@@ -8,7 +8,7 @@ not pruned
 0000000006	(DELETE WHERE d = \'2000-01-01\')	['20000101']
 rejected on a replicated table
 replaced with the value on the initiator when written with parentheses
-(DELETE WHERE (d < _CAST(N, \'Date\')) AND (k = 100))
+(DELETE WHERE (d < _CAST(\'YYYY-MM-DD\', \'Date\')) AND (k = 100))
 a column, a lambda parameter or an alias with the same name
 0000000000	(UPDATE v = (v * 10) + 1 WHERE (p = 1) AND (user = \'a\') AND (today = \'2000-01-01\'))	['1']
 0000000001	(UPDATE v = (v * 10) + 2 WHERE (p = 1) AND arrayExists(now -> (now > 0), [v]))	['1']

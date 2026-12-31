@@ -46,7 +46,7 @@ ALTER TABLE t_guard UPDATE v = toUnixTimestamp(CURRENT_TIMESTAMP) WHERE 1; -- { 
 DELETE FROM t_guard WHERE d < today SETTINGS lightweight_deletes_sync = 0; -- { serverError BAD_ARGUMENTS }
 -- A call with parentheses is reported even when another command of the query cannot be analyzed.
 ALTER TABLE t_guard DELETE WHERE missing = 1, UPDATE v = toUnixTimestamp(now()) WHERE 1; -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_nested (d Date, k UInt64, today Nested(a UInt8), `now.x` UInt8, k1 UInt64 ALIAS k + 1)
+CREATE TABLE t_nested (d Date, k UInt64, today Nested(a UInt8), `now.x` UInt8, k1 UInt64 ALIAS k + 1, K1 UInt64)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_nested', 'r1') ORDER BY k;
 SYSTEM STOP REPLICATION QUEUES t_nested;
 -- A Nested column binds its name, a column whose name only starts with it does not.
@@ -56,6 +56,8 @@ ALTER TABLE t_nested DELETE WHERE notEmpty(today);
 ALTER TABLE t_guard DELETE WHERE d < r; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_guard UPDATE v = toUInt64(r) WHERE 1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_nested DELETE WHERE k1 = 0;
+-- The names in a mutation are read as written.
+ALTER TABLE t_nested DELETE WHERE k1 = 0 SETTINGS enable_case_insensitive_syntax = 1;
 -- Also with the name resolution of the background execution, where `t_tuple.r` is the element of the `ALIAS` column.
 CREATE TABLE t_tuple (k UInt64, r UInt64, v UInt64 DEFAULT 0, t_tuple Tuple(r Date) ALIAS tuple(today))
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_tuple', 'r1') ORDER BY k;
@@ -67,7 +69,7 @@ SET mutations_execute_nondeterministic_on_initiator = 1;
 ALTER TABLE t_guard DELETE WHERE d < CURRENT_DATE() AND k = 100;
 ALTER TABLE t_guard DELETE WHERE d < CURRENT_DATE AND k = 101; -- { serverError BAD_ARGUMENTS }
 SYSTEM SYNC REPLICA t_guard PULL;
-SELECT replaceRegexpAll(command, '\\d{5,}', 'N') FROM system.mutations
+SELECT replaceRegexpAll(command, '\\d{4}-\\d{2}-\\d{2}', 'YYYY-MM-DD') FROM system.mutations
 WHERE database = currentDatabase() AND table = 't_guard' ORDER BY mutation_id;
 
 SELECT 'a column, a lambda parameter or an alias with the same name';
