@@ -2,7 +2,6 @@
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSourceSnapshot.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/ReadRoundContext.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/StampPartitionCursors.h>
 
@@ -13,8 +12,6 @@
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Processors/Streaming/Markers.h>
 
 #include <Core/Block.h>
 #include <Core/Streaming/CursorTree.h>
@@ -37,24 +34,6 @@ namespace ErrorCodes
 }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-
-namespace
-{
-
-bool isIdleSource(const StreamSettings & stream_settings, const ClassifiedPartitions & partitions)
-{
-    return stream_settings.watermark != nullptr && partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty();
-}
-
-ReadRoundPipeline makeEmptyReadRoundPipeline(const SharedHeader & header, const StreamSettings & stream_settings, const ClassifiedPartitions & partitions)
-{
-    if (isIdleSource(stream_settings, partitions))
-        return ReadRoundPipeline{.pipe = Pipe(std::make_shared<SourceFromSingleChunk>(header, IdleMarker::create(*header))), .resources = {}};
-    else
-        return ReadRoundPipeline{.pipe = Pipe(std::make_shared<NullSource>(header)), .resources = {}};
-}
-
-}
 
 MergeTreeBoundedStream::MergeTreeBoundedStream(
     SharedHeader header_,
@@ -121,14 +100,8 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
     if (!input.isFinished())
         input.setNeeded();
 
-    if (auto global_watermark = chunk.getChunkInfos().get<WatermarkMarker>())
-        read_state.updateGlobalWatermark(global_watermark->watermark);
-
     if (auto partition_cursor = chunk.getChunkInfos().extract<PartitionCursorInfo>())
         read_state.updatePartitionCursor(partition_cursor->partition_id, partition_cursor->last);
-
-    if (auto partition_marker = chunk.getChunkInfos().extract<PartitionWatermarkInfo>())
-        read_state.updatePartitionWatermark(partition_marker->partition_id, std::move(partition_marker->watermark));
 
     output.push(std::move(chunk));
     return Status::PortFull;
@@ -174,12 +147,12 @@ void MergeTreeBoundedStream::work()
     if (!is_subscription_updated)
         return;
 
-    const auto partitions = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    const auto partitions = classifyPartitions(read_state, safe_block_numbers);
     read_state.updatePartitionSet(partitions);
 
     round = read_manager.buildReadRound(read_state, partitions, safe_block_numbers);
     if (!round->pipeline.has_value())
-        round->pipeline = makeEmptyReadRoundPipeline(header, stream_settings, partitions);
+        round->pipeline = ReadRoundPipeline{.pipe = Pipe(std::make_shared<NullSource>(header)), .resources = {}};
 }
 
 std::tuple<int, uint32_t, Int64> MergeTreeBoundedStream::scheduleForEvent()

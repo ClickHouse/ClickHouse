@@ -22,7 +22,7 @@ struct IntExp2Impl
     /// instead of being rejected at analysis time.
     static constexpr auto signature_documentation = "(NativeNumber) -> UInt64";
 
-    static ResultType apply([[maybe_unused]] A a)
+    static ResultType apply(A a)
     {
         if constexpr (is_big_int_v<A>)
         {

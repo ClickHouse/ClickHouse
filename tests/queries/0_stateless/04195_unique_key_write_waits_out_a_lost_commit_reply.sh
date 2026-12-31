@@ -74,8 +74,8 @@ start_next_insert() {
     wait_for_log "$1" "waiting for the partition guard"
 }
 
-# 2. next writer: red if the second INSERT probes while the first is undetermined (a debug server
-# aborts on the key live in two parts), or does not succeed once the first commits.
+# 2. next writer: red if the second INSERT does not wait for the undetermined first one (it is then refused), or does
+# not succeed once the first commits.
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_next_writer"
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE uk_next_writer (id UInt64, v String)

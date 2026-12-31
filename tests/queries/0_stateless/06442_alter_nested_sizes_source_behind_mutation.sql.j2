@@ -1,0 +1,44 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: relies on alter_sync = 0 and on mutations held on a single replica
+
+-- A part that does not store a member of a `Nested` reads it with the sizes of another array of the `Nested`. So an ALTER that
+-- takes away such an array is refused while an unfinished mutation reads or updates another member.
+
+DROP TABLE IF EXISTS t_sizes_mutation;
+CREATE TABLE t_sizes_mutation (id UInt64, x UInt64, `n.a` Array(UInt32), `n.s` String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+
+INSERT INTO t_sizes_mutation VALUES (1, 0, [10, 20], ''), (2, 0, [], '');
+ALTER TABLE t_sizes_mutation ADD COLUMN `n.b` Array(UInt32), ADD COLUMN d UInt64 DEFAULT length(`n.b`), ADD COLUMN al Array(UInt32) ALIAS `n.b`;
+
+SYSTEM STOP MERGES t_sizes_mutation;
+
+{% for mutation in ['UPDATE x = d WHERE 1', 'UPDATE `n.b` = [5, 6] WHERE id = 1', 'UPDATE x = al.size0 WHERE 1',
+    'UPDATE x = 1 WHERE length(getSubcolumn(n, \'b\')) = 0', 'DELETE WHERE length(`n.b`) = 0'] %}
+ALTER TABLE t_sizes_mutation {{ mutation }} SETTINGS mutations_sync = 0;
+ALTER TABLE t_sizes_mutation DROP COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_sizes_mutation CLEAR COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_sizes_mutation MODIFY COLUMN `n.a` String SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+{% if not loop.last %}
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_sizes_mutation' SYNC FORMAT Null;
+{% endif %}
+{% endfor %}
+
+-- Allowed: `n.a` stays an array.
+ALTER TABLE t_sizes_mutation MODIFY COLUMN `n.a` Array(UInt64) SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SYSTEM START MERGES t_sizes_mutation;
+ALTER TABLE t_sizes_mutation UPDATE x = 1 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT id, x, `n.a`, `n.b` FROM t_sizes_mutation;
+
+-- Allowed: the mutation reads no array of the `Nested`.
+SYSTEM STOP MERGES t_sizes_mutation;
+ALTER TABLE t_sizes_mutation UPDATE x = 2 WHERE `n.s` = '' SETTINGS mutations_sync = 0;
+ALTER TABLE t_sizes_mutation DROP COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SYSTEM START MERGES t_sizes_mutation;
+ALTER TABLE t_sizes_mutation UPDATE x = x + 1 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT id, x, `n.b` FROM t_sizes_mutation;
+
+DROP TABLE t_sizes_mutation;

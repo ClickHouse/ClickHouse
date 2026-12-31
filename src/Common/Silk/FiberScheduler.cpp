@@ -10,6 +10,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <SilkExternalThreadingSuspensionBlocker.h>
 
 #include <Poco/Message.h>
 
@@ -85,6 +86,11 @@ struct FiberContext
 
 void onFiberResume(silk::Fiber * fiber) noexcept
 {
+    /// If we call silk::FiberScheduler::suspend inside this call, it's a bug.
+    /// Therefore, make our std::mutex and std::condition_variable implementations treat this OS thread as a regular one
+    /// and not as a silk fiber - and use futex instead of silk.
+    ExternalThreadingSuspensionBlocker suspension_blocker;
+
     FiberLocalStorage::swap(getFiberLocalStorage(fiber));
 
     /// Nothing runs in a parked fiber, so what onFiberSuspend published must still be published.
@@ -94,6 +100,11 @@ void onFiberResume(silk::Fiber * fiber) noexcept
 
 void onFiberSuspend(silk::Fiber * fiber) noexcept
 {
+    /// If we call silk::FiberScheduler::suspend inside this call, it's a bug.
+    /// Therefore, make our std::mutex and std::condition_variable implementations treat this OS thread as a regular one
+    /// and not as a silk fiber - and use futex instead of silk.
+    ExternalThreadingSuspensionBlocker suspension_blocker;
+
     /// There can be a practically unbounded number of fibers.
     /// Each fiber gets a small buffer of untracked memory which it does not publish
     /// (see ServerSetting::per_cpu_untracked_memory_thread_buffer).
