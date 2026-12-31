@@ -405,7 +405,8 @@ bool ReplicatedMergeTreeQueue::isDropOfPatchPartBlocked(const LogEntry & entry, 
             return MergeTreePartInfo::fromPartName(source_part_name, format_version).getDataVersion() < dropped_info.getDataVersion();
         });
 
-        if (needs_patch)
+        /// If the result is already here, for example fetched in place of a source part, no source part is read any more.
+        if (needs_patch && !storage.getActiveContainingPart(new_part_info))
         {
             constexpr auto fmt_string = "Not executing log entry {} for patch part {} because the merge or mutation (with result part {}) that triggered the drop of the patch part has not been executed yet.";
             LOG_DEBUG(LogToStr(out_reason, log), fmt_string, entry.znode_name, entry.new_part_name, merge_mutate_entry->new_part_name);

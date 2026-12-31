@@ -78,6 +78,21 @@ $CLICKHOUSE_CLIENT --query "
 "
 wait_for_drop_on_leader
 $CLICKHOUSE_CLIENT --receive_timeout 60 --query "SYSTEM SYNC REPLICA t_r2 LIGHTWEIGHT"
+
+# Nor does a merge whose result has been fetched in place of a source part.
+$CLICKHOUSE_CLIENT --query "
+    SET insert_keeper_fault_injection_probability = 0;
+    SYSTEM STOP REPLICATION QUEUES t_r2;
+    INSERT INTO t_r1 VALUES (4, 400);
+    UPDATE t_r1 SET val = 2000 WHERE id = 1 SETTINGS enable_lightweight_update = 1;
+    OPTIMIZE TABLE t_r1 FINAL SETTINGS alter_sync = 1, optimize_throw_if_noop = 1;
+"
+wait_for_drop_on_leader
+$CLICKHOUSE_CLIENT --query "
+    SYSTEM SYNC REPLICA t_r2 PULL;
+    SYSTEM START REPLICATION QUEUES t_r2;
+"
+$CLICKHOUSE_CLIENT --receive_timeout 60 --query "SYSTEM SYNC REPLICA t_r2 LIGHTWEIGHT"
 $CLICKHOUSE_CLIENT --query "
     SELECT type FROM system.replication_queue WHERE database = currentDatabase() AND table = 't_r2' ORDER BY type::String;
     SELECT * FROM t_r2 ORDER BY id;
