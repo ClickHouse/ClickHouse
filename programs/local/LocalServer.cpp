@@ -108,7 +108,7 @@
 #include <Server/waitServersToFinish.h>
 #include <Server/TCPHandlerFactory.h>
 #include <Server/TCPServer.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
 
 #include <algorithm>
@@ -221,6 +221,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_size;
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_size;
+    extern const ServerSettingsUInt64 vortex_metadata_cache_max_entries;
     extern const ServerSettingsUInt64 max_active_parts_loading_thread_pool_size;
     extern const ServerSettingsUInt64 max_backups_io_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_backups_io_thread_pool_size;
@@ -231,6 +233,8 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 max_server_memory_usage;
     extern const ServerSettingsDouble max_server_memory_usage_to_ram_ratio;
     extern const ServerSettingsUInt64 max_temporary_data_on_disk_size;
+    extern const ServerSettingsUInt64 max_temporary_data_on_disk_size_for_serialization_spills;
+    extern const ServerSettingsDouble max_temporary_data_on_disk_ratio_for_serialization_spills;
     extern const ServerSettingsUInt64 max_thread_pool_free_size;
     extern const ServerSettingsUInt64 max_thread_pool_size;
     extern const ServerSettingsUInt64 max_unexpected_parts_loading_thread_pool_size;
@@ -283,6 +287,7 @@ namespace ServerSetting
     extern const ServerSettingsBool listen_try;
     extern const ServerSettingsInt32 max_connections;
     extern const ServerSettingsUInt64 max_concurrent_queries;
+    extern const ServerSettingsSeconds http_shutdown_poll_interval;
     extern const ServerSettingsSeconds keep_alive_timeout;
     extern const ServerSettingsUInt64 max_keep_alive_requests;
     extern const ServerSettingsBool asynchronous_metrics_enable_heavy_metrics;
@@ -820,6 +825,9 @@ void LocalServer::tryInitPath()
     const auto & max_temporary_data_on_disk_size = server_settings[ServerSetting::max_temporary_data_on_disk_size];
     global_context->setTemporaryStoragePath(
         pathToGenericString(path / "tmp" / ""), max_temporary_data_on_disk_size.changed ? max_temporary_data_on_disk_size.value : 1_TiB);
+    global_context->setSerializationSpillsLimit(
+        server_settings[ServerSetting::max_temporary_data_on_disk_size_for_serialization_spills],
+        server_settings[ServerSetting::max_temporary_data_on_disk_ratio_for_serialization_spills]);
     global_context->setFlagsPath(pathToGenericString(path / "flags" / ""));
 
     global_context->setUserFilesPath(""); /// user's files are everywhere
@@ -961,6 +969,7 @@ void LocalServer::startServers(const ServerType & server_type)
     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
     http_params->setTimeout(settings[Setting::http_receive_timeout]);
     http_params->setKeepAliveTimeout(global_context->getServerSettings()[ServerSetting::keep_alive_timeout]);
+    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
     http_params->setMaxKeepAliveRequests(static_cast<int>(global_context->getServerSettings()[ServerSetting::max_keep_alive_requests]));
     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
@@ -1327,6 +1336,7 @@ void LocalServer::setupUsers()
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
     access_control.setReadonlyRestrictsSetRole(config.getBool("access_control_improvements.readonly_restricts_set_role", true));
     access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", true));
+    access_control.setInheritTableSecretsRequiresGrant(config.getBool("access_control_improvements.inherit_table_secrets_requires_grant", true));
     access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
@@ -1985,6 +1995,15 @@ void LocalServer::processConfig()
     }
     global_context->setParquetMetadataCache(parquet_metadata_cache_policy, parquet_metadata_cache_size, parquet_metadata_cache_max_entries, parquet_metadata_cache_size_ratio);
 #endif
+#if USE_VORTEX
+    size_t vortex_metadata_cache_size = server_settings[ServerSetting::vortex_metadata_cache_size];
+    if (vortex_metadata_cache_size > max_cache_size)
+    {
+        vortex_metadata_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vortex_metadata_cache_size));
+    }
+    global_context->setVortexMetadataCache(vortex_metadata_cache_size, server_settings[ServerSetting::vortex_metadata_cache_max_entries]);
+#endif
 
     Names allowed_disks_table_engines;
     splitInto<','>(allowed_disks_table_engines, server_settings[ServerSetting::allowed_disks_for_table_engines].value);
@@ -2213,10 +2232,10 @@ void LocalServer::processConfig()
         && hasAnySystemLogConfigured(config()))
         global_context->initializeSystemLogs();
 
-    std::string default_database = getClientConfiguration().getString("database", server_default_database);
-    if (default_database.empty())
+    const auto current_database = getClientConfiguration().getString("database", server_default_database);
+    if (current_database.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_database cannot be empty");
-    global_context->setCurrentDatabase(default_database);
+    global_context->setCurrentDatabase(current_database);
     /// An explicitly configured database (the `--database` option or a config-file `database` key)
     /// must also win as the `database` setting; the global context is exempt from the automatic
     /// mirroring in `setCurrentDatabase`, so without this a stale `database` value inherited from a
@@ -2224,7 +2243,10 @@ void LocalServer::processConfig()
     /// database. When no database is configured explicitly, the setting is left untouched so a
     /// profile-provided `database` keeps working as the default choice, like on the server.
     if (getClientConfiguration().has("database"))
+    {
+        default_database = current_database;
         global_context->setSetting("database", default_database);
+    }
 
     server_display_name = getClientConfiguration().getString("display_name", "");
 

@@ -48,11 +48,13 @@ public:
     }
     void setBytesPerRowAddedAfterReading(size_t bytes) override { underlying->setBytesPerRowAddedAfterReading(bytes); }
     size_t getApproxBytesReadForChunk() const override { return underlying->getApproxBytesReadForChunk(); }
+    size_t getNumSkippedRowsWithErrors() const override { return underlying->getNumSkippedRowsWithErrors(); }
     size_t getApproxRowsReadForChunk() const override { return underlying->getApproxRowsReadForChunk(); }
     std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override
     {
         return underlying->getApproxRowsAndBytesReadAfterLastChunk();
     }
+    std::optional<size_t> getApproxTotalRowsToRead() const override { return underlying->getApproxTotalRowsToRead(); }
     void needOnlyCount() override { underlying->needOnlyCount(); }
     void setQueryParameters(const NameToNameMap & parameters) override { underlying->setQueryParameters(parameters); }
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override { return underlying->getMatchedBuckets(); }

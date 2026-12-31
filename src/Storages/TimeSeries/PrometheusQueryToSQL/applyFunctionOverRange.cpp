@@ -296,7 +296,7 @@ SQLQueryPiece applyFunctionOverRange(
     res.step = step;
 
     if (drop_metric_name.value_or(impl_info->drop_metric_name))
-        res = dropMetricName(std::move(res), context);
+        res = dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 
     return res;
 }

@@ -19,13 +19,19 @@ namespace DB
 namespace FailPoints
 {
 extern const char aggregating_in_order_transform_cancel_mid_loop[];
+extern const char aggregating_in_order_transform_throw_after_first_key_states[];
+}
+
+namespace ErrorCodes
+{
+extern const int FAULT_INJECTED;
 }
 
 AggregatingInOrderTransform::AggregatingInOrderTransform(
     SharedHeader header,
     AggregatingTransformParamsPtr params_,
-    const SortDescription & sort_description_for_merging,
-    const SortDescription & group_by_description_,
+    const PositionalSortDescription & sort_description_for_merging,
+    const PositionalSortDescription & group_by_description_,
     size_t max_block_size_, size_t max_block_bytes_,
     size_t limit_hint_,
     size_t limit_prefix_columns_,
@@ -42,8 +48,8 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
 
 AggregatingInOrderTransform::AggregatingInOrderTransform(
     SharedHeader header, AggregatingTransformParamsPtr params_,
-    const SortDescription & sort_description_for_merging,
-    const SortDescription & group_by_description_,
+    const PositionalSortDescription & sort_description_for_merging,
+    const PositionalSortDescription & group_by_description_,
     size_t max_block_size_, size_t max_block_bytes_,
     ManyAggregatedDataPtr many_data_, size_t current_variant,
     size_t limit_hint_,
@@ -66,8 +72,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
 
     for (size_t i = 0; i < sort_description_for_merging.size(); ++i)
     {
-        const auto & column_description = group_by_description_[i];
-        group_by_description.emplace_back(column_description, res_header.getPositionByName(column_description.column_name));
+        group_by_description.push_back(group_by_description_[i]);
     }
 
     if (sort_description_for_merging.size() < group_by_description_.size())
@@ -93,7 +98,7 @@ bool AggregatingInOrderTransform::equalsCurrentKey(const Columns & key_columns, 
     {
         const auto & elem = group_by_description[i];
         size_t ind = elem.column_number;
-        if (res_key_columns[ind]->compareAt(cur_block_size - 1, row, *key_columns[ind], elem.base.nulls_direction) != 0)
+        if (res_key_columns[ind]->compareAt(cur_block_size - 1, row, *key_columns[ind], elem.nulls_direction) != 0)
             return false;
     }
     return true;
@@ -130,7 +135,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     Columns key_columns(params->params.keys_size);
     for (size_t i = 0; i < params->params.keys_size; ++i)
     {
-        const auto pos = inputs.front().getHeader().getPositionByName(params->params.keys[i]);
+        const auto pos = params->aggregator.getKeysPositions()[i];
         materialized_columns.push_back(chunk.getColumns().at(pos)->convertToFullColumnIfConst());
         key_columns[i] = materialized_columns.back();
         if (group_by_key)
@@ -165,8 +170,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     size_t key_end = 0;
     size_t key_begin = 0;
 
-    /// Allocated before the states of the first key are created below, which nothing destroys if an exception is thrown
-    /// before the result columns own them.
     SortedKeyRuns key_runs(group_by_description.size());
 
     /// After this call's scratch (the materialized input, the pointers into it and the key runs), which is freed when it returns.
@@ -180,9 +183,16 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             res_key_columns[i] = res_header.safeGetByPosition(i).type->createColumn();
 
         if (group_by_key)
+        {
             params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_begin, res_key_columns);
+        }
         else
+        {
             params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+            fiu_do_on(FailPoints::aggregating_in_order_transform_throw_after_first_key_states, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after the states of the first key were created");
+            });
+        }
 
         if (!group_by_key)
         {
@@ -236,7 +246,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
                 [&](size_t i, size_t from, size_t bound)
                 {
                     const auto & elem = group_by_description[i];
-                    return key_columns[elem.column_number]->getEqualRangeEndAssumeSorted(from, bound, elem.base.nulls_direction);
+                    return key_columns[elem.column_number]->getEqualRangeEndAssumeSorted(from, bound, elem.nulls_direction);
                 });
         }
         else
@@ -497,6 +507,8 @@ void FinalizeAggregatedTransform::transform(Chunk & chunk)
     if (params->final)
     {
         finalizeChunk(chunk, aggregates_mask, getOutputPort().getHeader());
+        if (!params->resultNeedsAggregatedChunkInfo())
+            chunk.getChunkInfos().extract<AggregatedChunkInfo>();
     }
     else if (!chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {

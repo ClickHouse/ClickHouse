@@ -33,7 +33,7 @@ private:
     bool always_read_till_end;
 
     bool with_ties;
-    const SortDescription description;
+    PositionalSortDescription description;
     bool is_shard_limit = false;
 
     Chunk previous_row_chunk;  /// for WITH TIES, contains only sort columns
@@ -77,7 +77,7 @@ public:
         size_t num_streams = 1,
         bool always_read_till_end_ = false,
         bool with_ties_ = false,
-        SortDescription description_ = {},
+        PositionalSortDescription description_ = {},
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_ = nullptr);
 
     String getName() const override { return "Limit"; }

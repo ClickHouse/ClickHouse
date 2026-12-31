@@ -76,7 +76,8 @@ private:
 
             right_iterator = getNextPosition(right_iterator);
 
-            if (++num_increments >= n)
+            ++num_increments;
+            if (num_increments >= n)
                 left_iterator = getNextPosition(left_iterator);
 
             return true;
@@ -192,7 +193,8 @@ private:
                 return false;
         }
 
-        out = result[iter_result++];
+        out = result[iter_result];
+        ++iter_result;
         return true;
     }
 

@@ -51,9 +51,19 @@ SECRET_DOCKER_REGISTRY = "clickhouse-dockerhub-registry"
 
 CI_DB_DB_NAME = "default"
 CI_DB_TABLE_NAME = "checks"
+
+# Keeper stress test metrics storage (project-specific, see tests/stress/keeper)
+KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
+KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
 # Single JSON connection secret used by praktika CIDB:
 # {"url": ..., "user": ..., "password": ...}
 SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
+
+# Export job results to the legacy `checks` schema (CI_DB_TABLE_NAME above),
+# connecting via SECRET_CI_DB_CONNECTION. A bare `legacy_cidb` entry inherits
+# those CI_DB_* / SECRET_CI_DB_CONNECTION settings. Plain string so this file
+# stays import-free (the controller reads it without praktika installed).
+RESULT_EXPORT = ["legacy_cidb"]
 
 GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token-min"
 GH_AUTH_LAMBDA_REGION: str = "us-east-1"
@@ -66,12 +76,20 @@ DISABLED_WORKFLOWS = [
 
 DEFAULT_LOCAL_TEST_WORKFLOW = "pull_request.py"
 READY_FOR_MERGE_CUSTOM_STATUS_NAME = "Mergeable Check"
+GH_STATUS_BADGE_URL = "https://raw.githubusercontent.com/ClickHouse/ClickHouse/{ref}/ci/assets/badges"
 
 CI_DB_READ_USER = "play"
 CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"
 
 EVENT_FEED_S3_PATH = "clickhouse-test-reports-private/slack_feed"
 CLOUD_INFRASTRUCTURE_CONFIG_PATH = "./ci/infrastructure/projects.py"
+
+# Report viewer page kept outside the vendored ci/praktika so this copy can
+# diverge from praktika's and is not clobbered by framework syncs.
+HTML_PAGE_FILE = "./ci/assets/praktika.html"
+# Object name the report viewer page is uploaded under and referenced by in
+# report URLs (the praktika default is report.html).
+HTML_PAGE_NAME = "praktika.html"
 
 AWS_REGION = "us-east-1"
 AWS_PROFILE = "default"

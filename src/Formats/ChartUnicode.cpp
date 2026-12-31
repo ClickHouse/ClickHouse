@@ -21,13 +21,15 @@ using Anchor = ChartScene::Anchor;
 using TextRole = ChartScene::TextRole;
 
 /// The colors of the series: the entries of the 256-color palette of terminals that are the closest
-/// to the colors of the vector image. Unlike the first 16 colors, they are the same in every terminal.
-constexpr UInt8 SERIES_COLORS[] = {33, 166, 36, 172, 168, 34, 105, 203};
+/// to the colors of the vector image in the dark theme. Unlike the first 16 colors, they are the same in every terminal.
+/// The background of a terminal is not known, so the yellow of the first series is darker than in the vector image,
+/// to be visible on a light background as well.
+constexpr UInt8 SERIES_COLORS[] = {220, 33, 166, 36, 168, 34, 105, 203};
 
 /// The same colors as they are defined in that palette. The tiles of a heatmap are of the colors between them
 /// and the color of the surface, and there are too few of such colors in the palette, so they are 24-bit.
 constexpr ChartColor SERIES_COLORS_RGB[] = {
-    {0x00, 0x87, 0xff}, {0xd7, 0x5f, 0x00}, {0x00, 0xaf, 0x87}, {0xd7, 0x87, 0x00},
+    {0xff, 0xd7, 0x00}, {0x00, 0x87, 0xff}, {0xd7, 0x5f, 0x00}, {0x00, 0xaf, 0x87},
     {0xd7, 0x5f, 0x87}, {0x00, 0xaf, 0x00}, {0x87, 0x87, 0xff}, {0xff, 0x5f, 0x5f}};
 
 /// The color of an empty tile of a heatmap. The background of a terminal is not known,
