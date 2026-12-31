@@ -386,13 +386,9 @@ ProcessList::EntryPtr ProcessList::insert(
                 auto old_query_finished = [&]
                 {
                     running_query = user_process_list_ptr->queries.find(client_info.current_query_id);
-                    if (running_query == user_process_list_ptr->queries.end() || running_query->second != victim)
-                        return true;
-                    running_query->second->is_killed.store(true, std::memory_order_relaxed);
-                    return false;
+                    return running_query == user_process_list_ptr->queries.end() || running_query->second != victim;
                 };
 
-                /// Ask the old query to cancel before every wait, including the first one.
                 if (!old_query_finished())
                 {
                     if (!replace_running_query_max_wait_ms)
@@ -400,8 +396,9 @@ ProcessList::EntryPtr ProcessList::insert(
                                         "Query with id = {} is already running and can't be stopped",
                                         client_info.current_query_id);
 
-                    /// Setting `is_killed` alone does not stop the old query's executors; cancel it properly.
-                    /// Do it without the lock: a cancellation can destroy process list entries, which take it.
+                    /// Ask the old query to cancel. Do not only set `is_killed`: that does not stop its executors, and
+                    /// `cancelQuery` does nothing for a query that already has it set. Do it without the lock: a
+                    /// cancellation can destroy process list entries, which take it.
                     /// `mutex` is taken back even if the cancellation throws, because the cleanup guards need it.
                     {
                         lock.unlock();
