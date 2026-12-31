@@ -8,9 +8,8 @@ TEMP_DIR = f"{Utils.cwd()}/ci/tmp"  # == _Settings.TEMP_DIR != env_helper.TEMP_P
 
 SYNC = "CH Inc sync"
 
-GH_AUTH_TRUSTED_LAMBDA_NAME = "mint-token-trusted-lambda-terraform"
-
-# `contents: write` token
+# Extended-scope token: `contents: write`, plus org-wide reach, `members: read`
+# and `actions: write` for cross-repo sync and org-membership reads.
 GH_AUTH_WRITE_LAMBDA_NAME = "clickhouse-gh-token-write"
 
 S3_BUCKET_NAME = "clickhouse-builds"

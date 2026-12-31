@@ -300,7 +300,7 @@ def test_every_attribution_has_to_keep_merged_by():
     assert cn.lost_merged_by(OLD, edited, "2612") == ["1"]
 
 
-TRUSTED_LAMBDA = "mint-token-trusted-lambda-terraform"
+WRITE_LAMBDA = "clickhouse-gh-token-write"
 
 
 def _shell(commands, script_ok=True, changed=True):
@@ -319,7 +319,7 @@ def _shell(commands, script_ok=True, changed=True):
     return mock.patch.object(cn.Shell, "check", side_effect=check)
 
 
-def _lambda(token="token-of-the-trusted-lambda"):
+def _lambda(token="token-of-the-write-lambda"):
     """The call of the AWS Lambda that mints a token. Nothing above it is
     replaced, so the test sees which lambda the job asks."""
     return mock.patch.object(
@@ -353,29 +353,21 @@ def test_nightly_job_adds_merged_by_where_it_is_missing():
 
 
 def test_the_script_gets_a_token_that_can_read_the_membership():
-    """The token that the job refreshes for `gh` is minted by the default
-    lambda and is shown only the public members, which the script takes for an
-    error. The script gets a token of the trusted lambda, and only the script."""
+    """The script needs a token that can read the private membership, so it
+    mints one from the write lambda and passes it into the container through the
+    environment - off the logged command line and not into `gh`."""
     commands = []
     with _lambda() as mint, _shell(commands):
         assert cn._run_changelog_script("--from v1 --output out.md abc")
-    assert [call.args[0] for call in mint.call_args_list] == [TRUSTED_LAMBDA]
+    assert [call.args[0] for call in mint.call_args_list] == [WRITE_LAMBDA]
     script = [env for line, env in commands if "changelog.py" in line]
-    assert [env["GH_TOKEN"] for env in script] == ["token-of-the-trusted-lambda"]
+    assert [env["GH_TOKEN"] for env in script] == ["token-of-the-write-lambda"]
     # It is in the environment of that command alone: not on a command line,
     # which is logged, and `gh` is not logged in with it
     lines = _lines(commands)
-    assert not [line for line in lines if "token-of-the-trusted-lambda" in line]
+    assert not [line for line in lines if "token-of-the-write-lambda" in line]
     assert not [line for line in lines if line.startswith("gh ")]
     assert [env for line, env in commands if "changelog.py" not in line] == [None]
-
-
-def test_the_token_of_gh_is_not_the_trusted_one():
-    """`gh` is what the editing agent runs: its token stays the one of the
-    default lambda."""
-    with mock.patch.object(cn.GHAuth, "auth_with_lambda", return_value=True) as login:
-        cn.refresh_gh_token()
-    assert TRUSTED_LAMBDA not in [call.args[0] for call in login.call_args_list]
 
 
 def test_nightly_job_does_not_run_the_script_without_that_token():

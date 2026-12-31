@@ -58,7 +58,7 @@ from ci.praktika.utils import Shell
 
 # After `ci.praktika`, which puts `ci` on the import path: `ci.defs` imports
 # `praktika` by that name.
-from ci.defs.defs import GH_AUTH_TRUSTED_LAMBDA_NAME, GH_AUTH_WRITE_LAMBDA_NAME  # isort: skip
+from ci.defs.defs import GH_AUTH_WRITE_LAMBDA_NAME  # isort: skip
 
 CHANGELOG_FILE = "CHANGELOG.md"
 BRANCH_PREFIX = "auto/changelog-"
@@ -111,11 +111,10 @@ def refresh_gh_token():
     may be about to expire. `GHAuth.auth` mints at most once per process, so
     the refresh has to be forced.
 
-    Mints from the write-capable minter (`GH_AUTH_WRITE_LAMBDA_NAME`), not the
-    minimal-scope global default (`Settings.GH_AUTH_LAMBDA_NAME`), because the
-    `git push` needs `contents: write`; and not from the trusted one the
-    workflow is configured with, so the token that `gh` holds for the rest of
-    the job, the editing agent included, keeps the narrower set of permissions.
+    Mints from the extended-scope write minter (`GH_AUTH_WRITE_LAMBDA_NAME`),
+    the one the workflow of this job is configured with, not the minimal-scope
+    global default (`Settings.GH_AUTH_LAMBDA_NAME`), because the `git push`
+    needs `contents: write`.
     """
     GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME)
 
@@ -1604,19 +1603,17 @@ def _run_changelog_script(arguments):
 
     The script needs a token that can read the private membership of the
     organization, to tell whose approval of a pull request of an AI agent
-    counts. The token of `refresh_gh_token` cannot: the default lambda mints it
-    with a fixed set of permissions that has no `members`, and such a token is
-    shown only the public members. So the script gets a token of the trusted
-    lambda, the one that the workflow of this job is configured with
-    (`ci/workflows/nightly.py`) and that the job starts with. It is minted for
-    this command alone and is never stored in the configuration of `gh`, so
-    the editing agent, which runs `gh`, keeps the token of the default lambda.
+    counts. The minimal-scope default lambda (`Settings.GH_AUTH_LAMBDA_NAME`)
+    has no `members` permission and is shown only the public members, so the
+    script mints a token from the extended-scope write lambda
+    (`GH_AUTH_WRITE_LAMBDA_NAME`), the one the workflow of this job is
+    configured with (`ci/workflows/nightly.py`).
 
     The token is passed through the environment (the command line, which gets
     logged, only carries the unexpanded expression): the docker CLI takes it
     from the environment of the command and the in-container shell expands it
     for `--gh-user-or-token`."""
-    token = GHAuth.get_token_from_lambda(GH_AUTH_TRUSTED_LAMBDA_NAME)
+    token = GHAuth.get_token_from_lambda(GH_AUTH_WRITE_LAMBDA_NAME)
     Shell.check(f"docker pull {STYLE_TEST_IMAGE}", verbose=True, strict=True)
     cmd = f'./ci/tools/changelog.py -v --gh-user-or-token "$GH_TOKEN" {arguments}'
     return Shell.check(

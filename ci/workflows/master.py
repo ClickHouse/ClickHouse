@@ -3,7 +3,7 @@ from praktika import Workflow
 from ci.defs.defs import (
     BASE_BRANCH,
     DOCKERS,
-    GH_AUTH_TRUSTED_LAMBDA_NAME,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     LOOM_SECRETS,
     SECRETS,
     ArtifactConfigs,
@@ -156,9 +156,10 @@ workflow = Workflow.Config(
     ],
     workflow_filter_hooks=[should_skip_job],
     post_hooks=[],
-    # merge_sync_pr.py needs a token with a broader permission scope - mint it
-    # from the dedicated lambda.
-    gh_auth_lambda_name=GH_AUTH_TRUSTED_LAMBDA_NAME,
+    # merge_sync_pr.py needs a token with a broader permission scope (org-wide
+    # reach to merge the sync PR in clickhouse-private) - mint it from the
+    # extended-scope write lambda.
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
 )
 
 WORKFLOWS = [

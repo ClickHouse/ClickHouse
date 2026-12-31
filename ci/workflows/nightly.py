@@ -2,7 +2,7 @@ from praktika import Job, Workflow
 
 from ci.defs.defs import (
     BASE_BRANCH,
-    GH_AUTH_TRUSTED_LAMBDA_NAME,
+    GH_AUTH_WRITE_LAMBDA_NAME,
     SECRETS,
     RunnerLabels,
 )
@@ -21,7 +21,7 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     event=Workflow.Event.SCHEDULE,
     branches=[BASE_BRANCH],
-    gh_auth_lambda_name=GH_AUTH_TRUSTED_LAMBDA_NAME,
+    gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
     jobs=[
         Job.Config(
             name="Prepare changelog",
