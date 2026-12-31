@@ -26,6 +26,25 @@ SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SE
 
 DROP TABLE t_05872;
 
+-- Projection analysis uses the limit of the query with the filter, not the one of the nested query with the read.
+DROP VIEW IF EXISTS v_05872_low;
+DROP VIEW IF EXISTS v_05872_high;
+DROP TABLE IF EXISTS t_05872_limits;
+CREATE TABLE t_05872_limits (val Int64, v Int64, PROJECTION p (SELECT val, count() GROUP BY val), PROJECTION n (SELECT val, v ORDER BY v))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+INSERT INTO t_05872_limits SELECT number, number FROM numbers(100000);
+CREATE VIEW v_05872_low AS SELECT val, v, a11 + a11 AS a12 FROM (SELECT val, v, a10 + a10 AS a11 FROM (SELECT val, v, a9 + a9 AS a10 FROM (SELECT val, v, a8 + a8 AS a9 FROM (SELECT val, v, a7 + a7 AS a8 FROM (SELECT val, v, a6 + a6 AS a7 FROM (SELECT val, v, a5 + a5 AS a6 FROM (SELECT val, v, a4 + a4 AS a5 FROM (SELECT val, v, a3 + a3 AS a4 FROM (SELECT val, v, a2 + a2 AS a3 FROM (SELECT val, v, a1 + a1 AS a2 FROM (SELECT val, v, val + val AS a1 FROM t_05872_limits))))))))))) SETTINGS max_expanded_ast_elements = 1000;
+CREATE VIEW v_05872_high AS SELECT val, v, a11 + a11 AS a12 FROM (SELECT val, v, a10 + a10 AS a11 FROM (SELECT val, v, a9 + a9 AS a10 FROM (SELECT val, v, a8 + a8 AS a9 FROM (SELECT val, v, a7 + a7 AS a8 FROM (SELECT val, v, a6 + a6 AS a7 FROM (SELECT val, v, a5 + a5 AS a6 FROM (SELECT val, v, a4 + a4 AS a5 FROM (SELECT val, v, a3 + a3 AS a4 FROM (SELECT val, v, a2 + a2 AS a3 FROM (SELECT val, v, a1 + a1 AS a2 FROM (SELECT val, v, val + val AS a1 FROM t_05872_limits))))))))))) SETTINGS max_expanded_ast_elements = 500000;
+SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SELECT count() FROM v_05872_high WHERE a12 <= 0 SETTINGS max_expanded_ast_elements = 1000, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%ReadFrom%';
+SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SELECT DISTINCT val FROM v_05872_high WHERE a12 <= 0 SETTINGS max_expanded_ast_elements = 1000, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%ReadFrom%';
+SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SELECT val FROM v_05872_high WHERE v = 5 AND a12 <= 0 SETTINGS max_expanded_ast_elements = 1000, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%ReadFrom%';
+SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SELECT count() FROM v_05872_low WHERE a12 <= 0 SETTINGS max_expanded_ast_elements = 500000, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%ReadFrom%';
+SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SELECT DISTINCT val FROM v_05872_low WHERE a12 <= 0 SETTINGS max_expanded_ast_elements = 500000, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%ReadFrom%';
+SELECT replace(trimLeft(explain), currentDatabase(), 'default') FROM (EXPLAIN SELECT val FROM v_05872_low WHERE v = 5 AND a12 <= 0 SETTINGS max_expanded_ast_elements = 500000, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%ReadFrom%';
+DROP VIEW v_05872_low;
+DROP VIEW v_05872_high;
+DROP TABLE t_05872_limits;
+
 -- The walk of index analysis ends at such a condition: a LIMIT above it does not reach the source,
 SELECT a12 FROM (SELECT a11 + a11 AS a12 FROM (SELECT a10 + a10 AS a11 FROM (SELECT a9 + a9 AS a10 FROM (SELECT a8 + a8 AS a9 FROM (SELECT a7 + a7 AS a8 FROM (SELECT a6 + a6 AS a7 FROM (SELECT a5 + a5 AS a6 FROM (SELECT a4 + a4 AS a5 FROM (SELECT a3 + a3 AS a4 FROM (SELECT a2 + a2 AS a3 FROM (SELECT a1 + a1 AS a2 FROM (SELECT val + val AS a1 FROM (SELECT number AS val FROM numbers(10)))))))))))))) WHERE a12 > 0 LIMIT 1 OFFSET 1 SETTINGS max_expanded_ast_elements = 1000;
 

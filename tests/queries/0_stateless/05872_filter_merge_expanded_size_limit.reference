@@ -24,6 +24,12 @@ Expression
           ReadFromSystemNumbers
 Condition: true
 └──ReadFromMergeTree (default.t_05872)
+└──ReadFromMergeTree (default.t_05872_limits)
+└──ReadFromMergeTree (default.t_05872_limits)
+└──ReadFromMergeTree (default.t_05872_limits)
+└──ReadFromMergeTree (p)
+└──ReadFromMergeTree (p)
+ReadFromMergeTree (n)
 8192
 0
 Expression
