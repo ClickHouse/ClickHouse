@@ -1,0 +1,40 @@
+All, embedded postings folded first
+78778
+78778
+2
+78778
+All, a read posting list folded first
+950000
+950000
+All, more folded rows than half of the blocks
+25776780
+25776780
+Readable rows
+15249500
+15249500
+500
+15249500
+Readable rows, more than half of them
+2274965000
+2274965000
+Any, readable rows
+15402275
+15402275
+All and Any share a token
+2525676825
+2525676825
+Analysis at plan time and again in the trivial count reads the segment once
+2
+Decoded and skipped blocks
+skip_blocks_01_pfor_all_embedded	2	389
+skip_blocks_02_bitpacking_all_embedded	2	389
+skip_blocks_03_pfor_all_embedded_count	2	389
+skip_blocks_04_pfor_all_read	20	371
+skip_blocks_05_pfor_all_dense	0	0
+skip_blocks_06_pfor_readable	9	382
+skip_blocks_07_bitpacking_readable	9	382
+skip_blocks_08_pfor_readable_count	9	382
+skip_blocks_09_pfor_readable_most	0	0
+skip_blocks_10_pfor_any_readable	10	390
+skip_blocks_11_pfor_all_or_any	0	0
+1

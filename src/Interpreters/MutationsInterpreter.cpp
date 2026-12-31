@@ -37,12 +37,14 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/CountAffectedRowsStep.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/Transforms/CheckSortedTransform.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -97,6 +99,7 @@ namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsNonZeroUInt64 max_block_size;
@@ -273,7 +276,15 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     auto ast = prepareQueryAffectedAST(commands, storage, context);
     if (result == QueryAffectedResult::DeletedRowsByCommands)
         ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
-    auto query_tree = buildQueryTree(ast, context);
+    /// Mutation commands are stored SQL: read their identifiers as written.
+    ContextPtr build_context = context;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+    auto query_tree = buildQueryTree(ast, build_context);
 
     auto & query_node = query_tree->as<QueryNode &>();
     query_node.getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
@@ -804,6 +815,19 @@ bool MutationsInterpreter::Source::hasBrokenProjection(const String & name) cons
     return part && part->hasBrokenProjection(name);
 }
 
+bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const
+{
+    if (!part || !part->hasStaleProjection(projection, table_columns))
+        return false;
+
+    /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
+    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    {
+        return part->tryGetColumnForTable(name, table_columns)
+            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+    });
+}
+
 bool MutationsInterpreter::Source::hasUnloadedProjection(const String & name) const
 {
     return part && part->hasUnloadedProjection(name);
@@ -921,6 +945,8 @@ MutationsInterpreter::MutationsInterpreter(
     new_context->setSetting("enable_parallel_replicas", Field(0));
     /// Mutation commands are stored SQL: read table names in them as written.
     new_context->setAllowCompoundTableIdentifierQualification(false);
+    if (new_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        new_context->setSetting("enable_case_insensitive_syntax", false);
     /// A mutation runs locally, its set subqueries too.
     new_context->setSetting("make_distributed_plan", Field(0));
     /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
@@ -1581,6 +1607,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                 stages.back().column_to_updated.emplace(column_name, updated_column);
             }
+            stages.back().has_command_assignments = true;
 
             emit_materialized_recompute_stages(affected_materialized, command.mutation_version);
 
@@ -2467,9 +2494,9 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 /// Skipped only while executing, so an already-queued mutation drains instead of
                 /// retrying forever. Validation still reaches the throw below.
-                if (!dry_run && columns_desc.has(stat_column_name) && !columns_desc.hasPhysical(stat_column_name))
+                if (!dry_run && (!columns_desc.hasPhysical(stat_column_name) || columns_desc.get(stat_column_name).statistics.empty()))
                 {
-                    LOG_WARNING(logger, "Column {} is not physically stored, skipping statistics materialization", stat_column_name);
+                    LOG_WARNING(logger, "Column {} does not exist, is not physically stored or has no statistics, skipping statistics materialization", stat_column_name);
                     continue;
                 }
 
@@ -2489,7 +2516,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 continue;
             }
             const auto & projection = projections_desc.get(command.projection_name);
-            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name))
+            if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name)
+                || source.shouldRebuildStaleProjection(projection, columns_desc))
             {
                 for (const auto & column : projection.required_columns)
                     dependencies.emplace(column, ColumnDependency::PROJECTION);
@@ -2836,6 +2864,67 @@ void MutationsInterpreter::prepare(bool dry_run)
         }
     }
 
+    NameSet columns_written_before_readonly_stage;
+
+    /// A Nested member the part does not store reads as defaults sized by the offsets of another member of its table.
+    auto find_nested_sizes_source = [&](const String & name) -> std::optional<String>
+    {
+        const auto * data = source.getMergeTreeData();
+        const auto & part = source.getMergeTreeDataPart();
+        if (!data || !part || !(*data->getSettings())[MergeTreeSetting::share_nested_offsets])
+            return {};
+
+        const auto table = Nested::extractTableName(name);
+        if (table == name)
+            return {};
+
+        /// Only Array columns share the offsets of their nested table: a `Map` there is either rejected by
+        /// `checkColumnFilenamesForCollision` or bucketed, with streams of its own.
+        auto shares_offsets_of_table = [&](const String & column)
+        {
+            if (Nested::extractTableName(column) != table)
+                return false;
+            auto column_in_metadata = metadata_snapshot->getColumns().tryGetPhysical(column);
+            return !column_in_metadata || isArray(column_in_metadata->type);
+        };
+
+        /// `TTLTransform` runs after every stage. It may resize a member through a GROUP BY TTL or a column TTL of a member
+        /// with a default expression (without one the member keeps its sizes); it does not recompute members.
+        if (std::ranges::any_of(dependencies, is_ttl_target))
+        {
+            if (metadata_snapshot->hasAnyGroupByTTL())
+                return {};
+
+            for (const auto & [column, _] : metadata_snapshot->getColumnTTLs())
+            {
+                auto column_default = metadata_snapshot->getColumns().getDefault(column);
+                if (shares_offsets_of_table(column) && column_default && column_default->expression)
+                    return {};
+            }
+        }
+
+        /// A member recomputed after the readonly stage rewrites the sizes of the whole group.
+        if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
+            return {};
+
+        for (const auto & sizes_source : getNestedSizesSourcesInPart(
+                 {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
+                 /*share_nested_offsets=*/ true))
+        {
+            if (!clear_column_names.contains(sizes_source.name))
+                return sizes_source.name;
+        }
+
+        for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+        {
+            if (columns_written_before_readonly_stage.contains(column.name) && !clear_column_names.contains(column.name)
+                && shares_offsets_of_table(column.name))
+                return column.name;
+        }
+
+        return {};
+    };
+
     /// We care about affected indices and projections because we also need to rewrite them
     /// when one of index columns updated or filtered with delete.
     /// The same about columns, that are needed for calculation of TTL expressions.
@@ -2860,6 +2949,15 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         if (!unchanged_columns.empty())
         {
+            /// A whole-part rewrite also writes the members the source part does not store.
+            if (settings.return_all_columns || std::ranges::any_of(stages, &Stage::affects_all_columns))
+                for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+                    columns_written_before_readonly_stage.insert(column.name);
+
+            for (const auto & stage : stages)
+                for (const auto & [column_name, _] : stage.column_to_updated)
+                    columns_written_before_readonly_stage.insert(column_name);
+
             /// Special step to recalculate affected indices, projections and TTL expressions.
             stages.emplace_back(context);
             stages.back().is_readonly = true;
@@ -2867,14 +2965,19 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 if (cleared_columns_with_dependencies.contains(column))
                 {
-                    /// For columns being cleared, provide the current column DEFAULT
-                    /// expression (or the type default when no expression exists)
-                    /// instead of the original value from the source part.
+                    /// The cleared value is what a read returns after the mutation (DEFAULT, Nested-sized defaults, or the type default).
                     auto col_decl = metadata_snapshot->getColumns().getPhysical(column);
                     auto column_default = metadata_snapshot->getColumns().getDefault(column);
-                    ASTPtr cleared_value = column_default && column_default->expression
-                        ? column_default->expression->clone()
-                        : make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                    ASTPtr cleared_value = make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                    if (column_default && column_default->expression)
+                        cleared_value = column_default->expression->clone();
+                    else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
+                    {
+                        /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
+                        cleared_value = makeASTFunction("arrayResize",
+                            makeASTFunction("_CAST", std::move(cleared_value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
+                            makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
+                    }
                     stages.back().column_to_updated.emplace(
                         column,
                         makeASTFunction("_CAST",
@@ -3136,6 +3239,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             break;
         }
     }
+    /// A part read skips the optimizer's text index transforms; a validation applies them too, so that `ALTER` rejects what they reject.
+    const MergeTreeData * text_index_table = source.isMutatingDataPart() || !settings.can_execute ? source.getMergeTreeData() : nullptr;
 
     /// Now, calculate the chain of actions for each stage except the first.
     /// Do it backwards to propagate information about columns required as input for a stage to the previous stage.
@@ -3367,6 +3472,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             dag_outputs.push_back(expression_nodes[0]);
 
             stage.filter_column_names.push_back(expression_nodes[0]->result_name);
+            if (text_index_table)
+                QueryPlanOptimizations::applyTextIndexTransforms(filter_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(filter_actions)));
         }
@@ -3470,6 +3577,8 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 stage.affected_rows_counting.updating_command_index_column_name = updating_command_index_dag_node->result_name;
             }
 
+            if (text_index_table && stage.has_command_assignments)
+                QueryPlanOptimizations::applyTextIndexTransforms(update_actions->dag, metadata_snapshot, *text_index_table->getSettings(), execution_context);
             actions_chain.addStep(
                 std::make_unique<ActionsChainStep>(std::move(update_actions)));
         }
@@ -4016,6 +4125,8 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
                 auto analysis_context = Context::createCopy(context);
                 /// Read table names in the mutation as written, like its execution does.
                 analysis_context->setAllowCompoundTableIdentifierQualification(false);
+                if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                    analysis_context->setSetting("enable_case_insensitive_syntax", false);
                 analysis_context->setSetting("analyzer_compatibility_prefer_alias_over_subcolumn", name_resolution_settings.prefer_alias_over_subcolumn);
                 analysis_context->setSetting("prefer_column_name_to_alias", name_resolution_settings.prefer_column_name_to_alias);
 
@@ -4082,6 +4193,23 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
             "its value may differ between replicas, see allow_nondeterministic_mutations setting", *virtual_column_name);
 }
 
+static bool hasCaseInsensitiveSyntaxSetting(const IAST & ast)
+{
+    static constexpr std::string_view name = "enable_case_insensitive_syntax";
+    if (const auto * set_query = ast.as<ASTSetQuery>())
+        if (set_query->changes.tryGet(name) || std::ranges::contains(set_query->default_settings, name))
+            return true;
+
+    return std::ranges::any_of(ast.children, [](const auto & child) { return hasCaseInsensitiveSyntaxSetting(*child); });
+}
+
+void MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(const MutationCommands & commands)
+{
+    for (const auto & command : commands)
+        if (auto alter = command.ast(); alter && hasCaseInsensitiveSyntaxSetting(*alter))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `enable_case_insensitive_syntax` cannot be changed inside a mutation");
+}
+
 void MutationsInterpreter::validate()
 {
     validateNonDeterministicMutationsForStorage(source.getStorage(), commands, context);
@@ -4115,7 +4243,7 @@ QueryPipelineBuilder MutationsInterpreter::execute()
         {
             builder.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<CheckSortedTransform>(header, *sort_desc);
+                return std::make_shared<CheckSortedTransform>(header, bindSortDescription(*sort_desc, *header));
             });
         }
     }

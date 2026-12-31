@@ -7,6 +7,9 @@
 -- reflected in system.parts after transactional operations.
 -- This covers the refactored VersionMetadata class hierarchy and its persistence.
 
+-- `COMMIT` waits until a new transaction on this replica can see its changes.
+SET wait_changes_become_visible_after_commit_mode = 'wait_visible';
+
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (n Int64) ENGINE = MergeTree ORDER BY n
     SETTINGS old_parts_lifetime=3600, merge_tree_clear_old_parts_interval_seconds=100000;
