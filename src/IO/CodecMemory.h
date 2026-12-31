@@ -11,12 +11,11 @@ namespace DB
 {
 
 /** The functions for the large allocations of the codecs in `IO/LZMA`, `IO/Bzip2` and `IO/Deflate`.
-  * The codecs are also linked with programs that have no memory tracker, so the functions are given by the caller:
-  * see `codecMemoryWithTracking`. Either both of them are set, or none: then a codec uses the standard library.
+  * The caller gives them, because the codecs are also linked with programs that have no memory tracker.
+  * Either both of them are set, or none: then a codec uses the standard library.
   */
 struct CodecMemory
 {
-    /// If `zeroed`, the memory is filled with zeros.
     void * (*allocate)(void * opaque, size_t size, bool zeroed) = nullptr;
     /// `size` is the same as in the call of `allocate`.
     void (*free)(void * opaque, void * ptr, size_t size) = nullptr;
@@ -44,7 +43,6 @@ struct CodecArrayDeleter
 template <typename T>
 using CodecArray = std::unique_ptr<T[], CodecArrayDeleter<T>>;
 
-/// The elements are not initialized, unless `zeroed`.
 template <typename T>
 CodecArray<T> allocateCodecArray(const CodecMemory & memory, size_t count, bool zeroed = false)
 {
