@@ -98,8 +98,6 @@ std::unique_ptr<Credentials> Native41::readCredentials(
     return std::make_unique<MySQLNative41Credentials>(user_name, scramble, *auth_response);
 }
 
-#if USE_SSL
-
 Sha256Password::Sha256Password(KeyPair & private_key_, LoggerPtr log_)
     : private_key(private_key_), log(log_)
 {
@@ -214,8 +212,6 @@ std::unique_ptr<Credentials> Sha256Password::readCredentials(
 
     return std::make_unique<BasicCredentials>(user_name, password);
 }
-
-#endif
 
 }
 

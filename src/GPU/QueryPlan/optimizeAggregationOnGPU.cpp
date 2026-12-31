@@ -88,8 +88,9 @@ const AggregatingStep * aggregationOnDevice(const QueryPlan::Node & node, const 
         || !aggregating->getGroupBySortDescription().empty() || aggregating->explicitSortingRequired())
         return nullptr;
 
-    const Aggregator::Params & params = aggregating->getParams();
-    if (params.aggregates.empty() || params.only_merge || params.overflow_row || params.max_rows_to_group_by != 0)
+    const auto & description = aggregating->getDescription();
+    if (description.aggregates.empty() || description.only_merge || description.overflow_row
+        || aggregating->getSettings().max_rows_to_group_by != 0)
         return nullptr;
 
     return aggregating;
@@ -108,11 +109,11 @@ std::optional<DataTypes> sumCountElements(const AggregateDescription & aggregate
 }
 
 /// Of each aggregate of the plan, the aggregates of the device it is: one, or of a `sumCount`, its `sum` and its `count`.
-std::optional<std::vector<std::vector<GPU::GPUAggregationKind>>> gpuAggregationsOf(const Aggregator::Params & params)
+std::optional<std::vector<std::vector<GPU::GPUAggregationKind>>> gpuAggregationsOf(const AggregateDescriptions & aggregates)
 {
     std::vector<std::vector<GPU::GPUAggregationKind>> aggregations;
-    aggregations.reserve(params.aggregates.size());
-    for (const auto & aggregate : params.aggregates)
+    aggregations.reserve(aggregates.size());
+    for (const auto & aggregate : aggregates)
     {
         if (sumCountElements(aggregate))
         {
@@ -349,12 +350,12 @@ SharedHeader headerOf(const std::vector<NameAndTypePair> & columns)
 
 /// The row an aggregation without keys emits where no row is aggregated: the result of each aggregate of the device over
 /// no rows, of a `sumCount` its `sum` and its `count`.
-Columns resultOverNoRows(const Aggregator::Params & params)
+Columns resultOverNoRows(const AggregateDescriptions & aggregates)
 {
     Arena arena;
     Columns columns;
-    columns.reserve(params.aggregates.size());
-    for (const auto & aggregate : params.aggregates)
+    columns.reserve(aggregates.size());
+    for (const auto & aggregate : aggregates)
     {
         const IAggregateFunction & function = *aggregate.function;
         AlignedBuffer place(function.sizeOfData(), function.alignOfData());
@@ -516,8 +517,9 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     if (settings.force_use_projection || !settings.force_projection_name.empty())
         GPU_AGGREGATION_REFUSE("the query insists on using a projection");
 
-    const Aggregator::Params & params = aggregating->getParams();
-    const auto aggregations = gpuAggregationsOf(params);
+    const Names aggregation_keys = aggregating->getKeyNames();
+    const AggregateDescriptions aggregate_descriptions = aggregating->getAggregateDescriptions();
+    const auto aggregations = gpuAggregationsOf(aggregate_descriptions);
     if (!aggregations)
         GPU_AGGREGATION_REFUSE("an aggregate the device does not compute on its own");
 
@@ -587,7 +589,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
 
     std::vector<NameAndTypePair> keys;
     NameSet key_names;
-    for (const auto & key : params.keys)
+    for (const auto & key : aggregation_keys)
     {
         const auto column = stored_column_of(key);
         if (!column)
@@ -608,11 +610,11 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     DataTypes argument_types;
     DataTypes result_types;
     ColumnsWithTypeAndName device_groups(
-        aggregating->getOutputHeader()->begin(), aggregating->getOutputHeader()->begin() + params.keys.size());
+        aggregating->getOutputHeader()->begin(), aggregating->getOutputHeader()->begin() + aggregation_keys.size());
     bool has_sum_count = false;
-    for (size_t i = 0; i < params.aggregates.size(); ++i)
+    for (size_t i = 0; i < aggregate_descriptions.size(); ++i)
     {
-        const auto & aggregate = params.aggregates[i];
+        const auto & aggregate = aggregate_descriptions[i];
         std::optional<String> argument;
         DataTypePtr argument_type;
         if (!aggregate.argument_names.empty())
@@ -774,8 +776,8 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             std::make_unique<GPUExpressionStep>(top->step->getOutputHeader(), std::move(derived)), top, "Arguments of the aggregates on the device");
 
     std::optional<Columns> result_over_no_rows;
-    if (keys.empty() && !params.empty_result_for_aggregation_by_empty_set)
-        result_over_no_rows = resultOverNoRows(params);
+    if (keys.empty() && !aggregating->getSettings().empty_result_for_aggregation_by_empty_set)
+        result_over_no_rows = resultOverNoRows(aggregate_descriptions);
 
     Names key_columns;
     for (const auto & key : keys)
@@ -791,7 +793,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
             std::move(key_columns),
             std::move(aggregates),
             std::move(result_over_no_rows),
-            GPUGroupsStatistics(params.stats_collecting_params),
+            GPUGroupsStatistics(aggregating->getSettings().stats_collecting_params),
             method),
         top,
         "GROUP BY on the device, one row per group");
@@ -812,7 +814,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     for (size_t i = 0; i < aggregating->getOutputHeader()->columns(); ++i)
     {
         const ColumnWithTypeAndName & column = aggregating->getOutputHeader()->getByPosition(i);
-        const bool sum_count = i >= params.keys.size() && sumCountElements(params.aggregates[i - params.keys.size()]);
+        const bool sum_count = i >= aggregation_keys.size() && sumCountElements(aggregate_descriptions[i - aggregation_keys.size()]);
         if (!sum_count)
         {
             outputs.push_back(&tuples.findInOutputs(column.name));

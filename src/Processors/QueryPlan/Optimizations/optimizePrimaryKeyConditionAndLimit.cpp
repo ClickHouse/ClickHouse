@@ -16,14 +16,14 @@
 namespace DB::QueryPlanOptimizations
 {
 
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings)
+FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack, size_t max_expanded_ast_elements)
 {
-    const size_t max_expanded_ast_elements = optimization_settings.max_expanded_ast_elements;
+    FiltersAndLimitOfSource result;
     const auto & frame = stack.back();
 
-    auto * source_step_with_filter = dynamic_cast<SourceStepWithFilterBase *>(frame.node->step.get());
+    const auto * source_step_with_filter = dynamic_cast<const SourceStepWithFilterBase *>(frame.node->step.get());
     if (!source_step_with_filter)
-        return;
+        return result;
 
     /// Collect ExpressionStep DAGs encountered while walking up the plan.
     /// When a filter references columns produced by expressions (e.g., ALIAS
@@ -53,7 +53,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
         const auto * node = composed.tryFindInOutputs(column_name);
         if (max_expanded_ast_elements && node && getExpandedTreeSize(*node, max_expanded_ast_elements) > max_expanded_ast_elements)
             return false;
-        source_step_with_filter->addFilter(std::move(composed), column_name);
+        result.filters.emplace_back(std::move(composed), column_name);
         return true;
     };
 
@@ -63,11 +63,11 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
     /// The index must not skip the rows that a stateful function sees before a filter or in the filter's own expression.
     bool has_stateful_below = hasRowDependentFilters(*source_step_with_filter);
     if (storage_row_level_filter && !has_stateful_below)
-        source_step_with_filter->addFilter(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
+        result.filters.emplace_back(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
     if (storage_prewhere_info)
     {
         if (!has_stateful_below)
-            source_step_with_filter->addFilter(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
+            result.filters.emplace_back(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
         /// Prewhere and filters may also compute columns that the steps above refer to.
         expression_dags.push_back(&storage_prewhere_info->prewhere_actions);
     }
@@ -87,15 +87,10 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
             /// A LIMIT above an ARRAY JOIN says nothing about the source row count.
             if (array_join_dags.empty())
             {
-                if (auto rows_to_read = limit_step->getLimitWithOffset())
-                    source_step_with_filter->setLimit(*rows_to_read);
+                result.limit = limit_step->getLimitWithOffset();
 
                 /// `LIMIT 0` takes no row unless it reads till end, for totals or `exact_rows_before_limit`.
-                /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
-                if (limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd()
-                    && !optimization_settings.make_distributed_plan)
-                    if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
-                        read_from_merge_tree->setNoRowsNeeded();
+                result.no_rows_needed = limit_step->getLimitWithOffset() == 0 && !limit_step->alwaysReadTillEnd();
             }
             break;
         }
@@ -137,13 +132,32 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
             /// Not composed, so above an ARRAY JOIN its names would mean the elements.
             if (!array_join_dags.empty() || has_stateful_below || hasRowDependentFunctions(object_filter_step->getExpression()))
                 break;
-            source_step_with_filter->addFilter(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
+            result.filters.emplace_back(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
         }
         else
         {
             break;
         }
     }
+
+    return result;
+}
+
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    auto * source_step_with_filter = dynamic_cast<SourceStepWithFilterBase *>(stack.back().node->step.get());
+    if (!source_step_with_filter)
+        return;
+
+    auto collected = collectFiltersAndLimitOfSource(stack, optimization_settings.max_expanded_ast_elements);
+    for (auto & filter : collected.filters)
+        source_step_with_filter->addFilter(std::move(filter.dag), filter.column_name);
+    if (collected.limit)
+        source_step_with_filter->setLimit(*collected.limit);
+    /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
+    if (collected.no_rows_needed && !optimization_settings.make_distributed_plan)
+        if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
+            read_from_merge_tree->setNoRowsNeeded();
 
     source_step_with_filter->applyFilters();
 }

@@ -142,8 +142,8 @@ void lowerArrayJoinFunctions(QueryPlan::Node & root, QueryPlan::Nodes & nodes, c
 /// Move LimitStep down if possible
 size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings &);
 
-/// When an aggregation feeds ORDER BY <its lone count() output> LIMIT n, let every two-level
-/// bucket of the aggregation output materialize only its n best groups by that count.
+/// Pushes `ORDER BY` on an aggregate with `LIMIT` into the merge and conversion of each bucket.
+/// Additional sort keys require every group tied at the cutoff to reach the final sort.
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings);
 
 /// Split FilterStep into chain `ExpressionStep -> FilterStep`, where FilterStep contains minimal number of nodes.
@@ -371,6 +371,24 @@ struct Frame
 };
 
 using Stack = VectorWithMemoryTracking<Frame>;
+
+/// What the steps above a source step filter and limit its rows by.
+struct FiltersAndLimitOfSource
+{
+    struct Filter
+    {
+        ActionsDAG dag;
+        String column_name;
+    };
+    VectorWithMemoryTracking<Filter> filters;
+    std::optional<size_t> limit;
+    /// A `LIMIT 0` that does not read till the end.
+    bool no_rows_needed = false;
+};
+
+/// Collects them for the source step at the top of the stack; `optimizePrimaryKeyConditionAndLimit` hands them to it.
+/// Stops at a filter whose condition would exceed `max_expanded_ast_elements`.
+FiltersAndLimitOfSource collectFiltersAndLimitOfSource(const Stack & stack, size_t max_expanded_ast_elements);
 
 /// Second pass optimizations
 void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);

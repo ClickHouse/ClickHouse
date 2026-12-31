@@ -218,7 +218,9 @@ static bool constantsMatch(
     if (typeid_cast<const ColumnFunction *>(&inner) || typeid_cast<const ColumnFunction *>(&outer))
         return foldedLambdasMatch(inner, outer, max_set_size);
 
-    return inner[0] == outer[0];
+    /// Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, e.g. `toUInt8(1)` and
+    /// `toUInt64(1)`. A function can give other results for them, e.g. `cityHash64`.
+    return isSameValue(inner, inner_type, 0, outer, outer_type, 0);
 }
 
 MatchedTrees::Matches matchTrees(
@@ -1059,9 +1061,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
                 res = allOutputsDependsOnlyOnAllowedNodes(irreducible_nodes, matches, node->children.at(0), visited);
                 break;
             case ActionsDAG::ActionType::ARRAY_JOIN:
-                /// An exploded array element is not a per-row function of its source row, so the key
-                /// value it feeds is not determined by the allowed nodes.
-                break;
+                UNREACHABLE();
             case ActionsDAG::ActionType::COLUMN:
                 /// Constants doesn't matter, so let's always consider them matched.
                 res = true;

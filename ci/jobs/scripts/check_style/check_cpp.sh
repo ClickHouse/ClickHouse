@@ -433,13 +433,16 @@ xargs < "$STYLE_TMPDIR/nobase_all" grep -l -F '#ifdef NDEBUG' | \
 xargs < "$STYLE_TMPDIR/nobase_all" rg --line-number '(dynamic|typeid)_cast<[^>]+\*>\([^\(\)]+\)->' | grep . && echo "It's suspicious when you are doing a dynamic_cast or typeid_cast with a pointer and immediately dereferencing it. Use references instead of pointers or check a pointer to nullptr."
 } > "$O.12a" 2>&1 &
 
-# 12b: Punctuation, std::regex, and Cyrillic checks on nobase_all
+# 12b: Punctuation, std::regex, USE_SSL, and Cyrillic checks on nobase_all
 {
 # Check for bad punctuation: whitespace before comma.
 xargs < "$STYLE_TMPDIR/nobase_all" rg -H --line-number '\w ,' | grep -v 'bad punctuation is ok here' | $FILTER_DOCS && echo "^ There is bad punctuation: whitespace before comma. You should write it like this: 'Hello, world!'"
 
 # Check usage of std::regex which is too bloated and slow.
 xargs < "$STYLE_TMPDIR/nobase_all" grep -F --line-number 'std::regex' | grep . && echo "^ Please use re2 instead of std::regex"
+
+# `-Wundef` does not catch `#ifdef USE_SSL` or `defined(USE_SSL)`.
+xargs < "$STYLE_TMPDIR/nobase_all" grep -Fw --line-number 'USE_SSL' | grep . && echo "^ OpenSSL is required. Remove the USE_SSL guard."
 
 # Cyrillic characters hiding inside Latin.
 grep -v StorageSystemContributors.generated.cpp "$STYLE_TMPDIR/nobase_all" | \

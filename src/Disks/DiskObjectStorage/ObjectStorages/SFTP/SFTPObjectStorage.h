@@ -45,6 +45,8 @@ public:
 
     [[nodiscard]] std::string getDescription() const override { return url; }
 
+    [[nodiscard]] std::string getDataLocation() const override { return url; }
+
     [[nodiscard]] bool exists(const StoredObject & object) const override;
 
     [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
