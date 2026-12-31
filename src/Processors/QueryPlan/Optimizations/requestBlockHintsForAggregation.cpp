@@ -12,11 +12,11 @@ namespace DB::QueryPlanOptimizations
 void requestBlockHintsForAggregation(QueryPlan::Node & node)
 {
     const auto * aggregating = typeid_cast<const AggregatingStep *>(node.step.get());
-    if (!aggregating || !aggregating->getParams().use_key_range_hints || node.children.size() != 1)
+    if (!aggregating || !aggregating->getSettings().use_key_range_hints || node.children.size() != 1)
         return;
 
     /// The hints are about the keys: an aggregation without keys has nothing to look at in them.
-    if (aggregating->getParams().keys.empty())
+    if (aggregating->getDescription().keys.empty())
         return;
 
     /// A hint is about a column that the table read returns (see `ChunkHints`), so it is of use only if the
