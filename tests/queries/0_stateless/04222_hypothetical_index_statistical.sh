@@ -174,6 +174,21 @@ do
     explain_whatif t_hypo_set "minmax" "u IN ('1', '3', '5') ${settings}" "u"
 done
 
+# 33 of 100 distinct values are exactly the default share of a range: the measured bound wins the tie.
+$CLICKHOUSE_CLIENT -n -q "
+    SET allow_experimental_statistics = 1;
+    SET materialize_statistics_on_insert = 1;
+
+    DROP TABLE IF EXISTS t_hypo_set_tie;
+    CREATE TABLE t_hypo_set_tie (a UInt64, n Nullable(String) STATISTICS(basic, uniq))
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+
+    INSERT INTO t_hypo_set_tie SELECT number, if(number < 100, toString(number), NULL) FROM numbers(300);
+"
+elements=$(printf "'%s'," {0..32})
+explain_whatif t_hypo_set_tie "minmax" "n IN (${elements%,}) SETTINGS statistics_max_set_size_for_exact_selectivity_estimation = 10" "n"
+
 echo "--- t_hypo_set: queries that estimated IN from the size of the set ---"
 $CLICKHOUSE_CLIENT -n -q "
     SYSTEM FLUSH LOGS query_log;
@@ -194,3 +209,4 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null_uniq"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng_null"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_set"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_set_tie"
