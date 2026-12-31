@@ -448,7 +448,7 @@ private:
     }
 
     template <bool check_overflow, bool scale_left, bool scale_right>
-    static ALWAYS_INLINE UInt8 apply(A a, B b, CompareInt scale [[maybe_unused]])
+    static ALWAYS_INLINE UInt8 apply(A a, B b, CompareInt scale)
     {
         CompareInt x;
         if constexpr (is_decimal<A>)

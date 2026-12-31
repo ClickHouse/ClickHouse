@@ -340,9 +340,9 @@ DECLARE_SETTING_ENUM(SnappyMode)
 
 enum class TransactionsWaitCSNMode : uint8_t
 {
-    ASYNC,
-    WAIT,
+    WAIT_COMMIT,
     WAIT_UNKNOWN,
+    WAIT_VISIBLE,
 };
 
 DECLARE_SETTING_ENUM(TransactionsWaitCSNMode)
@@ -373,7 +373,7 @@ enum class Dialect : uint8_t
 {
     clickhouse,
     kusto,
-    prql,
+    prql, /// Removed. The value is kept so that settings profiles which contain it still load.
     promql,
     polyglot,
     clickhouse_json,
