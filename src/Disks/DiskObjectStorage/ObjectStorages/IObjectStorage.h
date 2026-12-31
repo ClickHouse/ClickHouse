@@ -335,7 +335,11 @@ public:
     /// Common object key prefix relative to the root path.
     [[nodiscard]] virtual std::string getCommonKeyPrefix() const = 0;
 
+    /// Runtime description of the endpoint. May change between restarts.
     [[nodiscard]] virtual std::string getDescription() const = 0;
+
+    /// Persistent identifier of the endpoint. Must not depend on restarts or credentials.
+    [[nodiscard]] virtual std::string getDataLocation() const = 0;
 
     /// Object exists or not
     [[nodiscard]] virtual bool exists(const StoredObject & object) const = 0;
@@ -598,6 +602,9 @@ public:
     /// Sometimes object storages have something similar to chroot or namespace, for example
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual String getObjectsNamespace() const = 0;
+
+    /// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
+    [[nodiscard]] String getStorageInfoHash() const;
 
     /// Get unique id for passed absolute path in object storage.
     [[nodiscard]] virtual std::string getUniqueId(const std::string & path) const { return path; }
