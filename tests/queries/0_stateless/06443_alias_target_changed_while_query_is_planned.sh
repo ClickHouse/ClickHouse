@@ -101,6 +101,13 @@ CREATE TABLE a_gate ENGINE = Alias('gate');
 CREATE TABLE buffer (x String) ENGINE = Buffer(currentDatabase(), a_strings, 1, 100, 100, 1000, 1000, 100000, 100000);
 CREATE TABLE mv_source (x String) ENGINE = Null;
 CREATE MATERIALIZED VIEW mv TO a_strings (x String) AS SELECT x FROM mv_source;
+
+CREATE USER $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.a_gate TO $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.gate TO $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.numbers TO $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.a_ids TO $user;
+GRANT SELECT ON $CLICKHOUSE_DATABASE.ids TO $user;
 "
 
 echo "String to FixedString"
@@ -151,9 +158,9 @@ echo "Before the row policy of the target is looked up"
 exchange_during "
 SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM a_target_filtered) ORDER BY c
 " numbers_filtered other_numbers
-echo "Before the set of a Set table is taken"
+echo "Before the set of a Set table is taken, the user has no grant on the other table"
 query_with_set="SELECT * FROM (SELECT sum(x) AS c FROM a_gate UNION ALL SELECT count() FROM numbers WHERE x IN (a_ids)) ORDER BY c"
-exchange_during "$query_with_set" ids other_numbers
+CLICKHOUSE_CLIENT_OF_QUERY="$CLICKHOUSE_CLIENT --user $user" exchange_during "$query_with_set" ids other_numbers
 echo "The same with a row policy on the name in the definition of the alias"
 change_during "$query_with_set" "
 EXCHANGE TABLES ids AND other_numbers;
@@ -168,9 +175,6 @@ CREATE TABLE other_inserted (x FixedString(16)) ENGINE = MergeTree ORDER BY tupl
 CREATE TABLE a_inserted ENGINE = Alias('inserted');
 CREATE MATERIALIZED VIEW mv_inserted (x String) ENGINE = MergeTree ORDER BY tuple() AS SELECT toString(x) AS x FROM inserted;
 CREATE TABLE buffer_inserted (x String) ENGINE = Buffer(currentDatabase(), a_inserted, 1, 0, 0, 0, 0, 0, 0);
-CREATE USER $user;
-GRANT SELECT ON $CLICKHOUSE_DATABASE.a_gate TO $user;
-GRANT SELECT ON $CLICKHOUSE_DATABASE.gate TO $user;
 GRANT INSERT ON $CLICKHOUSE_DATABASE.a_inserted TO $user;
 GRANT SELECT, INSERT ON $CLICKHOUSE_DATABASE.inserted TO $user;
 "

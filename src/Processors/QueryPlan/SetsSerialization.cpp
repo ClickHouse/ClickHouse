@@ -290,12 +290,10 @@ static void makeSetsFromStorage(ListWithMemoryTracking<QueryPlanAndSets::SetFrom
     {
         Identifier identifier = parseTableIdentifier(set.storage_name, context);
         auto table_node = resolveTable(identifier, context);
-        auto storage_set = getSetStorageFromTable(table_node->getStorage(), context);
+        /// The initiator ran the access check against its own policies; the replica's may differ.
+        auto storage_set = getSetStorageWithAccessCheck(table_node->getStorage(), context);
         if (!storage_set)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Table {} is not a StorageSet", set.storage_name);
-
-        /// The initiator ran this check against its own policies; the replica's may differ.
-        storage_set->checkNoRowPolicy(context);
 
         /// The `StorageSet` this replica resolved the name to, so its set is mutable like any other.
         auto future_set = std::make_shared<FutureSetFromStorage>(

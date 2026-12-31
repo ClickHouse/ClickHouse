@@ -28,7 +28,7 @@ Before PREWHERE is planned
 Before the row policy of the target is looked up
 3
 100
-Before the set of a Set table is taken
+Before the set of a Set table is taken, the user has no grant on the other table
 1
 100
 The same with a row policy on the name in the definition of the alias

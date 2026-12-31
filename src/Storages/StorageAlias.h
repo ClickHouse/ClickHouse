@@ -38,9 +38,11 @@ public:
     std::vector<UnderlyingStorage> getUnderlyingStorages() const override
     {
         if (auto target = tryGetTargetTable())
-            return {{std::move(target), StorageID(target_database, target_table)}};
+            return {{std::move(target), getDeclaredTargetID()}};
         return {};
     }
+
+    StorageID getDeclaredTargetID() const { return StorageID(target_database, target_table); }
 
     /// An `Alias` has no data of its own, so a bulk `TRUNCATE ALL TABLES` must skip it.
     /// Only the bulk paths consult this; an explicit `TRUNCATE TABLE <alias>` still truncates the target.
