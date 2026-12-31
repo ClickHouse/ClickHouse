@@ -36,9 +36,22 @@ public:
     VectorWithMemoryTracking<String> readHeaderRow();
 
 private:
+    /// Skips a value of a column that has no serialization in `read_serializations`.
+    void skipFieldWithNewSerialization(size_t file_column);
+
+    /// A skipped value that is not read into a `Field` is read into `column`.
+    struct SkippedColumn
+    {
+        MutableColumnPtr column;
+        size_t bytes_read = 0; /// The input read into `column` since it was created.
+    };
+
     /// Data types read from input data.
     DataTypes read_data_types;
     Serializations read_serializations;
+    VectorWithMemoryTracking<SkippedColumn> skipped_columns;
+    /// `format_settings` for reading into `skipped_columns`.
+    FormatSettings skip_format_settings;
     UInt64 read_columns{};
 };
 
