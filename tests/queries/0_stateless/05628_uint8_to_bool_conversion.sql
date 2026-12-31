@@ -94,6 +94,11 @@ SELECT groupArray(toUInt8(active)), groupArray(arrayMap(x -> toUInt8(x), a)), gr
 SELECT count() FROM flags WHERE active = true;
 DELETE FROM flags WHERE active = true;
 SELECT id FROM flags ORDER BY id;
+CREATE TABLE renamed (id UInt32, active UInt8, s String, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY id
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO renamed VALUES (1, 2, 'kept', [2, 0], [3, 4]);
+ALTER TABLE renamed MODIFY COLUMN active Bool, RENAME COLUMN s TO s2, RENAME COLUMN n.b TO n.c SETTINGS mutations_sync = 2;
+SELECT toUInt8(active), s2, n.a, n.c FROM renamed;
 CREATE TABLE flags_saf (id UInt32, v UInt8) ENGINE = MergeTree ORDER BY id;
 INSERT INTO flags_saf VALUES (1, 2);
 ALTER TABLE flags_saf MODIFY COLUMN v SimpleAggregateFunction(any, Bool) SETTINGS mutations_sync = 2;
@@ -182,5 +187,5 @@ SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT material
 
 DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
 DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, m_dist, legacy;
-DROP TABLE pending, flags, flags_saf, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
+DROP TABLE pending, flags, renamed, flags_saf, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
 DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;

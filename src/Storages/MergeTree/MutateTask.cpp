@@ -2521,6 +2521,12 @@ static NameToNameVector collectFilesForRenames(
         }
     }
 
+    /// The streams of a renamed column are moved or removed by its RENAME_COLUMN entry.
+    NameSet renamed_columns;
+    for (const auto & command : commands_for_renames)
+        if (command.type == MutationCommand::Type::RENAME_COLUMN)
+            renamed_columns.insert(command.column_name);
+
     const auto new_part_column_names = new_part->getColumns().getNameSet();
 
     /// Remove old data
@@ -2657,8 +2663,14 @@ static NameToNameVector collectFilesForRenames(
                 /// Remove files for streams that exist in source_part,
                 /// but were removed in new_part by MODIFY COLUMN or MATERIALIZE COLUMN from
                 /// type with higher number of streams (e.g. LowCardinality -> String).
-                auto old_streams = getStreamCounts(source_part, source_part->checksums, source_part->getColumns().getNames());
-                auto new_streams = getStreamCounts(new_part, source_part->checksums, source_part->getColumns().getNames());
+                Names columns_to_check;
+                for (const auto & name : source_part->getColumns().getNames())
+                    if (!renamed_columns.contains(name))
+                        columns_to_check.push_back(name);
+
+                auto old_streams = getStreamCounts(source_part, source_part->checksums, columns_to_check);
+                /// A renamed Nested field keeps the shared offsets stream under the same name.
+                auto new_streams = getStreamCounts(new_part, source_part->checksums, new_part->getColumns().getNames());
 
                 for (const auto & [old_stream, _] : old_streams)
                 {
