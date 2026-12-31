@@ -283,9 +283,13 @@ public:
     }
 
     /// The planner reads this to skip a join on a column that holds only defaults.
-    std::optional<ColumnDefaultnessStats> getColumnDefaultnessStats(const String & column_name, ContextPtr context) const override
+    /// The stats must describe the parts that the query reads, which are the parts of the query's snapshot, so the
+    /// snapshot is passed as is, like to `read`. A nested `MergeTree` gets no stats from a snapshot without its data,
+    /// rather than from a new snapshot whose parts the query does not read.
+    std::optional<ColumnDefaultnessStats>
+    getColumnDefaultnessStats(const String & column_name, const StorageSnapshotPtr & storage_snapshot, ContextPtr context) const override
     {
-        return getNested()->getColumnDefaultnessStats(column_name, context);
+        return getNested()->getColumnDefaultnessStats(column_name, storage_snapshot, context);
     }
 
     /// `INSERT` picks its block size and its parallel path from these.
