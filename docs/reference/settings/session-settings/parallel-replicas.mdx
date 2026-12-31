@@ -53,6 +53,18 @@ Allow reading from a `Merge` table with parallel replicas. Effective only togeth
 
 Allow parallel replicas to execute the outer query of a simple view over `MergeTree` tables (instead of the view's inner query), improving parallelization across nodes. Also applies to `UNION ALL` views whose branches all read from different `MergeTree` tables.
 
+## parallel_replicas_batches_per_replica {#parallel_replicas_batches_per_replica}
+
+<SettingsInfoBlock type="UInt64" default_value="32" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "32"},{"label": "New setting. Before it, a batch was bounded as with `0`."}]}]}/>
+
+The number of batches, at least, in which a replica takes its share of the data in a query with parallel replicas that has more replicas than this value.
+
+The share of a replica is the data to read divided by the number of replicas. A replica asks the coordinator for work in batches, and what it has not taken of its share yet can be read by other replicas if it is slow. A batch is not larger than the share divided by the number of replicas, or by the value of this setting if there are more replicas than that. So with up to this many replicas the setting changes nothing, and with more replicas the number of requests to the coordinator grows in proportion to the number of replicas instead of its square. A batch is read from an object storage by requests of its own, so the number of requests to the storage grows the same way.
+
+A larger value distributes the work more evenly when the replicas are not equally fast, and a smaller value makes fewer requests. `0` means that the share is always divided by the number of replicas.
+
 ## parallel_replicas_connect_timeout_ms {#parallel_replicas_connect_timeout_ms}
 
 <SettingsInfoBlock type="Milliseconds" default_value="300" />
@@ -81,7 +93,7 @@ Simple expressions using primary keys are preferred.
 If the setting is used on a cluster that consists of a single shard with multiple replicas, those replicas will be converted into virtual shards.
 Otherwise, it will behave same as for `SAMPLE` key, it will use multiple replicas of each shard.
 
-The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it.
+The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it. Since version 27.1, the same holds for a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
 
 ## parallel_replicas_custom_key_range_lower {#parallel_replicas_custom_key_range_lower}
 
@@ -110,6 +122,14 @@ Allows the filter type `range` to split the work evenly between replicas based o
 When used in conjunction with [parallel_replicas_custom_key_range_lower](/reference/settings/session-settings/parallel-replicas#parallel_replicas_custom_key_range_lower), it lets the filter evenly split the work over replicas for the range `[parallel_replicas_custom_key_range_lower, parallel_replicas_custom_key_range_upper]`.
 
 Note: This setting will not cause any additional data to be filtered during query processing, rather it changes the points at which the range filter breaks up the range `[0, INT_MAX]` for parallel processing
+
+## parallel_replicas_evaluate_skip_indexes_per_task {#parallel_replicas_evaluate_skip_indexes_per_task}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting"}]}]}/>
+
+In reads with parallel replicas, lets the read tasks evaluate the skip indexes applied at data reading time (`use_skip_indexes_on_data_read`) over the marks they read, instead of one thread evaluating them over the whole part while the other threads that read the part wait. Has no effect on reads with `FINAL` or with `use_indexes_refiner_in_read_pools`, and queries that prune by top-K, runtime filters, a text index or a projection index. If disabled, the skip indexes are evaluated once per part.
 
 ## parallel_replicas_filter_pushdown {#parallel_replicas_filter_pushdown}
 
@@ -184,6 +204,18 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.9"},{"label": "0"},{"label": "Value for this setting now determined automatically"}]}, {"id": "row-2","items": [{"label": "24.1"},{"label": "128"},{"label": "Add new setting to control segment size in new parallel replicas coordinator implementation"}]}]}/>
 
 Parts virtually divided into segments to be distributed between replicas for parallel reading. This setting controls the size of these segments. Not recommended to change until you're absolutely sure in what you're doing. Value should be in range [128; 16384]
+
+## parallel_replicas_min_bytes_per_task {#parallel_replicas_min_bytes_per_task}
+
+<SettingsInfoBlock type="UInt64" default_value="2097152" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "2097152"},{"label": "New setting. Before it, a task had no minimum size in bytes, as with `0`."}]}]}/>
+
+The minimum size of a read task in a query with parallel replicas, in bytes of the compressed columns to read.
+
+A replica asks the coordinator for one task for each of its threads at once. With many replicas, or with a read that is small for their number, the bound of a batch (see [`parallel_replicas_batches_per_replica`](/reference/settings/session-settings/parallel-replicas#parallel_replicas_batches_per_replica)) makes tasks of a few granules, and so do the settings of the task size when the columns to read are small. Every batch costs a request to the coordinator, and every task costs requests to an object storage. With this setting a task is not smaller than this size. It is still not larger than a half of what one thread reads of the share of a replica, so a replica takes its share in two batches at least. The setting does not apply to reading in the order of the sorting key.
+
+`0` turns it off.
 
 ## parallel_replicas_min_number_of_rows_per_replica {#parallel_replicas_min_number_of_rows_per_replica}
 

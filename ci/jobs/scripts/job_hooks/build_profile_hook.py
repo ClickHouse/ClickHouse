@@ -252,7 +252,11 @@ def _upload_profile_artifacts(build_type, start_time, artifacts):
 
 
 def check():
-    is_pr = Info().pr_number > 0
+    info = Info()
+    if info.is_merge_queue_event:
+        print("Build profile telemetry not collected in the merge queue")
+        return
+    is_pr = info.pr_number > 0
     build_type = Info().job_name.split("(")[1].rstrip(")")
     assert build_type
     if not _should_profile(build_type, is_pr=is_pr):

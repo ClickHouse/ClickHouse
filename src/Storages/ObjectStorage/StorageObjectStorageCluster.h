@@ -103,6 +103,11 @@ public:
 
     String getPathSample(ContextPtr context);
 
+    /// The nodes of a cluster without an interserver secret run a forwarded query as the cluster user, so they do not check
+    /// the files of a call that only a filtered source grant allows.
+    static bool canSendToNodes(
+        const StorageObjectStorageConfiguration & configuration, const ContextPtr & context, const String & cluster_name);
+
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;

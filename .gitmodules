@@ -34,9 +34,6 @@
 [submodule "contrib/thrift"]
 	path = contrib/thrift
 	url = https://github.com/ClickHouse/thrift
-[submodule "contrib/libxml2"]
-	path = contrib/libxml2
-	url = https://github.com/GNOME/libxml2
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
@@ -89,9 +86,6 @@
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring
-[submodule "contrib/miniselect"]
-	path = contrib/miniselect
-	url = https://github.com/danlark1/miniselect
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
@@ -125,9 +119,6 @@
 [submodule "contrib/s2geometry"]
 	path = contrib/s2geometry
 	url = https://github.com/ClickHouse/s2geometry
-[submodule "contrib/bzip2"]
-	path = contrib/bzip2
-	url = https://github.com/ClickHouse/bzip2
 [submodule "contrib/magic_enum"]
 	path = contrib/magic_enum
 	url = https://github.com/Neargye/magic_enum
@@ -143,9 +134,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/wyhash"]
-	path = contrib/wyhash
-	url = https://github.com/wangyi-fudan/wyhash
 [submodule "contrib/vectorscan"]
 	path = contrib/vectorscan
 	url = https://github.com/ClickHouse/vectorscan
@@ -164,18 +152,12 @@
 [submodule "contrib/xxHash"]
 	path = contrib/xxHash
 	url = https://github.com/Cyan4973/xxHash
-[submodule "contrib/crc32-s390x"]
-	path = contrib/crc32-s390x
-	url = https://github.com/linux-on-ibm-z/crc32-s390x
 [submodule "contrib/google-benchmark"]
 	path = contrib/google-benchmark
 	url = https://github.com/google/benchmark
 [submodule "contrib/libdivide"]
 	path = contrib/libdivide
 	url = https://github.com/ridiculousfish/libdivide
-[submodule "contrib/ulid-c"]
-	path = contrib/ulid-c
-	url = https://github.com/ClickHouse/ulid-c.git
 [submodule "contrib/aws"]
 	path = contrib/aws
 	url = https://github.com/ClickHouse/aws-sdk-cpp
@@ -215,9 +197,6 @@
 [submodule "contrib/aws-c-compression"]
 	path = contrib/aws-c-compression
 	url = https://github.com/awslabs/aws-c-compression
-[submodule "contrib/crc32-vpmsum"]
-	path = contrib/crc32-vpmsum
-	url = https://github.com/antonblanchard/crc32-vpmsum.git
 [submodule "contrib/liburing"]
 	path = contrib/liburing
 	url = https://github.com/axboe/liburing
@@ -237,9 +216,6 @@
 [submodule "contrib/SimSIMD"]
 	path = contrib/SimSIMD
 	url = https://github.com/ClickHouse/SimSIMD.git
-[submodule "contrib/FP16"]
-	path = contrib/FP16
-	url = https://github.com/Maratyszcza/FP16.git
 [submodule "contrib/pocketfft"]
 	path = contrib/pocketfft
 	url = https://github.com/mreineck/pocketfft.git
@@ -282,9 +258,6 @@
 [submodule "contrib/nlohmann-json"]
 	path = contrib/nlohmann-json
 	url = https://github.com/ClickHouse/json
-[submodule "contrib/crc32c"]
-	path = contrib/crc32c
-	url = https://github.com/ClickHouse/crc32c
 [submodule "contrib/StringZilla"]
 	path = contrib/StringZilla
 	url = https://github.com/ClickHouse/StringZilla.git
@@ -318,9 +291,6 @@
 [submodule "contrib/silk"]
 	path = contrib/silk
 	url = https://github.com/ClickHouse/silk.git
-[submodule "contrib/simdutf"]
-	path = contrib/simdutf
-	url = https://github.com/ClickHouse/simdutf
 [submodule "contrib/pcodec"]
 	path = contrib/pcodec
 	url = https://github.com/ClickHouse/pcodec.git

@@ -5,6 +5,8 @@
 #include <array>
 #include <string_view>
 
+#include <base/simd.h>
+
 #if defined(__SSE2__)
     #include <emmintrin.h>
 #endif
@@ -78,46 +80,23 @@ inline __m128i mm_is_in(__m128i bytes)
 
 #endif
 
-#if defined(__aarch64__)
-/// On AArch64 we use NEON, written with clang vector extensions instead of the intrinsics of <arm_neon.h>
-/// (see the top of the file): `==` is `cmeq`, `|` is `orr`, `~` is `mvn`, and the shift-and-narrow in
-/// `neon_to_bitmask` is `shrn`.
-using NeonBytes = uint8_t __attribute__((vector_size(16)));
-using NeonHalves = uint16_t __attribute__((vector_size(16)));
-using NeonNibbles = uint8_t __attribute__((vector_size(8)));
-
-inline NeonBytes neon_load(const char * p)
-{
-    NeonBytes res;
-    __builtin_memcpy(&res, p, sizeof(res));
-    return res;
-}
-
-/// There is no direct equivalent of pmovmskb, so we
-/// use the well-known shrn-by-4 trick to compress a 16-byte vector of all-0/all-1
-/// bytes into a 64-bit value where each input byte is represented by a 4-bit
-/// nibble. The position of the lowest (or highest) matching byte is then
-/// recovered as `__builtin_ctzll(mask) >> 2` (or `__builtin_clzll(mask) >> 2`).
+#if CH_SIMD_ARM
+/// On AArch64 we use NEON through the helpers of base/simd.h, which are clang vector extensions instead of the
+/// intrinsics of <arm_neon.h> (see the top of the file). There is no direct equivalent of pmovmskb, so
+/// `getNibbleMask` compresses the 16 bytes of all-0/all-1 into a 64-bit value with a 4-bit nibble per byte (`shrn`).
+/// The position of the lowest (or highest) matching byte is then `__builtin_ctzll(mask) >> 2` (or `clzll`).
 template <char s0>
-inline NeonBytes neon_is_in(NeonBytes bytes)
+inline UInt8x16 neon_is_in(const UInt8x16 & bytes)
 {
-    return __builtin_bit_cast(NeonBytes, bytes == static_cast<uint8_t>(s0));
+    return simdEqual(bytes, UInt8x16{} + static_cast<uint8_t>(s0));
 }
 
 template <char s0, char s1, char... tail>
-inline NeonBytes neon_is_in(NeonBytes bytes)
+inline UInt8x16 neon_is_in(const UInt8x16 & bytes)
 {
-    NeonBytes eq0 = __builtin_bit_cast(NeonBytes, bytes == static_cast<uint8_t>(s0));
-    NeonBytes eq = neon_is_in<s1, tail...>(bytes);
+    UInt8x16 eq0 = simdEqual(bytes, UInt8x16{} + static_cast<uint8_t>(s0));
+    UInt8x16 eq = neon_is_in<s1, tail...>(bytes);
     return eq0 | eq;
-}
-
-/// Compresses a 16-byte all-0/all-1 vector into a 64-bit value where each input
-/// byte occupies a 4-bit nibble (all bits set if matched, all clear otherwise).
-inline uint64_t neon_to_bitmask(NeonBytes eq)
-{
-    NeonHalves halves = __builtin_bit_cast(NeonHalves, eq) >> 4;
-    return __builtin_bit_cast(uint64_t, __builtin_convertvector(halves, NeonNibbles));
 }
 #endif
 
@@ -133,9 +112,9 @@ constexpr uint16_t maybe_negate(uint16_t x)
         return static_cast<uint16_t>(~x);
 }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 template <bool positive>
-inline NeonBytes maybe_negate(NeonBytes x)
+inline UInt8x16 maybe_negate(const UInt8x16 & x)
 {
     if constexpr (positive)
         return x;
@@ -182,7 +161,7 @@ inline const char * find_first_symbols_sve2(const char * const begin, const char
 }
 #endif
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 /// NEON body for long haystacks (>= 16 bytes), kept out-of-line so the inline
 /// dispatcher above stays small enough for the compiler to keep auto-vectorising
 /// the scalar fast path and avoid extra branches in callers that handle one
@@ -216,13 +195,13 @@ template <bool positive, ReturnMode return_mode, char... symbols>
             return find_first_symbols_sve2<positive, return_mode, symbols...>(pos, end);
 #endif
 
-    for (; pos + 15 < end; pos += 16)
+    for (; end - pos > 15; pos += 16)
     {
-        NeonBytes bytes = neon_load(pos);
+        UInt8x16 bytes = simdLoad16(pos);
 
-        NeonBytes eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
+        UInt8x16 eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
 
-        uint64_t bit_mask = neon_to_bitmask(eq);
+        uint64_t bit_mask = getNibbleMask(eq);
         if (bit_mask)
             return pos + (__builtin_ctzll(bit_mask) >> 2);
     }
@@ -242,7 +221,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
     const char * pos = begin;
 
 #if defined(__SSE2__)
-    for (; pos + 15 < end; pos += 16)
+    for (; end - pos > 15; pos += 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
 
@@ -252,7 +231,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
         if (bit_mask)
             return pos + __builtin_ctz(bit_mask);
     }
-#elif defined(__aarch64__)
+#elif CH_SIMD_ARM
     /// Short haystacks (< 16 bytes) dominate many callers (e.g. `trim` on
     /// `toString(number)`). Tail-call the out-of-line NEON helper so the
     /// inline body collapses to the original scalar loop on master.
@@ -267,7 +246,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
     return return_mode == ReturnMode::End ? end : nullptr;
 }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 /// See the forward variant above. Out-of-lined for the same reason.
 /// Always returns either a matching pointer or `nullptr`; the inline caller
 /// translates `nullptr` to `end` when `return_mode == End`.
@@ -284,21 +263,23 @@ template <bool positive, char... symbols>
     if (maybe_negate<positive>(is_in<symbols...>(pos[-8]))) return pos - 8;
     pos -= 8;
 
-    for (; pos - 16 >= begin; pos -= 16)
+    for (; pos - begin >= 16; pos -= 16)
     {
-        NeonBytes bytes = neon_load(pos - 16);
+        UInt8x16 bytes = simdLoad16(pos - 16);
 
-        NeonBytes eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
+        UInt8x16 eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
 
-        uint64_t bit_mask = neon_to_bitmask(eq);
+        uint64_t bit_mask = getNibbleMask(eq);
         if (bit_mask)
             return pos - 1 - (__builtin_clzll(bit_mask) >> 2);
     }
 
-    --pos;
-    for (; pos >= begin; --pos)
+    while (pos > begin)
+    {
+        --pos;
         if (maybe_negate<positive>(is_in<symbols...>(*pos)))
             return pos;
+    }
 
     return nullptr;
 }
@@ -311,7 +292,7 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
     const char * pos = end;
 
 #if defined(__SSE2__)
-    for (; pos - 16 >= begin; pos -= 16)     /// Assuming the pointer cannot overflow. Assuming we can compare these pointers.
+    for (; pos - begin >= 16; pos -= 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos - 16));
 
@@ -321,7 +302,7 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
         if (bit_mask)
             return pos - 1 - (__builtin_clz(bit_mask) - 16);    /// because __builtin_clz works with mask as uint32.
     }
-#elif defined(__aarch64__)
+#elif CH_SIMD_ARM
     if (end - begin >= 16) [[unlikely]]
     {
         const char * found = find_last_symbols_neon_long<positive, symbols...>(begin, end);
@@ -331,10 +312,12 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
     }
 #endif
 
-    --pos;
-    for (; pos >= begin; --pos)
+    while (pos > begin)
+    {
+        --pos;
         if (maybe_negate<positive>(is_in<symbols...>(*pos)))
             return pos;
+    }
 
     return return_mode == ReturnMode::End ? end : nullptr;
 }
@@ -353,7 +336,7 @@ inline const char * find_first_symbols_sse42(const char * const begin, const cha
 
     __m128i set = _mm_setr_epi8(c01, c02, c03, c04, c05, c06, c07, c08, c09, c10, c11, c12, c13, c14, c15, c16);
 
-    for (; pos + 15 < end; pos += 16)
+    for (; end - pos > 15; pos += 16)
     {
         __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pos));
 

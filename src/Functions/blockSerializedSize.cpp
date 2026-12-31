@@ -4,6 +4,7 @@
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/NullWriteBuffer.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 
 namespace DB
@@ -52,7 +53,7 @@ public:
         ISerialization::SerializeBinaryBulkSettings settings;
         NullWriteBuffer out;
 
-        settings.getter = [&out](ISerialization::SubstreamPath) -> WriteBuffer * { return &out; };
+        settings.getter = [&out](const ISerialization::SubstreamPath &) -> WriteBuffer * { return &out; };
 
         ISerialization::SerializeBinaryBulkStatePtr state;
 

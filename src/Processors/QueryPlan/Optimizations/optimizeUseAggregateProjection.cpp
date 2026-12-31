@@ -3,18 +3,9 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/projectionTimeKeys.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
-#include <Columns/ColumnConst.h>
-#include <Common/FieldAccurateComparison.h>
-#include <Functions/FunctionFactory.h>
-#include <Functions/FunctionsLogical.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/IAST.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
@@ -28,16 +19,20 @@
 #include <Processors/Sources/NullSource.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorSum.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Storages/ColumnsDescription.h>
@@ -46,6 +41,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Planner/PlannerExpressionAnalysis.h>
 #include <Planner/PlannerProjection.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -63,6 +59,7 @@ namespace Setting
 {
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool optimize_use_projection_time_keys;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool use_statistics_for_min_max_aggregation;
@@ -77,215 +74,6 @@ namespace FailPoints
 
 namespace DB::QueryPlanOptimizations
 {
-
-/// ---- BEGIN: Predicate-implication helpers (shared logic with optimizeUseNormalProjection.cpp) ----
-
-/// Extract AND-connected conjuncts from an AST expression tree.
-static void extractConjunctsFromAST(const ASTPtr & expr, VectorWithMemoryTracking<ASTPtr> & result)
-{
-    if (const auto * func = expr->as<ASTFunction>(); func && func->name == "and" && func->arguments)
-    {
-        for (const auto & child : func->arguments->children)
-            extractConjunctsFromAST(child, result);
-    }
-    else
-    {
-        result.push_back(expr);
-    }
-}
-
-/// Strip a leading analyzer table qualifier (e.g. `__table1.`) from a column name.
-static std::string_view stripTableQualifier(std::string_view name)
-{
-    static constexpr std::string_view prefix = "__table";
-    if (!name.starts_with(prefix))
-        return name;
-
-    size_t pos = prefix.size();
-    while (pos < name.size() && isdigit(static_cast<unsigned char>(name[pos])))
-        ++pos;
-
-    if (pos > prefix.size() && pos < name.size() && name[pos] == '.')
-        return name.substr(pos + 1);
-
-    return name;
-}
-
-/// Structurally compare a query-filter DAG node against a projection-WHERE AST conjunct.
-static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
-{
-    while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
-        node = node->children.front();
-
-    if (const auto * func = ast->as<ASTFunction>())
-    {
-        if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
-            return false;
-        if (node->function_base->getName() != func->name)
-            return false;
-
-        const ASTs empty;
-        const auto & ast_args = func->arguments ? func->arguments->children : empty;
-        if (node->children.size() != ast_args.size())
-            return false;
-
-        for (size_t i = 0; i < ast_args.size(); ++i)
-            if (!matchDAGNodeToAST(node->children[i], ast_args[i]))
-                return false;
-
-        return true;
-    }
-
-    if (const auto * ident = ast->as<ASTIdentifier>())
-    {
-        if (node->type != ActionsDAG::ActionType::INPUT)
-            return false;
-        return stripTableQualifier(node->result_name) == ident->name();
-    }
-
-    if (const auto * literal = ast->as<ASTLiteral>())
-    {
-        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
-            return false;
-        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
-        if (!const_col)
-            return false;
-        return accurateEquals(const_col->getField(), literal->value);
-    }
-
-    return false;
-}
-
-static bool containsAliases(const ASTPtr & expr)
-{
-    if (!expr)
-        return false;
-    if (!expr->tryGetAlias().empty())
-        return true;
-    for (const auto & child : expr->children)
-        if (containsAliases(child))
-            return true;
-    return false;
-}
-
-static bool containsNonDeterministicFunctions(const ASTPtr & expr, ContextPtr context)
-{
-    if (!expr)
-        return false;
-    if (const auto * func = expr->as<ASTFunction>())
-    {
-        auto resolver = FunctionFactory::instance().tryGet(func->name, context);
-        if (resolver)
-        {
-            if (!resolver->isDeterministic() || !resolver->isDeterministicInScopeOfQuery())
-                return true;
-        }
-        else
-            return true;
-    }
-    for (const auto & child : expr->children)
-        if (containsNonDeterministicFunctions(child, context))
-            return true;
-    return false;
-}
-
-/// Check whether a query's WHERE condition logically implies a projection's WHERE condition.
-static bool doesQueryFilterImplyProjectionWhere(
-    const ActionsDAG::Node * query_filter_node,
-    const ASTPtr & projection_where,
-    const ASTPtr & projection_query_ast,
-    ContextPtr context)
-{
-    if (!projection_where)
-        return true;
-    if (!query_filter_node)
-        return false;
-
-    if (containsAliases(projection_where))
-        return false;
-    if (containsNonDeterministicFunctions(projection_where, context))
-        return false;
-
-    if (projection_query_ast)
-    {
-        if (const auto * projection_select = projection_query_ast->as<ASTSelectQuery>())
-        {
-            if (projection_select->with())
-                return false;
-        }
-    }
-
-    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
-    extractConjunctsFromAST(projection_where, proj_conjuncts);
-
-    const auto * filter_root = query_filter_node;
-    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
-        filter_root = filter_root->children.front();
-
-    auto query_atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
-
-    for (const auto & proj_conj : proj_conjuncts)
-    {
-        bool found = std::any_of(
-            query_atoms.begin(),
-            query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
-        if (!found)
-            return false;
-    }
-
-    return true;
-}
-
-/// Build a residual query filter by removing conjuncts already covered by the projection's WHERE.
-/// Returns nullptr if all query conjuncts are covered (no residual filter needed).
-static const ActionsDAG::Node * buildResidualFilterNode(
-    const ActionsDAG::Node * query_filter_node,
-    const ASTPtr & projection_where,
-    ActionsDAG & dag)
-{
-    if (!query_filter_node || !projection_where)
-        return query_filter_node;
-
-    const auto * filter_root = query_filter_node;
-    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
-        filter_root = filter_root->children.front();
-
-    auto query_atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_root);
-
-    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
-    extractConjunctsFromAST(projection_where, proj_conjuncts);
-
-    /// Keep only query atoms that do NOT match any projection-WHERE conjunct.
-    ActionsDAG::NodeRawConstPtrs residual_atoms;
-    for (const auto * atom : query_atoms)
-    {
-        bool matched = std::any_of(
-            proj_conjuncts.begin(),
-            proj_conjuncts.end(),
-            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj); });
-        if (!matched)
-            residual_atoms.push_back(atom);
-    }
-
-    if (residual_atoms.size() == query_atoms.size())
-        return query_filter_node; /// Nothing was stripped
-
-    if (residual_atoms.empty())
-        return nullptr; /// All conjuncts matched — no residual filter
-
-    if (residual_atoms.size() == 1)
-        return residual_atoms.front();
-
-    /// Combine remaining atoms with AND.
-    FunctionOverloadResolverPtr func_builder_and =
-        std::make_unique<FunctionToOverloadResolverAdaptor>(
-            std::make_shared<FunctionAnd>());
-
-    return &dag.addFunction(func_builder_and, std::move(residual_atoms), {});
-}
-
-/// ---- END: Predicate-implication helpers ----
 
 using DAGIndex = UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *>;
 static DAGIndex buildDAGIndex(const ActionsDAG & dag)
@@ -304,11 +92,55 @@ struct AggregateProjectionInfo
     /// the keys under the names of the columns of the projection part, they are not outputs of before_aggregation
     ActionsDAG::NodeRawConstPtrs keys;
     AggregateDescriptions aggregates;
+    bool can_use_time_keys = false;
 
     /// A context copy from interpreter which was used for analysis.
     /// Just in case it is used by some function.
     ContextPtr context;
 };
+
+/// The parser represents `INTERVAL 5 MINUTE` as `toIntervalMinute(5)`. Only allow a literal number of units.
+static bool isLiteralInterval(const ConstantNode & constant)
+{
+    const auto * interval = typeid_cast<const DataTypeInterval *>(constant.getResultType().get());
+    const auto * function = constant.getSourceExpression()->as<FunctionNode>();
+    if (!interval || !function || function->getFunctionName() != interval->getKind().toNameOfFunctionToIntervalDataType())
+        return false;
+
+    const auto & arguments = function->getArguments().getNodes();
+    const auto * number = arguments.size() == 1 ? arguments.front()->as<ConstantNode>() : nullptr;
+    return number && !number->hasSourceExpression() && isInteger(number->getResultType());
+}
+
+/// A folded time zone or interval can depend on settings even if the expression is deterministic.
+/// The actions alone cannot distinguish it from a literal.
+static bool hasFoldedConstant(const IQueryTreeNode & node)
+{
+    if (const auto * constant = node.as<ConstantNode>())
+        return constant->hasSourceExpression() && !isLiteralInterval(*constant);
+
+    for (const auto & child : node.getChildren())
+        if (child && hasFoldedConstant(*child))
+            return true;
+
+    return false;
+}
+
+/// A parameter of an aggregate function, such as the size of `groupArray`, is applied when the state is written.
+/// A folded parameter can have another value in the query than in the `INSERT`, so the stored states may differ
+/// from the states the query expects.
+static bool hasFoldedAggregateParameter(const IQueryTreeNode & node)
+{
+    if (const auto * function = node.as<FunctionNode>(); function && function->isAggregationCall()
+        && hasFoldedConstant(function->getParameters()))
+        return true;
+
+    for (const auto & child : node.getChildren())
+        if (child && hasFoldedAggregateParameter(*child))
+            return true;
+
+    return false;
+}
 
 /// Get required info from aggregate projection.
 /// Ideally, this should be pre-calculated and stored inside ProjectionDescription.
@@ -318,12 +150,18 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     const ContextPtr & context,
     const Block & key_virtual_columns)
 {
+    /// The projection parts are computed in the time zone of merges.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
 
     AggregateProjectionInfo info;
     info.context = projection_planner.getContext();
     info.before_aggregation = projection_planner.buildBeforeAggregationActions(info.keys);
     info.aggregates = projection_planner.getAggregates();
+    const auto & query = projection_planner.getQueryTree()->as<QueryNode &>();
+    info.can_use_time_keys = context->getSettingsRef()[Setting::optimize_use_projection_time_keys]
+        && !query.hasWhere() && !hasFoldedConstant(query.getGroupBy())
+        && !hasFoldedAggregateParameter(query.getProjection());
 
     /// Add part/partition virtual columns to projection aggregation keys.
     /// We can do it because projection is stored for every part separately.
@@ -344,6 +182,22 @@ struct AggregateFunctionMatch
 };
 
 using AggregateFunctionMatches = VectorWithMemoryTracking<AggregateFunctionMatch>;
+
+/// A matching expression can have another value under the settings of the `INSERT`, for example the argument of
+/// `countIf(toMonth(CAST(s AS DateTime('UTC'))) = 3)`. Check only the states the query will read.
+static bool haveOnlyColumnArguments(const AggregateFunctionMatches & matches, const DAGIndex & proj_index)
+{
+    for (const auto & match : matches)
+    {
+        for (const auto & name : match.description->argument_names)
+        {
+            auto it = proj_index.find(name);
+            if (it == proj_index.end() || skipAliases(it->second)->type != ActionsDAG::ActionType::INPUT)
+                return false;
+        }
+    }
+    return true;
+}
 
 /// Here we try to match aggregate functions from the query to
 /// aggregate functions from projection.
@@ -497,7 +351,8 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
     const DAGIndex & query_index,
     const Names & keys,
     const AggregateDescriptions & aggregates,
-    size_t max_set_size_for_match)
+    size_t max_set_size_for_match,
+    const ContextPtr & query_context)
 {
     auto proj_index = buildDAGIndex(*info.before_aggregation);
 
@@ -547,16 +402,30 @@ static std::optional<ActionsDAG> analyzeAggregateProjection(
         if (!VirtualColumnUtils::isDeterministicInScopeOfQuery(node))
             return {};
 
-    /// Here we want to match query keys with projection keys.
-    /// Query key can be any expression depending on projection keys.
+    /// First try the usual match. Only a query that needs a time substitution has to satisfy the additional checks
+    /// on stored expressions, including the projection filter, other keys and aggregate arguments.
     auto new_inputs = resolveMatchedInputs(matches, proj_key_nodes, query_key_nodes);
+    FunctionsOfTimeFromKeys functions_of_time;
     if (!new_inputs)
-        return {};
+    {
+        if (!info.can_use_time_keys || !haveOnlyColumnArguments(*matched_aggregates, proj_index))
+            return {};
+
+        functions_of_time = computeFunctionsOfTimeFromKeys(*query.dag, matches, info.keys, query_context);
+        if (functions_of_time.substitutions.empty())
+            return {};
+
+        new_inputs = resolveMatchedInputs(matches, functions_of_time.stable_keys, query_key_nodes, &functions_of_time.substitutions);
+        if (!new_inputs)
+            return {};
+    }
 
     for (auto & [_, proj_key_node] : *new_inputs)
         proj_key_node = proj_key_outputs.at(proj_key_node);
 
-    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes);
+    new_inputs->insert(functions_of_time.inputs.begin(), functions_of_time.inputs.end());
+
+    auto proj_dag = ActionsDAG::foldActionsByProjection(*new_inputs, query_key_nodes, functions_of_time.substitutions);
     appendAggregateFunctions(proj_dag, aggregates, *matched_aggregates);
     return proj_dag;
 }
@@ -605,7 +474,7 @@ struct StatisticsAggregate
     /// min/max as Float64 for any column type; such values are rejected as potentially lossy.
     Field::Types::Which expected_field_type = Field::Types::Null;
 
-    const AggregateDescription * aggregate = nullptr;
+    AggregateDescription aggregate = {};
 
     /// The aggregates skip NULLs, so over a `Nullable` column a part is answered from the values of
     /// its non-NULL rows, and needs the NULL count that `basic` statistics record.
@@ -661,10 +530,10 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
     if (!use_min_max && !use_sum_avg)
         return {};
 
-    if (!aggregating.getParams().keys.empty())
+    if (!aggregating.getDescription().keys.empty())
         return {};
 
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     if (aggregates.empty())
         return {};
 
@@ -699,7 +568,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
         const bool is_count = typeid_cast<const AggregateFunctionCount *>(aggregate.function.get());
         if (is_count && aggregate.argument_names.empty())
         {
-            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = &aggregate});
+            result.push_back({.kind = StatisticsAggregate::Kind::Count, .aggregate = aggregate});
             continue;
         }
 
@@ -807,7 +676,7 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
             .kind = kind,
             .column_name = column->name,
             .expected_field_type = expected_field_type,
-            .aggregate = &aggregate,
+            .aggregate = aggregate,
             .is_nullable = is_nullable,
             .counts_null_map = counts_null_map});
     }
@@ -838,8 +707,8 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     size_t max_set_size_for_match,
     VectorWithMemoryTracking<const ProjectionDescription *> agg_projections)
 {
-    const auto & keys = aggregating.getParams().keys;
-    const auto & aggregates = aggregating.getParams().aggregates;
+    const Names keys = aggregating.getKeyNames();
+    const AggregateDescriptions aggregates = aggregating.getAggregateDescriptions();
     const auto metadata = reading.getStorageMetadata();
     Block key_virtual_columns = reading.getMergeTreeData().getHeaderWithVirtualsForFilter(metadata);
 
@@ -874,8 +743,24 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+
+        /// Without a partition key the only keys of the implicit projection are part virtual columns.
+        /// If the filter needs any other input, `resolveMatchedInputs` cannot match it. Skip planning
+        /// the projection, keeping the same rejection path so `count()` can still use exact ranges.
+        const bool filter_needs_table_column = dag.filter_node && !metadata->hasPartitionKey()
+            && anyReachableNode({dag.filter_node}, [&](const ActionsDAG::Node * input)
+            {
+                return input->type == ActionsDAG::ActionType::INPUT && !key_virtual_columns.has(input->result_name);
+            });
+
+        AggregateProjectionInfo info;
+        std::optional<ActionsDAG> proj_dag;
+        if (!filter_needs_table_column)
+        {
+            info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
+            proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match, context);
+        }
+        if (proj_dag)
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.has_filter = (dag.filter_node != nullptr);
@@ -936,10 +821,10 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             /// to be computable from projection keys (it is already satisfied by the projection).
             const auto * original_filter = dag.filter_node;
             if (projection->where_clause_ast && dag.filter_node && dag.dag)
-                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
+                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag, context);
 
             auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-            if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+            if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match, context))
             {
                 AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
                 candidate.projection = projection;
@@ -1020,10 +905,10 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         /// Strip implied conjuncts from the query filter (see aggregation path above).
         const auto * original_filter = dag.filter_node;
         if (projection->where_clause_ast && dag.filter_node && dag.dag)
-            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
+            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag, context);
 
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match, context))
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.projection = projection;
@@ -1146,7 +1031,8 @@ static Block makeBlockFromStatistics(
             /// after `KILL MUTATION`). A conversion that keeps the representation (e.g. an extended
             /// `Enum`) leaves the values, and so the statistics, valid. A part without the column
             /// (added after the part was written) is read, so that its `DEFAULT` is evaluated.
-            auto part_column = part->tryGetColumn(stats_aggregate.column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part->tryGetColumnForTable(stats_aggregate.column_name, metadata->getColumns());
             const auto * metadata_column = metadata->getColumns().tryGet(stats_aggregate.column_name);
             if (!part_column || !metadata_column
                 || !isRepresentationPreservingConversion(part_column->type.get(), metadata_column->type.get()))
@@ -1266,7 +1152,7 @@ static Block makeBlockFromStatistics(
     for (size_t i = 0; i < stats_aggregates.size(); ++i)
     {
         const auto & stats_aggregate = stats_aggregates[i];
-        const auto & function = stats_aggregate.aggregate->function;
+        const auto & function = stats_aggregate.aggregate.function;
 
         auto column = ColumnAggregateFunction::create(function);
         Arena & arena = column->createOrGetArena();
@@ -1299,8 +1185,8 @@ static Block makeBlockFromStatistics(
 
         block.insert(ColumnWithTypeAndName(
             std::move(column),
-            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate->parameters),
-            stats_aggregate.aggregate->column_name));
+            make_intrusive<DataTypeAggregateFunction>(function, function->getArgumentTypes(), stats_aggregate.aggregate.parameters),
+            stats_aggregate.aggregate.column_name));
     }
 
     return block;
@@ -1375,7 +1261,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
         return reject_all("this kind of aggregation cannot be served by a projection");
 
     /// A merge-only step already consumes aggregate states; requesting projection merge mode for it again makes no sense.
-    if (aggregating && aggregating->getParams().only_merge)
+    if (aggregating && aggregating->getDescription().only_merge)
         return reject_all("the aggregation only merges states");
 
     if (auto can_use = canUseProjectionForReadingStep(reading); !can_use)
@@ -1484,6 +1370,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
             /// store the remaining inexact ranges (not covered by exact analysis), to be used for for normal reading
             /// and count calculation.
             inexact_ranges_select_result = std::make_shared<ReadFromMergeTree::AnalysisResult>(*parent_reading_select_result);
+            /// `ReadFromMergeTree::differenceInAnalysisInputs` keeps such an analysis from being handed to another read.
             inexact_ranges_select_result->exact_ranges_excluded = true;
             auto & parent_parts_with_ranges = inexact_ranges_select_result->parts_with_ranges;
             size_t exact_ranges_count = 0;
@@ -1640,10 +1527,11 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
                 {
-                    hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+                    hypothetical->outcome.forced
+                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true);
                     hypothetical->outcome.parent_marks = parent_reading_marks;
                 }
-                if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
+                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true))
                 {
                     auto message = PreformattedMessage::create(
                         "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",

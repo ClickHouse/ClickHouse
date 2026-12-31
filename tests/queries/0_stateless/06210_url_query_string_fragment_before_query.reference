@@ -1,0 +1,11 @@
+	#frag?x=1	http://example.com/#frag?x=1	http://example.com/
+	#frag?x=1	http://example.com/#frag?x=1	http://example.com/
+http://example.com/?q=1#frag?x=1	q=1	q=1#frag?x=1	http://example.com/#frag?x=1	http://example.com/
+http://example.com/?q=1#frag	q=1	q=1#frag	http://example.com/#frag	http://example.com/
+http://example.com/#frag		#frag	http://example.com/#frag	http://example.com/
+http://example.com/?q=1	q=1	q=1	http://example.com/	http://example.com/
+http://example.com/?#		#	http://example.com/#	http://example.com/
+http://example.com/#?		#?	http://example.com/#?	http://example.com/
+//example.com/#/route?tab=1		#/route?tab=1	//example.com/#/route?tab=1	//example.com/
+#?x		#?x	#?x	
+				

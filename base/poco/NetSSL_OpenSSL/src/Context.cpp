@@ -29,6 +29,7 @@
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
@@ -533,6 +534,16 @@ void Context::init(const Params& params)
 		SSL_CTX_set_mode(_pSSLContext, SSL_MODE_AUTO_RETRY);
 		SSL_CTX_set_session_cache_mode(_pSSLContext, SSL_SESS_CACHE_OFF);
 
+		/// A server context that verifies the peer needs a session ID context, or OpenSSL fails every resumption.
+		/// A random one keeps a session from resuming on another context.
+		if (isForServerUse())
+		{
+			unsigned char sessionIdContext[SSL_MAX_SID_CTX_LENGTH];
+			if (RAND_bytes(sessionIdContext, sizeof(sessionIdContext)) != 1)
+				throw SSLContextException("Cannot generate session ID context", Utility::getLastError());
+			enableSessionCache(false, std::string(reinterpret_cast<const char*>(sessionIdContext), sizeof(sessionIdContext)));
+		}
+
 		initDH(params.dhParamsFile);
 		initECDH(params.ecdhCurve);
 	}
@@ -700,6 +711,7 @@ std::vector<std::string> Context::defaultCAProbeLocations()
 
 void Context::createSSLContext()
 {
+	int minTLSVersion = TLS1_2_VERSION;
 	if (SSLManager::isFIPSEnabled())
 	{
 		_pSSLContext = SSL_CTX_new(TLS_method());
@@ -717,9 +729,11 @@ void Context::createSSLContext()
 #if defined(SSL_OP_NO_TLSv1) && !defined(OPENSSL_NO_TLS1)
 		case TLSV1_CLIENT_USE:
 			_pSSLContext = SSL_CTX_new(TLS_client_method());
+			minTLSVersion = TLS1_VERSION;
 			break;
 		case TLSV1_SERVER_USE:
 			_pSSLContext = SSL_CTX_new(TLS_server_method());
+			minTLSVersion = TLS1_VERSION;
 			break;
 #endif
 #if defined(SSL_OP_NO_TLSv1_1) && !defined(OPENSSL_NO_TLS1)
@@ -729,9 +743,11 @@ void Context::createSSLContext()
  */
         case TLSV1_1_CLIENT_USE:
             _pSSLContext = SSL_CTX_new(TLS_client_method());
+            minTLSVersion = TLS1_1_VERSION;
             break;
         case TLSV1_1_SERVER_USE:
             _pSSLContext = SSL_CTX_new(TLS_server_method());
+            minTLSVersion = TLS1_1_VERSION;
             break;
 #endif
 #if defined(SSL_OP_NO_TLSv1_2) && !defined(OPENSSL_NO_TLS1)
@@ -750,6 +766,16 @@ void Context::createSSLContext()
 	{
 		unsigned long err = ERR_get_error();
 		throw SSLException("Cannot create SSL_CTX object", ERR_error_string(err, 0));
+	}
+
+	/// Only raises the minimum: one set by the OpenSSL configuration (`OPENSSL_CONF`) may be stricter.
+	if (SSL_CTX_get_min_proto_version(_pSSLContext) < minTLSVersion
+		&& !SSL_CTX_set_min_proto_version(_pSSLContext, minTLSVersion))
+	{
+		SSL_CTX_free(_pSSLContext);
+		_pSSLContext = nullptr;
+		unsigned long err = ERR_get_error();
+		throw SSLException("Cannot set minimum supported version on SSL_CTX object", ERR_error_string(err, 0));
 	}
 
 	SSL_CTX_set_default_passwd_cb(_pSSLContext, &SSLManager::privateKeyPassphraseCallback);
