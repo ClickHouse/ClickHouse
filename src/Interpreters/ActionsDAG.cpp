@@ -559,8 +559,10 @@ void ActionsDAG::Node::updateOwnHash(
         /// the same expression.
         function_base->updateHash(hash_state);
 
-        /// An index hint's predicate is in its own DAG, not in its name or children.
-        if (const auto * index_hint = FunctionIndexHint::tryGet(function_base); index_hint && !build_independent)
+        /// An index hint's predicate is in its own DAG, not in its name or children. Index analysis reads it, so it is
+        /// part of what the node computes, also for a build-independent hash: two hints with other predicates select
+        /// other granules.
+        if (const auto * index_hint = FunctionIndexHint::tryGet(function_base))
             index_hint->getActions().updateHash(
                 hash_state,
                 build_independent,
