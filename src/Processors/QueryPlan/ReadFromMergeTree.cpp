@@ -2789,7 +2789,10 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     bool need_preliminary_merge = (parts_with_ranges.size() > settings[Setting::read_in_order_two_level_merge_threshold]);
 
     /// Preliminary MergingSortedTransform consumes virtual row, so it won't reach downstream sorting and optimization won't work.
-    if (emitsVirtualRowPerBlock())
+    /// It also returns nothing before it has a whole block. With a smaller limit the final merge alone opens only the parts
+    /// it reaches. (The limit is 0 if there is a filter.)
+    const bool limit_below_one_block = input_order_info->limit && input_order_info->limit < block_size.max_block_size_rows;
+    if (emitsVirtualRowPerBlock() || (virtual_row_conversion && limit_below_one_block))
         need_preliminary_merge = false;
 
     const auto read_type = input_order_info->direction == 1 ? ReadType::InOrder : ReadType::InReverseOrder;

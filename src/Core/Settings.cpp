@@ -5907,6 +5907,8 @@ Maximal size of block in bytes accumulated during aggregation in order of primar
 )", 0) \
     DECLARE(UInt64, read_in_order_two_level_merge_threshold, 100, R"(
 Minimal number of parts to read to run preliminary merge step during multithread reading in order of primary key.
+
+With `read_in_order_use_virtual_row`, a query without a filter whose `LIMIT` is less than `max_block_size` does not use the preliminary merge.
 )", 0) \
     DECLARE(Bool, low_cardinality_allow_in_native_format, true, R"(
 Allows or restricts using the [LowCardinality](/reference/data-types/lowcardinality) data type with the [Native](/reference/formats/Native) format.
