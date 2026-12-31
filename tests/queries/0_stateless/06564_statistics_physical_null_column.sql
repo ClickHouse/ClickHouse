@@ -1,3 +1,6 @@
+-- Tags: no-fasttest
+-- no-fasttest: 'countmin' sketches need a 3rd party library
+
 -- The name `<col>.null` can belong to another column, or to a path of a JSON column. The statistics of `<col>` say nothing about it then.
 
 SET allow_statistics = 1, use_statistics = 1, materialize_statistics_on_insert = 1, min_marks_per_part_to_load_statistics = 0, max_insert_threads = 1;

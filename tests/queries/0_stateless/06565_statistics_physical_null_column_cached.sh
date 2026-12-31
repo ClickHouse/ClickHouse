@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# - no-fasttest: 'countmin' sketches need a 3rd party library
+
 # A small read uses only the statistics that are already in the cache. It must not wait for those of `s` when it reads the column `s.null`.
 # `clickhouse-local` has a cache of its own, which concurrent tests cannot clear.
 
