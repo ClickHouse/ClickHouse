@@ -5,8 +5,9 @@
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <IO/VarInt.h>
 
 namespace DB
@@ -66,9 +67,12 @@ void GroupConcatData::insertString(std::string_view str, Arena * arena)
 template <bool has_limit>
 void GroupConcatData::insert(const IColumn * column, const SerializationPtr & serialization, size_t row_num, Arena * arena)
 {
-    WriteBufferFromOwnString buff;
-    serialization->serializeText(*column, row_num, buff, getDefaultFormatSettings());
-    insertString<has_limit>(buff.stringView(), arena);
+    /// The text can be far larger than the value, so its memory must be refusable at the memory limit.
+    StringWithMemoryTracking text;
+    WriteBufferFromStringWithMemoryTracking buf(text);
+    serialization->serializeText(*column, row_num, buf, getDefaultFormatSettings());
+    buf.finalize();
+    insertString<has_limit>(text, arena);
 }
 
 template <bool has_limit>
