@@ -102,6 +102,7 @@ write("valid/no_summary_offsets", data, groups, offsets=[])
 write("valid/no_chunk_index_offset", data, groups, [offset for offset in offsets if offset[0] != 0x08])
 write("valid/no_channel_counts", *recording(count_channels=False))
 write("valid/padded_records", *recording(padding=b"\xff\xff\xff"))
+write("valid/private_record", data, [schema, pack_record(0x80, b"private"), channel, *groups[2:]])
 # The writer of rosbag2 does not count a channel without messages. Readers must ignore a schema with the id 0.
 schema_0 = pack_record(0x03, struct.pack("<H", 0) + pack_string(b"Ignored") + pack_string(b"") + pack_string(b""))
 channel_2 = pack_record(0x04, struct.pack("<HH", 2, 0) + pack_string(b"/unused") + pack_string(b"cdr") + pack_string(b""))
