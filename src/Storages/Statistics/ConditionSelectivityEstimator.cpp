@@ -1415,12 +1415,15 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
         auto it = estimate_results.find(column_name);
         if (it == estimate_results.end())
         {
-            Selectivity non_null{1.0, 0.0};
-            if (const auto * est = get_estimator(column_name))
-                non_null = est->estimateRanges(PlainRanges(Range::createWholeUniverseWithoutNull()));
-            it = estimate_results.emplace(column_name, non_null).first;
+            const PlainRanges non_null(Range::createWholeUniverseWithoutNull());
+            const auto * est = get_estimator(column_name);
+            it = estimate_results.emplace(
+                column_name, est ? est->estimateRanges(non_null) : estimate_unknown_ranges(column_name, non_null)).first;
         }
         it->second.true_sel *= factor;
+        /// A pattern that matches none or all of the values has an exact factor of 0 or 1. Any other factor is a default.
+        if (factor != 0 && factor != 1)
+            it->second.uses_default = true;
     }
 
     if (function == FUNCTION_AND)

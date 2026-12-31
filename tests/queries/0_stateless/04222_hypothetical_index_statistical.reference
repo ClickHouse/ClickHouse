@@ -35,6 +35,12 @@ INVALID_SETTING_VALUE
 --- t_hypo_tok_all: s LIKE '%error%' ---
   status:       applicable
   source:           applicability_only
+--- t_hypo_tok_all: s LIKE 'error%' ---
+  status:       applicable
+  source:           applicability_only
+--- t_hypo_tok_all: s NOT LIKE '%error%' ---
+  status:       applicable
+  source:           applicability_only
 --- t_hypo_tok_all: s = 'error-1' AND hasToken(s, 'error') ---
   status:       applicable
   source:           applicability_only
@@ -85,6 +91,14 @@ INVALID_SETTING_VALUE
 --- t_hypo_tok_null_uniq: s > 'a' OR s IS NOT NULL ---
   status:       applicable
   source:           applicability_only
+--- t_hypo_tok_all: s LIKE 'error-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_tok_fixed: s LIKE 'error-1' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  0.0%
 --- t_hypo_set: statistics ---
 n	['Uniq','Basic']	900
 u	['Uniq']	\N
