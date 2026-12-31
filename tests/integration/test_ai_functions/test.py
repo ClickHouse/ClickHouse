@@ -856,6 +856,16 @@ def last_request():
     )
 
 
+@pytest.mark.parametrize("credentials", ["ai_mock", "ai_anthropic_stop_sequence"])
+def test_temperature_sent_only_when_set(started_cluster, credentials):
+    """Some models reject `temperature`, so it is sent only when set in the parameter map."""
+    instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}'))")
+    assert "temperature" not in json.loads(last_request()["body"])
+    for value in (0, 0.5):
+        instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}', 'temperature', '{value}'))")
+        assert json.loads(last_request()["body"])["temperature"] == pytest.approx(value)
+
+
 def test_generate_without_api_key(started_cluster):
     """A named collection that omits `api_key` resolves and runs end-to-end, and the
     provider sends no `Authorization` header (rather than an empty/dummy token)."""
@@ -873,6 +883,59 @@ def test_generate_with_api_key_sends_auth_header(started_cluster):
     )
     assert result.strip() == "with key"
     assert last_request()["headers"].get("authorization") == "Bearer test-key"
+
+
+@pytest.mark.parametrize(
+    "host,setting,field,other_field",
+    [
+        ("localhost", None, "max_tokens", "max_completion_tokens"),
+        ("api.openai.com", None, "max_completion_tokens", "max_tokens"),
+        ("api.openai.com", "0", "max_tokens", "max_completion_tokens"),
+        ("localhost", "1", "max_completion_tokens", "max_tokens"),
+    ],
+)
+def test_output_token_limit_field(started_cluster, host, setting, field, other_field):
+    """`use_max_completion_tokens` selects the field that carries the output limit.
+    It defaults to `max_completion_tokens` for `api.openai.com`, otherwise to `max_tokens`.
+    `api.openai.com` is mapped to the mock server."""
+    if host != "localhost":
+        instance.append_hosts(host, "127.0.0.1")
+    name = f"ai_token_field_{uuid.uuid4().hex}"
+    extra = "" if setting is None else f", use_max_completion_tokens = {setting}"
+    instance.query(
+        f"CREATE NAMED COLLECTION {name} AS provider = 'openai', "
+        f"endpoint = 'http://{host}:{MOCK_PORT}/v1/chat/completions', "
+        f"model = 'test-model', api_key = 'test-key', allow_insecure_endpoint = 1{extra}"
+    )
+    try:
+        instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
+        body = json.loads(last_request()["body"])
+        assert body[field] == 4096
+        assert other_field not in body
+
+        instance.query(
+            f"SELECT aiGenerate('{name} limit', map('credentials', '{name}', 'max_tokens', '77'))"
+        )
+        assert json.loads(last_request()["body"])[field] == 77
+    finally:
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
+def test_anthropic_ignores_use_max_completion_tokens(started_cluster):
+    """Anthropic requires `max_tokens`, so `use_max_completion_tokens` has no effect there."""
+    name = f"ai_token_field_{uuid.uuid4().hex}"
+    instance.query(
+        f"CREATE NAMED COLLECTION {name} AS provider = 'anthropic', "
+        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/anthropic/stop_sequence', "
+        f"model = 'test-model', api_key = 'test-key', use_max_completion_tokens = 1"
+    )
+    try:
+        instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
+        body = json.loads(last_request()["body"])
+        assert body["max_tokens"] == 4096
+        assert "max_completion_tokens" not in body
+    finally:
+        instance.query(f"DROP NAMED COLLECTION {name}")
 
 
 @pytest.fixture
@@ -2687,6 +2750,42 @@ def test_similarity_pairs_never_cross_rows(started_cluster):
     assert int(events["rows_processed"]) == 3
 
 
+def test_similarity_low_cardinality_sends_only_used_values(started_cluster):
+    """The dictionary of a `LowCardinality` column keeps its default value `''` and the values of filtered, deleted and
+    hidden rows. None of them is sent to the provider, and a repeated value is sent once."""
+    instance.query("DROP TABLE IF EXISTS test_input_lc SYNC")
+    instance.query("DROP ROW POLICY IF EXISTS test_input_lc_policy ON test_input_lc")
+    instance.query(
+        "CREATE TABLE test_input_lc (id UInt32, x LowCardinality(String)) ENGINE = MergeTree ORDER BY id"
+    )
+    instance.query(
+        "INSERT INTO test_input_lc VALUES "
+        "(1, 'selected'), (2, 'selected'), (3, 'filtered'), (4, 'hidden'), (5, 'deleted')"
+    )
+
+    def sent_texts(where):
+        qid = unique_query_id("sim_low_cardinality")
+        instance.query(
+            "SELECT aiSimilarity(x, 'q', 'test-embed-model', map('credentials', 'ai_embed')) "
+            f"FROM test_input_lc WHERE {where}",
+            query_id=qid,
+        )
+        # A single request, so the last one has all the texts.
+        assert int(get_profile_events(qid)["api_calls"]) == 1
+        return json.loads(last_request()["body"])["input"]
+
+    assert sent_texts("id < 3") == ["selected", "q"]
+
+    instance.query("DELETE FROM test_input_lc WHERE id = 5")
+    assert sent_texts("1") == ["selected", "q", "filtered", "q", "hidden", "q"]
+
+    instance.query("CREATE ROW POLICY test_input_lc_policy ON test_input_lc USING id != 4 TO ALL")
+    assert sent_texts("1") == ["selected", "q", "filtered", "q"]
+
+    instance.query("DROP ROW POLICY test_input_lc_policy ON test_input_lc")
+    instance.query("DROP TABLE test_input_lc")
+
+
 def test_similarity_const_nullable_operand(started_cluster):
     """`ColumnConst(ColumnNullable)` operands (a NULL or a value cast to Nullable(String) as a literal)
     are read via the same `isNullAt`/`getDataAt` path: a const NULL yields NULL, and const non-null
@@ -3586,14 +3685,20 @@ def test_result_cache_constant_operand(started_cluster):
 
 def test_result_cache_skips_non_zero_temperature(started_cluster):
     """A non-zero `temperature` asks the model for a new sample with every request, so such requests bypass
-    the cache. `aiGenerate` uses 0.7 by default."""
+    the cache. Without `temperature`, `aiGenerate` and `aiTranslate` bypass the cache, and the other functions use it."""
     model = unique_model()
-    for params, api_calls, cache_hits in (
-        (f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
-        (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
+    generate = "aiGenerate(materialize('same'), map({}))"
+    translate = "aiTranslate(materialize('same'), 'French', map({}))"
+    classify = "aiClassify(materialize('same'), ['a', 'b'], map({}))"
+    for call, params, api_calls, cache_hits in (
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0.7'", 3, 0),
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
+        (translate, f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (classify, f"'credentials', 'ai_mock', 'model', '{model}'", 1, 2),
     ):
         qid = unique_query_id("result_cache_temperature")
-        instance.query(f"SELECT aiGenerate(materialize('same'), map({params})) FROM numbers(3)", settings=CACHE_ON, query_id=qid)
+        instance.query(f"SELECT {call.format(params)} FROM numbers(3)", settings=CACHE_ON, query_id=qid)
         events = get_profile_events(qid)
         assert int(events["api_calls"]) == api_calls
         assert int(events["cache_hits"]) == cache_hits
@@ -3652,6 +3757,10 @@ _RESULT_CACHE_KEY_CASES = {
     "max_tokens": (
         "aiGenerate('x', {chat_100_tokens})",
         "aiGenerate('x', {chat_200_tokens})",
+    ),
+    "temperature": (
+        "aiClassify('x', ['a', 'b'], {chat})",
+        "aiClassify('x', ['a', 'b'], map('credentials', 'ai_mock', 'model', '{m}'))",
     ),
     "dimensions": (
         "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '4'))",

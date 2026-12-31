@@ -52,7 +52,7 @@ LazyReadFromMergeTreeSource::LazyReadFromMergeTreeSource(
     , max_threads(max_threads_)
     , min_marks_for_concurrent_read(min_marks_for_concurrent_read_)
     , actions_settings(actions_settings_)
-    , reader_settings(reader_settings_)
+    , reader_settings(std::move(reader_settings_))
     , mutations_snapshot(std::move(mutations_snapshot_))
     , storage_snapshot(std::move(storage_snapshot_))
     , context(std::move(context_))
@@ -337,9 +337,11 @@ Processors LazyReadFromMergeTreeSource::buildReaders()
             /*index_build_context*/ nullptr,
             lazy_materializing_rows);
 
+        const bool reads_counted_rows = processor->readsCountedRows();
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), log_name);
         source->keepReadingOnPartialResult();
-        source->addTotalRowsApprox(total_rows);
+        if (!reads_counted_rows)
+            source->addTotalRowsApprox(total_rows);
 
         processors.emplace_back(std::move(source));
     }
