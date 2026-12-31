@@ -77,7 +77,6 @@ String formatExceptionJSONImpl(
     std::string_view name,
     std::string_view code_name,
     std::string_view query_id,
-    std::string_view query,
     std::string_view formatted_message)
 {
     WriteBufferFromOwnString out;
@@ -91,8 +90,6 @@ String formatExceptionJSONImpl(
     writeJSONString(code_name, utf8_out, settings);
     writeCString(",\"query_id\":", utf8_out);
     writeJSONString(query_id, utf8_out, settings);
-    writeCString(",\"query\":", utf8_out);
-    writeJSONString(query, utf8_out, settings);
     writeCString(",\"formatted_message\":", utf8_out);
     writeJSONString(formatted_message, utf8_out, settings);
     writeChar('}', utf8_out);
@@ -128,19 +125,18 @@ String formatExceptionJSON(
     /// client gets no exception at all.
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
-    String result = formatExceptionJSONImpl(code, name, query_info.code_name, query_info.query_id, query_info.query, formatted_message);
+    String result = formatExceptionJSONImpl(code, name, query_info.code_name, query_info.query_id, formatted_message);
     if (max_size == 0 || result.size() <= max_size)
         return result;
 
-    /// Shorten the longest of `query`, `formatted_message` and `query_id`, which are the only fields of unbounded
+    /// Shorten the longer of `formatted_message` and `query_id`, which are the only fields of unbounded
     /// length (the query id is set by the client), until the result fits. The fields are made valid UTF-8 first:
     /// a run of invalid bytes produces a single replacement character, so shortening it would not shorten the result.
     /// After that, every source byte produces at least one output byte, so every step removes at least as many output
     /// bytes as the result exceeds the limit by, and the loop finishes in a few steps.
     static constexpr std::string_view truncated_suffix = "... (truncated)";
-    const std::array<String, 3> sources{
-        toValidUTF8(query_info.query), toValidUTF8(formatted_message), toValidUTF8(query_info.query_id)};
-    std::array<size_t, 3> lengths{sources[0].size(), sources[1].size(), sources[2].size()};
+    const std::array<String, 2> sources{toValidUTF8(formatted_message), toValidUTF8(query_info.query_id)};
+    std::array<size_t, 2> lengths{sources[0].size(), sources[1].size()};
 
     auto shorten = [&](size_t i) -> String
     {
@@ -160,7 +156,7 @@ String formatExceptionJSON(
         const size_t excess = result.size() - max_size + truncated_suffix.size();
         lengths[i] = lengths[i] > excess ? alignToUTF8Boundary(sources[i], lengths[i] - excess) : 0;
 
-        result = formatExceptionJSONImpl(code, name, query_info.code_name, shorten(2), shorten(0), shorten(1));
+        result = formatExceptionJSONImpl(code, name, query_info.code_name, shorten(1), shorten(0));
     }
 
     /// The result can still exceed the limit only if the fixed fields alone do not fit, which a sane limit excludes.

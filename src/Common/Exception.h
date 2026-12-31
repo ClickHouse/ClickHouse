@@ -33,7 +33,6 @@ class AtomicLogger;
 /// Query metadata carried by native protocol exceptions after revision negotiation.
 struct ExceptionQueryInfo
 {
-    String query;
     String code_name;
     String query_id;
     /// The class name of the exception (e.g. `DB::NetException`), used only for the JSON exception format over HTTP.
@@ -41,8 +40,8 @@ struct ExceptionQueryInfo
     String name = "DB::Exception";
 };
 
-/// Format an exception as a JSON object. If `max_size` is not zero and the object would be larger, the longest of
-/// `query`, `formatted_message` and `query_id` are shortened (with a `... (truncated)` suffix) until it fits. The result
+/// Format an exception as a JSON object. If `max_size` is not zero and the object would be larger, the longer of
+/// `formatted_message` and `query_id` is shortened (with a `... (truncated)` suffix) until it fits. The result
 /// can still exceed `max_size` only if the other fields (code, names) alone do not fit.
 String formatExceptionJSON(
     int code, std::string_view name, const ExceptionQueryInfo & query_info, std::string_view formatted_message, size_t max_size = 0);

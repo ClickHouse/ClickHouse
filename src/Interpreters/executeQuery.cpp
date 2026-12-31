@@ -2805,11 +2805,8 @@ static BlockIO executeQueryImpl(
     ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
-    QueryResultDetails & result_details,
-    String * original_query_out = nullptr)
+    QueryResultDetails & result_details)
 {
-    if (original_query_out)
-        original_query_out->assign(begin, end);
     if (flags.internal)
         context->getClientInfo().is_internal = true;
     if (flags.parse_server_owned_query_without_limits)
@@ -3217,9 +3214,6 @@ static BlockIO executeQueryImpl(
             if (const auto * insert_query = out_ast->as<ASTInsertQuery>(); insert_query && insert_query->data)
                 query_end = insert_query->data;
         }
-
-        if (original_query_out)
-            original_query_out->assign(begin, query_end);
 
         /// Replace ASTQueryParameter with ASTLiteral for prepared statements.
         /// Even if we don't have parameters in query_context, check that AST doesn't have unknown parameters.
@@ -5309,8 +5303,7 @@ void executeQuery(
     const std::optional<FormatSettings> & output_format_settings,
     HandleExceptionInOutputFormatFunc handle_exception_in_output_format,
     QueryFinishCallback query_finish_callback,
-    HTTPContinueCallback http_continue_callback,
-    String * original_query_out)
+    HTTPContinueCallback http_continue_callback)
 {
     if (isCrashed())
         throw Exception(ErrorCodes::ABORTED, "The server is shutting down due to a fatal error");
@@ -5517,19 +5510,7 @@ void executeQuery(
 
     try
     {
-        streams = executeQueryImpl(
-            begin,
-            end,
-            context,
-            flags,
-            QueryProcessingStage::Complete,
-            istr,
-            ast,
-            ast_for_fuzzer,
-            implicit_tcl_executor,
-            http_continue_callback,
-            result_details,
-            original_query_out);
+        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
     }
     catch (...)
     {

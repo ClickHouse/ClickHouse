@@ -1,7 +1,7 @@
 HTTP GET and POST: OK
-HTTP full query, escaping and compression: OK
+HTTP escaping and compression: OK
 HTTP syntax error: OK
-HTTP original parameterized query: OK
+HTTP parameterized query: OK
 HTTP derived exception class: OK
 HTTP output format and stack trace: OK
 HTTP framed errors: OK
@@ -10,5 +10,4 @@ TCP exception and connection reuse: OK
 TCP legacy exception layout: OK
 TCP new exception fields: OK
 TCP handshake exception layout: OK
-HTTP handler query is not reported: OK
 HTTP exception under memory limit: OK

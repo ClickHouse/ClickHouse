@@ -1262,12 +1262,6 @@ void HTTPHandler::processQuery(
     /// SQL comes from the request body, `final_query` is empty and the body is concatenated below;
     /// the engine then wraps the parsed body query just the same.
     const String & query = final_query;
-    /// The query of a predefined or SQL-defined handler belongs to the server, not to the caller: it may contain
-    /// credentials (stored with secrets) that the caller is not allowed to see, so a structured exception does not
-    /// report it.
-    const bool report_query_in_exception = used_output.structured_exception && !has_server_owned_query;
-    if (report_query_in_exception)
-        used_output.exception_query_info.query = query;
     std::unique_ptr<ReadBuffer> in_param = std::make_unique<ReadBufferFromString>(query);
 
     used_output.out_holder->setSendProgress(settings[Setting::send_progress_in_http_headers]);
@@ -1740,8 +1734,7 @@ void HTTPHandler::processQuery(
         {},
         handle_exception_in_output_format,
         query_finish_callback,
-        http_continue_callback,
-        report_query_in_exception ? &used_output.exception_query_info.query : nullptr);
+        http_continue_callback);
 }
 
 void HTTPHandler::rejectRequestInput(const String & input) const

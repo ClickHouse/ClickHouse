@@ -35,7 +35,7 @@ curl = shlex.split(os.environ['CLICKHOUSE_CURL'])
 client = without_options(shlex.split(os.environ['CLICKHOUSE_CLIENT']), {'--send_logs_level'})
 url = os.environ['CLICKHOUSE_URL']
 query_id = str(uuid.uuid4())
-fields = {'code', 'name', 'code_name', 'query_id', 'query', 'formatted_message'}
+fields = {'code', 'name', 'code_name', 'query_id', 'formatted_message'}
 
 
 def new_query_id():
@@ -70,13 +70,12 @@ def http(query, params=None, structured=True, get=False, compressed=False):
     return header, body, result.returncode
 
 
-def check(body, query, code=47):
+def check(body, code=47):
     obj = json.loads(body) if isinstance(body, bytes) else body
     assert set(obj) == fields, obj
     assert obj['code'] == code, obj
     assert obj['name'] == 'DB::Exception', obj
     assert obj['query_id'] == query_id, obj
-    assert obj['query'] == query, (obj['query'], query)
     assert obj['formatted_message'].startswith('Code: ' + str(code) + '.'), obj
     if code == 47:
         assert obj['code_name'] == 'UNKNOWN_IDENTIFIER', obj
@@ -86,7 +85,7 @@ def check(body, query, code=47):
 query = 'SELECT missing_structured_exception_column'
 for get in (False, True):
     header, body, status = http(query, get=get)
-    obj = check(body, query + ('\n' if get else ''))
+    obj = check(body)
     assert b'application/json' in header and status == 0, header
     _, plain, _ = http(query, structured=False, get=get)
     assert obj['formatted_message'] == plain.decode().removesuffix('\n'), (obj, plain)
@@ -94,27 +93,25 @@ print('HTTP GET and POST: OK')
 
 query = 'SELECT missing_structured_exception_column /* "\\\n' + 'x' * 20000 + ' */'
 _, body, _ = http(query, {'log_queries_cut_to_length': 1}, compressed=True)
-check(body, query)
+check(body)
 query = b'SELECT missing_structured_exception_column /* \xff */'
 _, body, _ = http(query)
-check(body, query.decode('utf-8', errors='replace'))
-print('HTTP full query, escaping and compression: OK')
+check(body)
+print('HTTP escaping and compression: OK')
 
 query = 'SELEC 1'
 _, body, _ = http(query)
-check(body, query, 62)
+check(body, 62)
 query = 'INSERT INTO missing_structured_exception_table FORMAT CSV\nsecret_insert_data'
 _, body, _ = http(query)
 obj = json.loads(body)
-assert obj['code'] == 60, obj
-assert obj['query'].startswith('INSERT INTO missing_structured_exception_table FORMAT CSV'), obj
-assert 'secret_insert_data' not in obj['query'], obj
+assert set(obj) == fields and obj['code'] == 60 and obj['code_name'] == 'UNKNOWN_TABLE', obj
 print('HTTP syntax error: OK')
 
 query = 'SELECT {missing_structured_exception_parameter:UInt64}'
 _, body, _ = http(query)
-check(body, query, 456)
-print('HTTP original parameterized query: OK')
+check(body, 456)
+print('HTTP parameterized query: OK')
 
 # The `name` field carries the concrete exception class, as the native protocol does.
 query = "SELECT * FROM remote('127.0.0.1:1', system.one)"
@@ -131,9 +128,9 @@ print('HTTP derived exception class: OK')
 
 query = 'SELECT missing_structured_exception_column'
 _, body, _ = http(query, {'http_write_exception_in_output_format': 1, 'default_format': 'JSON'})
-check(body, query)
+check(body)
 _, body, _ = http(query, {'stacktrace': 1})
-obj = check(body, query)
+obj = check(body)
 assert 'stack_trace' not in obj
 print('HTTP output format and stack trace: OK')
 
@@ -145,7 +142,7 @@ for framing in ('JSONEachPacketString', 'JSONEachPacketBase64', 'EventStream'):
     else:
         event = next(p for p in body.split(b'\n\n') if p.startswith(b'event: exception\n'))
         obj = json.loads(event.split(b'data: ', 1)[1])['exception']
-    check(obj, query)
+    check(obj)
 print('HTTP framed errors: OK')
 
 query = "SELECT number, throwIf(number = 10, 'structured error') FROM numbers(20)"
@@ -156,55 +153,54 @@ assert status == 18, (status, body)
 parts = body.split(b'__exception__\r\n')
 assert len(parts) == 3, body
 obj = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
-check(obj, query, 395)
+check(obj, 395)
 settings['http_wait_end_of_query'] = 1
 _, body, status = http(query, settings)
-check(body, query, 395)
+check(body, 395)
 assert status == 0
 settings['http_wait_end_of_query'] = 0
-# A JSON exception larger than the 16 KiB exception block is fitted into it by shortening `query`.
-long_query = query + ' /* ' + 'x' * 20000 + ' */'
-_, body, status = http(long_query, settings)
+def late_error_query(message):
+    """A query that fails after its first rows are sent, with `message` (raw bytes) as the exception message."""
+    literal = message.replace(b'\\', b'\\\\').replace(b"'", b"\\'")
+    return b'SELECT number, throwIf(number = 10, \'' + literal + b'\') FROM numbers(20)'
+
+
+def exception_block_message(body):
+    parts = body.split(b'__exception__\r\n')
+    assert len(parts) == 3, body
+    message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
+    assert len(message) <= 16 * 1024, len(message)
+    return message
+
+
+# A JSON exception larger than the 16 KiB exception block is fitted into it by shortening `formatted_message`.
+long_message = 'structured error ' + 'x' * 20000
+_, body, status = http(late_error_query(long_message.encode()), settings)
 assert status == 18, (status, body)
-parts = body.split(b'__exception__\r\n')
-assert len(parts) == 3, body
-message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
-assert len(message) <= 16 * 1024, len(message)
-obj = json.loads(message)
-assert set(obj) == fields and obj['code'] == 395 and obj['query_id'] == query_id, obj
-assert obj['formatted_message'].startswith('Code: 395.'), obj
-assert obj['query'].endswith('... (truncated)'), obj['query'][-100:]
-assert long_query.startswith(obj['query'].removesuffix('... (truncated)')), obj['query'][:100]
+obj = check(exception_block_message(body), 395)
+assert obj['formatted_message'].endswith('... (truncated)'), obj['formatted_message'][-100:]
+assert long_message[:1000] in obj['formatted_message'], obj['formatted_message'][:200]
 # A query id set by the client is not limited in length either, and it is shortened the same way.
 long_query_id = query_id + '-' + 'y' * 20000
 _, body, status = http(query, dict(settings, query_id=long_query_id))
 assert status == 18, (status, body)
-parts = body.split(b'__exception__\r\n')
-assert len(parts) == 3, body
-message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
-assert len(message) <= 16 * 1024, len(message)
-obj = json.loads(message)
-assert set(obj) == fields and obj['code'] == 395 and obj['query'] == query, obj
+obj = json.loads(exception_block_message(body))
+assert set(obj) == fields and obj['code'] == 395, obj
+assert not obj['formatted_message'].endswith('... (truncated)'), obj
 assert obj['query_id'].endswith('... (truncated)'), obj['query_id'][-100:]
 assert long_query_id.startswith(obj['query_id'].removesuffix('... (truncated)')), obj['query_id'][:100]
 # A long run of invalid UTF-8 bytes becomes a single replacement character in the JSON, so shortening it
 # does not shorten the result; the fields are made valid UTF-8 before they are shortened.
-invalid_query = (query + ' /* ' + 'x' * 20000).encode() + b'\xff' * 100000 + b' */'
-_, body, status = http(invalid_query, settings)
+_, body, status = http(late_error_query(long_message.encode() + b'\xff' * 100000), settings)
 assert status == 18, (status, body)
-parts = body.split(b'__exception__\r\n')
-assert len(parts) == 3, body
-message = parts[1].split(b'\r\n', 1)[1].split(b'\n', 1)[0]
-assert len(message) <= 16 * 1024, len(message)
-obj = json.loads(message)
-assert set(obj) == fields and obj['code'] == 395 and obj['query_id'] == query_id, obj
-assert obj['query'].endswith('... (truncated)'), obj['query'][-100:]
-assert (query + ' /* ' + 'x' * 20000).startswith(obj['query'].removesuffix('... (truncated)')), obj['query'][:100]
+obj = check(exception_block_message(body), 395)
+assert obj['formatted_message'].endswith('... (truncated)'), obj['formatted_message'][-100:]
+assert long_message[:1000] in obj['formatted_message'], obj['formatted_message'][:200]
 # With `JSONEachRow` the exception object cannot be mistaken for a row: the marker and tag lines,
 # which are not JSON, precede it, and line breaks (including U+2028 and U+2029) and ASCII NUL
 # in its strings are escaped, so it is a single line.
-special_query = query + ' /* a\nb\rc d e\0f */'
-_, body, status = http(special_query, dict(settings, default_format='JSONEachRow'))
+special_message = 'a\nb\rc\u2028d\u2029e\0f'
+_, body, status = http(late_error_query(special_message.encode()), dict(settings, default_format='JSONEachRow'))
 assert status == 18, (status, body)
 rows, block = body.split(b'\r\n__exception__\r\n', 1)
 assert [json.loads(row)['number'] for row in rows.splitlines()] == list(range(10)), rows
@@ -212,9 +208,9 @@ tag, message, tail = block.split(b'\r\n', 2)
 assert len(tag) == 16 and tail.startswith(b'__exception__\r\n'), block
 message, length_line = message.split(b'\n')
 assert length_line == str(len(message) + 1).encode() + b' ' + tag, block
-for byte in (b'\r', b'\0', ' '.encode(), ' '.encode()):
+for byte in (b'\r', b'\0', '\u2028'.encode(), '\u2029'.encode()):
     assert byte not in message, message
-check(message, special_query, 395)
+assert special_message in check(message, 395)['formatted_message'], message
 _, body, status = http('SELECT 42')
 assert body.strip() == b'42' and status == 0, body
 print('HTTP late and buffered execution errors: OK')
@@ -223,7 +219,7 @@ query = 'SELECT missing_structured_exception_column'
 result = subprocess.run(client + ['--query_id', new_query_id(), '--send_logs_level', 'none',
     '--query', query], capture_output=True, timeout=30)
 assert result.returncode != 0 and b'UNKNOWN_IDENTIFIER' in result.stderr, result
-# Reading a following result proves that the client consumed all three new fields.
+# Reading a following result proves that the client consumed both new fields.
 result = subprocess.run(client + ['--multiquery', '--ignore-error', '--send_logs_level', 'none',
     '--query', 'CREATE TEMPORARY TABLE structured_exception_reuse (value UInt8); '
     'INSERT INTO structured_exception_reuse VALUES (42); ' + query
@@ -332,7 +328,6 @@ packet = BufferSocket(wire[position:])
 readstr(packet)  # message
 readstr(packet)  # stack trace
 assert readn(packet, 1) == b'\0'  # obsolete nested flag
-assert readstr(packet).decode() == query
 assert readstr(packet) == b'UNKNOWN_IDENTIFIER'
 assert readstr(packet).decode() == query_id
 assert packet.read() == b''
@@ -361,7 +356,6 @@ packet = BufferSocket(wire[wire.index(prefix) + len(prefix):])
 readstr(packet)  # message
 readstr(packet)  # stack trace
 assert readn(packet, 1) == b'\0'  # obsolete nested flag
-assert readstr(packet) == b'SELECT 1'
 assert readstr(packet) == b'SETTING_CONSTRAINT_VIOLATION'
 assert readstr(packet).decode() == settings_query_id
 print('TCP new exception fields: OK')
@@ -380,24 +374,6 @@ with socket.create_connection((os.environ['CLICKHOUSE_HOST'], int(os.environ['CL
 print('TCP handshake exception layout: OK')
 
 PY
-
-# The query of a SQL-defined handler belongs to the server and may contain credentials,
-# so a structured exception does not report it.
-HANDLER="h05218_${CLICKHOUSE_DATABASE}"
-${CLICKHOUSE_CLIENT} -q "DROP HANDLER IF EXISTS ${HANDLER}"
-${CLICKHOUSE_CLIENT} -q "CREATE HANDLER ${HANDLER} URL '/${HANDLER}' AS
-    SELECT * FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', 'system', 'one', 'default', 'handler_password_05218')
-    WHERE dummy = {p:UInt8}"
-${CLICKHOUSE_CURL} -sS -H 'X-ClickHouse-Exception-Format: JSON' \
-    "${CLICKHOUSE_PORT_HTTP_PROTO}://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/${HANDLER}" | python3 -c "
-import json, sys
-body = sys.stdin.read()
-assert 'handler_password_05218' not in body, body
-obj = json.loads(body)
-assert obj['code_name'] == 'UNKNOWN_QUERY_PARAMETER' and obj['query'] == '', obj
-print('HTTP handler query is not reported: OK')
-"
-${CLICKHOUSE_CLIENT} -q "DROP HANDLER ${HANDLER}"
 
 # The exception is formatted while the memory tracker of the failed query may still be over its limit:
 # formatting must not fail with another memory exception and leave the client with an empty reply.

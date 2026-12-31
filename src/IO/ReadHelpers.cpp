@@ -2235,7 +2235,6 @@ Exception readException(ReadBuffer & buf, const String & additional_message, boo
     if (with_query_info)
     {
         auto info = std::make_shared<ExceptionQueryInfo>();
-        readStringBinaryGrowing(info->query, buf);
         readStringBinaryGrowing(info->code_name, buf);
         readStringBinaryGrowing(info->query_id, buf);
         exception.setQueryInfo(std::move(info));

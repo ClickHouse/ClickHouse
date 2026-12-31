@@ -3608,7 +3608,6 @@ void TCPHandler::sendException(const Exception & e, bool with_stack_trace, const
                 query_id = state->query_id;
         }
 
-        writeStringBinary(state ? std::string_view(state->query) : std::string_view{}, *out);
         writeStringBinary(ErrorCodes::getName(e.code()), *out);
         writeStringBinary(query_id, *out);
     }
