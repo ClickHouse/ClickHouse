@@ -27,7 +27,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/misc.h>
-#include <Poco/String.h>
 #include <algorithm>
 #include <set>
 #include <unordered_map>
@@ -112,22 +111,19 @@ public:
         visit(select, unused);
     }
 
-    void visit(ASTSelectWithUnionQuery & select) const
+    /// The stored parts of a `CREATE` query: the query of a view, its refresh dependencies, the expressions of the columns,
+    /// and the table function in the `AS` clause of a `CREATE TABLE`. The `SELECT` of `CREATE TABLE ... AS SELECT` is not
+    /// stored: it runs once, and its common table expressions are not expanded, so a name in it may be one of them.
+    void visit(ASTCreateQuery & create) const
     {
-        ASTPtr unused;
-        visit(select, unused);
-    }
-
-    void visit(ASTColumns & columns) const
-    {
-        for (auto & child : columns.children)
-            visit(child);
-    }
-
-    void visit(ASTRefreshStrategy & refresh) const
-    {
-        ASTPtr unused;
-        visit(refresh, unused);
+        if (create.select && create.isView())
+            visit(*create.select);
+        if (create.refresh_strategy)
+            visit(*create.refresh_strategy);
+        if (create.columns_list)
+            visit(*create.columns_list);
+        if (create.as_table_function)
+            visitTableFunction(*create.as_table_function);
     }
 
     /// Substitute the database only into table functions that use the current database implicitly,
@@ -179,6 +175,25 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+
+    /// The parts of a `CREATE` query, visited together from the whole query.
+    void visit(ASTSelectWithUnionQuery & select) const
+    {
+        ASTPtr unused;
+        visit(select, unused);
+    }
+
+    void visit(ASTColumns & columns) const
+    {
+        for (auto & child : columns.children)
+            visit(child);
+    }
+
+    void visit(ASTRefreshStrategy & refresh) const
+    {
+        ASTPtr unused;
+        visit(refresh, unused);
+    }
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -413,69 +428,7 @@ private:
     /// The query can be interpreted later in a context where the current database is not set
     /// (for example, a mutation is interpreted in a background thread), so the database has to be
     /// substituted here, in the same way as it is done for table names.
-    void visitTableFunction(IAST & table_function) const
-    {
-        if (database_name.empty())
-            return;
-
-        auto * function = table_function.as<ASTFunction>();
-        if (!function || !function->arguments)
-            return;
-
-        auto & arguments = function->arguments->children;
-
-        if (function->name == "merge")
-        {
-            /// merge('tables_regexp') -> merge('database_name', 'tables_regexp')
-            if (arguments.size() == 1)
-            {
-                arguments.insert(arguments.begin(), make_intrusive<ASTLiteral>(database_name));
-            }
-            /// merge(currentDatabase(), 'tables_regexp') -> merge('database_name', 'tables_regexp'),
-            /// because `currentDatabase` would be evaluated too late, in a context where the current database can be different.
-            /// The database argument can be an arbitrary constant expression, e.g. `merge(concat(currentDatabase(), ''), 'tables_regexp')`,
-            /// so `currentDatabase()` is substituted everywhere in the first argument, not only when it is the whole argument.
-            else if (arguments.size() == 2)
-            {
-                substituteCurrentDatabase(arguments[0], *function->arguments);
-            }
-        }
-
-        /// A table function can be an argument of another table function, e.g. `remote('127.0.0.1', merge('tables_regexp'))`.
-        for (auto & argument : arguments)
-            visitTableFunction(*argument);
-    }
-
-    /// Whether the function is `currentDatabase` or one of its aliases (`DATABASE`, `SCHEMA`, `current_database`),
-    /// which are registered in `FunctionFactory` as case-insensitive.
-    static bool isCurrentDatabaseFunction(const ASTFunction & function)
-    {
-        if (function.arguments && !function.arguments->children.empty())
-            return false;
-
-        if (function.name == "currentDatabase")
-            return true;
-
-        const String lowered_name = Poco::toLower(function.name);
-        return lowered_name == "database" || lowered_name == "schema" || lowered_name == "current_database";
-    }
-
-    /// Replace `currentDatabase()` with a literal everywhere in the subtree.
-    void substituteCurrentDatabase(ASTPtr & ast, IAST & parent) const
-    {
-        if (const auto * function = ast->as<ASTFunction>(); function && isCurrentDatabaseFunction(*function))
-        {
-            /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
-            /// However, just for safety, let's store the old node for a little longer.
-            ASTPtr old_ast = ast;
-            ast = make_intrusive<ASTLiteral>(database_name);
-            parent.updatePointerToChild(old_ast.get(), ast);
-            return;
-        }
-
-        for (auto & child : ast->children)
-            substituteCurrentDatabase(child, *ast);
-    }
+    void visitTableFunction(IAST & table_function) const;
 
     void visit(const ASTTableIdentifier & identifier, ASTPtr & ast) const
     {

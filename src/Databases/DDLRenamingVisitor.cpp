@@ -2,6 +2,7 @@
 #include <Databases/DDLRenamingVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/tryGetTableNameFromIdentifierOrLiteral.h>
 #include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
@@ -236,7 +237,8 @@ namespace
     }
 
     /// Replaces a qualified table name in a specified function's argument.
-    /// It can be either a string or an identifier with a dot in the middle.
+    /// It can be either a string or an identifier with a dot in the middle, and it stays one argument:
+    /// joinGet('db.table', ...) -> joinGet('new_db.new_table', ...)
     void replaceTableNameInArgument(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
     {
         /// Just ignore incorrect arguments, proper exception will be thrown later
@@ -277,14 +279,58 @@ namespace
         }
     }
 
-    /// Replaces a qualified database name in a specified function's argument.
-    void replaceDatabaseNameInArguments(const ASTFunction & function, const DDLRenamingVisitor::Data & data, size_t arg_idx)
+    /// Replaces a qualified table name given by one or two arguments of a function, and writes it as two strings:
+    /// timeSeriesTags(db.table) or timeSeriesTags('db', 'table') -> timeSeriesTags('new_db', 'new_table')
+    void replaceTableNameInTwoArguments(
+        ASTs & args, const DDLRenamingVisitor::Data & data, size_t start_arg_index, size_t num_table_name_args)
     {
-        /// Just ignore incorrect arguments, proper exception will be thrown later
-        if (!function.arguments || function.arguments->children.size() <= arg_idx)
+        if (((num_table_name_args != 1) && (num_table_name_args != 2)) || (start_arg_index + num_table_name_args > args.size()))
             return;
 
-        auto & arg = function.arguments->as<ASTExpressionList>()->children[arg_idx];
+        QualifiedTableName qualified_name;
+        if (num_table_name_args == 1)
+        {
+            if (auto name = tryGetTableNameFromIdentifierOrLiteral(args[start_arg_index]))
+                qualified_name = *name;
+        }
+        else
+        {
+            /// A name given as a string or as an identifier without a dot.
+            auto get_name = [](const ASTPtr & arg) -> String
+            {
+                if (const auto * literal = arg->as<ASTLiteral>(); literal && (literal->value.getType() == Field::Types::String))
+                    return literal->value.safeGet<String>();
+                if (const auto * identifier = arg->as<ASTIdentifier>(); identifier && !identifier->compound() && !identifier->isParam())
+                    return identifier->name();
+                return {};
+            };
+            qualified_name = {get_name(args[start_arg_index]), get_name(args[start_arg_index + 1])};
+        }
+
+        if (qualified_name.database.empty() || qualified_name.table.empty())
+            return;
+
+        auto new_qualified_name = data.renaming_map.getNewTableName(qualified_name);
+        if (new_qualified_name == qualified_name)
+            return;
+
+        if (num_table_name_args == 1)
+            args.insert(args.begin() + start_arg_index, make_intrusive<ASTLiteral>(new_qualified_name.database));
+        else
+            args[start_arg_index] = make_intrusive<ASTLiteral>(new_qualified_name.database);
+        args[start_arg_index + 1] = make_intrusive<ASTLiteral>(new_qualified_name.table);
+    }
+
+    /// Replaces a qualified database name in a specified function's argument.
+    /// `num_database_name_args` is the number of the arguments naming the database: the function has such an argument only if it is 1.
+    void replaceDatabaseNameInArgument(ASTs & args, const DDLRenamingVisitor::Data & data, size_t database_name_arg_index, size_t num_database_name_args)
+    {
+        /// Nothing to replace if the function has no database argument.
+        /// Incorrect arguments are just ignored, proper exception will be thrown later
+        if ((num_database_name_args != 1) || (args.size() <= database_name_arg_index))
+            return;
+
+        auto & arg = args[database_name_arg_index];
         auto * literal = arg->as<ASTLiteral>();
         if (!literal || (literal->value.getType() != Field::Types::String))
             return;
@@ -308,25 +354,27 @@ namespace
             /// We'll try to replace the dictionary name.
             replaceTableNameInArgument(*storage.engine, data, 0);
         }
-        else if (storage.engine->name == "Merge")
+        else if (storage.engine->name == "Merge" && storage.engine->arguments)
         {
             /// Syntax: CREATE TABLE ... Engine=Merge(db_name, tables_regexp)
             /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
-            replaceDatabaseNameInArguments(*storage.engine, data, 0);
+            auto & args = storage.engine->arguments->children;
+            replaceDatabaseNameInArgument(args, data, /* database_name_arg_index = */ 0, /* num_database_name_args = */ 1);
         }
         else if (storage.engine->name == "Overlay" && storage.engine->arguments)
         {
             /// Syntax: CREATE DATABASE ... ENGINE = Overlay(db_name, ...): every argument is a source database.
-            for (size_t i = 0; i < storage.engine->arguments->children.size(); ++i)
+            auto & args = storage.engine->arguments->children;
+            for (size_t i = 0; i < args.size(); ++i)
             {
-                auto & arg = storage.engine->arguments->children[i];
+                auto & arg = args[i];
                 if (const auto * identifier = arg->as<ASTIdentifier>(); identifier && !identifier->compound())
                 {
                     if (auto new_name = data.renaming_map.getNewDatabaseName(identifier->name()); new_name != identifier->name())
                         arg = make_intrusive<ASTLiteral>(new_name);
                 }
                 else
-                    replaceDatabaseNameInArguments(*storage.engine, data, i);
+                    replaceDatabaseNameInArgument(args, data, i, /* num_database_name_args = */ 1);
             }
         }
     }
@@ -341,11 +389,45 @@ namespace
         {
             replaceTableNameInArgument(function, data, 1);
         }
-        else if (function.name == "merge")
+        else if (function.arguments)
         {
-            /// Syntax: merge('db_name', 'tables_regexp')
-            /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
-            replaceDatabaseNameInArguments(function, data, 0);
+            auto & args = function.arguments->children;
+            if (function.name == "merge")
+            {
+                /// Syntax: merge('tables_regexp') or merge('db_name', 'tables_regexp')
+                /// We'll try to replace the database name but we can do nothing to 'tables_regexp'.
+                replaceDatabaseNameInArgument(args, data, /* database_name_arg_index = */ 0, /* num_database_name_args = */ args.size() - 1);
+            }
+            else if (function.name == "timeSeriesSelector")
+            {
+                /// Syntax: timeSeriesSelector([db_name, ] table_name, selector, ...)
+                /// The named arguments follow these positional ones. The syntax before 27.1, to be removed in 27.2,
+                /// has no named arguments: `min_time, max_time, return_columns` are positional and follow `selector`.
+                const size_t num_positional_args = getNumPositionalArgs(args);
+                const bool is_previous_syntax
+                    = (num_positional_args == args.size()) && ((num_positional_args == 5) || (num_positional_args == 6));
+                const size_t num_table_name_args = num_positional_args - 1 - (is_previous_syntax ? 3 : 0);
+                replaceTableNameInTwoArguments(args, data, /* start_arg_index = */ 0, num_table_name_args);
+            }
+            else if (function.name == "prometheusQuery" || function.name == "prometheusQueryRange")
+            {
+                /// Syntax: prometheusQuery([db_name, ] table_name, query, ...)
+                /// The named arguments follow these positional ones. A call always names its time, so a call without
+                /// named arguments is in the syntax before 27.1, to be removed in 27.2:
+                /// `time` or `start_time, end_time, step` are positional and follow `query`.
+                const size_t num_positional_args = getNumPositionalArgs(args);
+                const bool is_previous_syntax = (num_positional_args == args.size());
+                const size_t num_positional_time_args = is_previous_syntax ? ((num_positional_args <= 4) ? 1 : 3) : 0;
+                const size_t num_table_name_args = num_positional_args - 1 - num_positional_time_args;
+                replaceTableNameInTwoArguments(args, data, /* start_arg_index = */ 0, num_table_name_args);
+            }
+            else if (function.name == "timeSeriesFindMetricFamilies" || function.name == "timeSeriesSamples" || function.name == "timeSeriesData"
+                || function.name == "timeSeriesTags" || function.name == "timeSeriesTimeRanges" || function.name == "timeSeriesMetricFamilies"
+                || function.name == "timeSeriesMetrics")
+            {
+                /// Syntax: timeSeriesTags([db_name, ] table_name), timeSeriesFindMetricFamilies([db_name, ] table_name, ...)
+                replaceTableNameInTwoArguments(args, data, /* start_arg_index = */ 0, /* num_table_name_args = */ getNumPositionalArgs(args));
+            }
         }
     }
 }

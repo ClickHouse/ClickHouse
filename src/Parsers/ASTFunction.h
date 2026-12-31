@@ -174,6 +174,13 @@ inline String getFunctionName(const ASTPtr & ast) { return getFunctionName(ast.g
 inline std::optional<String> tryGetFunctionName(const ASTPtr & ast) { return tryGetFunctionName(ast.get()); }
 inline bool tryGetFunctionNameInto(const ASTPtr & ast, String & name) { return tryGetFunctionNameInto(ast.get(), name); }
 
+/// The name and the value of the argument at `index` of a table function if it is a named argument `name = value`.
+std::optional<std::pair<String, ASTPtr>> tryGetNamedArgument(const ASTs & arguments, size_t index);
+
+/// The number of the positional arguments of a table function: the index of its first named argument `name = value`,
+/// or the number of all the arguments if none of them is named.
+size_t getNumPositionalArgs(const ASTs & arguments);
+
 /// Checks if function is a lambda function definition `lambda((x, y), x + y)`
 bool isASTLambdaFunction(const ASTFunction & function);
 
