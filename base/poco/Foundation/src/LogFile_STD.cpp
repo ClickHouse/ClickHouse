@@ -30,7 +30,8 @@ namespace
 
 LogFileImpl::LogFileImpl(const std::string& path): 
 	_path(path),
-	_file(_path, FileDescriptor::MODE_APPEND)
+	_file(_path, FileDescriptor::MODE_APPEND),
+	_regular(_file.isRegular())
 {
 	/// The position of a descriptor that appends is at the start of the file until the first write.
 	_file.seek(0, FileDescriptor::SEEK_FROM_END);
@@ -108,8 +109,9 @@ UInt64 LogFileImpl::sizeImpl() const
 {
 	/// From the descriptor, not from a count of what was written: the file may have been truncated by someone else.
 	Int64 pos = _file.position();
+	/// A pipe or a terminal has no position and cannot be rotated, so it is never rotated by size.
 	if (pos == -1)
-		return static_cast<UInt64>(-1);
+		return 0;
 	return static_cast<UInt64>(pos) + _buffer.size();
 }
 

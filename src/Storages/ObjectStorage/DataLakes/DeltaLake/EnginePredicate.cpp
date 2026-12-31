@@ -201,11 +201,12 @@ namespace
 
 std::shared_ptr<EnginePredicate> getEnginePredicate(
     const DB::ActionsDAG & filter,
+    const DB::NameSet & binary_columns,
     std::exception_ptr & exception,
     DB::ContextPtr context,
     const DB::NamesAndTypesList & table_schema)
 {
-    return std::make_unique<EnginePredicate>(filter, exception, context, table_schema);
+    return std::make_unique<EnginePredicate>(filter, binary_columns, exception, context, table_schema);
 }
 
 bool EnginePredicate::canReferenceColumn(const std::string & name) const
@@ -276,7 +277,9 @@ struct EngineIteratorData
     {
         if (it == nodes.end())
             return {};
-        return *(it++);
+        const DB::ActionsDAG::Node * res = *it;
+        ++it;
+        return res;
     }
 
     ::KernelExpressionVisitorState * state;
@@ -390,6 +393,9 @@ private:
     static uintptr_t visitComparisonOverDateConversion(
         EngineIteratorData & iterator_data,
         const DateComparison & comparison);
+
+    static uintptr_t unknownWhereNull(
+        EngineIteratorData & iterator_data, const DB::ActionsDAG::Node * column, uintptr_t predicate);
 };
 
 uintptr_t EnginePredicate::visitPredicate(void * data, ::KernelExpressionVisitorState * state)
@@ -489,6 +495,15 @@ static uintptr_t visitLiteralValue(
     }
 }
 
+/// Delta `binary` columns are read as `String`, but delta-kernel compares them only with binary literals.
+static uintptr_t visitBinaryLiteral(const DB::Field & value, ::KernelExpressionVisitorState * state)
+{
+    if (value.isNull())
+        return EngineIterator::VISITOR_FAILED_OR_UNSUPPORTED;
+    const auto & bytes = value.safeGet<String>();
+    return ::visit_expression_literal_binary(state, reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
+}
+
 enum class Junction { And, Or };
 
 /// Builds an AND / OR over two predicate IDs.
@@ -513,7 +528,9 @@ static uintptr_t visitJunction(
             auto & current = *static_cast<Cursor *>(data);
             if (current.next == current.ids.size())
                 return nullptr;
-            return reinterpret_cast<const void *>(current.ids[current.next++]);
+            const uintptr_t id = current.ids[current.next];
+            ++current.next;
+            return reinterpret_cast<const void *>(id);
         },
     };
     return junction == Junction::And
@@ -530,15 +547,21 @@ struct ColumnPredicateBuilder
 
     uintptr_t compare(ComparisonVisitor visitor, Int32 day) const
     {
-        /// Comparisons consume expression IDs, so register a fresh column and literal each time.
-        auto column_id = assertValid(
-            visitColumn(visitor_state, column_node->result_name),
-            "column");
         auto literal_id = assertValid(
             visitLiteralValue(
                 DB::Field(Int64(day)), column_type->getTypeId(), column_type, visitor_state),
             "date literal");
-        return assertValid(visitor(visitor_state, column_id, literal_id), "date comparison");
+        return assertValid(visitor(visitor_state, column(), literal_id), "date comparison");
+    }
+
+    [[nodiscard]] uintptr_t isNull() const
+    {
+        return assertValid(::visit_predicate_is_null(visitor_state, column()), "IS NULL");
+    }
+
+    [[nodiscard]] uintptr_t notOf(uintptr_t predicate) const
+    {
+        return assertValid(::visit_predicate_not(visitor_state, assertValid(predicate, "NOT")), "NOT");
     }
 
     [[nodiscard]] uintptr_t andOf(uintptr_t left, uintptr_t right) const
@@ -552,6 +575,12 @@ struct ColumnPredicateBuilder
     }
 
 private:
+    /// Predicates consume expression IDs, so every use registers a fresh column.
+    [[nodiscard]] uintptr_t column() const
+    {
+        return assertValid(visitColumn(visitor_state, column_node->result_name), "column");
+    }
+
     [[nodiscard]] uintptr_t junction(
         Junction kind, uintptr_t left, uintptr_t right, std::string_view description) const
     {
@@ -598,6 +627,20 @@ uintptr_t EngineIterator::visitComparisonOverDateConversion(
         predicates.andOf(is_date_range, compared), unknown_outside_range);
 }
 
+/// A NULL read into a column that is not `Nullable` becomes a value the kernel does not see (the type default,
+/// the column's `DEFAULT`, or an error), so such rows must stay Unknown.
+uintptr_t EngineIterator::unknownWhereNull(
+    EngineIteratorData & iterator_data, const DB::ActionsDAG::Node * column, uintptr_t predicate)
+{
+    if (!predicate || predicate == VISITOR_FAILED_OR_UNSUPPORTED || DB::isNullableOrLowCardinalityNullable(column->result_type))
+        return predicate;
+
+    ColumnPredicateBuilder predicates{iterator_data.state, column, getTypeOrNestedType(column)};
+    auto not_null = predicates.andOf(predicates.notOf(predicates.isNull()), predicate);
+    auto null_unknown = predicates.andOf(predicates.isNull(), visitUntranslated(iterator_data));
+    return predicates.orOf(not_null, null_unknown);
+}
+
 uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const DB::ActionsDAG::Node * node)
 {
     if (iterator_data.hasException())
@@ -640,7 +683,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
                     uintptr_t column = visitColumn(iterator_data.state, node->children[0]->result_name);
-                    return ::visit_predicate_not(iterator_data.state, column);
+                    return unknownWhereNull(iterator_data, node->children[0], ::visit_predicate_not(iterator_data.state, column));
                 }
 
                 if (isFunctionNode(node->children[0]))
@@ -698,6 +741,14 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     if (!iterator_data.predicate.canReferenceColumn(column_node->result_name))
                         return VISITOR_FAILED_OR_UNSUPPORTED;
 
+                    const bool is_binary = iterator_data.predicate.isBinaryColumn(column_node->result_name);
+                    /// `String` and `FixedString` compare zero-padded, and delta-kernel splits a name at every dot, which can resolve
+                    /// a dotted name to another field: only `String` against `String` on a top-level column has an exact binary form.
+                    if (is_binary
+                        && (!isString(getTypeOrNestedType(column_node)) || !isString(getTypeOrNestedType(literal_node))
+                            || column_node->result_name.contains('.')))
+                        return VISITOR_FAILED_OR_UNSUPPORTED;
+
                     /// If literal node has a different type from column's,
                     /// cast it to column's type.
                     if (!column_node->result_type->equals(*literal_node->result_type))
@@ -733,11 +784,9 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                     DB::Field value = literal_node->column->getField();
 
-                    uintptr_t constant = visitLiteralValue(
-                        value,
-                        comparison_type_index,
-                        getTypeOrNestedType(column_node),
-                        iterator_data.state);
+                    uintptr_t constant = is_binary
+                        ? visitBinaryLiteral(value, iterator_data.state)
+                        : visitLiteralValue(value, comparison_type_index, getTypeOrNestedType(column_node), iterator_data.state);
 
                     if (!constant || constant == VISITOR_FAILED_OR_UNSUPPORTED)
                     {
@@ -746,13 +795,13 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     }
 
                     auto visitor = visitors->forOperands(isConstNode(node->children[0]));
-                    return visitor(iterator_data.state, column, constant);
+                    return unknownWhereNull(iterator_data, column_node, visitor(iterator_data.state, column, constant));
                 }
 
                 if (auto comparison = matchDateComparison(
                         node, *visitors, iterator_data.predicate.getFormatSettings());
                     comparison && iterator_data.predicate.canReferenceColumn(comparison->column->result_name))
-                    return visitComparisonOverDateConversion(iterator_data, *comparison);
+                    return unknownWhereNull(iterator_data, comparison->column, visitComparisonOverDateConversion(iterator_data, *comparison));
             }
 
             break;

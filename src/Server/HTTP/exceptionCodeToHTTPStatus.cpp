@@ -21,6 +21,8 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
     extern const int CANNOT_PARSE_BOOL;
     extern const int CANNOT_SCHEDULE_TASK;
+    extern const int SERVER_OVERLOADED;
+    extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_COMPILE_REGEXP;
     extern const int DUPLICATE_COLUMN;
@@ -36,6 +38,7 @@ namespace ErrorCodes
     extern const int SYNTAX_ERROR;
 
     extern const int INCORRECT_DATA;
+    extern const int ILLEGAL_TIME_SERIES_TAGS;
     extern const int TYPE_MISMATCH;
 
     extern const int UNKNOWN_TABLE;
@@ -160,6 +163,7 @@ Poco::Net::HTTPResponse::HTTPStatus exceptionCodeToHTTPStatus(int exception_code
         || exception_code == ErrorCodes::TOO_DEEP_AST || exception_code == ErrorCodes::TOO_BIG_AST
         || exception_code == ErrorCodes::UNEXPECTED_AST_STRUCTURE || exception_code == ErrorCodes::SYNTAX_ERROR
         || exception_code == ErrorCodes::INCORRECT_DATA || exception_code == ErrorCodes::TYPE_MISMATCH
+        || exception_code == ErrorCodes::ILLEGAL_TIME_SERIES_TAGS
         || exception_code == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
         || exception_code == ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION || exception_code == ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION
         || exception_code == ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH || exception_code == ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
@@ -232,7 +236,8 @@ Poco::Net::HTTPResponse::HTTPStatus exceptionCodeToHTTPStatus(int exception_code
     {
         return HTTPResponse::HTTP_SERVICE_UNAVAILABLE;
     }
-    if (exception_code == ErrorCodes::CANNOT_SCHEDULE_TASK)
+    if (exception_code == ErrorCodes::CANNOT_SCHEDULE_TASK || exception_code == ErrorCodes::SERVER_OVERLOADED
+        || exception_code == ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES)
     {
         return HTTPResponse::HTTP_SERVICE_UNAVAILABLE;
     }

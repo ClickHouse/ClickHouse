@@ -1,6 +1,7 @@
 #include <IO/FileEncryptionKeys.h>
 
-#if USE_SSL
+#include "config.h"
+
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <boost/algorithm/hex.hpp>
@@ -150,7 +151,7 @@ namespace
                 if (key.plain == current_key_)
                     return key;
 
-                if (std::string_view(key.encrypted.value_or("")) == std::string_view(current_key_))
+                if (key.encrypted && std::string_view(*key.encrypted) == std::string_view(current_key_))
                     return key;
             }
             for (const auto & key : keys_without_id)
@@ -158,7 +159,7 @@ namespace
                 if (key.plain == current_key_)
                     return key;
 
-                if (std::string_view(key.encrypted.value_or("")) == std::string_view(current_key_))
+                if (key.encrypted && std::string_view(*key.encrypted) == std::string_view(current_key_))
                     return key;
             }
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The current key is not found in keys");
@@ -257,5 +258,3 @@ Keys parseKeysFromConfig(const Poco::Util::AbstractConfiguration & config, const
 }
 
 }
-
-#endif

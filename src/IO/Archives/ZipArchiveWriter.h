@@ -82,7 +82,6 @@ public:
     static int compressionMethodToInt(const String & compression_method_);
     static String intToCompressionMethod(int compression_method_);
     static void checkCompressionMethodIsEnabled(int compression_method_);
-    static void checkEncryptionIsEnabled();
 
 private:
     class WriteBufferFromZipArchive;

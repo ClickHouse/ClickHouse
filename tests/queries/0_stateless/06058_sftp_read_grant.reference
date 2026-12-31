@@ -1,0 +1,25 @@
+--- Without the grants
+sftp: necessary to have the grant READ ON SFTP
+sftp, the structure is specified: necessary to have the grant READ ON SFTP
+sftp, the structure is inferred: necessary to have the grant READ ON SFTP
+url: necessary to have the grant READ ON SFTP
+url, the structure is specified: necessary to have the grant READ ON SFTP
+url, the structure is inferred: necessary to have the grant READ ON SFTP
+sftpCluster: necessary to have the grant READ ON SFTP
+sftpCluster, the structure is inferred: necessary to have the grant READ ON SFTP
+SFTP table engine: necessary to have the grant TABLE ENGINE ON SFTP
+SFTP table engine, the structure is inferred: necessary to have the grant TABLE ENGINE ON SFTP
+--- With READ ON SFTP
+sftp: NETWORK_ERROR
+sftp, the structure is specified: OK
+sftp, the structure is inferred: NETWORK_ERROR
+url: NETWORK_ERROR
+url, the structure is specified: OK
+url, the structure is inferred: NETWORK_ERROR
+sftpCluster: NETWORK_ERROR
+sftpCluster, the structure is inferred: NETWORK_ERROR
+SFTP table engine: necessary to have the grant TABLE ENGINE ON SFTP
+SFTP table engine, the structure is inferred: necessary to have the grant TABLE ENGINE ON SFTP
+--- With READ, WRITE ON SFTP
+SFTP table engine: OK
+SFTP table engine, the structure is inferred: NETWORK_ERROR

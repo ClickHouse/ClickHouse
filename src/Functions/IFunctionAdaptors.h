@@ -42,6 +42,7 @@ protected:
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return function->getArgumentsThatAreAlwaysConstant(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return function->canBeExecutedOnDefaultArguments(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override { return function->canBeExecutedOnDefaultArguments(arguments); }
+    [[nodiscard]] bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & arguments) const override { return function->isResultIndependentOfArgumentValues(arguments); }
     /// TODO: most functions still answer this through `isSuitableForShortCircuitArgumentsExecution`
     /// (see `IFunction::canThrow`). Once enough of them describe it on their own, the default
     /// should become the conservative `true` instead of that approximation.
@@ -134,6 +135,14 @@ public:
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
+    bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override;
+    bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override;
+
+    ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & arguments_, size_t input_rows_count) const override
+    {
+        return function->getPossibleResults(arguments_, input_rows_count);
+    }
+
     ComparisonOrderDomain getComparisonOrderDomain() const override
     {
         return function->getComparisonOrderDomain(arguments);
@@ -144,6 +153,9 @@ public:
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
 
     bool isServerConstant() const override  { return function->isServerConstant(); }
+
+    bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
+    std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {
@@ -158,6 +170,12 @@ public:
     bool canThrow(const DataTypesWithConstInfo & args) const override { return function->canThrowIfKnown(args).value_or(true); }
 
     bool isNameInsensitive() const override { return function->isNameInsensitive(); }
+
+    bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments_, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const override
+    {
+        return function->hasSameResultFor(arguments_, result_type, other_arguments, other_result_type);
+    }
 
     bool hasInformationAboutMonotonicity() const override { return function->hasInformationAboutMonotonicity(); }
 
@@ -176,6 +194,8 @@ public:
     FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
 private:
+    bool canBeAppliedTwice(const ColumnsWithTypeAndName & sample_columns) const;
+
     std::shared_ptr<IFunction> function;
     DataTypes arguments;
     DataTypePtr result_type;

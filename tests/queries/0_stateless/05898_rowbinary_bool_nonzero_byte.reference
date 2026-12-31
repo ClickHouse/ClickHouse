@@ -1,0 +1,26 @@
+scalar	[0,1,1,1,0,1]
+RowBinaryWithNames	1
+RowBinaryWithNamesAndTypes	1
+RowBinaryWithDefaults	1
+Nullable	1
+Array	[1,1]
+Tuple	1	1
+Map	1
+LowCardinality	1
+Variant	1
+Dynamic	1
+JSON typed path	1
+SimpleAggregateFunction	1
+key IN (true)	2
+key IN (true), no primary key	2
+key IN (SELECT true)	2
+countIf IN (SELECT true)	2
+countIf IN (SELECT true), transform_null_in	2
+key = true	2
+NOT IN (SELECT [true])	0
+NOT IN (SELECT [true]), no skip indexes	0
+countIf NOT IN (SELECT [true])	0
+stored arrays	[[1],[1]]
+stored bytes	[1,2,2,2,2]
+stored key > true	4
+stored key > true, no primary key	4

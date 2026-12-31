@@ -40,7 +40,8 @@ public:
         bool is_initial_insert_ = false,
         bool positional_arguments_already_resolved_ = false,
         QuerySnapshotStorePtr query_snapshot_store_ = nullptr,
-        QuerySnapshotParticipantPtr query_snapshot_participant_ = nullptr);
+        QuerySnapshotParticipantPtr query_snapshot_participant_ = nullptr,
+        bool is_secondary_query_root_ = false);
 
     /** Prepare a request for execution. Return block streams
       * - the stream into which you can write data to execute the query, if INSERT;
@@ -87,6 +88,9 @@ public:
     /// privilege is verified up front by the caller. The source `SELECT` access is still checked as the user.
     /// Never set this for a user-visible target table.
     void setSkipTargetInsertAccessCheck(bool skip) { skip_target_insert_access_check = skip; }
+
+    /// See `InsertDependenciesBuilder::trySkipVirtualColumn`. For an insert with `no_destination`, after `execute`.
+    [[nodiscard]] bool trySkipVirtualColumn(const String & virtual_column) const;
 
     /// The pipeline is built only to be printed by `EXPLAIN PIPELINE` and is not executed.
     void setExplainOnly(bool value) { explain_only = value; }
@@ -143,6 +147,8 @@ private:
     const bool positional_arguments_already_resolved;
     const QuerySnapshotStorePtr query_snapshot_store;
     const QuerySnapshotParticipantPtr query_snapshot_participant;
+    /// See `SelectQueryOptions::is_secondary_query_root`, applies to `query.select`.
+    const bool is_secondary_query_root;
     bool select_query_sorted = false;
     bool select_ignores_quota = false;
     bool returning_ignores_quota = false;
@@ -159,6 +165,7 @@ private:
     /// so the combined pipeline with the RETURNING query must not widen it.
     bool returning_insert_views_serial = false;
     bool explain_only = false;
+    std::shared_ptr<const InsertDependenciesBuilder> streaming_insert_dependencies;
     void addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res);
 
     /// `destination_lock` is moved into the async insert queue transform when that route is taken, so the

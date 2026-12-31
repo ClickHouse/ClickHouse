@@ -62,29 +62,53 @@ void StorageSystemObjectStorageQueueMetadataCache<type>::fillData(MutableColumns
         for (const auto & [_, file_status] : cache)
         {
             size_t i = 0;
-            res_columns[i++]->insert(zookeeper_path);
+            res_columns[i]->insert(zookeeper_path);
+            ++i;
             const auto file_path = file_status->path;
-            res_columns[i++]->insert(file_path);
-            res_columns[i++]->insert(std::filesystem::path(file_path).filename().string());
+            res_columns[i]->insert(file_path);
+            ++i;
+            res_columns[i]->insert(std::filesystem::path(file_path).filename().string());
+            ++i;
 
-            res_columns[i++]->insert(file_status->processed_rows.load());
-            res_columns[i++]->insert(magic_enum::enum_name(file_status->state.load()));
+            res_columns[i]->insert(file_status->processed_rows.load());
+            ++i;
+            res_columns[i]->insert(magic_enum::enum_name(file_status->state.load()));
+            ++i;
 
             if (file_status->processing_start_time)
-                res_columns[i++]->insert(file_status->processing_start_time.load());
+            {
+                res_columns[i]->insert(file_status->processing_start_time.load());
+                ++i;
+            }
             else
-                res_columns[i++]->insertDefault();
+            {
+                res_columns[i]->insertDefault();
+                ++i;
+            }
             if (file_status->processing_end_time)
-                res_columns[i++]->insert(file_status->processing_end_time.load());
+            {
+                res_columns[i]->insert(file_status->processing_end_time.load());
+                ++i;
+            }
             else
-                res_columns[i++]->insertDefault();
+            {
+                res_columns[i]->insertDefault();
+                ++i;
+            }
 
-            res_columns[i++]->insert(file_status->getException());
+            res_columns[i]->insert(file_status->getException());
+            ++i;
 
             if (file_status->processing_observed_in_keeper_time)
-                res_columns[i++]->insert(file_status->processing_observed_in_keeper_time.load());
+            {
+                res_columns[i]->insert(file_status->processing_observed_in_keeper_time.load());
+                ++i;
+            }
             else
-                res_columns[i++]->insertDefault();
+            {
+                res_columns[i]->insertDefault();
+                ++i;
+            }
         }
     }
 }

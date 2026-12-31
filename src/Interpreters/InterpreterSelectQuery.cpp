@@ -7,7 +7,6 @@
 #include <Access/AccessControl.h>
 
 #include <Core/Block.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeInterval.h>
 
 #include <Columns/IColumn.h>
@@ -28,7 +27,6 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
-#include <AggregateFunctions/AggregateFunctionCount.h>
 #include <DataTypes/DataTypeNullable.h>
 
 #include <Interpreters/ApplyWithAliasVisitor.h>
@@ -48,51 +46,38 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Interpreters/JoinToSubqueryTransformVisitor.h>
-#include <Interpreters/CrossToInnerJoinVisitor.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
-#include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
-#include <Interpreters/RewriteUniqToCountVisitor.h>
 #include <Interpreters/getCustomKeyFilterForParallelReplicas.h>
 #include <Interpreters/Context.h>
 
 #include <Processors/QueryPlan/FractionalLimitStep.h>
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
 #include <QueryPipeline/Pipe.h>
-#include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
-#include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
-#include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/NegativeLimitStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
-#include <Processors/QueryPlan/RollupStep.h>
-#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ObjectFilterStep.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Processors/Transforms/AggregatingTransform.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -101,22 +86,17 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMerge.h>
-#include <Storages/StorageValues.h>
 #include <Storages/StorageView.h>
 #include <Storages/IStorageCluster.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
 #include <Columns/Collator.h>
-#include <Columns/ColumnAggregateFunction.h>
 #include <Core/ColumnNumbers.h>
 #include <Core/Field.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
-#include <Interpreters/Aggregator.h>
 #include <Interpreters/ArrayJoinAction.h>
-#include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/IJoin.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <base/types.h>
@@ -145,27 +125,16 @@ namespace Setting
 {
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsMap additional_table_filters;
-    extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
-    extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool async_socket_for_remote;
-    extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_sort_description;
-    extern const SettingsUInt64 cross_to_inner_join_rewrite;
-    extern const SettingsBool distributed_aggregation_memory_efficient;
-    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
-    extern const SettingsBool empty_result_for_aggregation_by_empty_set;
     extern const SettingsBool enable_global_with_statement;
-    extern const SettingsBool enable_memory_bound_merging_of_aggregation_results;
     extern const SettingsBool exact_rows_before_limit;
     extern const SettingsBool enable_unaligned_array_join;
     extern const SettingsBool extremes;
     extern const SettingsBool final;
-    extern const SettingsBool force_aggregation_in_order;
     extern const SettingsUInt64 group_by_two_level_threshold;
     extern const SettingsUInt64 group_by_two_level_threshold_bytes;
-    extern const SettingsBool group_by_use_nulls;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_analyze_depth;
     extern const SettingsNonZeroUInt64 max_block_size;
@@ -177,20 +146,10 @@ namespace Setting
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
-    extern const SettingsUInt64 max_rows_in_set_to_optimize_join;
     extern const SettingsUInt64 max_rows_to_read;
-    extern const SettingsUInt64 max_size_to_preallocate_for_aggregation;
     extern const SettingsFloat max_streams_to_max_threads_ratio;
     extern const SettingsUInt64 max_subquery_depth;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
-    extern const SettingsBool multiple_joins_try_to_keep_original_names;
-    extern const SettingsBool enable_adaptive_aggregator;
-    extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
-    extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
-    extern const SettingsBool adaptive_aggregator_disable_thaw;
-    extern const SettingsBool adaptive_aggregator_combine_rows;
-    extern const SettingsBool use_aggregation_memory_tracker;
-    extern const SettingsBool optimize_uniq_to_count;
     extern const SettingsUInt64 parallel_replicas_count;
     extern const SettingsString parallel_replicas_custom_key;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
@@ -200,37 +159,14 @@ namespace Setting
     extern const SettingsUInt64 parallel_replicas_min_number_of_rows_per_replica;
     extern const SettingsUInt64 parallel_replica_offset;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
-    extern const SettingsFloat totals_auto_threshold;
-    extern const SettingsTotalsMode totals_mode;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool use_with_fill_by_sorting_prefix;
-    extern const SettingsFloat min_hit_rate_to_use_consecutive_keys_optimization;
-    extern const SettingsUInt64 max_rows_to_group_by;
-    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
-    extern const SettingsUInt64 max_bytes_before_external_group_by;
-    extern const SettingsDouble max_bytes_ratio_before_external_group_by;
-    extern const SettingsUInt64 min_bytes_before_external_group_by;
-    extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
-    extern const SettingsBool compile_aggregate_expressions;
-    extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
-    extern const SettingsBool enable_software_prefetch_in_aggregation;
-    extern const SettingsBool optimize_group_by_constant_keys;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsString implicit_table_at_top_level;
-    extern const SettingsBool enable_packed_string_keys_in_aggregation;
-    extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
-    extern const SettingsBool enable_parallel_single_level_merge;
-    extern const SettingsBool enable_parallel_single_level_merge_by_index;
-    extern const SettingsBool enable_producing_buckets_out_of_order_in_aggregation;
     extern const SettingsBool enable_lazy_columns_replication;
     extern const SettingsBool use_hive_partitioning;
-}
-
-namespace ServerSetting
-{
-    extern const ServerSettingsUInt64 max_entries_for_hash_table_stats;
 }
 
 static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const ContextPtr & context, const std::string & expr);
@@ -414,25 +350,6 @@ ContextPtr getSubqueryContext(const ContextPtr & context)
     return subquery_context;
 }
 
-void rewriteMultipleJoins(ASTPtr & query, const TablesWithColumns & tables, const String & database, const Settings & settings)
-{
-    ASTSelectQuery & select = query->as<ASTSelectQuery &>();
-
-    Aliases aliases;
-    if (ASTPtr with = select.with())
-        QueryAliasesNoSubqueriesVisitor(aliases).visit(with);
-    QueryAliasesNoSubqueriesVisitor(aliases).visit(select.select());
-
-    CrossToInnerJoinVisitor::Data cross_to_inner{tables, aliases, database};
-    cross_to_inner.cross_to_inner_join_rewrite = static_cast<UInt8>(std::min<UInt64>(settings[Setting::cross_to_inner_join_rewrite], 2));
-    CrossToInnerJoinVisitor(cross_to_inner).visit(query);
-
-    JoinToSubqueryTransformVisitor::Data join_to_subs_data{tables, aliases};
-    join_to_subs_data.try_to_keep_original_names = settings[Setting::multiple_joins_try_to_keep_original_names];
-
-    JoinToSubqueryTransformVisitor(join_to_subs_data).visit(query);
-}
-
 /// Checks that the current user has the SELECT privilege.
 void checkAccessRightsForSelect(
     const ContextPtr & context,
@@ -529,27 +446,6 @@ bool shouldIgnoreQuota(const StorageID & table_id)
     return false;
 }
 
-GroupingSetsParamsList getAggregatorGroupingSetsParams(const NamesAndTypesLists & aggregation_keys_list, const Names & all_keys)
-{
-    GroupingSetsParamsList result;
-
-    for (const auto & aggregation_keys : aggregation_keys_list)
-    {
-        NameSet keys;
-        for (const auto & key : aggregation_keys)
-            keys.insert(key.name);
-
-        Names missing_keys;
-        for (const auto & key : all_keys)
-            if (!keys.contains(key))
-                missing_keys.push_back(key);
-
-        result.emplace_back(aggregation_keys.getNames(), std::move(missing_keys));
-    }
-
-    return result;
-}
-
 }
 
 InterpreterSelectQuery::InterpreterSelectQuery(
@@ -611,6 +507,9 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
+    if (getSelectQuery().hasJoin())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The old interpreter does not support table joins");
+
     /// Only the analyzer can resolve recursive CTEs.
     if (getSelectQuery().recursive_with)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "WITH RECURSIVE is not supported by this interpreter");
@@ -623,7 +522,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     const Settings & settings = context->getSettingsRef();
     if (settings[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && settings[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
-        && Context::getAutomaticParallelReplicasMode(settings) != 0)
+        && context->getAutomaticParallelReplicasMode() != 0)
     {
         LOG_DEBUG(
             log,
@@ -652,12 +551,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     }
 
     query_info.query = query_ptr->clone();
-
-    if (settings[Setting::optimize_uniq_to_count])
-    {
-        RewriteUniqToCountMatcher::Data data_rewrite_uniq_count;
-        RewriteUniqToCountVisitor(data_rewrite_uniq_count).visit(query_ptr);
-    }
 
     JoinedTables joined_tables(getSubqueryContext(context), getSelectQuery(), options.with_all_cols, options_.is_create_parameterized_view);
 
@@ -706,16 +599,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
-    /// Check support for JOIN for parallel replicas with custom key.
-    /// Dropping the custom key alone would leave the parallel replicas enabled without anything to split the
-    /// data by: the initiator would still send the query to every replica of the shard, and every replica would
-    /// read the whole table. Disable the parallel replicas themselves, as the query is executed without them.
-    if (joined_tables.tablesCount() > 1 && context->canUseParallelReplicasCustomKey())
-    {
-        LOG_DEBUG(log, "JOINs are not supported with parallel_replicas_custom_key. Query will be executed without using them.");
-        context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
-    }
-
     /// Check support for FINAL for parallel replicas
     bool is_query_with_final = isQueryWithFinal(query_info);
     if (is_query_with_final && context->canUseTaskBasedParallelReplicas())
@@ -752,34 +635,6 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
-    /// Rewrite JOINs
-    if (!has_input && joined_tables.tablesCount() > 1)
-    {
-        rewriteMultipleJoins(query_ptr, joined_tables.tablesWithColumns(), context->getCurrentDatabase(), context->getSettingsRef());
-
-        joined_tables.reset(getSelectQuery());
-        joined_tables.resolveTables();
-        if (auto view_source = context->getViewSource())
-        {
-            // If we are using a virtual block view to replace a table and that table is used
-            // inside the JOIN then we need to update uses_view_source accordingly so we avoid propagating scalars that we can't cache
-            const auto & storage_values = static_cast<const StorageValues &>(*view_source);
-            auto tmp_table_id = storage_values.getStorageID();
-            for (const auto & t : joined_tables.tablesWithColumns())
-                uses_view_source |= (t.table.database == tmp_table_id.database_name && t.table.table == tmp_table_id.table_name);
-        }
-
-        if (storage && joined_tables.isLeftTableSubquery())
-        {
-            /// Rewritten with subquery. Free storage locks here.
-            storage = nullptr;
-            table_lock.reset();
-            table_id = StorageID::createEmpty();
-            metadata_snapshot = nullptr;
-            storage_snapshot = nullptr;
-        }
-    }
-
     if (!has_input)
     {
         interpreter_subquery = joined_tables.makeLeftTableSubquery(options.subquery());
@@ -790,11 +645,10 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
-    joined_tables.rewriteDistributedInAndJoins(query_ptr);
+    joined_tables.rewriteDistributedIn(query_ptr);
 
     max_streams = getEffectiveMaxThreads(*context);
     ASTSelectQuery & query = getSelectQuery();
-    std::shared_ptr<TableJoin> table_join = joined_tables.makeTableJoin(query);
 
     if (storage)
     {
@@ -897,8 +751,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
             TreeRewriterResult(source_header->getNamesAndTypesList(), storage, storage_snapshot),
             options,
             joined_tables.tablesWithColumns(),
-            required_result_column_names,
-            table_join);
+            required_result_column_names);
 
         query_info.syntax_analyzer_result = syntax_analyzer_result;
         context->setDistributed(syntax_analyzer_result->is_remote_storage);
@@ -964,12 +817,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
 
         if (interpreter_subquery)
-        {
-            /// If there is an aggregation in the outer query, WITH TOTALS is ignored in the subquery.
-            if (query_analyzer->hasAggregation())
-                interpreter_subquery->ignoreWithTotals();
             uses_view_source |= interpreter_subquery->usesViewSource();
-        }
 
         required_columns = syntax_analyzer_result->requiredSourceColumns();
 
@@ -1106,7 +954,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
                 context, table_id, storage, storage_snapshot, metadata_snapshot, filter_tables_with_columns, parallel_replicas_custom_key_ast_to_check);
 
         /// Remove quota for some tables in the `system` database.
-        if (shouldIgnoreQuota(table_id) && (joined_tables.tablesCount() <= 1))
+        if (shouldIgnoreQuota(table_id))
             options.ignore_quota = true;
     }
 
@@ -1133,15 +981,6 @@ bool InterpreterSelectQuery::adjustParallelReplicasAfterAnalysis()
     /// While only_analyze we don't know anything about parts, so any decision about how many parallel replicas to use would be wrong
     if (!storage || options.only_analyze || !context->canUseParallelReplicasOnInitiator())
         return false;
-
-    if (getTrivialCount(0).has_value())
-    {
-        /// The query could use trivial count if it didn't use parallel replicas, so let's disable it and reanalyze
-        context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
-        context->setSetting("max_parallel_replicas", UInt64{1});
-        LOG_DEBUG(log, "Disabling parallel replicas to be able to use a trivial count optimization");
-        return true;
-    }
 
     auto storage_merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
     if (!storage_merge_tree || settings[Setting::parallel_replicas_min_number_of_rows_per_replica] == 0)
@@ -1277,7 +1116,9 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
 
     /// NOTE: this is required only for IStorage::read(), and to be precise MergeTreeData::read(), in case of projections.
     query_info.has_order_by = select_query.orderBy() != nullptr;
-    query_info.need_aggregate = query_analyzer->hasAggregation();
+
+    if (query_analyzer->hasAggregation())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The aggregation of the old query analysis is removed, but the query has one");
 
     if (storage && !options.only_analyze)
     {
@@ -1332,55 +1173,20 @@ Block InterpreterSelectQuery::getSampleBlockImpl()
 
     if (options.to_stage == QueryProcessingStage::Enum::WithMergeableState)
     {
-        if (!analysis_result.need_aggregate)
-        {
-            // What's the difference with selected_columns?
-            // Here we calculate the header we want from remote server after it
-            // executes query up to WithMergeableState. When there is an ORDER BY,
-            // it is executed on remote server firstly, then we execute merge
-            // sort on initiator. To execute ORDER BY, we need to calculate the
-            // ORDER BY keys. These keys might be not present among the final
-            // SELECT columns given by the `selected_column`. This is why we have
-            // to use proper keys given by the result columns of the
-            // `before_order_by` expression actions.
+        // What's the difference with selected_columns?
+        // Here we calculate the header we want from remote server after it
+        // executes query up to WithMergeableState. When there is an ORDER BY,
+        // it is executed on remote server firstly, then we execute merge
+        // sort on initiator. To execute ORDER BY, we need to calculate the
+        // ORDER BY keys. These keys might be not present among the final
+        // SELECT columns given by the `selected_column`. This is why we have
+        // to use proper keys given by the result columns of the
+        // `before_order_by` expression actions.
 
-            // NOTE: should not handle before_limit_by specially since
-            // WithMergeableState does not process LIMIT BY
+        // NOTE: should not handle before_limit_by specially since
+        // WithMergeableState does not process LIMIT BY
 
-            return analysis_result.before_order_by->dag.getResultColumns();
-        }
-
-        Block header = analysis_result.before_aggregation->dag.getResultColumns();
-
-        Block res;
-
-        if (analysis_result.use_grouping_set_key)
-            res.insert({ nullptr, make_intrusive<DataTypeUInt64>(), "__grouping_set" });
-
-        if (context->getSettingsRef()[Setting::group_by_use_nulls] && analysis_result.use_grouping_set_key)
-        {
-            for (const auto & key : query_analyzer->aggregationKeys())
-                res.insert({nullptr, makeNullableOrLowCardinalityNullableSafe(header.getByName(key.name).type), key.name});
-        }
-        else
-        {
-            for (const auto & key : query_analyzer->aggregationKeys())
-                res.insert({nullptr, header.getByName(key.name).type, key.name});
-        }
-
-        for (const auto & aggregate : query_analyzer->aggregates())
-        {
-            size_t arguments_size = aggregate.argument_names.size();
-            DataTypes argument_types(arguments_size);
-            for (size_t j = 0; j < arguments_size; ++j)
-                argument_types[j] = header.getByName(aggregate.argument_names[j]).type;
-
-            DataTypePtr type = make_intrusive<DataTypeAggregateFunction>(aggregate.function, argument_types, aggregate.parameters);
-
-            res.insert({nullptr, type, aggregate.column_name});
-        }
-
-        return res;
+        return analysis_result.before_order_by->dag.getResultColumns();
     }
 
     if (options.to_stage >= QueryProcessingStage::Enum::WithMergeableStateAfterAggregation)
@@ -1558,23 +1364,6 @@ static InterpolateDescriptionPtr getInterpolateDescription(
     return interpolate_descr;
 }
 
-static SortDescription getSortDescriptionFromGroupBy(const ASTSelectQuery & query)
-{
-    if (!query.groupBy())
-        return {};
-
-    SortDescription order_descr;
-    order_descr.reserve(query.groupBy()->children.size());
-
-    for (const auto & elem : query.groupBy()->children)
-    {
-        String name = elem->getColumnName();
-        order_descr.emplace_back(name, 1, 1);
-    }
-
-    return order_descr;
-}
-
 /// The LIMIT/OFFSET expression value can be either UInt64 or Float64, negative or positive.
 NO_SANITIZE_UNSIGNED_OVERFLOW
 static std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ASTPtr & node, const ContextPtr & context, const std::string & expr)
@@ -1734,37 +1523,12 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
     bool to_aggregation_stage = false;
     bool from_aggregation_stage = false;
 
-    /// Do I need to aggregate in a separate row that has not passed max_rows_to_group_by?
-    bool aggregate_overflow_row =
-        expressions.need_aggregate &&
-        query.group_by_with_totals &&
-        settings[Setting::max_rows_to_group_by] &&
-        settings[Setting::group_by_overflow_mode] == OverflowMode::ANY &&
-        settings[Setting::totals_mode] != TotalsMode::AFTER_HAVING_EXCLUSIVE;
-
-    /// Do I need to immediately finalize the aggregate functions after the aggregation?
-    bool aggregate_final =
-        expressions.need_aggregate &&
-        options.to_stage > QueryProcessingStage::WithMergeableState &&
-        !query.group_by_with_totals && !query.group_by_with_rollup && !query.group_by_with_cube;
-
-    bool use_grouping_set_key = expressions.use_grouping_set_key;
-
-    if (query.group_by_with_grouping_sets && query.group_by_with_totals)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS and GROUPING SETS are not supported together");
-
-    if (query.group_by_with_grouping_sets && (query.group_by_with_rollup || query.group_by_with_cube))
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GROUPING SETS are not supported together with ROLLUP and CUBE");
-
-    if (expressions.hasHaving() && query.group_by_with_totals && (query.group_by_with_rollup || query.group_by_with_cube))
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS and WITH ROLLUP or CUBE are not supported together in presence of HAVING");
-
     if (query.qualify())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "QUALIFY clause is not supported in the old analyzer");
 
     if (options.only_analyze)
     {
-        auto read_nothing = std::make_unique<ReadNothingStep>(source_header);
+        auto read_nothing = ReadNothingStep::create(source_header);
         query_plan.addStep(std::move(read_nothing));
 
         if (expressions.row_policy_info)
@@ -1823,13 +1587,10 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
         auto preliminary_sort = [&]()
         {
             /** For distributed query processing,
-              *  if no GROUP, HAVING set,
-              *  but there is an ORDER or LIMIT,
+              *  if there is an ORDER or LIMIT,
               *  then we will perform the preliminary sorting and LIMIT on the remote server.
               */
-            if (!expressions.second_stage
-                && !expressions.need_aggregate
-                && !expressions.hasHaving())
+            if (!expressions.second_stage)
             {
                 if (expressions.has_order_by)
                     executeOrder(query_plan);
@@ -1867,8 +1628,6 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Query with intermediate stage cannot have any other stages");
 
             preliminary_sort();
-            if (expressions.need_aggregate)
-                executeMergeAggregated(query_plan, aggregate_overflow_row, aggregate_final, use_grouping_set_key);
         }
 
         if (from_aggregation_stage)
@@ -1929,147 +1688,12 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                 query_plan.addStep(std::move(array_join_step));
             }
 
-            if (expressions.before_join)
-                executeExpression(query_plan, expressions.before_join, "Before JOIN");
-
-            /// Optional step to convert key columns to common supertype.
-            if (expressions.converting_join_columns)
-                executeExpression(query_plan, expressions.converting_join_columns, "Convert JOIN columns");
-
-            if (expressions.hasJoin())
-            {
-                if (expressions.join->isFilled())
-                {
-                    QueryPlanStepPtr filled_join_step
-                        = std::make_unique<FilledJoinStep>(query_plan.getCurrentHeader(), expressions.join, settings[Setting::max_block_size]);
-
-                    filled_join_step->setStepDescription("JOIN");
-                    query_plan.addStep(std::move(filled_join_step));
-                }
-                else
-                {
-                    auto joined_plan = query_analyzer->getJoinedPlan();
-
-                    if (!joined_plan)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no joined plan for query");
-
-                    auto add_sorting = [this] (QueryPlan & plan, const Names & key_names, JoinTableSide join_pos)
-                    {
-                        SortDescription order_descr;
-                        order_descr.reserve(key_names.size());
-                        for (const auto & key_name : key_names)
-                            order_descr.emplace_back(key_name);
-
-                        SortingStep::Settings sort_settings(context->getSettingsRef());
-
-                        /// Mark the pre-join sort the same way the analyzer path does (see `addSortingForMergeJoin`
-                        /// in `JoinStepLogical.cpp`). Besides being semantically correct (this sort is done locally
-                        /// before a merge join), it is what lets `optimizeParallelFullSortingMergeJoin` recognize the
-                        /// step and rewrite it into hash-scattered shards; otherwise `parallel_full_sorting_merge`
-                        /// would silently degrade to a single merge join here.
-                        auto sorting_step = std::make_unique<SortingStep>(
-                            plan.getCurrentHeader(),
-                            std::move(order_descr),
-                            0 /* LIMIT */, sort_settings, /*is_sorting_for_merge_join_=*/ true);
-                        sorting_step->setStepDescription(fmt::format("Sort {} before JOIN", join_pos), options.max_step_description_length);
-                        plan.addStep(std::move(sorting_step));
-                    };
-
-                    auto crosswise_connection = CreateSetAndFilterOnTheFlyStep::createCrossConnection();
-                    auto add_create_set
-                        = [&settings, crosswise_connection, max_len = options.max_step_description_length](QueryPlan & plan, const Names & key_names, JoinTableSide join_pos)
-                    {
-                        auto creating_set_step = std::make_unique<CreateSetAndFilterOnTheFlyStep>(
-                            plan.getCurrentHeader(),
-                            key_names,
-                            settings[Setting::max_rows_in_set_to_optimize_join],
-                            crosswise_connection,
-                            join_pos);
-                        creating_set_step->setStepDescription(fmt::format("Create set and filter {} joined stream", join_pos), max_len);
-
-                        plan.addStep(std::move(creating_set_step));
-                        return static_cast<CreateSetAndFilterOnTheFlyStep *>(plan.getRootNode()->step.get());
-                    };
-
-                    if (expressions.join->pipelineType() == JoinPipelineType::YShaped && expressions.join->getTableJoin().kind() != JoinKind::Paste)
-                    {
-                        const auto & table_join = expressions.join->getTableJoin();
-                        const auto & join_clause = table_join.getOnlyClause();
-
-                        auto join_kind = table_join.kind();
-                        auto join_strictness = table_join.strictness();
-
-                        bool join_type_allows_filtering = (join_strictness == JoinStrictness::All || join_strictness == JoinStrictness::Any)
-                                                       && (isInner(join_kind) || isLeft(join_kind) || isRight(join_kind));
-
-                        auto has_non_const = [](const Block & block, const auto & keys)
-                        {
-                            for (const auto & key : keys)
-                            {
-                                const auto & column = block.getByName(key).column;
-                                if (column && !isColumnConst(*column))
-                                    return true;
-                            }
-                            return false;
-                        };
-                        /// This optimization relies on the sorting that should buffer the whole stream before emitting any rows.
-                        /// It doesn't hold such a guarantee for streams with const keys.
-                        /// Note: it's also doesn't work with the read-in-order optimization.
-                        /// No checks here because read in order is not applied if we have `CreateSetAndFilterOnTheFlyStep` in the pipeline between the reading and sorting steps.
-                        bool has_non_const_keys = has_non_const(*query_plan.getCurrentHeader(), join_clause.key_names_left)
-                            && has_non_const(*joined_plan->getCurrentHeader(), join_clause.key_names_right);
-
-                        if (settings[Setting::max_rows_in_set_to_optimize_join] > 0 && join_type_allows_filtering && has_non_const_keys)
-                        {
-                            auto * left_set = add_create_set(query_plan, join_clause.key_names_left, JoinTableSide::Left);
-                            auto * right_set = add_create_set(*joined_plan, join_clause.key_names_right, JoinTableSide::Right);
-
-                            if (isInnerOrLeft(join_kind))
-                                right_set->setFiltering(left_set->getSet());
-
-                            if (isInnerOrRight(join_kind))
-                                left_set->setFiltering(right_set->getSet());
-                        }
-
-                        add_sorting(query_plan, join_clause.key_names_left, JoinTableSide::Left);
-                        add_sorting(*joined_plan, join_clause.key_names_right, JoinTableSide::Right);
-                    }
-
-                    auto join_step = std::make_unique<JoinStep>(
-                        query_plan.getCurrentHeader(),
-                        joined_plan->getCurrentHeader(),
-                        expressions.join,
-                        settings[Setting::max_block_size],
-                        /* min_block_size_rows_ */ 0,
-                        /* min_block_size_bytes_ */ 0,
-                        max_streams,
-                        /* required_output_ = */ NameSet{},
-                        /* use_new_analyzer_ = */ false);
-
-                    join_step->setStepDescription(fmt::format("JOIN {}", expressions.join->pipelineType()), options.max_step_description_length);
-                    QueryPlanPtrs plans;
-                    plans.emplace_back(std::make_unique<QueryPlan>(std::move(query_plan)));
-                    plans.emplace_back(std::move(joined_plan));
-
-                    query_plan = QueryPlan();
-                    query_plan.unitePlans(std::move(join_step), {std::move(plans)});
-                }
-            }
-
             if (expressions.hasWhere())
                 executeWhere(query_plan, expressions.before_where, expressions.remove_where_filter);
 
-            if (expressions.need_aggregate)
-                executeAggregation(query_plan, expressions.before_aggregation, aggregate_overflow_row, aggregate_final);
-
-            // Without aggregation, the expressions before ORDER BY and the preliminary
-            // DISTINCT run now, on the shards (first_stage). With aggregation they run
-            // on the initiator (second_stage), see the counterpart code there.
-            if (!expressions.need_aggregate)
-            {
-                executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
-                executeDistinct(query_plan, true, expressions.selected_columns, true);
-            }
+            // The expressions before ORDER BY and the preliminary DISTINCT run now, on the shards (first_stage).
+            executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
+            executeDistinct(query_plan, true, expressions.selected_columns, true);
 
             preliminary_sort();
         }
@@ -2092,47 +1716,9 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
                 }
             }
 
-            if (from_aggregation_stage)
-            {
-                /// No need to aggregate anything, since this was done on remote shards.
-            }
-            else if (expressions.need_aggregate)
-            {
-                /// If you need to combine aggregated results from multiple servers
-                if (!expressions.first_stage)
-                    executeMergeAggregated(query_plan, aggregate_overflow_row, aggregate_final, use_grouping_set_key);
-
-                if (!aggregate_final)
-                {
-                    if (query.group_by_with_totals)
-                    {
-                        bool final = !query.group_by_with_rollup && !query.group_by_with_cube;
-                        executeTotalsAndHaving(
-                            query_plan, expressions.hasHaving(), expressions.before_having, expressions.remove_having_filter, aggregate_overflow_row, final);
-                    }
-
-                    if (query.group_by_with_rollup)
-                        executeRollupOrCube(query_plan, Modificator::ROLLUP);
-                    else if (query.group_by_with_cube)
-                        executeRollupOrCube(query_plan, Modificator::CUBE);
-
-                    if ((query.group_by_with_rollup || query.group_by_with_cube || query.group_by_with_grouping_sets) && expressions.hasHaving())
-                        executeHaving(query_plan, expressions.before_having, expressions.remove_having_filter);
-                }
-                else if (expressions.hasHaving())
-                    executeHaving(query_plan, expressions.before_having, expressions.remove_having_filter);
-            }
-            else if (query.group_by_with_totals || query.group_by_with_rollup || query.group_by_with_cube || query.group_by_with_grouping_sets)
+            if (!from_aggregation_stage
+                && (query.group_by_with_totals || query.group_by_with_rollup || query.group_by_with_cube || query.group_by_with_grouping_sets))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS, ROLLUP, CUBE or GROUPING SETS are not supported without aggregation");
-
-            // With aggregation, the expressions before ORDER BY and the preliminary
-            // DISTINCT run here, on the initiator. Without it they already ran on
-            // the shards (first_stage), see the counterpart code there.
-            if (!from_aggregation_stage && expressions.need_aggregate)
-            {
-                executeExpression(query_plan, expressions.before_order_by, "Before ORDER BY");
-                executeDistinct(query_plan, true, expressions.selected_columns, true);
-            }
 
             if (expressions.has_order_by)
             {
@@ -2147,9 +1733,7 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
 
                 if (from_aggregation_stage)
                     executeMergeSorted(query_plan, "after aggregation stage for ORDER BY");
-                else if (!expressions.first_stage
-                    && !expressions.need_aggregate
-                    && !(query.group_by_with_totals && !aggregate_final))
+                else if (!expressions.first_stage)
                     executeMergeSorted(query_plan, "for ORDER BY, without aggregation");
                 else    /// Otherwise, just sort.
                     executeOrder(query_plan);
@@ -2266,64 +1850,6 @@ void InterpreterSelectQuery::executeImpl(QueryPlan & query_plan, std::optional<P
     }
 
     executeSubqueriesInSetsAndJoins(query_plan);
-}
-
-static void executeMergeAggregatedImpl(
-    QueryPlan & query_plan,
-    bool overflow_row,
-    bool final,
-    bool is_remote_storage,
-    bool has_grouping_sets,
-    const Context & context,
-    const NamesAndTypesList & aggregation_keys,
-    const NamesAndTypesLists & aggregation_keys_list,
-    const AggregateDescriptions & aggregates,
-    bool should_produce_results_in_order_of_bucket_number)
-{
-    const Settings & settings = context.getSettingsRef();
-    auto keys = aggregation_keys.getNames();
-
-    /** There are two modes of distributed aggregation.
-      *
-      * 1. In different threads read from the remote servers blocks.
-      * Save all the blocks in the RAM. Merge blocks.
-      * If the aggregation is two-level - parallelize to the number of buckets.
-      *
-      * 2. In one thread, read blocks from different servers in order.
-      * RAM stores only one block from each server.
-      * If the aggregation is a two-level aggregation, we consistently merge the blocks of each next level.
-      *
-      * The second option consumes less memory (up to 256 times less)
-      *  in the case of two-level aggregation, which is used for large results after GROUP BY,
-      *  but it can work more slowly.
-      */
-
-    Aggregator::Params params(
-        keys,
-        aggregates,
-        overflow_row,
-        getEffectiveMaxThreads(context),
-        settings[Setting::max_block_size],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
-
-    auto grouping_sets_params = getAggregatorGroupingSetsParams(aggregation_keys_list, keys);
-
-    auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
-        query_plan.getCurrentHeader(),
-        params,
-        grouping_sets_params,
-        final,
-        /// Grouping sets don't work with distributed_aggregation_memory_efficient enabled (#43989)
-        settings[Setting::distributed_aggregation_memory_efficient] && is_remote_storage && !has_grouping_sets,
-        settings[Setting::aggregation_memory_efficient_merge_threads],
-        should_produce_results_in_order_of_bucket_number,
-        settings[Setting::max_block_size],
-        settings[Setting::aggregation_in_order_max_block_bytes],
-        settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
-
-    query_plan.addStep(std::move(merging_aggregated));
 }
 
 void InterpreterSelectQuery::addEmptySourceToQueryPlan(QueryPlan & query_plan, const Block & source_header, const SelectQueryInfo & query_info)
@@ -2539,67 +2065,7 @@ void InterpreterSelectQuery::addPrewhereAliasActions()
     }
 }
 
-/// Based on the query analysis, check if using a trivial count (storage or partition metadata) is possible
-std::optional<UInt64> InterpreterSelectQuery::getTrivialCount(UInt64 allow_experimental_parallel_reading_from_replicas)
-{
-    const Settings & settings = context->getSettingsRef();
-
-    bool empty_result_for_aggregation_by_empty_set = settings[Setting::empty_result_for_aggregation_by_empty_set]
-            || (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set] && query_analyzer->aggregationKeys().empty()
-                && query_analyzer->hasConstAggregationKeys());
-
-    bool optimize_trivial_count =
-        syntax_analyzer_result->optimize_trivial_count
-        && (allow_experimental_parallel_reading_from_replicas == 0)
-        && !empty_result_for_aggregation_by_empty_set
-        && storage
-        /// `totalRows` counts the live table, not the snapshot pinned for this query.
-        && !context->getPinnedStorageSnapshot(storage->getStorageID().uuid)
-        && query_info.filter_asts.empty()
-        && query_analyzer->hasAggregation()
-        && (query_analyzer->aggregates().size() == 1)
-        && typeid_cast<const AggregateFunctionCount *>(query_analyzer->aggregates()[0].function.get())
-        /// Last: the storage predicate may block or touch storage metadata.
-        && storage->supportsTrivialCountOptimization(storage_snapshot, getContext());
-
-    if (!optimize_trivial_count)
-        return {};
-
-    auto & query = getSelectQuery();
-    if (!query.prewhere() && !query.where())
-    {
-        /// Some storages can optimize trivial count in read() method instead of totalRows() because it still can
-        /// require reading some data (but much faster than reading columns).
-        /// Set a special flag in query info so the storage will see it and optimize count in read() method.
-        query_info.optimize_trivial_count = optimize_trivial_count;
-        return storage->totalRowsInSnapshot(storage_snapshot, context);
-    }
-
-    // It's possible to optimize count() given only partition predicates
-    ActionsDAG::NodeRawConstPtrs filter_nodes;
-    if (analysis_result.hasRowPolicyFilter())
-    {
-        auto & row_level_filter = analysis_result.row_policy_info;
-        filter_nodes.push_back(&row_level_filter->actions.findInOutputs(row_level_filter->column_name));
-    }
-    if (analysis_result.hasPrewhere())
-    {
-        auto & prewhere_info = analysis_result.prewhere_info;
-        filter_nodes.push_back(&prewhere_info->prewhere_actions.findInOutputs(prewhere_info->prewhere_column_name));
-    }
-    if (analysis_result.hasWhere())
-    {
-        filter_nodes.push_back(&analysis_result.before_where->dag.findInOutputs(analysis_result.where_column_name));
-    }
-
-    auto filter_actions_dag = ActionsDAG::buildFilterActionsDAG(filter_nodes);
-    if (!filter_actions_dag)
-        return {};
-
-    return storage->totalRowsByPartitionPredicate(*filter_actions_dag, context);
-}
-
-/** Optimization - if not specified DISTINCT, WHERE, GROUP, HAVING, ORDER, JOIN, LIMIT BY, WITH TIES
+/** Optimization - if not specified DISTINCT, WHERE, GROUP, HAVING, ORDER, LIMIT BY, WITH TIES
  *  but LIMIT is specified, and limit + offset < max_block_size,
  *  then as the block size we will use limit + offset (not to read more from the table than requested),
  *  and also set the number of threads to 1.
@@ -2629,8 +2095,6 @@ UInt64 InterpreterSelectQuery::maxBlockSizeByLimit() const
        && !query.having()
        && !query.orderBy()
        && !query.limitBy()
-       && !query.join()
-       && !query_analyzer->hasAggregation()
        && lim_info.fractional_limit == 0
        && lim_info.fractional_offset == 0
        && query.limitLength()
@@ -2645,47 +2109,6 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
 {
     auto & query = getSelectQuery();
     const Settings & settings = context->getSettingsRef();
-    std::optional<UInt64> num_rows;
-    if (processing_stage == QueryProcessingStage::FetchColumns)
-        num_rows = getTrivialCount(settings[Setting::allow_experimental_parallel_reading_from_replicas]);
-
-    /// Optimization for trivial query like SELECT count() FROM table.
-    if (num_rows)
-    {
-        const auto & desc = query_analyzer->aggregates()[0];
-        const auto & func = desc.function;
-        const AggregateFunctionCount & agg_count = static_cast<const AggregateFunctionCount &>(*func);
-
-        /// We will process it up to "WithMergeableState".
-        std::vector<char> state(agg_count.sizeOfData());
-        AggregateDataPtr place = state.data();
-
-        agg_count.create(place);
-        SCOPE_EXIT_MEMORY_SAFE(agg_count.destroy(place));
-
-        AggregateFunctionCount::set(place, *num_rows);
-
-        auto column = ColumnAggregateFunction::create(func);
-        column->insertFrom(place);
-
-        Block header = analysis_result.before_aggregation->dag.getResultColumns();
-        size_t arguments_size = desc.argument_names.size();
-        DataTypes argument_types(arguments_size);
-        for (size_t j = 0; j < arguments_size; ++j)
-            argument_types[j] = header.getByName(desc.argument_names[j]).type;
-
-        auto block_with_count = std::make_shared<const Block>(Block{
-            {std::move(column), make_intrusive<DataTypeAggregateFunction>(func, argument_types, desc.parameters), desc.column_name}});
-
-        auto source = std::make_shared<SourceFromSingleChunk>(block_with_count);
-        auto prepared_count = std::make_unique<ReadFromPreparedSource>(Pipe(std::move(source)));
-        prepared_count->setStepDescription("Optimized trivial count");
-        query_plan.addStep(std::move(prepared_count));
-        from_stage = QueryProcessingStage::WithMergeableState;
-        analysis_result.first_stage = false;
-        return;
-    }
-
     /// Limitation on the number of columns to read.
     /// It's not applied in 'only_analyze' mode, because the query could be analyzed without removal of unnecessary columns.
     if (!options.only_analyze && settings[Setting::max_columns_to_read] && required_columns.size() > settings[Setting::max_columns_to_read])
@@ -2763,9 +2186,6 @@ void InterpreterSelectQuery::executeFetchColumns(QueryProcessingStage::Enum proc
             options.copy().subquery().noModify(), required_columns);
 
         interpreter_subquery->addStorageLimits(storage_limits);
-
-        if (query_analyzer->hasAggregation())
-            interpreter_subquery->ignoreWithTotals();
 
         interpreter_subquery->buildQueryPlan(query_plan);
         query_plan.addInterpreterContext(context);
@@ -2853,216 +2273,6 @@ void InterpreterSelectQuery::executeWhere(QueryPlan & query_plan, const ActionsA
     query_plan.addStep(std::move(where_step));
 }
 
-static Aggregator::Params getAggregatorParams(
-    const SelectQueryExpressionAnalyzer & query_analyzer,
-    const Context & context,
-    const Names & keys,
-    const AggregateDescriptions & aggregates,
-    bool overflow_row,
-    const Settings & settings,
-    size_t group_by_two_level_threshold,
-    size_t group_by_two_level_threshold_bytes)
-{
-    /// The cache key is computed later from the query plan in setAggregationHashTableCacheKeys
-    /// (key == 0 keeps preallocation disabled until the optimization pass stamps the real key).
-    const auto stats_collecting_params = StatsCollectingParams(
-        /*key_=*/ 0,
-        settings[Setting::collect_hash_table_stats_during_aggregation],
-        context.getServerSettings()[ServerSetting::max_entries_for_hash_table_stats],
-        settings[Setting::max_size_to_preallocate_for_aggregation]);
-
-    return Aggregator::Params{
-        keys,
-        aggregates,
-        overflow_row,
-        settings[Setting::max_rows_to_group_by],
-        settings[Setting::group_by_overflow_mode],
-        group_by_two_level_threshold,
-        group_by_two_level_threshold_bytes,
-        Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
-            settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
-        settings[Setting::min_bytes_before_external_group_by],
-        settings[Setting::empty_result_for_aggregation_by_empty_set]
-            || (settings[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set] && keys.empty()
-                && query_analyzer.hasConstAggregationKeys()),
-        context.getTempDataOnDisk(),
-        getEffectiveMaxThreads(context),
-        settings[Setting::min_free_disk_space_for_temporary_data],
-        settings[Setting::compile_aggregate_expressions],
-        settings[Setting::min_count_to_compile_aggregate_expression],
-        settings[Setting::max_block_size],
-        settings[Setting::enable_software_prefetch_in_aggregation],
-        /* only_merge */ false,
-        settings[Setting::optimize_group_by_constant_keys],
-        settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        stats_collecting_params,
-        settings[Setting::enable_producing_buckets_out_of_order_in_aggregation],
-        settings[Setting::enable_parallel_single_level_merge],
-        settings[Setting::enable_parallel_single_level_merge_by_index],
-        settings[Setting::enable_packed_string_keys_in_aggregation],
-        settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation],
-        settings[Setting::enable_adaptive_aggregator],
-        settings[Setting::adaptive_aggregator_freeze_threshold],
-        settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
-        settings[Setting::adaptive_aggregator_disable_thaw],
-        settings[Setting::adaptive_aggregator_combine_rows],
-        settings[Setting::use_aggregation_memory_tracker]};
-}
-
-void InterpreterSelectQuery::executeAggregation(
-    QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression, bool overflow_row, bool final)
-{
-    executeExpression(query_plan, expression, "Before GROUP BY");
-
-    AggregateDescriptions aggregates = query_analyzer->aggregates();
-    const Settings & settings = context->getSettingsRef();
-    const auto & keys = query_analyzer->aggregationKeys().getNames();
-
-    auto aggregator_params = getAggregatorParams(
-        *query_analyzer,
-        *context,
-        keys,
-        aggregates,
-        overflow_row,
-        settings,
-        settings[Setting::group_by_two_level_threshold],
-        settings[Setting::group_by_two_level_threshold_bytes]);
-
-    auto grouping_sets_params = getAggregatorGroupingSetsParams(query_analyzer->aggregationKeysList(), keys);
-
-    SortDescription group_by_sort_description;
-    SortDescription sort_description_for_merging;
-
-    /// `getSortDescriptionFromGroupBy` calls `getColumnName` on every GROUP BY child, but with
-    /// GROUPING SETS those children are `ExpressionList` nodes, so in-order aggregation cannot apply.
-    const bool force_aggregation_in_order = settings[Setting::force_aggregation_in_order] && !query_analyzer->useGroupingSetKey();
-
-    if (force_aggregation_in_order)
-    {
-        group_by_sort_description = getSortDescriptionFromGroupBy(getSelectQuery());
-        sort_description_for_merging = group_by_sort_description;
-    }
-
-    auto merge_threads = max_streams;
-    auto temporary_data_merge_threads = settings[Setting::aggregation_memory_efficient_merge_threads]
-        ? static_cast<size_t>(settings[Setting::aggregation_memory_efficient_merge_threads])
-        : getEffectiveMaxThreads(*context);
-
-    bool storage_has_evenly_distributed_read = storage && storage->hasEvenlyDistributedRead();
-
-    const bool should_produce_results_in_order_of_bucket_number = options.to_stage == QueryProcessingStage::WithMergeableState
-        && (settings[Setting::distributed_aggregation_memory_efficient] || settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
-
-    auto aggregating_step = std::make_unique<AggregatingStep>(
-        query_plan.getCurrentHeader(),
-        std::move(aggregator_params),
-        std::move(grouping_sets_params),
-        final,
-        settings[Setting::max_block_size],
-        settings[Setting::aggregation_in_order_max_block_bytes],
-        merge_threads,
-        temporary_data_merge_threads,
-        storage_has_evenly_distributed_read,
-        settings[Setting::group_by_use_nulls],
-        std::move(sort_description_for_merging),
-        std::move(group_by_sort_description),
-        should_produce_results_in_order_of_bucket_number,
-        settings[Setting::enable_memory_bound_merging_of_aggregation_results],
-        force_aggregation_in_order);
-    query_plan.addStep(std::move(aggregating_step));
-}
-
-void InterpreterSelectQuery::executeMergeAggregated(QueryPlan & query_plan, bool overflow_row, bool final, bool has_grouping_sets)
-{
-    const Settings & settings = context->getSettingsRef();
-
-    const bool should_produce_results_in_order_of_bucket_number = options.to_stage == QueryProcessingStage::WithMergeableState
-        && (settings[Setting::distributed_aggregation_memory_efficient] || settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
-    const bool parallel_replicas_from_merge_tree = storage->isMergeTree() && context->canUseParallelReplicasOnInitiator();
-
-    executeMergeAggregatedImpl(
-        query_plan,
-        overflow_row,
-        final,
-        storage && (storage->isRemote() || parallel_replicas_from_merge_tree),
-        has_grouping_sets,
-        *context,
-        query_analyzer->aggregationKeys(),
-        query_analyzer->aggregationKeysList(),
-        query_analyzer->aggregates(),
-        should_produce_results_in_order_of_bucket_number);
-}
-
-
-void InterpreterSelectQuery::executeHaving(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression, bool remove_filter)
-{
-    auto dag = expression->dag.clone();
-    if (expression->project_input)
-        dag.appendInputsForUnusedColumns(*query_plan.getCurrentHeader());
-
-    auto having_step
-        = std::make_unique<FilterStep>(query_plan.getCurrentHeader(), std::move(dag), getSelectQuery().having()->getColumnName(), remove_filter);
-
-    having_step->setStepDescription("HAVING");
-    query_plan.addStep(std::move(having_step));
-}
-
-
-void InterpreterSelectQuery::executeTotalsAndHaving(
-    QueryPlan & query_plan,
-    bool has_having,
-    const ActionsAndProjectInputsFlagPtr & expression,
-    bool remove_filter,
-    bool overflow_row,
-    bool final)
-{
-    std::optional<ActionsDAG> dag;
-    if (expression)
-    {
-        dag = expression->dag.clone();
-        if (expression->project_input)
-            dag->appendInputsForUnusedColumns(*query_plan.getCurrentHeader());
-    }
-
-    const Settings & settings = context->getSettingsRef();
-
-    auto totals_having_step = std::make_unique<TotalsHavingStep>(
-        query_plan.getCurrentHeader(),
-        query_analyzer->aggregates(),
-        overflow_row,
-        std::move(dag),
-        has_having ? getSelectQuery().having()->getColumnName() : "",
-        remove_filter,
-        settings[Setting::totals_mode],
-        settings[Setting::totals_auto_threshold],
-        final);
-
-    query_plan.addStep(std::move(totals_having_step));
-}
-
-void InterpreterSelectQuery::executeRollupOrCube(QueryPlan & query_plan, Modificator modificator)
-{
-    const Settings & settings = context->getSettingsRef();
-
-    const auto & keys = query_analyzer->aggregationKeys().getNames();
-
-    // Arguments will not be present in Rollup / Cube input header and they don't actually needed 'cause these steps will work with AggregateFunctionState-s anyway.
-    auto aggregates = query_analyzer->aggregates();
-    for (auto & aggregate : aggregates)
-        aggregate.argument_names.clear();
-
-    auto params = getAggregatorParams(*query_analyzer, *context, keys, aggregates, false, settings, 0, 0);
-    const bool final = true;
-
-    QueryPlanStepPtr step;
-    if (modificator == Modificator::ROLLUP)
-        step = std::make_unique<RollupStep>(query_plan.getCurrentHeader(), std::move(params), final, settings[Setting::group_by_use_nulls]);
-    else if (modificator == Modificator::CUBE)
-        step = std::make_unique<CubeStep>(query_plan.getCurrentHeader(), std::move(params), final, settings[Setting::group_by_use_nulls]);
-
-    query_plan.addStep(std::move(step));
-}
-
 void InterpreterSelectQuery::executeOrder(QueryPlan & query_plan)
 {
     auto & query = getSelectQuery();
@@ -3114,7 +2324,7 @@ void InterpreterSelectQuery::executeProjection(QueryPlan & query_plan, const Act
 }
 
 
-void InterpreterSelectQuery::executeDistinct(QueryPlan & query_plan, bool before_order, Names columns, bool pre_distinct)
+void InterpreterSelectQuery::executeDistinct(QueryPlan & query_plan, bool before_order, const Names & columns, bool pre_distinct)
 {
     auto & query = getSelectQuery();
     if (query.distinct)
@@ -3585,11 +2795,6 @@ void InterpreterSelectQuery::executeSubqueriesInSetsAndJoins(QueryPlan & query_p
     }
 }
 
-
-void InterpreterSelectQuery::ignoreWithTotals()
-{
-    getSelectQuery().group_by_with_totals = false;
-}
 
 bool InterpreterSelectQuery::autoFinalOnQuery(ASTSelectQuery & query)
 {
