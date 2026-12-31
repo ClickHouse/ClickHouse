@@ -427,6 +427,7 @@ private:
         ContextPtr context,
         ChildPlan & child,
         bool is_smallest_column_requested,
+        bool share_nested_offsets,
         const Names & column_names_read,
         QueryProcessingStage::Enum processed_stage);
 

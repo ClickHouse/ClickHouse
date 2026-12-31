@@ -2,6 +2,7 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <span>
 #include <base/scope_guard.h>
 #include <base/sort.h>
@@ -102,6 +103,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageURL.h>
 #include <Storages/StorageView.h>
+#include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -733,6 +735,56 @@ bool isSubcolumnOfDefaultValue(const NameAndTypePair & column)
     const auto & type = column.getTypeInStorage();
     return !type->getCustomSerialization()
         || DataTypeFactory::instance().get(type->getName())->hasSubcolumn(column.getSubcolumnName());
+}
+
+/// `addMissingDefaults` gives a member of a `Nested` that a child lacks (`n.b`) the sizes of a member in the stream (`n.a`).
+/// Returns one such member for each `Nested` that needs it.
+Names getNestedSizesSourcesToRead(
+    const Names & column_names,
+    const NameSet & column_names_to_read,
+    const ColumnsDescription & child_columns,
+    const ColumnsDescription & merge_columns,
+    const std::function<bool(const String &)> & is_granted)
+{
+    NameSet nested_names;
+    for (const auto & column_name : column_names)
+    {
+        auto column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
+        if (!column || !isArray(column->getTypeInStorage()))
+            continue;
+
+        auto [nested_name, member_name] = Nested::splitName(column->getNameInStorage());
+        if (!member_name.empty() && !getChildColumnToRead(column_name, child_columns, merge_columns))
+            nested_names.insert(std::move(nested_name));
+    }
+
+    if (nested_names.empty())
+        return {};
+
+    std::map<String, NamesAndTypesList> sources_by_nested;
+    for (const auto & source : getNestedSizesSourcesInPart(nested_names, child_columns, child_columns, nullptr, /*share_nested_offsets=*/ true))
+    {
+        auto [nested_name, member_name] = Nested::splitName(source.name);
+        if (member_name.empty() || !is_granted(source.name))
+            continue;
+
+        const auto type = child_columns.getPhysical(source.name).type;
+        sources_by_nested[nested_name].emplace_back(source.name, assert_cast<const DataTypeArray &>(*type).getNestedType());
+    }
+
+    Names result;
+    for (auto & [_, sources] : sources_by_nested)
+    {
+        /// In a part that lacks it, a member without a default has the sizes of the stored members, one with a default has its own.
+        auto has_default = [&](const auto & source) { return child_columns.hasDefault(source.name); };
+        if (!std::ranges::all_of(sources, has_default))
+            std::erase_if(sources, has_default);
+
+        auto it = std::ranges::find_if(sources, [&](const auto & source) { return column_names_to_read.contains(source.name); });
+        result.push_back(it != sources.end() ? it->name : ExpressionActions::getSmallestColumn(sources).name);
+    }
+
+    return result;
 }
 
 std::pair<DataTypePtr, DataTypePtr> nameTupleElementsByPositionImpl(const DataTypePtr & from, const DataTypePtr & to, bool & renamed)
@@ -1753,6 +1805,12 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             auto nested_storage_snapshot = storage->getStorageSnapshot(storage_metadata_snapshot, modified_context);
 
+            /// The snapshot of an `Alias` refers to the target table, the snapshot of a lazily loaded table to its proxy.
+            const auto loaded_merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+            const auto * merge_tree
+                = loaded_merge_tree ? loaded_merge_tree.get() : dynamic_cast<const MergeTreeData *>(&nested_storage_snapshot->storage);
+            const bool share_nested_offsets = !merge_tree || (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
             Names column_names_as_aliases;
             Names real_column_names = all_column_names;
 
@@ -1918,6 +1976,34 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                         resolved_column_names.push_back(std::move(*name_to_read));
                 }
 
+                if (share_nested_offsets && common_processed_stage == QueryProcessingStage::FetchColumns
+                    && !storage->readsFromOtherTables() && !storage->isView() && !storage->isRemote())
+                {
+                    /// Unlike `child_columns`, it has the kinds and the default expressions of the columns.
+                    const auto & child_table_columns = nested_storage_snapshot->metadata->getColumns();
+                    const StorageID table_id(std::get<0>(table), std::get<3>(table));
+                    auto is_granted = [&](const String & column_name)
+                    {
+                        return context->getAccess()->isGranted(
+                            AccessType::SELECT,
+                            table_id.database_name,
+                            table_id.table_name,
+                            child_table_columns.getColumnNamesForSelectAccessCheck({column_name}, context, table_id).front());
+                    };
+
+                    for (auto & source : getNestedSizesSourcesToRead(
+                             all_column_names, resolved_column_names_set, child_table_columns, merge_columns, is_granted))
+                    {
+                        /// These filters drop the inputs that the query does not need.
+                        if (modified_query_info.prewhere_info)
+                            modified_query_info.prewhere_info->prewhere_actions.tryRestoreColumn(source);
+                        if (modified_query_info.row_level_filter)
+                            modified_query_info.row_level_filter->actions.tryRestoreColumn(source);
+                        if (resolved_column_names_set.emplace(source).second)
+                            resolved_column_names.push_back(std::move(source));
+                    }
+                }
+
                 column_names_to_read = std::move(resolved_column_names);
             }
 
@@ -1961,6 +2047,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     conversion_context,
                     child,
                     is_smallest_column_requested,
+                    share_nested_offsets,
                     column_names_to_read,
                     common_processed_stage);
 
@@ -3297,6 +3384,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
     ContextPtr local_context,
     ChildPlan & child,
     bool is_smallest_column_requested,
+    bool share_nested_offsets,
     const Names & column_names_read,
     QueryProcessingStage::Enum processed_stage)
 {
@@ -3589,10 +3677,6 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
     /// Add missing columns for the resulting Merge table.
     {
-        bool inner_share_nested_offsets = true;
-        if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&snapshot->storage))
-            inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
-
         /// A subcolumn of a column the child does not have is extracted from that column once it is filled.
         const auto & current_header = *child.plan.getCurrentHeader();
         NamesAndTypesList columns_to_fill;
@@ -3622,7 +3706,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             snapshot->getAllColumnsDescription(),
             local_context,
             false,
-            inner_share_nested_offsets);
+            share_nested_offsets);
 
         if (has_subcolumns_of_missing_columns)
         {

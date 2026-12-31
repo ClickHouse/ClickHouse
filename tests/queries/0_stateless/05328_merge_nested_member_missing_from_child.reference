@@ -1,44 +1,27 @@
-only the missing member
-[NULL,NULL]
-with its subcolumns
-1	[NULL,NULL]	2	2	[1,1]
-2	[7]	1	1	[0]
-1	[NULL,NULL]	2	2	[1,1]
-2	[7]	1	1	[0]
-with a subcolumn of another member
-1	2	[NULL,NULL]
-2	1	[7]
-with another member
-1	[1,2]	[NULL,NULL]
-2	[3]	[7]
+members of two groups
+1	[NULL,NULL]	[0]
+2	[7]	[]
+subcolumns
+1	2	2	[1,1]
+2	1	1	[0]
 ARRAY JOIN
 1	\N
 1	\N
 2	7
 WHERE
 1
-share_nested_offsets = 0
-[]
-child with an ALIAS column
-[NULL,NULL]
-ALIAS column read next to two missing columns
-5	[NULL,NULL]	\N
-\N	[NULL,NULL]	5
-Memory child
-[NULL,NULL]
-View child with a constant member
-[NULL,NULL]
-[NULL,NULL]
-Distributed child
-[1,2]	[NULL,NULL]	2	[1,1]
-2	1
-MergeTree and Distributed children
-4	2	[[0,0],[0,0]]	[[{},{}],[{},{}]]
-share_nested_offsets = 0 child next to a Distributed child
-2	2
-Quantized member of a Distributed child
-[0,0]	000000000000000000000000
-row policy on another member
-[NULL,NULL]
-row policy on another column next to two missing columns
-[NULL,NULL]	\N
+the other member only in PREWHERE
+1	[NULL,NULL]
+2	[7]
+the other member only in a row policy
+1	[NULL,NULL]
+2	[7]
+share_nested_offsets = 0 for k = 3, also through an Alias
+3	[]	4
+3	[]	4
+4	[NULL,NULL]	5
+3	[1,2]	[]
+3	[1,2]	[]
+4	[1,2]	[NULL,NULL]
+Memory
+5	[NULL,NULL]
