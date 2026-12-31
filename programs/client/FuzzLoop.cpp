@@ -580,7 +580,8 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
     client_exception.reset();
     server_exception.reset();
 
-    String body;
+    String body(1 << 20, '\0');
+    Poco::Net::HTTPResponse response;
     try
     {
         Poco::URI uri;
@@ -619,7 +620,6 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
             return;
         }
 
-        Poco::Net::HTTPResponse response;
         auto response_body = receiveHTTPResponse(session, response);
         /// With `send_progress_in_http_headers`, a failed query can have the status 200
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK || response.has("X-ClickHouse-Exception-Code"))
@@ -627,30 +627,28 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
             have_error = true;
             error_code = parse<int>(response.get("X-ClickHouse-Exception-Code"));
         }
-        /// Keep only the end of the body. `readBig` leaves there what it received before the server broke the transfer
-        do
+        /// `readBig` leaves in `body` what it received before the server broke the transfer
+        while (response_body->readBig(body.data(), body.size()) == body.size())
         {
-            body.assign(1 << 20, '\0');
-        } while (response_body->readBig(body.data(), body.size()) == body.size());
+        }
     }
     catch (...)
     {
-        /// Either the server died, or a query failed after it sent a part of the result. Reconnect to find out
-        client_exception = std::make_unique<Exception>(
-            Exception(ErrorCodes::NETWORK_ERROR, "Error while sending a query over HTTP: {}", getCurrentExceptionMessage(false)));
-        fmt::print(stderr, "{}\n", client_exception->message());
         have_error = true;
-        error_code = ErrorCodes::NETWORK_ERROR;
-        connection->disconnect();
+        /// If a query fails after it sent a part of the result, the server ends the body with the exception, marked with the tag
+        const RE2 late_exception_re(
+            "__exception__\r\n" + response.get("X-ClickHouse-Exception-Tag", "") + "\r\nCode: (\\d+)", RE2::Latin1);
+        if (!RE2::PartialMatch(body, late_exception_re, &error_code))
+        {
+            /// Maybe the server died. Reconnect to find out
+            client_exception = std::make_unique<Exception>(
+                Exception(ErrorCodes::NETWORK_ERROR, "Error while sending a query over HTTP: {}", getCurrentExceptionMessage(false)));
+            fmt::print(stderr, "{}\n", client_exception->message());
+            error_code = ErrorCodes::NETWORK_ERROR;
+            connection->disconnect();
+        }
     }
 
-    /// If a query failed after it sent a part of the result, the exception is only at the end of the body
-    static const RE2 late_exception_re(R"((?s)Code: (\d+)[.,] .*\(version [^(]*\(?[^(]*$)", RE2::Latin1);
-    if (RE2::PartialMatch(body, late_exception_re, &error_code))
-    {
-        have_error = true;
-        client_exception.reset();
-    }
     if (have_error && !client_exception)
     {
         /// Marked as remote, otherwise a `LOGICAL_ERROR` of the server would abort the client
@@ -1375,8 +1373,8 @@ bool Client::buzzHouse()
                          gen.generateNextStatement(rg, sq1);
                          BuzzHouse::SQLQueryToString(full_query, sq1);
                          /// A transaction belongs to the native session
-                         if (connection_parameters.security == Protocol::Secure::Disable && sq1.single_query().has_explain()
-                             && rg.nextMediumNumber() < 6)
+                         if (fuzz_config->enable_http_client && connection_parameters.security == Protocol::Secure::Disable
+                             && sq1.single_query().has_explain() && rg.nextMediumNumber() < 6)
                          {
                              full_query.insert(0, gen.getNextHTTPPrefix(rg));
                          }

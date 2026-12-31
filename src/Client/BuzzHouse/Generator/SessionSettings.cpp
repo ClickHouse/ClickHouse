@@ -1458,7 +1458,6 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"http_response_buffer_size", CHSetting(highRange, {}, false)},
     {"http_skip_not_found_url_for_globs", trueOrFalseSettingNoOracle},
     {"http_wait_end_of_query", trueOrFalseSettingNoOracle},
-    {"http_write_exception_in_output_format", trueOrFalseSettingNoOracle},
     {"http_x_clickhouse_format_overrides_output_format", trueOrFalseSettingNoOracle},
     {"iceberg_compaction_data_cleanup",
      CHSetting(

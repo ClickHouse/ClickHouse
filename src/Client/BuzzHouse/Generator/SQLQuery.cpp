@@ -645,19 +645,21 @@ static String getNextHTTPParameters(RandomGenerator & rg)
         /// Small buffer sizes stress intermediate flushes in WriteBufferDecorator
         ret += "buffer_size=" + std::to_string(UINT32_C(1) << rg.randomInt<uint32_t>(0, 13)) + "&";
     }
-    if (rg.nextSmallNumber() < 4)
-    {
-        ret += "http_write_exception_in_output_format=" + std::to_string(static_cast<uint32_t>(rg.nextBool())) + "&";
-    }
     return ret;
 }
 
 String StatementGenerator::getNextHTTPURL(RandomGenerator & rg, const bool secure)
 {
     const auto & servers = secure ? fc.https_servers : fc.http_servers;
-    const String ret = (servers.empty() || rg.nextBool()) ? fc.getHTTPURL(secure)
-                                                          : fmt::format("http{}://{}", secure ? "s" : "", rg.pickRandomly(servers));
-    return ret + "/?" + getNextHTTPParameters(rg);
+    String ret = (servers.empty() || rg.nextBool()) ? fc.getHTTPURL(secure)
+                                                    : fmt::format("http{}://{}", secure ? "s" : "", rg.pickRandomly(servers));
+    ret += "/?" + getNextHTTPParameters(rg);
+    if (rg.nextSmallNumber() < 4)
+    {
+        /// Not for the statements the client sends over HTTP, it couldn't tell these exceptions from the result
+        ret += "http_write_exception_in_output_format=" + std::to_string(static_cast<uint32_t>(rg.nextBool())) + "&";
+    }
+    return ret;
 }
 
 /// The comment that makes the client send a statement over HTTP. It has the URL parameters and then the headers to

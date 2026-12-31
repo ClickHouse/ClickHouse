@@ -380,6 +380,7 @@ public:
     bool enable_backups = true;
     bool enable_renames = true;
     bool enable_failpoints = true;
+    bool enable_http_client = false;
     /// With a dolor connection, also create the lake and `File` tables Spark writes, not only the streaming ones
     bool dolor_spark_tables = true;
     bool allow_nasty_identifiers = false;

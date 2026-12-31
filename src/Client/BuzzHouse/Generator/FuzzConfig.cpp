@@ -544,6 +544,7 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
         {"enable_backups", [&](const JSONValue & v) { enable_backups = v.getBool(); }},
         {"enable_renames", [&](const JSONValue & v) { enable_renames = v.getBool(); }},
         {"enable_failpoints", [&](const JSONValue & v) { enable_failpoints = v.getBool(); }},
+        {"enable_http_client", [&](const JSONValue & v) { enable_http_client = v.getBool(); }},
         {"dolor_spark_tables", [&](const JSONValue & v) { dolor_spark_tables = v.getBool(); }},
         {"allow_nasty_identifiers", [&](const JSONValue & v) { allow_nasty_identifiers = v.getBool(); }},
         {"random_limited_values", [&](const JSONValue & v) { random_limited_values = v.getBool(); }},
