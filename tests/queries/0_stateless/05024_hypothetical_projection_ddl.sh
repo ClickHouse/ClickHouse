@@ -69,7 +69,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT name, settings FROM system.hypothetical_projections WHERE table = 't_hypo_proj_ddl' AND name = 'p_set';
 "
 
-echo "--- a projection invalidated by ALTER reports schema drift ---"
+echo "--- after an ALTER that invalidates a projection, EXPLAIN WHATIF fails with the error of ADD PROJECTION ---"
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS t_hypo_proj_drift;
     CREATE TABLE t_hypo_proj_drift (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a;
@@ -77,7 +77,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE HYPOTHETICAL PROJECTION p_c ON t_hypo_proj_drift (SELECT a, c ORDER BY c);
     ALTER TABLE t_hypo_proj_drift DROP COLUMN c SETTINGS mutations_sync = 2;
     EXPLAIN WHATIF SELECT a FROM t_hypo_proj_drift WHERE b = 1;
-" 2>&1 | grep -oE 'reason: +Hypothetical projection no longer matches the table' | awk '{$1=$1; print}'
+" 2>&1 | grep -m1 -oE 'UNKNOWN_IDENTIFIER'
 
 # the same MergeTree projection gates the real ADD PROJECTION enforces
 echo "--- commit_order needs the same gates as a real projection ---"
@@ -90,12 +90,12 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'accepted with gates on:', count() FROM system.hypothetical_projections WHERE table = 't_hypo_proj_co';
 "
 
-echo "--- disabling those gates later makes it not_applicable ---"
+echo "--- disabling those gates later makes EXPLAIN WHATIF fail with the error of ADD PROJECTION ---"
 $CLICKHOUSE_CLIENT -q "
     CREATE HYPOTHETICAL PROJECTION p_co ON t_hypo_proj_co INDEX b TYPE commit_order;
     ALTER TABLE t_hypo_proj_co MODIFY SETTING allow_commit_order_projection = 0;
     EXPLAIN WHATIF SELECT a FROM t_hypo_proj_co WHERE b = 1;
-" 2>&1 | grep -oE 'reason: +Hypothetical projection no longer matches the table' | awk '{$1=$1; print}'
+" 2>&1 | grep -m1 -oE 'BAD_ARGUMENTS'
 
 # allow_non_metadata_alters gates data-modifying ALTERs; ADD PROJECTION is metadata-only, so a
 # valid definition must still be accepted with it off

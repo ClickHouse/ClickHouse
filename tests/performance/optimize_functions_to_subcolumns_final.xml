@@ -7,6 +7,7 @@
     -->
     <settings>
         <max_insert_threads>4</max_insert_threads>
+        <optimize_on_insert>0</optimize_on_insert>
     </settings>
 
     <create_query>
@@ -15,12 +16,17 @@
         SETTINGS map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets'
     </create_query>
 
-    <!-- Several parts with disjoint key ranges so FINAL runs but nothing collapses (row count and read volume stay high). -->
-    <fill_query>INSERT INTO t_subcolumns_final SELECT number,             1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 10000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 20000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 30000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 40000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers_mt(10000000)</fill_query>
+    <!--
+        Several parts with disjoint key ranges so FINAL runs but nothing collapses (row count and read volume stay high).
+        No merge runs and `numbers` keeps the order, so every server reads the same parts. They have level 0: FINAL would
+        read disjoint parts of a higher level without merging them.
+    -->
+    <fill_query>SYSTEM STOP MERGES t_subcolumns_final</fill_query>
+    <fill_query>INSERT INTO t_subcolumns_final SELECT number,             1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 10000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 20000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 30000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t_subcolumns_final SELECT number + 40000000, 1, range(number % 20), toString(number), mapFromArrays(range(number % 20), range(number % 20)) FROM numbers(10000000)</fill_query>
 
     <query>SELECT count() FROM t_subcolumns_final FINAL WHERE NOT ignore(length(a))</query>
     <query>SELECT count() FROM t_subcolumns_final FINAL WHERE NOT ignore(length(m))</query>
