@@ -93,6 +93,7 @@
 #include <Storages/MergeTree/MergeTreeReadPoolProjectionIndex.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeSource.h>
+#include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/QueryConditionCacheReadRangesRefiner.h>
 #include <Storages/MergeTree/RuntimeFilterReadRangesRefiner.h>
 #include <Storages/MergeTree/SealGatedReadTransform.h>
@@ -1321,6 +1322,17 @@ static void loadIndexesForVirtualRows(const DataPartsVector & parts, bool read_i
 
     if (parts_to_load.size() < 2)
         return;
+
+    /// An index evicted from the cache before its virtual row is built would be loaded twice.
+    /// By default new entries can use only half of a full cache.
+    if (auto index_cache = parts_to_load.front()->storage.getPrimaryIndexCache())
+    {
+        size_t index_bytes = 0;
+        for (const auto & part : parts_to_load)
+            index_bytes += PrimaryIndexWeightFunction::PRIMARY_INDEX_CACHE_OVERHEAD + part->getIndexSizeFromFile().data_uncompressed;
+        if (index_bytes > index_cache->maxSizeInBytes() / 2)
+            return;
+    }
 
     ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::MERGETREE_INDEX);
     for (const auto & part : parts_to_load)
@@ -5492,12 +5504,15 @@ bool ReadFromMergeTree::everyPartHasVirtualRowBound(bool read_in_reverse) const
         return indexWithVirtualRowBound(*part.data_part, num_key_columns, read_in_reverse) != nullptr;
     };
 
+    if (parts.empty())
+        return true;
+
     /// Parts usually drop the same trailing key columns.
-    if (!parts.empty() && !has_bound(parts.front()))
+    if (!has_bound(parts.front()))
         return false;
 
     loadIndexesForVirtualRows(parts, read_in_reverse);
-    return std::ranges::all_of(parts, has_bound);
+    return std::all_of(std::next(parts.begin()), parts.end(), has_bound);
 }
 
 Block ReadFromMergeTree::makeVirtualRowHeader() const
