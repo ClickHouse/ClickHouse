@@ -644,7 +644,7 @@ void Client::processBuzzHouseHTTPQuery(const String & full_query)
         /// If a query fails after it sent a part of the result, the server ends the body with the exception, marked with the tag
         const RE2 late_exception_re(
             "__exception__\r\n" + response.get("X-ClickHouse-Exception-Tag", "") + "\r\nCode: (\\d+)", RE2::Latin1);
-        if (!RE2::PartialMatch(body, late_exception_re, &error_code))
+        if (error_code == 0 && !RE2::PartialMatch(body, late_exception_re, &error_code))
         {
             /// Maybe the server died. Reconnect to find out
             client_exception = std::make_unique<Exception>(
