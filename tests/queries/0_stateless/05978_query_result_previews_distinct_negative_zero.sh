@@ -19,7 +19,7 @@ import json, sys
 num_previews = 0
 for line in sys.stdin:
     num_previews += 1
-    rows = json.loads(line)['data'].rstrip('\n').split('\n')
+    rows = json.loads(line)['data'].splitlines()
     if len(rows) != 1:
         print('unexpected preview:', rows)
 print('ok' if num_previews > 0 else 'no previews')

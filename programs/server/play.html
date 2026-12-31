@@ -5603,6 +5603,10 @@ class QueryResultElement extends HTMLElement
             thead.appendChild(th);
         });
 
+        /// The selected cell belongs to the table that is replaced (e.g. a preview, by the next preview
+        /// or by the real result): keyboard navigation must not continue over the detached rows.
+        this.clearSelection();
+
         let table = this._dataTable;
         while (table.firstChild)
         {

@@ -14,14 +14,27 @@ SETTINGS="&query_result_previews=1&query_result_previews_min_interval_ms=0&query
 SETTINGS="${SETTINGS}&max_block_size=65536&max_threads=4&group_by_two_level_threshold=100000000&group_by_two_level_threshold_bytes=1000000000"
 SETTINGS="${SETTINGS}&max_bytes_before_external_group_by=0&max_bytes_ratio_before_external_group_by=0&enable_adaptive_aggregator=0"
 
-count_previews()
-{
-    ${CLICKHOUSE_CURL} -sS "${URL}${SETTINGS}&framing_output_format=JSONEachPacketString" -d "$1 FORMAT JSONCompactEachRow" | grep -c '"packet":"preview"'
-}
-
+# Prints whether there are previews, and the rows of the result (sorted), so that an exception or an
+# empty response is not mistaken for a successful query without previews.
 check()
 {
-    if [ "$(count_previews "$1")" -ge 1 ]; then echo "has previews"; else echo "no previews"; fi
+    ${CLICKHOUSE_CURL} -sS --fail-with-body "${URL}${SETTINGS}&framing_output_format=JSONEachPacketString" -d "$1 FORMAT JSONCompactEachRow" | python3 -c "
+import json, sys
+previews = 0
+rows = []
+for line in sys.stdin:
+    packet = json.loads(line)
+    kind = packet.get('packet')
+    if kind == 'preview':
+        previews += 1
+    elif kind == 'data':
+        rows += [json.loads(row) for row in packet['data'].splitlines()]
+    elif kind == 'exception':
+        print('exception:', line, end='')
+print('has previews' if previews else 'no previews')
+for row in sorted(' '.join(map(str, row)) for row in rows):
+    print(row)
+"
 }
 
 echo '--- a single aggregation'

@@ -26,6 +26,7 @@ ${CLICKHOUSE_CURL} -sS "${URL}" -d "
     FORMAT JSONCompactEachRow" | python3 -c "
 import json, sys
 previews = 0
+preview_rows = 0
 wrong = []
 data = ''
 for line in sys.stdin:
@@ -33,12 +34,15 @@ for line in sys.stdin:
     kind = packet.get('packet')
     if kind == 'preview':
         previews += 1
-        wrong += [row for row in packet['data'].splitlines() if json.loads(row) != ['8000', ',']]
+        rows = packet['data'].splitlines()
+        preview_rows += len(rows)
+        wrong += [row for row in rows if json.loads(row) != ['8000', ',']]
     elif kind == 'data':
         data += ''.join(json.dumps(json.loads(row), separators=(',', ':')) + '\\n' for row in packet['data'].splitlines())
     elif kind == 'exception':
         print(line, end='')
-print('has previews' if previews else 'no previews')
+# Empty previews (clearing the previous one) are allowed, but at least one preview has to carry the row.
+print('has previews' if previews and preview_rows else 'no previews with rows')
 print('wrong previews:', wrong)
 print(data, end='')
 "
