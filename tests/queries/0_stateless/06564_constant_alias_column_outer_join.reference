@@ -8,6 +8,11 @@
 2			0
 1	const	hi!	5	Nullable(String)
 2	\N	\N	\N	Nullable(String)
+-- LEFT, in the condition too
+1	const	hi!
+2		
+1	const	hi!
+2	\N	\N
 -- FULL
 0	3	const	lo!
 1	1	const	hi!
@@ -42,6 +47,38 @@ const	1
 -- USING
 const	const	const
 other	other	
+-- USING with different types, LEFT
+m	1	5	5	5	UInt64
+o	0	6	0	6	UInt64
+m	1	5	5	5	UInt64
+o	0	6	0	6	UInt64
+m	1	5	5	5	Nullable(UInt64)
+o	\N	6	\N	6	Nullable(UInt64)
+m	1	5	5	5	Nullable(UInt64)
+o	\N	6	\N	6	Nullable(UInt64)
+-- USING with different types, FULL
+	1	0	5	5	UInt64
+o	0	6	0	6	UInt64
+	1	0	5	5	UInt64
+o	0	6	0	6	UInt64
+\N	1	\N	5	5	Nullable(UInt64)
+o	\N	6	\N	6	Nullable(UInt64)
+\N	1	\N	5	5	Nullable(UInt64)
+o	\N	6	\N	6	Nullable(UInt64)
+-- USING with different types, RIGHT
+m	1	5	5	5	UInt64
+o	0	6	0	6	UInt64
+m	1	5	5	5	UInt64
+o	0	6	0	6	UInt64
+-- USING with different types, three tables
+\N	1	m	5	5	Nullable(UInt64)
+o	\N	o	\N	6	Nullable(UInt64)
+\N	1	m	5	5	Nullable(UInt64)
+o	\N	o	\N	6	Nullable(UInt64)
+q	0	7	\N	7
+	1	\N	5	5
+q	0	7	\N	7
+	1	\N	5	5
 -- the column stays a constant where no rows are filled
 1	const	1
 1	const	1
