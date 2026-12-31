@@ -205,7 +205,7 @@ public:
     std::shared_ptr<const S3::Client> tryGetS3StorageClient() override;
 
     StorageCredentialsProviderPtr getCredentialsProvider() const override { return credentials_provider; }
-    std::optional<String> getCredentialsIdentity() const override;
+    std::optional<String> getCredentialsIdentityForCacheKey() const override;
 
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }

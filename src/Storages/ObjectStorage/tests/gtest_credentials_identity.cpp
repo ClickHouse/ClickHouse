@@ -79,15 +79,15 @@ TEST(ObjectStorageCredentialsIdentity, GCSTokenIsPartOfIdentity)
     auto with_token_b = createStorage(createTokenProvider("token_b"));
     auto with_token_a_again = createStorage(createTokenProvider("token_a"));
 
-    const auto anonymous_identity = anonymous->getCredentialsIdentity();
-    const auto identity_a = with_token_a->getCredentialsIdentity();
-    const auto identity_b = with_token_b->getCredentialsIdentity();
+    const auto anonymous_identity = anonymous->getCredentialsIdentityForCacheKey();
+    const auto identity_a = with_token_a->getCredentialsIdentityForCacheKey();
+    const auto identity_b = with_token_b->getCredentialsIdentityForCacheKey();
     ASSERT_TRUE(anonymous_identity && identity_a && identity_b);
 
     EXPECT_NE(*identity_a, *identity_b);
     EXPECT_NE(*identity_a, *anonymous_identity);
     /// The same token keeps the same identity, so the caches still work.
-    EXPECT_EQ(with_token_a_again->getCredentialsIdentity(), identity_a);
+    EXPECT_EQ(with_token_a_again->getCredentialsIdentityForCacheKey(), identity_a);
 }
 
 /// The new token gives a new identity.
@@ -95,21 +95,21 @@ TEST(ObjectStorageCredentialsIdentity, GCSTokenRefreshChangesIdentity)
 {
     auto provider = createTokenProvider("token_a");
     auto storage = createStorage(provider);
-    const auto identity_a = storage->getCredentialsIdentity();
+    const auto identity_a = storage->getCredentialsIdentityForCacheKey();
     ASSERT_TRUE(identity_a);
 
     EXPECT_TRUE(provider->refreshRejected(provider->getGeneration()));
-    const auto refreshed_identity = storage->getCredentialsIdentity();
+    const auto refreshed_identity = storage->getCredentialsIdentityForCacheKey();
     ASSERT_TRUE(refreshed_identity);
     EXPECT_NE(*refreshed_identity, *identity_a);
-    EXPECT_EQ(*refreshed_identity, createStorage(createTokenProvider("refreshed_token"))->getCredentialsIdentity());
+    EXPECT_EQ(*refreshed_identity, createStorage(createTokenProvider("refreshed_token"))->getCredentialsIdentityForCacheKey());
 }
 
 /// An empty token does not authenticate, so it must not give the identity of all such readers.
 TEST(ObjectStorageCredentialsIdentity, EmptyGCSTokenHasNoIdentity)
 {
     auto storage = createStorage(createTokenProvider(""));
-    EXPECT_FALSE(storage->getCredentialsIdentity().has_value());
+    EXPECT_FALSE(storage->getCredentialsIdentityForCacheKey().has_value());
 }
 
 #endif

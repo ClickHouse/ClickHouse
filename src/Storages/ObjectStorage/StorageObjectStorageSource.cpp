@@ -2733,7 +2733,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                  && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
                      || format_filter_info->need_row_numbers))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
-            && object_storage->getCredentialsIdentity().has_value();
+            && object_storage->getCredentialsIdentityForCacheKey().has_value();
         if (!may_read_from_caches_only)
             open_object();
 
@@ -3212,7 +3212,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                      !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
                 object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
             /// The metadata from a listing proves only the permission to list the objects, not to read them.
-            auto credentials_identity = object_storage->getCredentialsIdentity();
+            auto credentials_identity = object_storage->getCredentialsIdentityForCacheKey();
             if (!credentials_identity && object_read_authorized)
                 credentials_identity = String{};
             object_with_metadata->credentials_identity_for_content_cache = std::move(credentials_identity);
@@ -3719,7 +3719,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = object_storage->getCredentialsIdentity())
+        if (auto credentials_identity = object_storage->getCredentialsIdentityForCacheKey())
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }

@@ -1056,9 +1056,9 @@ std::shared_ptr<const S3::Client> S3ObjectStorage::tryGetS3StorageClient()
     return client.get();
 }
 
-std::optional<String> S3ObjectStorage::getCredentialsIdentity() const
+std::optional<String> S3ObjectStorage::getCredentialsIdentityForCacheKey() const
 {
-    return client.get()->getCredentialsIdentity();
+    return client.get()->getCredentialsIdentityForCacheKey();
 }
 
 std::unique_ptr<S3Settings> S3ObjectStorage::getS3SettingsForExternalClients() const

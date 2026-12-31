@@ -689,7 +689,7 @@ public:
     /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
     /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
     /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
-    [[nodiscard]] virtual std::optional<String> getCredentialsIdentity() const { return std::nullopt; }
+    [[nodiscard]] virtual std::optional<String> getCredentialsIdentityForCacheKey() const { return std::nullopt; }
 
     /// Returns the inner (unwrapped) object storage for decorator types such as `CachedObjectStorage`.
     /// Returns nullptr for non-decorator types, meaning this storage is already the base.

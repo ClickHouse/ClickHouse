@@ -172,7 +172,7 @@ public:
 #endif
 
     [[nodiscard]] StorageCredentialsProviderPtr getCredentialsProvider() const override { return object_storage->getCredentialsProvider(); }
-    [[nodiscard]] std::optional<String> getCredentialsIdentity() const override { return object_storage->getCredentialsIdentity(); }
+    [[nodiscard]] std::optional<String> getCredentialsIdentityForCacheKey() const override { return object_storage->getCredentialsIdentityForCacheKey(); }
 
     ObjectStoragePtr getUnderlying() override { return object_storage; }
 

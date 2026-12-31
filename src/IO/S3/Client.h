@@ -259,7 +259,7 @@ public:
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider() const { return credentials_provider; }
 
     /// A hash of everything that authenticates the requests of the client. `std::nullopt` if it is not known.
-    std::optional<String> getCredentialsIdentity() const;
+    std::optional<String> getCredentialsIdentityForCacheKey() const;
 
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }

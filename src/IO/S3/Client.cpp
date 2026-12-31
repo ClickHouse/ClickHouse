@@ -468,7 +468,7 @@ bool Client::refreshCredentialsIfRejected(const Aws::S3::S3Error & error, UInt64
     return storage_credentials_provider->refreshRejected(generation);
 }
 
-std::optional<String> Client::getCredentialsIdentity() const
+std::optional<String> Client::getCredentialsIdentityForCacheKey() const
 {
     /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
     /// (with a bearer token), so the identity is not known.
