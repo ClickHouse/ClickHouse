@@ -1,5 +1,6 @@
 #include <Analyzer/Identifier.h>
 #include <base/defines.h>
+#include <Common/StringUtils.h>
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
@@ -61,6 +62,13 @@ void Identifier::popLast(size_t parts_to_remove_size)
         bool is_not_last = !parts.empty();
         full_name.resize(full_name.size() - (last_part_size + static_cast<size_t>(is_not_last)));
     }
+}
+
+void Identifier::toLowerASCII()
+{
+    for (auto & part : parts)
+        ::toLowerASCII(part);
+    ::toLowerASCII(full_name);
 }
 
 void IdentifierView::popFirst(size_t parts_to_remove_size)
