@@ -1,0 +1,89 @@
+-- explicit mixed-case columns over Distributed and cluster()/remote()
+1	alice
+2	bob
+1	alice
+2	bob
+1	alice
+2	bob
+-- SELECT * keeps the real column case in the header
+Id	UserName
+1	alice
+2	bob
+Id	UserName
+1	alice
+2	bob
+-- WHERE / GROUP BY / ORDER BY / aggregate alias / unaliased expression
+1	alice
+alice	1
+bob	1
+1
+2
+2
+3
+-- GLOBAL IN and GLOBAL JOIN with mixed-case keys
+1	alice
+1	alice
+-- two-level Distributed over Distributed
+1	alice
+2	bob
+Id	UserName
+1	alice
+2	bob
+-- parallel replicas: select-list alias in GROUP BY over a view
+alice	1
+bob	1
+-- parallel_replicas_custom_key: the key resolves ignoring case on the replica
+1000
+1000
+1000
+-- a view() subquery inside cluster() is resolved on the shard
+4
+4
+-- distributed INSERT ... SELECT ships the original query text; the shard resolves identifiers ignoring case
+2
+4
+-- the shard lower-cases result names and literals in them; the initiator maps them back by name
+0
+1
+id	name
+1	a
+2	A
+tostring(id)	concat(name, \'ABC\')
+1	aABC
+2	AABC
+1	2
+2	2
+0
+1
+id	name
+1	a
+2	A
+tostring(id)	concat(name, \'ABC\')
+1	aABC
+2	AABC
+1	2
+2	2
+-- the local-plan shard (cluster + prefer_localhost_replica = 1) maps lower-cased names back
+Id	UserName
+1	alice
+2	bob
+tostring(id)
+1
+2
+id	Id	UserName
+1	1	alice
+2	2	bob
+Id	UserName	id
+1	alice	1
+2	bob	2
+-- a JSON dynamic path keeps its written spelling through a shard
+1
+2
+2
+1
+1
+1
+2
+-- a stored view over a remote table is read as written on the shard too
+1	1
+1	1

@@ -320,11 +320,11 @@ The keys of a cursor are partition identifiers; a table without a partition key 
 
 ### Bounded streams {#bounded-streams}
 
-With `STREAM BOUNDED` the query reads the rows that the table has when the query starts, and ends.
+With `STREAM BOUNDED` the query reads the rows that the table has when the query starts, and ends. `WATERMARK`, `PROCTIME`, `TUMBLE` and `HOP` cannot be used with `STREAM BOUNDED`.
 
 ### Unordered streams {#unordered-streams}
 
-With `UNORDERED` the rows that are read in one step are returned in any order, and the order is kept only between the steps. This saves a sort. `UNORDERED` cannot be used together with `WATERMARK`.
+With `UNORDERED` the rows that are read in one step are returned in any order, and the order is kept only between the steps. This saves a sort. `UNORDERED` cannot be used together with `WATERMARK` or `PROCTIME`.
 
 ### Commit-order projection and min-max indexes {#commit-order-projection-and-min-max-indexes}
 
@@ -378,7 +378,6 @@ SELECT timeAttribute(), x FROM events STREAM PROCTIME;
 - Rows that are read together get the same time.
 - The rows are never out of order and never late, so `PROCTIME` has no expression.
 - The time is not stored. A row gets another time each time it is read: in another query, or in a query that continues from a cursor.
-- `PROCTIME` can be used together with `UNORDERED`.
 
 When the table gets no new rows, the watermark still follows the clock. `IDLE TIMEOUT INTERVAL n unit` after `PROCTIME` tells how long the stream waits for new rows before it moves the watermark to the current time. It is one second when it is not given.
 
@@ -389,7 +388,7 @@ A stream with `WATERMARK` or `PROCTIME` can be split into windows of time:
 - `TUMBLE INTERVAL size` makes windows of the length `size` that follow each other without a gap.
 - `HOP INTERVAL size EVERY INTERVAL slide` makes windows of the length `size` that start every `slide`. When `slide` is less than `size` the windows overlap, and a row belongs to every window that covers its time. `slide` cannot be greater than `size`.
 
-An interval has a fixed length and is a whole number of units of the type of the watermark column: days for `Date` and `Date32`, seconds for `DateTime`, and the smallest unit of its scale for `DateTime64`. With `PROCTIME` it is a whole number of milliseconds. Windows cannot be used with `STREAM BOUNDED`.
+An interval has a fixed length and is a whole number of units of the type of the watermark column: days for `Date` and `Date32`, seconds for `DateTime`, and the smallest unit of its scale for `DateTime64`. With `PROCTIME` it is a whole number of milliseconds.
 
 ## Window aggregation {#window-aggregation}
 
@@ -445,7 +444,7 @@ The following restrictions apply to unbounded streams:
 - Aggregation requires a `TUMBLE` or `HOP` window.
 
 These restrictions do not apply to `STREAM BOUNDED`.
-However, `TUMBLE` and `HOP` are supported only on unbounded streams.
+However, `WATERMARK`, `PROCTIME`, `TUMBLE` and `HOP` are supported only on unbounded streams.
 )DOCS_MD",
         .syntax = R"(
 SELECT ...

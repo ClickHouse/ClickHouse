@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/FailPoint.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -51,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <algorithm>
 #include <ranges>
@@ -65,6 +67,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_PROJECTION;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
@@ -354,6 +357,12 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     if (projection_definition->name.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name {} cannot contain a NUL byte", backQuote(projection_definition->name));
 
+    /// The maximum length of a file name (255) minus the longest affixes: `delete_tmp_<name>_<block number>.tmp_proj`.
+    static constexpr size_t max_name_length = 214;
+    if (mode == LoadingStrictnessLevel::CREATE && projection_definition->name.size() > max_name_length)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The max length of projection name is {}, current length is {}",
+            max_name_length, projection_definition->name.size());
+
     ProjectionDescription result;
     result.definition_ast = projection_definition->clone();
     result.name = projection_definition->name;
@@ -527,6 +536,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
 
+    /// The projection is computed in the time zone of background merges, so its columns have this time zone, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
@@ -666,6 +677,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         }
     }
 
+    setPartColumnCodecs(metadata_columns, columns);
     metadata.setColumns(std::move(metadata_columns));
     /// `partition_key` is the parent's, and a read through this projection materializes the parent's
     /// partition values, so the produced key is derived from the parent's columns.
@@ -737,6 +749,8 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.name = MINMAX_COUNT_PROJECTION_NAME;
     result.query_ast = select_query->cloneToASTSelect();
 
+    /// The values of the partition key have the time zone of background merges, as in `KeyDescription`.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, query_context);
     result.sample_block = planner.getHeaderOfAggregateProjection();
 
@@ -923,6 +937,8 @@ Block ProjectionDescription::calculateByQuery(
     auto sink = std::make_shared<ProjectionDataSink>(builder->getSharedHeader(), block.rows());
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     pipeline.complete(sink);
+    /// One block: run on the calling thread, so the thread-local state of the caller applies to the projection expressions.
+    pipeline.setNumThreads(1);
     CompletedPipelineExecutor executor(pipeline);
     executor.execute();
 
