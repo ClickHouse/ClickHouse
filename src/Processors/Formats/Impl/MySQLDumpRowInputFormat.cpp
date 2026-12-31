@@ -1295,16 +1295,16 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
 }
 
 /// Skip a '...' string of a row.
-static void skipQuotedString(ReadBuffer & in, MySQLDumpCharset charset)
+static void skipQuotedString(ReadBuffer & in, const MySQLDumpSessionState & state)
 {
     assertChar('\'', in);
     do
-        copyQuotedString<'\''>(in, nullptr, /*backslash_escapes=*/ true, charset);
+        copyQuotedString<'\''>(in, nullptr, state.backslash_escapes != false, state.charsetOrOther());
     while (checkChar('\'', in));
 }
 
 /// Skip the values of a row up to its closing `)`, which is not consumed. Parentheses inside quoted strings do not count.
-static void skipRowValues(ReadBuffer & in, MySQLDumpCharset charset)
+static void skipRowValues(ReadBuffer & in, const MySQLDumpSessionState & state)
 {
     size_t depth = 0;
     while (!in.eof())
@@ -1315,7 +1315,7 @@ static void skipRowValues(ReadBuffer & in, MySQLDumpCharset charset)
             continue;
 
         if (*pos == '\'')
-            skipQuotedString(in, charset);
+            skipQuotedString(in, state);
         else if (*pos == '(')
         {
             ++depth;
@@ -1472,8 +1472,7 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
     size_t num_rows = 0;
     while (!in->eof() && num_rows < max_block_size)
     {
-        const MySQLDumpCharset charset = session.state.charsetOrOther();
-        if (charset == MySQLDumpCharset::Other)
+        if (session.state.charsetOrOther() == MySQLDumpCharset::Other)
         {
             ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
             skipEndOfInsertQueryIfNeeded(*in, table_name, session);
@@ -1481,7 +1480,7 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
         else
         {
             skipStartOfRow(*in);
-            skipRowValues(*in, charset);
+            skipRowValues(*in, session.state);
             skipEndOfRow(*in, table_name, session);
         }
         ++num_rows;
@@ -1560,10 +1559,9 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
 void MySQLDumpRowInputFormat::skipField()
 {
     skipBinaryIntroducerIfAny(*in);
-    const MySQLDumpCharset charset = session.state.charsetOrOther();
-    if (charset != MySQLDumpCharset::Other && !in->eof() && *in->position() == '\'')
+    if (session.state.charsetOrOther() != MySQLDumpCharset::Other && !in->eof() && *in->position() == '\'')
     {
-        skipQuotedString(*in, charset);
+        skipQuotedString(*in, session.state);
         return;
     }
     NullOutput out;

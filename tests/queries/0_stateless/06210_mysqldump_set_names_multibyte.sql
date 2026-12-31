@@ -59,6 +59,9 @@ INSERT INTO `t` VALUES (_binary '$$, unhex('955C'), $$'),(_binary '\0\Z');$$));
 SELECT id FROM format(MySQLDump, 'id Int32', concat($$/*!50503 SET NAMES sjis */;
 INSERT INTO `t` (`s`, `id`) VALUES ('$$, unhex('955C'), $$',1),('$$, unhex('955C'), $$',2);$$)) ORDER BY id
 SETTINGS input_format_skip_unknown_fields = 1, input_format_mysql_dump_map_column_names = 1;
+SELECT id FROM format(MySQLDump, 'id Int32', concat($$SET NAMES sjis, sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO `t` (`s`, `id`) VALUES ('$$, unhex('5C955C'), $$',1),('a\',2);$$)) ORDER BY id
+SETTINGS input_format_skip_unknown_fields = 1, input_format_mysql_dump_map_column_names = 1;
 
 -- Another table's INSERT is skipped.
 SELECT x FROM format(MySQLDump, 'x String', concat($$/*!50503 SET NAMES sjis */;
@@ -84,3 +87,9 @@ INSERT INTO FUNCTION file(currentDatabase() || '_mysqldump_set_names_multibyte_h
 INSERT INTO `t` VALUES ('$$, unhex('955C'), $$',0x41),('x',0x4243);
 $$) SETTINGS engine_file_truncate_on_insert = 1;
 SELECT count() FROM file(currentDatabase() || '_mysqldump_set_names_multibyte_hex.sql', 'MySQLDump', 's String, b String') SETTINGS optimize_trivial_count_query = 1, optimize_count_from_files = 1, use_cache_for_count_from_files = 0;
+
+-- count() with `NO_BACKSLASH_ESCAPES`, where a `\` before the closing quote is a byte.
+INSERT INTO FUNCTION file(currentDatabase() || '_mysqldump_set_names_multibyte_mode.sql', 'RawBLOB') SELECT concat($$SET NAMES sjis, sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO `t` VALUES ('$$, unhex('5C955C'), $$'),('a\'),('b');
+$$) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT count() FROM file(currentDatabase() || '_mysqldump_set_names_multibyte_mode.sql', 'MySQLDump', 's String') SETTINGS optimize_trivial_count_query = 1, optimize_count_from_files = 1, use_cache_for_count_from_files = 0;
