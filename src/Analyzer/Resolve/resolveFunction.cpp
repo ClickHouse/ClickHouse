@@ -66,6 +66,7 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -98,6 +99,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_function_early_short_circuit;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsBool execute_exists_as_scalar_subquery;
@@ -280,7 +282,12 @@ bool isGroupConcatWithSeparatorArgument(const FunctionNode & function_node, cons
         return false;
 
     const auto & function_name = function_node.getFunctionName();
-    auto arguments_count = getGroupConcatArgumentsCountWithSeparator(function_name);
+    String aggregate_function_name = function_name;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        if (auto registered_name = AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(function_name))
+            aggregate_function_name = std::move(*registered_name);
+
+    auto arguments_count = getGroupConcatArgumentsCountWithSeparator(aggregate_function_name);
     return arguments_count && function_node.getArguments().getNodes().size() == *arguments_count
         && (function_node.isWindowCall()
             || (!UserDefinedSQLFunctionFactory::instance().tryGet(function_name)
@@ -289,6 +296,13 @@ bool isGroupConcatWithSeparatorArgument(const FunctionNode & function_node, cons
 
 namespace
 {
+
+bool isUserDefinedFunctionName(const String & name, const ContextPtr & context)
+{
+    return UserDefinedSQLFunctionFactory::instance().has(name)
+        || UserDefinedExecutableFunctionFactory::has(name, context) /// NOLINT(readability-static-accessed-through-instance)
+        || UserDefinedWebAssemblyFunctionFactory::instance().has(name);
+}
 
 /// The arity of a registered function name, or nothing when no function with this name is
 /// registered. Used by the rewrites that turn a function name into a lambda (the bare function
@@ -311,49 +325,27 @@ struct RegisteredFunctionArity
   * must stay strictly non-throwing — it runs before column/alias resolution, so a throw would
   * break the documented "column/alias names take priority" contract and would also be
   * disruptive for queries run with `terminate_on_any_exception` enabled.
+  *
+  * With `Case::Insensitive` a built-in function is found ignoring case, after the UDFs of exactly this name.
   */
-std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const String & function_name, const ContextPtr & context)
+std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(
+    const String & function_name, const ContextPtr & context, FunctionFactory::Case case_sensitiveness)
 {
-    auto resolver = FunctionFactory::instance().tryGet(function_name, context);
-    if (!resolver && UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
-    {
-        /// `has` first: `tryGet` instantiates `UserDefinedFunction` with empty parameters,
-        /// whose constructor throws `BAD_ARGUMENTS` when the UDF declares command parameters.
-        /// Such UDFs cannot be turned into a lambda anyway (we have no parameters to supply),
-        /// so swallow `BAD_ARGUMENTS` and let identifier resolution proceed.
-        try
-        {
-            resolver = UserDefinedExecutableFunctionFactory::tryGet(function_name, context);
-        }
-        catch (const Exception & e)
-        {
-            if (e.code() != ErrorCodes::BAD_ARGUMENTS)
-                throw;
-        }
-    }
-    if (!resolver)
-    {
-        /// Use `tryGet` (returns nullptr if missing) instead of `has` + `get`:
-        /// a `has` + `get` sequence has a TOCTOU race with concurrent
-        /// `DROP FUNCTION`, where `get` would throw `RESOURCE_NOT_FOUND`
-        /// and preempt the documented "column/alias names take priority"
-        /// behavior.
-        resolver = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(function_name, context);
-    }
-
-    if (resolver)
-        return RegisteredFunctionArity{resolver->getNumberOfArguments(), resolver->isVariadic()};
+    /// A probe is not a use: the factories must not record the function for `query_log` or `make_distributed_plan`.
+    Context::SuppressQueryFactoriesInfoScope suppress_factories_info;
 
     if (ASTPtr stored_udf_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name))
     {
         /// A `CREATE FUNCTION ... LANGUAGE WASM` definition is kept in the same storage and
         /// outlives the engine that runs it: after a restart with
         /// `allow_experimental_webassembly_udf` turned off, or on a build without a WebAssembly
-        /// engine at all, the definition is still stored while the registry probed above is
+        /// engine at all, the definition is still stored while the registry of the engine is
         /// empty. Take the arity from the stored definition anyway, so that resolving the
         /// rewritten call reports that WebAssembly support is unavailable instead of failing as
         /// an unknown identifier. A WebAssembly UDF declares its arguments in the statement.
-        if (const auto * wasm_function_query = stored_udf_ast->as<ASTCreateWasmFunctionQuery>())
+        /// An executable UDF of the same name, which a configuration file can add later, wins in the call.
+        const auto * wasm_function_query = stored_udf_ast->as<ASTCreateWasmFunctionQuery>();
+        if (wasm_function_query && !UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
             return RegisteredFunctionArity{wasm_function_query->getNumberOfArguments(), false};
 
         if (const auto * create_function_query = stored_udf_ast->as<ASTCreateSQLFunctionQuery>())
@@ -373,6 +365,22 @@ std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const Strin
             }
         }
     }
+
+    /// An executable UDF with command parameters throws `BAD_ARGUMENTS` without them. It cannot be turned into a lambda anyway.
+    try
+    {
+        if (auto resolver = tryGetOrdinaryFunction(function_name, context))
+            return RegisteredFunctionArity{resolver->getNumberOfArguments(), resolver->isVariadic()};
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::BAD_ARGUMENTS)
+            throw;
+    }
+
+    if (case_sensitiveness == FunctionFactory::Case::Insensitive && !isUserDefinedFunctionName(function_name, context))
+        if (auto function = FunctionFactory::instance().tryGet(function_name, context, case_sensitiveness))
+            return RegisteredFunctionArity{function->getNumberOfArguments(), function->isVariadic()};
 
     return {};
 }
@@ -668,7 +676,8 @@ bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const Identif
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveSyntaxEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -704,7 +713,8 @@ bool hasLateAttachedTableFilter(
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveSyntaxEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -916,7 +926,7 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     if (!time_attribute)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK. In scope {}",
+            "Function {} reads the column {} of a stream and can be used only in a query that reads a table as a stream with WATERMARK or PROCTIME. In scope {}",
             getStreamColumnAccessorName(stream_column),
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
@@ -941,7 +951,7 @@ void validateLambdaArgumentNames(const LambdaNode & lambda, const IdentifierReso
 
     if (std::ranges::any_of(query_scope->table_expression_node_to_data, reads_stream))
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
-            "Lambda {} is in a query that reads a table as a stream with WATERMARK, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
+            "Lambda {} is in a query that reads a table as a stream with WATERMARK or PROCTIME, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
             lambda.formatASTForErrorMessage(),
             *it,
             scope.scope_node->formatASTForErrorMessage());
@@ -973,7 +983,11 @@ static DataTypePtr getLeastSupertypeForInArrayElements(
     for (const auto & arg : array_elements)
         arg_types.push_back(arg->getResultType());
 
-    return tryGetLeastSupertype(arg_types);
+    auto common_type = tryGetLeastSupertype(arg_types);
+    if (!common_type)
+        return nullptr;
+
+    return promoteBoolForComparison(std::move(common_type), arg_types);
 }
 
 template <typename CastNodeToType>
@@ -1036,11 +1050,14 @@ static bool inFunctionComparesNulls(std::string_view function_name)
         || function_name == "globalNotNullIn";
 }
 
-static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodePtr & tuple_value, size_t tuple_size)
+static QueryTreeNodePtr makeTupleHasNoNullElementsPredicate(const QueryTreeNodePtr & tuple_value, const DataTypes & key_types)
 {
     QueryTreeNodePtr result;
-    for (size_t i = 0; i != tuple_size; ++i)
+    for (size_t i = 0; i != key_types.size(); ++i)
     {
+        if (inKeyKeepsNullAsValue(key_types[i]))
+            continue;
+
         auto tuple_element_function = std::make_shared<FunctionNode>("tupleElement");
         tuple_element_function->getArguments().getNodes().push_back(tuple_value->clone());
         tuple_element_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(static_cast<UInt64>(i + 1)));
@@ -1230,15 +1247,17 @@ static void validateInColumnsCountMatch(const QueryTreeNodePtr & in_first_argume
         else if (const auto * in_table_node = in_second_argument->as<TableNode>())
         {
             /// `x IN table` is a documented equivalent of `x IN (SELECT * FROM table)`: the set is
-            /// built from the table's ordinary columns (a `StorageSet` keeps its declared columns,
-            /// other tables build the set in the Planner). The `TableNode` is left intact above
+            /// built from the table's ordinary columns (the key of a `StorageSet` also has the `MATERIALIZED`
+            /// columns, other tables build the set in the Planner). The `TableNode` is left intact above
             /// rather than rewritten into a subquery, so derive the right-side columns from the
             /// storage snapshot here - the same columns the table-function rewrite selects. Without
             /// this, an empty one-column table lets `(1, 1) IN table` reach `FunctionIn`'s empty-set
             /// fast path and silently return `0` instead of throwing `NUMBER_OF_COLUMNS_DOESNT_MATCH`.
             if (const auto & storage_snapshot = in_table_node->getStorageSnapshot())
             {
-                auto table_columns = storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary));
+                const auto columns_kind
+                    = getSetStorageFromTable(in_table_node->getStorage()) ? GetColumnsOptions::AllPhysical : GetColumnsOptions::Ordinary;
+                auto table_columns = storage_snapshot->getColumns(GetColumnsOptions(columns_kind));
                 right_projection_columns = NamesAndTypes(table_columns.begin(), table_columns.end());
                 right_columns_determined = true;
             }
@@ -1406,19 +1425,23 @@ QueryTreeNodePtr QueryAnalyzer::makeNullSafeHas(
     has_fn->getArguments().getNodes().push_back(element_arg);
 
     QueryTreeNodePtr in_result = has_fn;
-    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL
-    /// element never matches, while `has` compares the tuples as values, where equal NULL elements match.
-    /// Guard the elements to preserve the `IN` semantics; a single key needs no guard, its NULL fields are
-    /// values.
-    if (const size_t key_column_count = getInKeyColumnTypes(element_arg->getResultType()).size(); key_column_count > 1)
+    /// `IN` compares the columns of a multi-column key separately, and with `transform_null_in = 0` a NULL element of a
+    /// nullable key column never matches, while `has` compares the tuples as values, where equal NULL elements match.
+    /// Guard those elements to preserve the `IN` semantics; a `Variant` or `Dynamic` NULL is a value (see
+    /// `inKeyKeepsNullAsValue`), and a single key needs no guard, its NULL fields are values.
+    const DataTypes key_types = getInKeyColumnTypes(element_arg->getResultType());
+    if (key_types.size() > 1)
     {
-        auto and_fn = std::make_shared<FunctionNode>("and");
-        and_fn->getArguments().getNodes() =
+        if (auto elements_are_not_null = makeTupleHasNoNullElementsPredicate(element_arg, key_types))
         {
-            makeTupleHasNoNullElementsPredicate(element_arg, key_column_count),
-            std::move(in_result),
-        };
-        in_result = std::move(and_fn);
+            auto and_fn = std::make_shared<FunctionNode>("and");
+            and_fn->getArguments().getNodes() =
+            {
+                std::move(elements_are_not_null),
+                std::move(in_result),
+            };
+            in_result = std::move(and_fn);
+        }
     }
 
     auto null_const = std::make_shared<ConstantNode>(
@@ -1584,7 +1607,10 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     const DataTypePtr & target_type,
     IdentifierResolveScope & scope)
 {
-    if (node->getResultType()->equals(*target_type))
+    /// `equals` does not tell `Bool` from `UInt8`, so a cast of a `Bool` to an `UInt8` is kept: a function that infers its
+    /// type from the arguments, such as `array`, would otherwise take the `Bool` back.
+    const auto & node_type = node->getResultType();
+    if (node_type->equals(*target_type) && promoteBoolForComparison(node_type, {target_type}) == node_type)
         return node;
 
     auto cast_node = std::make_shared<FunctionNode>("CAST");
@@ -1658,7 +1684,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// The parser cannot distinguish the single element array constructor `ARRAY[x]` from subscripting
     /// a column named `ARRAY`, and parses it as a subscript. If there is no such column, it is the constructor.
     /// Only the bracket syntax is rewritten, not an explicit `arrayElement(array, x)` call.
-    if (function_name == "arrayElement"
+    if (equalsCaseInsensitive(function_name, "arrayElement")
         && function_node_ptr->isOperator()
         && !function_node_ptr->isWindowCall()
         && function_node_ptr->getParameters().getNodes().empty()
@@ -1698,11 +1724,47 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
+    /// A resolved function is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
+    }
+
+    bool is_aggregate_or_grouping_function
+        = !lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr);
+
+    /// `enable_case_insensitive_syntax`: the call is lower-cased, so find the function ignoring case and use its registered
+    /// name below. The node keeps the lower-cased name for the result column. A UDF of exactly this name wins.
+    if (!lambda_expression_untyped && scope.isCaseInsensitiveSyntaxEnabled())
+    {
+        const bool is_window_call = function_node_ptr->isWindowCall();
+        const bool is_user_defined_function = isUserDefinedFunctionName(function_name, scope.context);
+        if (!is_user_defined_function)
+        {
+            std::optional<String> registered_name;
+            if (is_window_call)
+                registered_name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name);
+            else if (auto function = FunctionFactory::instance().tryGet(function_name, scope.context, FunctionFactory::Case::Insensitive))
+                registered_name = function->getName();
+
+            if (!registered_name)
+                registered_name = AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(function_name);
+            /// Only for the error about a missing OVER clause.
+            if (!registered_name && !is_window_call)
+                registered_name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name);
+
+            if (registered_name)
+                function_name = std::move(*registered_name);
+        }
+
+        is_aggregate_or_grouping_function = !is_user_defined_function
+            && ((!is_window_call && AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
+                || function_name == "grouping");
+        if (!scope.expressions_in_resolve_process_stack.empty()
+            && scope.expressions_in_resolve_process_stack.getTop() == node)
+            scope.expressions_in_resolve_process_stack.setTopIsAggregateOrGroupingFunction(is_aggregate_or_grouping_function);
     }
 
     /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
@@ -1710,7 +1772,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (lambda_expression_untyped
         && !scope.expressions_in_resolve_process_stack.empty()
         && scope.expressions_in_resolve_process_stack.getTop() == node)
-        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+        scope.expressions_in_resolve_process_stack.setTopIsAggregateOrGroupingFunction(false);
 
     /// `groupConcat(x, sep)` is `groupConcat(sep)(x)`. A scoped lambda, a SQL UDF or an executable UDF
     /// with this name keeps its arguments.
@@ -1960,6 +2022,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     identifier.getFullName(),
                     scope.scope_node->formatASTForErrorMessage());
 
+            String first_argument_name = identifier.getFullName();
             if (is_special_function_dict_get)
             {
                 /// Check access before reading the dictionary definition, so that a user without access learns nothing
@@ -1970,7 +2033,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             else
             {
                 auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-                    identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage).resolved_identifier;
+                    identifier, scope.context, scope.allow_compound_table_identifier_qualification,
+                    scope.isCaseInsensitiveSyntaxEnabled(), replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -1985,9 +2049,15 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         function_name,
                         identifier.getFullName(),
                         scope.scope_node->formatASTForErrorMessage());
+
+                /// `joinGet` finds the table by this name again: pass the real one, for a temporary table the session name.
+                if (scope.isCaseInsensitiveSyntaxEnabled())
+                    first_argument_name = table_node_typed.isTemporaryTable()
+                        ? table_node_typed.getTemporaryTableName()
+                        : table_node_typed.getStorageID().getFullTableName();
             }
 
-            first_argument = std::make_shared<ConstantNode>(identifier.getFullName());
+            first_argument = std::make_shared<ConstantNode>(first_argument_name);
         }
     }
 
@@ -2313,6 +2383,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * parameters (e.g. `arrayPartialSort`), variadic inner functions may need an
       * explicit lambda.
       */
+    const auto name_case
+        = scope.isCaseInsensitiveSyntaxEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive;
     {
         auto & argument_nodes = function_node_ptr->getArguments().getNodes();
         size_t argument_nodes_size = argument_nodes.size();
@@ -2335,7 +2407,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     {
                         const auto & identifier_name = identifier.getFullName();
 
-                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context))
+                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context, name_case))
                         {
                             /// Determine the lambda arity:
                             /// - Inner function with fixed arity: use it directly. This handles
@@ -2412,8 +2484,15 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         IsHigherOrderFunction is_higher_order_function = [&](const String & name)
         {
-            auto resolver = FunctionFactory::instance().tryGet(name, scope.context);
+            const bool ignore_case = name_case == FunctionFactory::Case::Insensitive && !isUserDefinedFunctionName(name, scope.context);
+            auto resolver = FunctionFactory::instance().tryGet(
+                name, scope.context, ignore_case ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
             return resolver && resolver->isHigherOrderFunction();
+        };
+
+        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree, size_t created_nodes)
+        {
+            countLambdaCopy(tree, scope, created_nodes);
         };
 
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
@@ -2427,7 +2506,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             auto function_lookup = tryResolveIdentifier({operand_identifier, IdentifierLookupContext::FUNCTION}, scope, {});
             if (function_lookup.resolved_identifier && function_lookup.resolved_identifier->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                countLambdaCopy(function_lookup.resolved_identifier, scope);
                 return function_lookup.resolved_identifier->clone();
+            }
 
             /// Mirroring the bare-function-name rewrite above, a column or an alias with the same
             /// name keeps priority over a registered function (and over the placeholder syntax):
@@ -2441,7 +2523,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     backQuote(operand_identifier.getFullName()),
                     scope.scope_node->formatASTForErrorMessage());
 
-            auto operand_arity = tryGetRegisteredFunctionArity(operand_identifier.getFullName(), scope.context);
+            const auto & operand_name = operand_identifier.getFullName();
+            auto operand_arity = tryGetRegisteredFunctionArity(operand_name, scope.context, name_case);
             if (!operand_arity)
                 return nullptr;
 
@@ -2452,8 +2535,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Cannot compose the variadic function {}: its number of arguments is not known. "
                         "Use argument placeholders: {}(_1, ..., _N). In scope {}",
-                        backQuote(operand_identifier.getFullName()),
-                        operand_identifier.getFullName(),
+                        backQuote(operand_name),
+                        operand_name,
                         scope.scope_node->formatASTForErrorMessage());
                 lambda_arity = *required_arity;
             }
@@ -2465,7 +2548,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             Names lambda_argument_names;
             lambda_argument_names.reserve(lambda_arity);
 
-            auto function_call = std::make_shared<FunctionNode>(operand_identifier.getFullName());
+            auto function_call = std::make_shared<FunctionNode>(operand_name);
             auto & function_call_arguments = function_call->getArguments().getNodes();
             function_call_arguments.reserve(lambda_arity);
 
@@ -2486,7 +2569,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & argument_node : argument_nodes)
         {
             if (isFunctionComposition(*argument_node))
-                argument_node = fuseCompositionToLambda(argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function);
+                argument_node = fuseCompositionToLambda(
+                    argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the
@@ -2538,7 +2622,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
     /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
     /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
-    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
+    if (is_aggregate_or_grouping_function)
     {
         for (auto & argument : function_node_ptr->getArguments().getNodes())
             restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
@@ -2547,7 +2631,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Mask arguments if needed
     if (!canDisplaySecrets(scope.context))
     {
-        if (SecretArgumentsResult secret_arguments = findSecretArguments(*function_node_ptr); secret_arguments.hasSecrets())
+        if (SecretArgumentsResult secret_arguments = findSecretArguments(*function_node_ptr, function_name); secret_arguments.hasSecrets())
         {
             auto & argument_nodes = function_node_ptr->getArgumentsNode()->as<ListNode &>().getNodes();
 
@@ -2566,7 +2650,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// constant inside it so no fragment of the secret leaks; returns whether any literal was
             /// hidden. A slot that carries no literal (a plaintext like `toString(number)` or a key
             /// held in a column) exposes nothing in the query text, so it is left as is.
-            std::function<bool(const QueryTreeNodePtr &)> mask_secret_constants = [&](const QueryTreeNodePtr & subtree)
+            auto mask_secret_constants = [&](this const auto& self, const QueryTreeNodePtr & subtree)
             {
                 if (auto * constant = subtree->as<ConstantNode>())
                 {
@@ -2576,7 +2660,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool masked_any = false;
                 for (const auto & child : subtree->getChildren())
                     if (child)
-                        masked_any |= mask_secret_constants(child);
+                        masked_any |= self(child);
                 return masked_any;
             };
 
@@ -3094,7 +3178,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             /// A deferred right side of `IN` needs no column: it becomes a set, unless the call is folded with a constant left side.
             if (!(is_special_function_in && function_argument_index == 1 && !all_arguments_constants
-                  && constant_node->tryGetDeferredField()))
+                  && constant_node->tryGetDeferredValues()))
                 argument_column.column = constant_node->getColumn();
             argument_column.type = constant_node->getResultType();
             argument_is_deterministic = constant_node->isDeterministic();
@@ -3118,22 +3202,20 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     /// Calculate function projection name
     ProjectionNames result_projection_names = { calculateFunctionProjectionName(node, parameters_projection_names, arguments_projection_names) };
 
-    ASTPtr user_defined_function = nullptr;
     /** Try to resolve function as
       * 1. Lambda function in current scope. Example: WITH (x -> x + 1) AS lambda SELECT lambda(1);
       * 2. Lambda function from sql user defined functions.
       * 3. Special `untuple` function.
       * 4. Special `grouping` function.
       * 5. Window function.
-      * 6. Executable user defined function.
-      * 7. Ordinary function.
-      * 8. Aggregate function.
+      * 6. Ordinary function, see `tryGetOrdinaryFunction`.
+      * 7. Aggregate function.
       *
       * TODO: Provide better error hints.
       */
     if (!function_node.isWindowCall())
     {
-        user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
+        const ASTPtr user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
 
         bool inlines_sql_udf = false;
         bool inlines_sql_udf_by_name = false;
@@ -3359,7 +3441,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             argument_types = window_function_factory.bindArgumentTypes(function_name, std::move(argument_types), scope.context->getSettingsRef());
             for (size_t i = 0; i < function_arguments.size(); ++i)
                 if (!function_arguments[i]->getResultType()->equals(*argument_types[i]))
-                    function_arguments[i] = castNodeToType(function_arguments[i], argument_types[i], scope);
+                    function_arguments[i] = createCastFunction(function_arguments[i], argument_types[i], scope.context);
 
             function_node.resolveAsWindowFunction(window_function_factory.get(function_name, action, argument_types, parameters));
         }
@@ -3386,28 +3468,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         return result_projection_names;
     }
 
-    FunctionOverloadResolverPtr function = UserDefinedExecutableFunctionFactory::instance().tryGet(function_name, scope.context, parameters); /// NOLINT(readability-static-accessed-through-instance)
-    /// Executable UDFs may have parameters. They are checked in UserDefinedExecutableFunctionFactory.
-    bool can_have_parameters = (function != nullptr);
-
-    if (!function)
-    {
-        if (const auto * create_function_query = typeid_cast<const ASTCreateWasmFunctionQuery *>(user_defined_function.get()))
-        {
-            UNUSED(create_function_query);
-            UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(scope.context);
-            function = UserDefinedWebAssemblyFunctionFactory::instance().get(function_name, scope.context);
-        }
-    }
+    FunctionOverloadResolverPtr function = tryGetOrdinaryFunction(function_name, scope.context, parameters);
 
     FunctionBasePtr * function_base_cache = nullptr;
     std::optional<std::pair<IQueryTreeNode::Hash, bool>> function_cache_key;
 
-    if (!function)
+    if (function)
     {
-        function = FunctionFactory::instance().tryGet(function_name, scope.context);
-        can_have_parameters = false;
-
         /// This is a hack to allow a query like `select randConstant(), randConstant(), randConstant()`.
         /// A non-deterministic function like `randConstant` returns a different value on every `build`,
         /// so syntactically-identical calls must share the same built `FunctionBase` to fold to the same
@@ -3437,17 +3504,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         /// the shard query and the local plan disagree on the header. Hence for them the flag is a part
         /// of the key. Other functions (`randConstant`, `now64`, ...) do not depend on it and must keep
         /// a single value for the whole query, so they are shared regardless of the flag.
-        if (function && !function->isDeterministic() && !function->isStateful()
+        if (!function->isDeterministic() && !function->isStateful()
             && function->isDeterministicInScopeOfQuery())
         {
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
             function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
             function_base_cache = &functions_cache[*function_cache_key];
         }
-    }
 
-    if (function)
-    {
         checkFunctionNodeHasEmptyNullsAction(function_node);
         function = bindStreamColumnAccessor(function, scope);
     }
@@ -3494,11 +3558,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         function_node.resolveAsAggregateFunction(std::move(aggregate_function));
 
         return result_projection_names;
-    }
-
-    if (!parameters.empty() && !can_have_parameters)
-    {
-        throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Function {} is not parametric", function_name);
     }
 
     /** For lambda arguments we need to initialize lambda argument types DataTypeFunction using `getLambdaArgumentTypes` function.
@@ -3732,21 +3791,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         else
             function_base = function->build(argument_columns);
 
-        bool allow_constant_folding = true;
-
-        auto * nearest_join_query_scope = scope.joins_count > 0 ? scope.getNearestQueryScope() : nullptr;
-        auto * nearest_join_query_scope_query_node = nearest_join_query_scope ? nearest_join_query_scope->scope_node->as<QueryNode>() : nullptr;
-        const auto * join_node = nearest_join_query_scope_query_node ? nearest_join_query_scope_query_node->getJoinTreeNode()->as<JoinNode>() : nullptr;
-        if (join_node && join_node->getStrictness() == JoinStrictness::Asof &&
-            scope.expressions_in_resolve_process_stack.has(join_node->getJoinExpression().get()))
-        {
-            /// Disable constant folding for ASOF JOIN ON expressions.
-            /// In ASOF JOIN, comparison functions like >= or <= are not evaluated normally.
-            /// They instead indicate which columns should be used for finding the closest matching rows.
-            /// Even though whole expression is constant, code handling ASOF JOIN may expect presence of comparison function,
-            /// and consider query as malformed if we replace it to constant.
-            allow_constant_folding = false;
-        }
+        /// Disable constant folding for ASOF JOIN ON expressions.
+        /// In ASOF JOIN, comparison functions like >= or <= are not evaluated normally.
+        /// They instead indicate which columns should be used for finding the closest matching rows.
+        /// Even though whole expression is constant, code handling ASOF JOIN may expect presence of comparison function,
+        /// and consider query as malformed if we replace it to constant.
+        bool allow_constant_folding = !scope.isResolvingAsofJoinExpression();
 
         /** If function is suitable for constant folding try to convert it to constant.
           * Example: SELECT plus(1, 1);
