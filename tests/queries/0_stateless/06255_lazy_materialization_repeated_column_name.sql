@@ -1,5 +1,5 @@
--- The subquery returns two columns named `a` with different values. Each of them must keep its value.
--- The analyzer gives the second one a different name; lazy materialization must not mix them up when the names are equal.
+-- The subquery returns two columns named `a` with different values.
+-- Lazy materialization finds the columns of its new steps by names, and it returned the second `a` as the first one.
 
 DROP TABLE IF EXISTS t_lazy_repeated_name;
 CREATE TABLE t_lazy_repeated_name (a UInt32, b UInt32, c String) ENGINE = MergeTree ORDER BY a;

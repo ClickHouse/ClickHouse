@@ -1,20 +1,19 @@
 #include <IO/FileEncryptionCommon.h>
 
-#if USE_SSL
-#    include <base/MemorySanitizer.h>
-#    include <IO/ReadBuffer.h>
-#    include <IO/ReadHelpers.h>
-#    include <IO/WriteBuffer.h>
-#    include <IO/WriteHelpers.h>
-#    include <Common/SipHash.h>
-#    include <Common/OpenSSLHelpers.h>
-#    include <Common/safe_cast.h>
+#include <base/MemorySanitizer.h>
+#include <IO/ReadBuffer.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteBuffer.h>
+#include <IO/WriteHelpers.h>
+#include <Common/SipHash.h>
+#include <Common/OpenSSLHelpers.h>
+#include <Common/safe_cast.h>
 
-#    include <cassert>
-#    include <boost/algorithm/string/predicate.hpp>
+#include <cassert>
+#include <boost/algorithm/string/predicate.hpp>
 
-#    include <openssl/err.h>
-#    include <openssl/rand.h>
+#include <openssl/err.h>
+#include <openssl/rand.h>
 
 namespace DB
 {
@@ -480,5 +479,3 @@ UInt128 calculateV1KeyFingerprint(const SecretString & key, UInt64 key_id)
 
 }
 }
-
-#endif
