@@ -3,7 +3,7 @@
 # no-fasttest: the fast test does not build the encryption functions
 
 # a TimeSeries source holds its credentials in the inner engines and inner columns, which the outer
-# engine does not show. the copy inherits them, so it needs SELECT on the source.
+# engine does not show. the copy inherits them, so it needs INHERIT TABLE SECRETS on the source.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -60,9 +60,10 @@ try_copy copy_of_ts_partition_src ts_partition_src
 # the masked partition key of the source stays in the source, because the setting of this query replaces it
 try_copy own_partition_copy_of_ts_partition_src ts_partition_src "ENGINE = TimeSeries SETTINGS samples_partition_by = 'toYYYYMM(bucket)'"
 
-echo "after GRANT SELECT:"
-${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts_src, SELECT ON ${db}.ts_columns_src, SELECT ON ${db}.ts_settings_src TO ${user}"
-${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.ts_tags_settings_src TO ${user}"
+echo "after GRANT INHERIT TABLE SECRETS:"
+${CLICKHOUSE_CLIENT} -q "GRANT INHERIT TABLE SECRETS ON ${db}.ts_src, INHERIT TABLE SECRETS ON ${db}.ts_columns_src,
+                               INHERIT TABLE SECRETS ON ${db}.ts_settings_src TO ${user}"
+${CLICKHOUSE_CLIENT} -q "GRANT INHERIT TABLE SECRETS ON ${db}.ts_tags_settings_src TO ${user}"
 try_copy copy_of_ts_src ts_src
 try_copy explicit_copy_of_ts_src ts_src "ENGINE = TimeSeries"
 try_copy copy_of_ts_columns_src ts_columns_src
