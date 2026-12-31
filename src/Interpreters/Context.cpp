@@ -4985,9 +4985,18 @@ void Context::makeQueryContext()
     setInitiatorVersionIfUnset();
 }
 
+/// `RWLock` is re-entrant only for a non-empty query id, and a subquery of a mutation or of a TTL can lock one table twice.
+/// The id is random because lock timeout errors show it to other users.
+static void setRandomInitialQueryIdIfEmpty(Context & context)
+{
+    if (context.getInitialQueryId().empty())
+        context.setInitialQueryId(toString(UUIDHelpers::generateV4()));
+}
+
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
+    setRandomInitialQueryIdIfEmpty(*this);
     /// A merge or mutation is suspended between steps and would keep its CPU slots while it does not run, see #111347.
     (*settings)[Setting::use_concurrency_control] = false;
     (*settings)[Setting::workload] = merge_tree_settings[MergeTreeSetting::merge_workload].value.empty() ? getMergeWorkload() : merge_tree_settings[MergeTreeSetting::merge_workload];
@@ -4996,6 +5005,7 @@ void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_sett
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
+    setRandomInitialQueryIdIfEmpty(*this);
     (*settings)[Setting::use_concurrency_control] = false; /// See makeQueryContextForMerge
     (*settings)[Setting::workload]
         = merge_tree_settings[MergeTreeSetting::mutation_workload].value.empty() ? getMutationWorkload() : merge_tree_settings[MergeTreeSetting::mutation_workload];
