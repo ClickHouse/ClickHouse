@@ -1513,9 +1513,8 @@ Since 0.10.1, you can still use a table that has columns of an unsupported Click
 - Queries and writes that don't touch those columns work as usual.
 - Reading one of them (explicitly or through `SELECT *`) or writing to it fails with an error that lists the offending
   columns and their ClickHouse types.
-- The columns are also listed in the `unsupported.columns` table property, shown by `SHOW TBLPROPERTIES`. On Spark
-  3.x, `DESCRIBE TABLE EXTENDED` shows it too; on Spark 4.x, `DESCRIBE TABLE EXTENDED` fails on such a table
-  ([#651](https://github.com/ClickHouse/spark-clickhouse-connector/issues/651)), and plain `DESCRIBE TABLE` marks the columns as `unsupported`.
+- The columns are also listed in the `unsupported.columns` table property, shown by `SHOW TBLPROPERTIES` and
+  `DESCRIBE TABLE EXTENDED` (on Spark 4.x since 0.11.1). Plain `DESCRIBE TABLE` marks the columns as `unsupported`.
 
 To read such a table, select only the supported columns:
 
