@@ -1,3 +1,5 @@
+-- Tags: zookeeper, memory-engine
+
 SET allow_statistics = 1;
 SET materialize_statistics_on_insert = 0;
 SET mutations_sync = 2;
