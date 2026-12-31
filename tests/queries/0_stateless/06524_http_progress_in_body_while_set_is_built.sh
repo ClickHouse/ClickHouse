@@ -36,9 +36,10 @@ function run()
     ${CLICKHOUSE_CURL} -sS -i "${URL}${url_params}" -d "$(query "$@")"
 }
 
+# Only the body: `X-ClickHouse-Summary` has `read_rows` too.
 function read_rows()
 {
-    grep -a -o -E '"read_rows":"?[0-9]+' <<< "$1" | grep -o -E '[0-9]+$'
+    awk 'in_body; /^\r?$/ { in_body = 1 }' <<< "$1" | grep -a -o -E '"read_rows":"?[0-9]+' | grep -o -E '[0-9]+$'
 }
 
 function print_check()
