@@ -200,7 +200,7 @@ def main():
 
         os.write(master, b"build the application\n")
         for confirmed in (1, 2):
-            read_until(master, lambda o, n=confirmed: o.count("Run this query? [Y/n]") >= n)
+            read_until(master, lambda o, n=confirmed: o.count("Run this query?") >= n)
             os.write(master, b"y\n")
         read_until(master, lambda o: DONE in o)
 
