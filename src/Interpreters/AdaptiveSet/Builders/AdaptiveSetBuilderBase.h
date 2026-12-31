@@ -60,8 +60,11 @@ protected:
     std::optional<NullMapView> prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const;
 
     /// Computes the fingerprints of the keys of `columns`, a chunk of the subquery, as `prepareChunkKeys`
-    /// prepares them. With `transform_null_in = 0` it skips rows with a `NULL` key.
-    [[nodiscard]] ColumnPtr computeFingerprints(const Columns & columns) const;
+    /// prepares them: with `transform_null_in = 0` a row with a `NULL` key is skipped. `repeat_skipping`, the
+    /// state of a stream, lets rows that repeat the row before them be skipped (see
+    /// `FingerprintEncoding::computeFingerprints`). Different streams run it at the same time.
+    [[nodiscard]] ColumnPtr
+    computeFingerprints(const Columns & columns, FingerprintEncoding::RepeatSkipping * repeat_skipping = nullptr) const;
 
     const SetPtr set;
 

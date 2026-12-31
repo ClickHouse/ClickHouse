@@ -53,6 +53,17 @@ void AdaptiveSet::containsBatch(const ColumnRawPtrs & key_columns, std::span<UIn
 
     std::visit([&]<typename Form>(const std::unique_ptr<Form> & form)
     {
+        /// The filter of the tags settles most rows and long strings that are not keys before their SipHash.
+        if constexpr (has_tag_filter<Form>)
+        {
+            const auto look_up = [&](std::span<const UInt128> fingerprints, std::span<UInt8> block_found)
+            {
+                form->containsBatch(fingerprints, block_found);
+            };
+            encoding.containsTagged(form->tagFilter(), key_columns, found, look_up);
+            return;
+        }
+
         const ColumnPtr fingerprints = encoding.computeFingerprints(key_columns, found.size(), /*null_map=*/std::nullopt);
         const auto & data = assert_cast<const ColumnVector<typename Form::key_type> &>(*fingerprints).getData();
         form->containsBatch({data.data(), data.size()}, found);

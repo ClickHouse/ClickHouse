@@ -459,7 +459,7 @@ private:
     ColumnPtr recorded_key_values;
 };
 
-/// Probe keys must use the representation inserted by the join, either the key bytes or a `PackedStringJoinKey`.
+/// Probe keys must use the representation inserted by the join, either the key bytes or a `PackedStringKey`.
 class JoinBloomFilter
 {
 public:

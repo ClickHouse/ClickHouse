@@ -1,0 +1,8 @@
+runs, small set	625
+runs, partitioned set	150000
+runs, on disk	150000
+runs with NULL	135000
+runs come and go	100848
+short strings in runs	150000
+rows in runs	135000
+fixed strings in runs	150000

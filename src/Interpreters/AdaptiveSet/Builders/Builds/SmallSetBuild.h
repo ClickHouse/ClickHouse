@@ -7,6 +7,7 @@
 #include <Interpreters/AdaptiveSet/Builders/Builds/IFormBuild.h>
 #include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
 #include <Interpreters/AdaptiveSet/Prefilter/HashFilter.h>
+#include <Interpreters/AdaptiveSet/Prefilter/TagFilter.h>
 #include <Common/HashTable/BitmapSet.h>
 #include <Common/PODArray.h>
 #include <base/getL2CacheSize.h>
@@ -34,9 +35,10 @@ namespace DB
 ///   of a table of 2 MiB and a pass over it;
 /// - otherwise one `HashSet` of the fingerprints (see `FingerprintEncoding`), which grows to
 ///   `cells_per_key` cells per key, as far as its cells fit half of the L2 cache and `max_bytes`,
-///   the size limit of the set. A table that cannot grow that far gets a filter of the hashes of its
-///   keys (see `chooseHashFilter`). The filter does not count toward the limit.
-/// The build records each key once as it fills the table. The filter and the explicit elements of the set
+///   the size limit of the set. Keys with tags also get the filter of their tags. When some keys have no
+///   tag, a table that could not grow so far gets a filter of their hashes (see `chooseHashFilter`). The
+///   filters do not count toward the limit (see `AdaptiveSet::getTotalByteCount`).
+/// The build records each key once as it fills the table. The filters and the explicit elements of the set
 /// use this list to avoid scanning the empty cells of a sparse table.
 /// When no row gave a key, `finish` returns null.
 template <typename Key, typename Hashes, typename ForEachColumn>
@@ -110,14 +112,17 @@ private:
         return HashFilter::choose(table.size(), cells, /*bucket_bits=*/0);
     }
 
-    /// Adds each distinct key to the hash filter once.
+    /// Fills the hash filter with the keys that have no tag.
     static std::unique_ptr<HashFilter> fillHashFilter(std::span<const Key> distinct_keys, HashFilter::Plan plan)
     {
         using Keys = FilteredKeys<Table, Hashes>;
         auto hash_filter = std::make_unique<HashFilter>(plan);
         HashFilter::Batch batch;
         for (const Key key : distinct_keys)
-            Keys::addToHashFilter(*hash_filter, batch, key);
+        {
+            if (!Keys::hasTag(key))
+                Keys::addToHashFilter(*hash_filter, batch, key);
+        }
         hash_filter->flush(batch);
         return hash_filter;
     }
@@ -223,13 +228,28 @@ private:
         growTable(*table, max_bytes);
         const std::span<const Key> distinct_keys{distinct->getData().data(), distinct->getData().size()};
 
-        std::unique_ptr<HashFilter> hash_filter;
-        if (const HashFilter::Plan filter_plan = chooseHashFilter(*table))
+        std::unique_ptr<TagFilter> tag_filter;
+        if constexpr (Hashes::has_tags)
         {
-            hash_filter = fillHashFilter(distinct_keys, filter_plan);
-            form_name = "a small set behind a filter";
+            PODArray<UInt32> tags;
+            for (const Key key : distinct_keys)
+            {
+                if (FilteredKeys<Table, Hashes>::hasTag(key))
+                    tags.push_back(Hashes::tag(key));
+            }
+            tag_filter = TagFilter::createFilled(table->getBufferSizeInCells(), {tags.data(), tags.size()});
         }
-        keys = std::make_unique<SmallSetKeys<Key, Hashes>>(std::move(table), std::move(hash_filter));
+
+        std::unique_ptr<HashFilter> hash_filter;
+        if constexpr (Hashes::has_untagged_keys)
+        {
+            if (const HashFilter::Plan filter_plan = chooseHashFilter(*table))
+            {
+                hash_filter = fillHashFilter(distinct_keys, filter_plan);
+                form_name = "a small set behind a filter";
+            }
+        }
+        keys = std::make_unique<SmallSetKeys<Key, Hashes>>(std::move(table), std::move(hash_filter), std::move(tag_filter));
         distinct_fingerprints = std::move(distinct);
     }
 

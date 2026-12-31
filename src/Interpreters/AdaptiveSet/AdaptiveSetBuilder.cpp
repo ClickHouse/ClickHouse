@@ -56,7 +56,7 @@ namespace
 /// A set is small while the key columns of all the streams take at most this many bytes: the streams then
 /// hold their chunks, and one thread fills the set from them (see `AdaptiveSetBuilder`, phase `Held`). The
 /// bound counts bytes, not rows, because rows of different keys are very different work: 1 MiB holds
-/// 262,144 `UInt32` keys or 65,536 `UInt128` keys. The bound is independent of the cache size, so
+/// 262,144 `UInt32` keys or about 35,000 strings of 22 bytes. It is a constant rather than the cache size, so
 /// that the same data takes the same path on every machine. A chunk counts the memory that its columns
 /// allocate, which is what holding it keeps: a column can have room for far more rows than it has, as the
 /// first column that `FilterTransform` filters, which keeps the room of the whole block. Such chunks end the
@@ -323,6 +323,10 @@ private:
 
         /// The fingerprints that the stream computed, before its `RepeatFilter` dropped repeats.
         size_t input_fingerprints = 0;
+
+        /// Whether the stream skips the hashes of rows that repeat the row before them (see
+        /// `FingerprintEncoding::RepeatSkipping`).
+        FingerprintEncoding::RepeatSkipping repeat_skipping;
     };
 
     /// Returns the bytes of the fingerprints that `stream` buffers: in its buckets, and in the set of its
@@ -398,7 +402,7 @@ private:
                 Chunks & chunks = std::get<Held>(stream.phase).chunks;
                 for (const auto & chunk : chunks)
                 {
-                    const ColumnPtr fingerprints = computeFingerprints(chunk.getColumns());
+                    const ColumnPtr fingerprints = computeFingerprints(chunk.getColumns(), &stream.repeat_skipping);
                     const auto & data = assert_cast<const ColumnVector<Key> &>(*fingerprints).getData();
                     consume_column(std::span<const Key>(data.data(), data.size()));
                 }
@@ -470,7 +474,7 @@ private:
     /// stream, or no stream is active.
     void routeColumns(Stream & stream, const Columns & columns)
     {
-        ColumnPtr fingerprints = computeFingerprints(columns);
+        ColumnPtr fingerprints = computeFingerprints(columns, &stream.repeat_skipping);
         if (fingerprints->empty())
             return;
 
@@ -529,7 +533,7 @@ private:
             formatReadableSizeWithBinarySuffix(std::max<Int64>(0, getCurrentQueryMemoryUsage())),
             formatReadableSizeWithBinarySuffix(set->getSpillSettings().max_bytes_before_external_set));
         shared_cache.finish();
-        disk_set_builder = set->createEmptyDiskSetBuilder(encoding.getBytes(), /*fixed_size_keys=*/true, requested);
+        disk_set_builder = set->createEmptyDiskSetBuilder(encoding.getBytes(), encoding.hasFixedSizeKeys(), requested);
         spill_run_bytes = disk_set_builder->getBytesInSortedRun(streams.size());
         spilling.store(true, std::memory_order_release);
         ProfileEvents::increment(ProfileEvents::SetsSpilledToDisk);
@@ -636,8 +640,11 @@ private:
 
 bool canCreateAdaptiveSetBuilder(const Set & set)
 {
-    /// Only the ordinary build can stop at the first rows that reach a size limit.
-    return set.limits.overflow_mode == OverflowMode::THROW && FingerprintEncoding::supports(set);
+    /// The size limits apply to all the keys at once, so in the `break` overflow mode they could not keep the
+    /// keys that arrive first. The explicit elements are decoded from the fingerprints, which only fixed-size
+    /// keys allow.
+    return set.limits.overflow_mode == OverflowMode::THROW
+        && (!set.hasExplicitSetElements() || FingerprintEncoding::canDecodeKeysOf(set));
 }
 
 AdaptiveSetBuilderPtr createAdaptiveSetBuilder(SetPtr set, size_t num_streams, size_t max_build_workers)
@@ -648,17 +655,28 @@ AdaptiveSetBuilderPtr createAdaptiveSetBuilder(SetPtr set, size_t num_streams, s
         return std::make_unique<AdaptiveSetBuilder<Key, Hashes>>(std::move(set), std::move(encoding), num_streams, max_build_workers);
     };
 
-    switch (encoding.getBytes())
+    switch (encoding.getKind())
     {
-        case sizeof(UInt8): return createShortKeySetBuilder<UInt8>(std::move(set), std::move(encoding), num_streams, max_build_workers);
-        case sizeof(UInt16): return createShortKeySetBuilder<UInt16>(std::move(set), std::move(encoding), num_streams, max_build_workers);
-        case sizeof(UInt32): return make.template operator()<UInt32, FixedSizeFingerprintHashes<UInt32>>();
-        case sizeof(UInt64): return make.template operator()<UInt64, FixedSizeFingerprintHashes<UInt64>>();
-        case sizeof(UInt128): return make.template operator()<UInt128, FixedSizeFingerprintHashes<UInt128>>();
-        case sizeof(UInt256): return make.template operator()<UInt256, FixedSizeFingerprintHashes<UInt256>>();
-        default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected width {} of the fingerprints of a set", encoding.getBytes());
+        case FingerprintEncoding::Kind::FixedSize:
+            switch (encoding.getBytes())
+            {
+                case sizeof(UInt8): return createShortKeySetBuilder<UInt8>(std::move(set), std::move(encoding), num_streams, max_build_workers);
+                case sizeof(UInt16): return createShortKeySetBuilder<UInt16>(std::move(set), std::move(encoding), num_streams, max_build_workers);
+                case sizeof(UInt32): return make.template operator()<UInt32, FixedSizeFingerprintHashes<UInt32>>();
+                case sizeof(UInt64): return make.template operator()<UInt64, FixedSizeFingerprintHashes<UInt64>>();
+                case sizeof(UInt128): return make.template operator()<UInt128, FixedSizeFingerprintHashes<UInt128>>();
+                case sizeof(UInt256): return make.template operator()<UInt256, FixedSizeFingerprintHashes<UInt256>>();
+                default:
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected width {} of the fingerprints of a set", encoding.getBytes());
+            }
+        case FingerprintEncoding::Kind::Strings:
+            return make.template operator()<UInt128, PrehashedStringFingerprintHashes>();
+        case FingerprintEncoding::Kind::RowHashes:
+            return make.template operator()<UInt128, PrehashedFingerprintHashes>();
+        case FingerprintEncoding::Kind::TaggedRowHashes:
+            return make.template operator()<UInt128, PrehashedTaggedRowFingerprintHashes>();
     }
+    UNREACHABLE();
 }
 
 }

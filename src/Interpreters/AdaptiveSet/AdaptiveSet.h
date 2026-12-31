@@ -32,7 +32,11 @@ using PartitionedSetKeys = FilteredKeys<PartitionedHashSet<Key, Cell, Hashes>, H
 ///   `KeyHash`);
 /// - `PartitionedSetKeys`: any other set, in a `PartitionedHashSet`, with cells of 4 bytes when they can hold
 ///   the distance from the smallest fingerprint.
-/// The hash tables can use a filter of hashes to settle most misses before reading the table.
+/// The hash tables stand behind the filters of their keys (see `FilteredKeys`): the filter of the tags of
+/// long strings and of rows that carry tags, and a filter of the hashes of the other keys, short strings
+/// among them, when the build gives one. Every form has `key_type`, `containsBatch`, `size`,
+/// `getBufferSizeInBytes`, `forEachValue` and `appendKeysTo`, as `HashSet` names them. `FilteredKeys` also
+/// has `allocatedBytes`, which adds the bytes of its filters.
 using KeysInMemory = std::variant<
     std::unique_ptr<FixedHashSet<UInt8>>,
     std::unique_ptr<FixedHashSet<UInt16>>,
@@ -42,11 +46,17 @@ using KeysInMemory = std::variant<
     std::unique_ptr<SmallSetKeys<UInt64, FixedSizeFingerprintHashes<UInt64>>>,
     std::unique_ptr<SmallSetKeys<UInt128, FixedSizeFingerprintHashes<UInt128>>>,
     std::unique_ptr<SmallSetKeys<UInt256, FixedSizeFingerprintHashes<UInt256>>>,
+    std::unique_ptr<SmallSetKeys<UInt128, PrehashedFingerprintHashes>>,
+    std::unique_ptr<SmallSetKeys<UInt128, PrehashedStringFingerprintHashes>>,
+    std::unique_ptr<SmallSetKeys<UInt128, PrehashedTaggedRowFingerprintHashes>>,
     std::unique_ptr<PartitionedSetKeys<UInt32, UInt32, FixedSizeFingerprintHashes<UInt32>>>,
     std::unique_ptr<PartitionedSetKeys<UInt64, UInt32, FixedSizeFingerprintHashes<UInt64>>>,
     std::unique_ptr<PartitionedSetKeys<UInt64, UInt64, FixedSizeFingerprintHashes<UInt64>>>,
     std::unique_ptr<PartitionedSetKeys<UInt128, UInt128, FixedSizeFingerprintHashes<UInt128>>>,
-    std::unique_ptr<PartitionedSetKeys<UInt256, UInt256, FixedSizeFingerprintHashes<UInt256>>>>;
+    std::unique_ptr<PartitionedSetKeys<UInt256, UInt256, FixedSizeFingerprintHashes<UInt256>>>,
+    std::unique_ptr<PartitionedSetKeys<UInt128, UInt128, PrehashedFingerprintHashes>>,
+    std::unique_ptr<PartitionedSetKeys<UInt128, UInt128, PrehashedStringFingerprintHashes>>,
+    std::unique_ptr<PartitionedSetKeys<UInt128, UInt128, PrehashedTaggedRowFingerprintHashes>>>;
 
 /// The fingerprints of an adaptive set on disk.
 using KeysOnDisk = std::unique_ptr<DiskSet>;
@@ -79,6 +89,8 @@ public:
     /// Returns the width of a fingerprint in bytes.
     [[nodiscard]] size_t getKeyBytes() const { return encoding.getBytes(); }
 
+    /// Whether the fingerprints are the keys themselves, packed, rather than hashes.
+    [[nodiscard]] bool hasFixedSizeKeys() const { return encoding.hasFixedSizeKeys(); }
 
     /// Sets `found[row]` to whether row `row` of `key_columns` is a key. The caller prepares the probed
     /// columns as for the table of the set: cast to the key types, without wrappers, and with
@@ -88,7 +100,7 @@ public:
 
     /// Appends one row per key to `key_columns`. If the builder saved the distinct fingerprints, decoding
     /// them directly avoids reading the keys back from the table. The caller guarantees that the keys are
-    /// in memory.
+    /// in memory and their fingerprints decode (see `FingerprintEncoding::canDecode`).
     void decode(MutableColumns & key_columns, const IColumn * distinct_fingerprints) const;
 
     /// Writes the fingerprints to `builder` in columns of at most `max_rows` fingerprints and returns an

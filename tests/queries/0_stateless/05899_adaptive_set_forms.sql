@@ -7,6 +7,8 @@ SET enable_adaptive_set = 1, max_threads = 4, max_threads_min_free_memory_per_th
 SET max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
+-- The size of the chunks decides how many streams get the keys of a subquery, and so how many sets count
+-- as built in parallel at the end.
 SET max_block_size = 65409;
 
 -- A small set of sparse numbers, the key 0 among them, takes one hash table.
@@ -15,8 +17,21 @@ SELECT 'small numbers', count() FROM numbers(1100000) WHERE number IN (SELECT nu
 -- Dense numbers take a bitmap. The probes lie below, inside and above its range.
 SELECT 'small dense', count(), min(number), max(number) FROM numbers(5000) WHERE number IN (SELECT 1000 + number * 3 FROM numbers(1000));
 
--- The fingerprint of a `FixedString` of 20 bytes occupies 32 bytes.
+-- Strings of up to 15 bytes, and longer strings, whose tags fill a filter.
+SELECT 'small strings', count() FROM numbers(4000)
+WHERE if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number)))
+    IN (SELECT if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number))) FROM numbers(1000));
+
+-- A `FixedString` key of 20 bytes, which its fingerprint packs into 32 bytes, and a key of a number and a
+-- string, whose fingerprint is a hash of the row.
 SELECT 'small fixed string', count() FROM numbers(4000) WHERE toFixedString(toString(number), 20) IN (SELECT toFixedString(toString(number * 3), 20) FROM numbers(1000));
+SELECT 'small row hashes', count() FROM numbers(4000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(1000));
+
+-- The table of a small set gets extra cells only while it stays within `max_bytes_in_set`, which the ordinary
+-- build of these keys meets as well.
+SELECT 'small within the byte limit', count() FROM numbers(10000)
+WHERE concat('a_long_common_prefix_', toString(number)) IN (SELECT concat('a_long_common_prefix_', toString(number)) FROM numbers(8192))
+SETTINGS max_bytes_in_set = 700000;
 
 -- Rows without a key leave the empty table of the set, whose size counts against the limit. A subquery without
 -- rows checks nothing.
@@ -71,7 +86,21 @@ SELECT 'tuple of 32 bytes', count() FROM numbers(300000)
 WHERE (number, toInt128(number) - 100000, toUInt32(number)) IN (SELECT number * 3, toInt128(number * 3) - 100000, toUInt32(number * 3) FROM numbers(40000));
 SELECT 'ipv6', count() FROM numbers(300000) WHERE IPv4ToIPv6(toIPv4(number)) IN (SELECT IPv4ToIPv6(toIPv4(number * 3)) FROM numbers(70000));
 
+-- Long strings: the filter of their tags settles most absent strings, and probes that it would not settle skip it.
+WITH keys AS (SELECT concat('a_long_common_prefix_', toString(number * 7)) FROM numbers(150000))
+SELECT 'long strings', countIf(concat('a_long_common_prefix_', toString(number)) IN keys),
+    countIf(concat('a_long_common_prefix_', toString(number % 150000 * 7)) IN keys)
+FROM numbers(1000000);
+
+-- Without long keys, the filter settles every long probe.
+SELECT 'short strings', count() FROM numbers(1000000)
+WHERE if(number % 2 = 0, toString(number), concat('a_long_common_prefix_', toString(number))) IN (SELECT toString(number * 3) FROM numbers(150000));
+
 SELECT 'fixed string', count() FROM numbers(300000) WHERE toFixedString(toString(number), 20) IN (SELECT toFixedString(toString(number * 3), 20) FROM numbers(60000));
+SELECT 'row hashes', count() FROM numbers(300000) WHERE (number, toString(number)) IN (SELECT number * 3, toString(number * 3) FROM numbers(100000));
+
+-- A `LowCardinality` key gives a fingerprint for each value of the dictionary that the rows of a chunk use.
+SELECT 'low cardinality', count() FROM numbers(3000) WHERE toString(number) IN (SELECT toLowCardinality(toString(number % 1000 * 2)) FROM numbers(600000));
 
 -- Repeated keys: a stream keeps keys that repeat soon in a set of its own, catches a cycle of 5,000 keys after a
 -- while, and skips runs of equal keys.
@@ -135,3 +164,10 @@ SETTINGS use_index_for_in_with_subqueries_max_values = 1000;
 DROP TABLE t_adaptive_set_tuples;
 DROP TABLE t_adaptive_set_numbers;
 DROP TABLE t_adaptive_set_nullable;
+
+-- Each case above whose keys take more than 1 MiB built its set in parallel, and no set went to disk.
+SYSTEM FLUSH LOGS query_log;
+SELECT 'sets built in parallel', countIf(ProfileEvents['SetsBuiltInParallel'] > 0), sum(ProfileEvents['SetsSpilledToDisk'])
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish' AND is_initial_query
+    AND current_database = currentDatabase() AND query_kind = 'Select';

@@ -82,11 +82,11 @@ std::optional<NullMapView> AdaptiveSetBuilderBase::prepareChunkKeys(const Column
     return set->prepareKeyColumns(columns, holder);
 }
 
-ColumnPtr AdaptiveSetBuilderBase::computeFingerprints(const Columns & columns) const
+ColumnPtr AdaptiveSetBuilderBase::computeFingerprints(const Columns & columns, FingerprintEncoding::RepeatSkipping * repeat_skipping) const
 {
     SetKeyColumns holder;
     const std::optional<NullMapView> null_map = prepareChunkKeys(columns, holder);
-    return encoding.computeFingerprints(holder.key_columns, holder.key_columns.front()->size(), null_map);
+    return encoding.computeFingerprints(holder.key_columns, holder.key_columns.front()->size(), null_map, repeat_skipping);
 }
 
 }

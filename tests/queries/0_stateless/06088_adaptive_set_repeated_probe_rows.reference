@@ -1,0 +1,9 @@
+strings, mostly absent	15640
+strings, all present	250000
+strings, mostly absent, runs come and go	10456
+strings, all present, runs come and go	250000
+short and long strings	62512
+rows, mostly absent	15640
+rows, all present	250000
+rows, mostly absent, runs come and go	10456
+rows, all present, runs come and go	250000

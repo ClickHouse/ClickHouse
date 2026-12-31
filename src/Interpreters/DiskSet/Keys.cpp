@@ -499,20 +499,16 @@ ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, std::option
     return keys;
 }
 
-ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t rows, std::optional<NullMapView> null_map)
+ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes &, size_t rows, std::optional<NullMapView> null_map)
 {
-    using HashedMethod = decltype(SetVariants::hashed)::element_type;
-    HashedMethod::State state(key_columns, key_sizes, nullptr, {.skips_rows = null_map.has_value()});
-    Arena pool;
-    auto keys = ColumnVector<HashedMethod::Key>::create();
-    keys->reserve(rows);
-    for (size_t row = 0; row < rows; ++row)
-    {
-        if (null_map && (*null_map)[row])
-            continue;
-        auto key_holder = state.getKeyHolder(row, pool);
-        keys->getData().push_back(keyHolderGetKey(key_holder));
-    }
+    /// `ColumnsHashing::Hash128ManyRows` computes the hashes of the `hashed` method in batches.
+    const UInt8 * skip = null_map ? null_map->data() : nullptr;
+
+    auto keys = ColumnVector<UInt128>::create(rows);
+    auto & data = keys->getData();
+    ColumnsHashing::Hash128ManyRows(key_columns).buildRange(0, rows, data.data(), skip);
+    if (null_map)
+        removeKeysOfSkippedRows(data, *null_map);
     return keys;
 }
 

@@ -1,6 +1,9 @@
 small numbers	1000
 small dense	1000	1000	3997
+small strings	1000
 small fixed string	1000
+small row hashes	1000
+small within the byte limit	8192
 small empty	0
 dense	150000	1000	300998
 largest key first	0
@@ -16,7 +19,11 @@ uint128	70000
 tuple	100000
 tuple of 32 bytes	40000
 ipv6	70000
+long strings	142858	1000000
+short strings	75000
 fixed string	60000
+row hashes	100000
+low cardinality	1000
 repeats	1000
 cycle	5000
 runs	15000
@@ -33,3 +40,4 @@ elements of narrow cells	28572	2857157142000
 elements of wide cells	75000	5624925000000
 elements with nulls	25914	200	-28568
 elements over the limit	28572	2857157142
+sets built in parallel	25	0
