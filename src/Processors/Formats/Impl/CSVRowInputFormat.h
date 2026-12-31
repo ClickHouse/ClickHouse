@@ -112,6 +112,7 @@ public:
 
 protected:
     PeekableReadBuffer * buf;
+    bool skip_row_by_fields = false;
 
     /// Whether the whitespace in front of a field has to be skipped, for every column of the header.
     /// With `input_format_csv_trim_whitespaces` disabled that whitespace is a part of the value, but
