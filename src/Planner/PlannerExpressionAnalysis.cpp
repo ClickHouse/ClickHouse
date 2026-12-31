@@ -214,6 +214,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
+    const PlannerQueryProcessingInfo & planner_query_processing_info,
     const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
@@ -262,6 +263,25 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
         && !settings[Setting::automatic_parallel_replicas_mode]
         && !settings[Setting::make_distributed_plan];
 
+    /// A distributed plan is split after the keys are chosen, so all its fragments have the same keys.
+    bool whole_aggregation_is_planned_here = planner_query_processing_info.isFirstStage()
+        && planner_query_processing_info.isFinalizingStage()
+        && !settings[Setting::allow_experimental_parallel_reading_from_replicas]
+        && !settings[Setting::automatic_parallel_replicas_mode];
+
+    auto has_non_constant_key = [](const QueryTreeNodes & keys)
+    {
+        return std::ranges::any_of(keys, [](const auto & key) { return !key->template as<ConstantNode>() && !isFunctionOfConstants(key); });
+    };
+
+    auto can_remove_constant_key = [&](const ConstantNode & key, bool another_key_stays)
+    {
+        /// Without aggregate functions the rows are grouped only while the aggregation has a key.
+        if (aggregates_descriptions.empty())
+            return whole_aggregation_is_planned_here && !group_by_use_nulls && another_key_stays;
+        return !check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(key);
+    };
+
     if (query_node.hasGroupBy())
     {
         if (query_node.isGroupByWithGroupingSets())
@@ -274,15 +294,14 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                 /// An unfolded constant key is removed only when another key of the set stays: whether a set
                 /// without keys returns a row for empty input is decided for the whole aggregation.
-                bool another_key_stays = std::ranges::any_of(grouping_set_keys_list_node_typed.getNodes(),
-                    [](const QueryTreeNodePtr & key) { return !key->as<ConstantNode>() && !isFunctionOfConstants(key); });
+                bool another_key_stays = has_non_constant_key(grouping_set_keys_list_node_typed.getNodes());
 
                 for (auto & grouping_set_key_node : grouping_set_keys_list_node_typed.getNodes())
                 {
                     const auto * constant_key = grouping_set_key_node->as<ConstantNode>();
                     group_by_with_constant_keys |= (constant_key != nullptr);
 
-                    if (constant_key && !aggregates_descriptions.empty() && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
+                    if (constant_key && can_remove_constant_key(*constant_key, another_key_stays))
                         continue;
 
                     auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, grouping_set_key_node);
@@ -342,6 +361,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
             /// `GROUPING` is resolved against the full key list, so dropping a constant key here would
             /// lose grouping levels: `GROUP BY CUBE(1, number)` would produce the sets of a single key.
             bool keep_constant_keys = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube();
+            bool another_key_stays = has_non_constant_key(query_node.getGroupBy().getNodes());
             /// Without aggregate functions such a key is removed only when another key stays, so that rows are still grouped.
             bool remove_unfolded_constant_keys = !keep_constant_keys
                 && (!aggregates_descriptions.empty()
@@ -352,8 +372,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                 const auto * constant_key = group_by_key_node->as<ConstantNode>();
                 group_by_with_constant_keys |= (constant_key != nullptr);
 
-                if (constant_key && !keep_constant_keys && !aggregates_descriptions.empty()
-                    && (!check_constants_for_group_by_key || canRemoveConstantFromGroupByKey(*constant_key)))
+                if (constant_key && !keep_constant_keys && can_remove_constant_key(*constant_key, another_key_stays))
                     continue;
 
                 auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, group_by_key_node);
@@ -879,6 +898,7 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
         query_tree,
         current_output_columns,
         planner_context,
+        planner_query_processing_info,
         correlated_columns_set,
         actions_chain);
     if (aggregation_analysis_result_optional)

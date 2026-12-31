@@ -1,0 +1,50 @@
+the key is removed
+1	0
+1	0
+1	0
+the key stays
+1
+1
+1
+1
+results
+x	0
+x	1
+x	2
+x	0
+x	1
+x	2
+
+x	0
+x	0	0	0
+x	0	0	1
+x	0	1	0
+x	0	1	1
+x	1	0	0
+x	1	1	0
+x	0	1	1
+1
+1
+x	1
+x	2
+x	0
+1	0
+1	1
+1	0
+1	1
+\N	y	[1,2]	0	Nullable(Nothing)	LowCardinality(String)
+\N	y	[1,2]	1	Nullable(Nothing)	LowCardinality(String)
+remote
+x	0
+x	1
+x	2
+x	0
+x	1
+x	2
+x	0
+x	1
+x	2
+projection
+x	0
+x	1
+x	2
