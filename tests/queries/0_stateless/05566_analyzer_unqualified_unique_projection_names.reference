@@ -170,3 +170,16 @@ a.id	id
 1	1
 a.id	t_b.id
 1	1
+-- case 20: with enable_case_insensitive_syntax the names are compared ignoring case
+id	x	b.Id	Tup	M	N.X	N.y
+1	10	1	(5)	{'Abc':7}	[8]	[9]
+1
+7
+id	tup.x	m.key_Abc	n
+1	5	7	[(8,9)]
+1	5	7	[(8,9)]
+Id	Tup	M	N.X	N.y
+1	(5)	{'Abc':7}	[8]	[9]
+a.id	b.id
+1	1
+5

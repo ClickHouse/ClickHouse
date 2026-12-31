@@ -294,11 +294,11 @@ bool isSameColumn(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
 
 /// The column that the node reads and its name: a column, a subcolumn `tup.x` of a source that cannot read it directly
 /// (`getSubcolumn(tup, 'x')`), or a `Nested` prefix `n` of flattened arrays `n.x` and `n.y` (`nested(['x', 'y'], n.x, n.y)`).
-const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, String & column_name)
+const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, const IdentifierResolveScope & scope, String & column_name_key)
 {
     if (const auto * column_node = node->as<ColumnNode>())
     {
-        column_name = column_node->getColumnName();
+        column_name_key = CaseInsensitiveResolution::getNameKey(column_node->getColumnName(), scope);
         return column_node;
     }
 
@@ -314,7 +314,8 @@ const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, String & column_
         if (!column_node || subcolumn_name_node->getValue().getType() != Field::Types::String)
             return nullptr;
 
-        column_name = column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>();
+        column_name_key = CaseInsensitiveResolution::getNameKey(
+            column_node->getColumnName() + "." + subcolumn_name_node->getValue().safeGet<String>(), scope);
         return column_node;
     }
 
@@ -337,8 +338,8 @@ const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, String & column_
             if (!column_node || field_names[i].getType() != Field::Types::String)
                 return nullptr;
 
-            String field_suffix = "." + field_names[i].safeGet<String>();
-            const auto & name = column_node->getColumnName();
+            auto field_suffix = CaseInsensitiveResolution::getNameKey("." + field_names[i].safeGet<String>(), scope);
+            auto name = CaseInsensitiveResolution::getNameKey(column_node->getColumnName(), scope);
             if (!name.ends_with(field_suffix))
                 return nullptr;
 
@@ -352,7 +353,7 @@ const ColumnNode * getReadColumn(const QueryTreeNodePtr & node, String & column_
                 return nullptr;
         }
 
-        column_name = std::move(prefix);
+        column_name_key = std::move(prefix);
         return first_column_node;
     }
 
@@ -5326,17 +5327,19 @@ ProjectionNames QueryAnalyzer::resolveExpressionNodeList(
                 if (!is_column_reference)
                     continue;
 
-                String column_name;
-                const auto * column_node = getReadColumn(result_nodes[first_result_index + i], column_name);
+                String column_name_key;
+                const auto * column_node = getReadColumn(result_nodes[first_result_index + i], scope, column_name_key);
                 auto column_source = column_node ? column_node->getColumnSourceOrNull() : nullptr;
                 if (!column_source || !scope.table_expression_node_to_data.contains(column_source))
                     continue;
 
                 /// The name must be `<qualifier>.<column name>`, with the written qualifier for an identifier.
                 const auto & name = expression_node_projection_names[i];
-                if (name.ends_with("." + column_name)
-                    && (matcher_node || ("." + identifier_node->getIdentifier().getFullName()).ends_with("." + name)))
-                    bare_column_name = std::move(column_name);
+                auto name_key = CaseInsensitiveResolution::getNameKey(name, scope);
+                if (name_key.ends_with("." + column_name_key)
+                    && (matcher_node
+                        || CaseInsensitiveResolution::getNameKey("." + identifier_node->getIdentifier().getFullName(), scope).ends_with("." + name_key)))
+                    bare_column_name = name.substr(name.size() - column_name_key.size());
             }
         }
 
@@ -6234,9 +6237,18 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
 /// name starts with `x` (`tup.x` before a subcolumn of `tup`, `n.x` and `n.y` as `n`), so a bare name `x.y` needs all of these to be
 /// columns of the same table that change their names too.
 VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
-    const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names)
+    const QueryTreeNodes & projection_nodes, const NamesAndTypes & projection_columns, const Names & bare_column_names, const IdentifierResolveScope & scope)
 {
     chassert(projection_nodes.size() == bare_column_names.size() && projection_columns.size() == bare_column_names.size());
+
+    /// The names as `enable_case_insensitive_syntax` compares them.
+    VectorWithMemoryTracking<String> names(projection_nodes.size());
+    VectorWithMemoryTracking<String> bare_names(projection_nodes.size());
+    for (size_t i = 0; i < projection_nodes.size(); ++i)
+    {
+        names[i] = CaseInsensitiveResolution::getNameKey(projection_columns[i].name, scope);
+        bare_names[i] = CaseInsensitiveResolution::getNameKey(bare_column_names[i], scope);
+    }
 
     auto first_part = [](std::string_view name) { return name.substr(0, name.find('.')); };
 
@@ -6249,14 +6261,14 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     VectorWithMemoryTracking<String> read_column_names(projection_nodes.size());
     for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
-        std::string_view name = projection_columns[i].name;
+        std::string_view name = names[i];
         auto & read_column_name = read_column_names[i];
-        const auto * column_node = getReadColumn(projection_nodes[i], read_column_name);
+        const auto * column_node = getReadColumn(projection_nodes[i], scope, read_column_name);
         if (!column_node || (name != read_column_name && !name.ends_with("." + read_column_name)))
             read_column_name.clear();
 
         /// An alias `id.x` of column `x` claims both names for no table: only `x` or a verified qualified `a.x` names the column.
-        if (!read_column_name.empty() && (name == read_column_name || !bare_column_names[i].empty()))
+        if (!read_column_name.empty() && (name == read_column_name || !bare_names[i].empty()))
             sources[i] = column_node->getColumnSourceOrNull().get();
 
         for (std::string_view claimed_name : {name, std::string_view(read_column_name)})
@@ -6269,13 +6281,13 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
                 it->second = nullptr;
         }
 
-        if (bare_column_names[i].empty())
+        if (bare_names[i].empty())
         {
             current_names[first_part(name)] = {};
             continue;
         }
 
-        for (std::string_view result_name : {name, std::string_view(bare_column_names[i])})
+        for (std::string_view result_name : {name, std::string_view(bare_names[i])})
         {
             auto [it, inserted] = current_names.emplace(result_name, name);
             if (!inserted && it->second != name)
@@ -6303,14 +6315,14 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
 
     VectorWithMemoryTracking<size_t> result;
     for (size_t i = 0; i < projection_nodes.size(); ++i)
-        if (!bare_column_names[i].empty())
+        if (!bare_names[i].empty())
             result.push_back(i);
 
     /// A column that is dropped here keeps its name too, which can drop others.
     auto drop_if_not_unique = [&](size_t i)
     {
-        std::string_view name = projection_columns[i].name;
-        const auto & bare_name = bare_column_names[i];
+        std::string_view name = names[i];
+        const auto & bare_name = bare_names[i];
         if (sources[i] && is_own_first_part(name, sources[i]) && is_own_first_part(bare_name, sources[i])
             && current_names.at(bare_name) == name && !has_taken_prefix(bare_name))
             return false;
@@ -6357,7 +6369,7 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePt
     if (!use_bare_column_names)
         return projection_columns;
 
-    for (size_t i : findUniqueBareProjectionNames(projection_nodes, projection_columns, bare_column_names))
+    for (size_t i : findUniqueBareProjectionNames(projection_nodes, projection_columns, bare_column_names, scope))
     {
         projection_columns[i].name = bare_column_names[i];
 

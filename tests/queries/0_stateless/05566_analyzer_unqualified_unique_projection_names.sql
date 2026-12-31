@@ -163,6 +163,24 @@ SELECT * FROM t_as_using FORMAT TSVWithNames;
 CREATE TABLE t_as_qualifiers ENGINE = Memory AS SELECT a.id, t_b.id FROM t_b AS a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id;
 SELECT * FROM t_as_qualifiers FORMAT TSVWithNames;
 
+SELECT '-- case 20: with enable_case_insensitive_syntax the names are compared ignoring case';
+CREATE TABLE t_u (Id Int32, Tup Tuple(X Int32), M Map(String, Int32), N Nested(X Int32, y Int32)) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO t_u VALUES (1, tuple(5), map('Abc', 7), [8], [9]);
+CREATE TABLE t_ud (`Tup.X` Int32) ENGINE = Memory;
+INSERT INTO t_ud VALUES (6);
+SET enable_case_insensitive_syntax = 1;
+SELECT a.*, b.* FROM t_a AS a JOIN t_u AS b ON a.id = b.id FORMAT TSVWithNames;
+SELECT s.ID FROM (SELECT a.*, b.* FROM t_a AS a JOIN t_u AS b ON a.id = b.id) AS s;
+SELECT s.ID FROM (SELECT 7 AS id, a.* FROM t_u AS a JOIN t_u AS b ON a.id = b.id JOIN t_u AS c ON a.id = c.id) AS s;
+SELECT a.Id, a.Tup.X, a.M.key_Abc, a.N FROM t_u AS a JOIN t_u AS b ON a.id = b.id JOIN t_u AS c ON a.id = c.id FORMAT TSVWithNames;
+SELECT s.Id, s.Tup.X, s.M.key_Abc, s.N FROM (SELECT a.Id, a.Tup.X, a.M.key_Abc, a.N FROM t_u AS a JOIN t_u AS b ON a.id = b.id JOIN t_u AS c ON a.id = c.id) AS s;
+SELECT a.* FROM t_u AS a JOIN t_u AS b ON a.id = b.id JOIN t_u AS c ON a.id = c.id FORMAT TSVWithNames;
+SELECT a.Id, b.ID FROM t_u AS a JOIN t_u AS b ON a.id = b.id JOIN t_u AS c ON a.id = c.id FORMAT TSVWithNames;
+SELECT s.tup.x FROM (SELECT b.*, a.tup FROM (SELECT CAST(tuple(5), 'Tuple(x Int32)') AS tup, 0 AS `tup.x`) AS a CROSS JOIN t_ud AS b) AS s;
+SET enable_case_insensitive_syntax = 0;
+
+DROP TABLE t_ud;
+DROP TABLE t_u;
 DROP TABLE t_as_qualifiers;
 DROP TABLE t_as_using;
 DROP TABLE t_as_alias;

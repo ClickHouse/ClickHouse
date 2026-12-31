@@ -50,7 +50,7 @@ SELECT * FROM lower_l FULL JOIN lower_r USING (key) FULL JOIN lower_q USING (key
 SELECT * FROM mixed_l AS a INNER JOIN mixed_r AS b ON a.Key = b.KEY INNER JOIN mixed_q AS c USING (Key) FORMAT TSVWithNames;
 SELECT * FROM lower_l AS a INNER JOIN lower_r AS b ON a.key = b.key INNER JOIN lower_q AS c USING (key) FORMAT TSVWithNames SETTINGS enable_case_insensitive_syntax = 0;
 
-SELECT '-- a column of one side stays qualified';
+SELECT '-- a qualified column has the values of its side';
 SELECT mixed_l.Key, L, R FROM mixed_l RIGHT JOIN mixed_r USING (Key) ORDER BY ALL FORMAT TSVWithNames;
 SELECT lower_l.key, l, r FROM lower_l RIGHT JOIN lower_r USING (key) ORDER BY ALL FORMAT TSVWithNames SETTINGS enable_case_insensitive_syntax = 0;
 
