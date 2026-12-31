@@ -67,6 +67,22 @@ ALTER TABLE t DELETE WHERE empty(t.n) SETTINGS mutations_sync = 0, alter_sync = 
 ALTER TABLE t CLEAR COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t DROP COLUMN n SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 DROP TABLE t;
+-- The mutation reads `n`, the ALTER names the inner group `n.a` or its members. One Wide and one Compact part.
+CREATE TABLE t (x UInt8, `n.a.p` Array(UInt8), `n.a.q` Array(UInt8)) ENGINE = MergeTree ORDER BY x
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t;
+INSERT INTO t VALUES (1, [1], [2]), (2, [], []);
+ALTER TABLE t MODIFY SETTING min_bytes_for_wide_part = 1000000000;
+INSERT INTO t VALUES (3, [3], [4]), (4, [], []);
+SELECT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active ORDER BY name;
+ALTER TABLE t DELETE WHERE empty(n) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t CLEAR COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t DROP COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t CLEAR COLUMN `n.a.p`, CLEAR COLUMN `n.a.q` SETTINGS mutations_sync = 0, alter_sync = 0; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t;
+ALTER TABLE t DELETE WHERE 0;
+SELECT * FROM t ORDER BY x;
+DROP TABLE t;
 CREATE TABLE t (x UInt8, `n.a` Array(UInt8), c UInt8, `n.b` Array(Tuple(q UInt8)) ALIAS [tuple(x)]) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t VALUES (1, [1], 2);
 SYSTEM STOP MERGES t;
