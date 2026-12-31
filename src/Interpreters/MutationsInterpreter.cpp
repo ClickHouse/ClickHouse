@@ -1874,7 +1874,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 addStageIfNeeded(command.mutation_version, false);
                 ASTPtr converted = make_intrusive<ASTIdentifier>(command.column_name);
-                for (const auto & type : {command.convert_from_type, command.data_type, columns_desc.getPhysical(command.column_name).type})
+                for (const auto & type : {command.convert_from_type, columns_desc.getPhysical(command.column_name).type})
                     converted = makeASTFunction("_CAST", std::move(converted), make_intrusive<ASTLiteral>(type->getName()));
                 stages.back().column_to_updated.emplace(command.column_name, std::move(converted));
             }

@@ -103,6 +103,15 @@ CREATE TABLE flags_saf (id UInt32, v UInt8) ENGINE = MergeTree ORDER BY id;
 INSERT INTO flags_saf VALUES (1, 2);
 ALTER TABLE flags_saf MODIFY COLUMN v SimpleAggregateFunction(any, Bool) SETTINGS mutations_sync = 2;
 SELECT toUInt8(v) FROM flags_saf;
+-- A type change that a later one takes back before the mutation runs does not touch the values.
+CREATE TABLE there_and_back (id UInt32, active UInt8, other UInt8 DEFAULT 0) ENGINE = MergeTree ORDER BY id;
+INSERT INTO there_and_back (id, active) VALUES (1, 2);
+SYSTEM STOP MERGES there_and_back;
+ALTER TABLE there_and_back MODIFY COLUMN active Bool SETTINGS alter_sync = 0;
+ALTER TABLE there_and_back MODIFY COLUMN active UInt8 SETTINGS alter_sync = 0;
+SYSTEM START MERGES there_and_back;
+ALTER TABLE there_and_back UPDATE other = 1 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT active, other FROM there_and_back;
 CREATE TABLE keyed (k UInt8) ENGINE = MergeTree ORDER BY k;
 ALTER TABLE keyed MODIFY COLUMN k Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE keyed_lc (k LowCardinality(UInt8)) ENGINE = MergeTree ORDER BY k SETTINGS allow_suspicious_low_cardinality_types = 1;
@@ -187,5 +196,5 @@ SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT material
 
 DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
 DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, m_dist, legacy;
-DROP TABLE pending, flags, renamed, flags_saf, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
+DROP TABLE pending, flags, renamed, flags_saf, there_and_back, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
 DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;

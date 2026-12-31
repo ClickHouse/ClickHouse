@@ -971,17 +971,14 @@ static void splitAndModifyMutationCommands(
         auto & added = for_interpreter.emplace_back(command);
         const auto part_column = part_columns.tryGetPhysical(name_in_part);
         const auto table_column = table_columns.tryGetPhysical(command.column_name);
-        /// A later `ALTER` could have changed the type again.
-        if (command.read_for_patch || !command.data_type || !part_column || !part_column->type->equals(*command.data_type)
-            || !table_column || !table_column->type->equals(*command.data_type))
+        if (command.read_for_patch || !part_column || !table_column || !part_column->type->equals(*table_column->type))
             return;
 
-        /// A merge that ran before this mutation has written the values unconverted under the new type.
-        auto from_type = part_column->type;
-        if (!convertsToBool(*from_type, *command.data_type))
-            from_type = replaceBoolWithUInt8(command.data_type);
-        if (convertsToBool(*from_type, *command.data_type))
-            added.convert_from_type = from_type;
+        /// The type in the part does not tell whether the values are converted: a merge that ran before this mutation
+        /// has written them as they were under the new type.
+        auto from_type = replaceBoolWithUInt8(table_column->type);
+        if (convertsToBool(*from_type, *table_column->type))
+            added.convert_from_type = std::move(from_type);
     };
 
     if (haveMutationsOfDynamicColumns(part, commands, table_columns) || hasDynamicColumnsWithoutRecordedSubstreams(part)

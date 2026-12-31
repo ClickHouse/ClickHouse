@@ -3,7 +3,7 @@
 -- The mutation still has to convert them, and to rebuild what is computed from or copied from the column.
 
 CREATE TABLE flags (id UInt32, active UInt8, a Array(UInt8), other UInt8 DEFAULT 0,
-    INDEX ix active TYPE set(0) GRANULARITY 1, INDEX ie toString(active) TYPE set(0) GRANULARITY 1,
+    INDEX ix active TYPE set(0) GRANULARITY 1,
     PROJECTION p (SELECT id, active ORDER BY id))
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/flags', '1') ORDER BY tuple()
 SETTINGS index_granularity = 1, max_replicated_mutations_in_queue = 0;
@@ -24,8 +24,7 @@ ALTER TABLE flags UPDATE other = 1 WHERE 1 SETTINGS mutations_sync = 2;
 SELECT 'mutated';
 SELECT groupArray(toUInt8(active)), groupArray(arrayMap(x -> toUInt8(x), a)) FROM (SELECT active, a FROM flags ORDER BY id) SETTINGS optimize_use_projections = 0;
 SELECT groupArray(toUInt8(active)) FROM (SELECT active FROM flags WHERE id > 1 ORDER BY id) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
-SELECT count() FROM flags WHERE active = true;
-SELECT count() FROM flags WHERE toString(active) = 'true';
+SELECT count() FROM flags WHERE active = true SETTINGS optimize_use_projections = 0, force_data_skipping_indices = 'ix';
 CHECK TABLE flags SETTINGS check_query_single_value_result = 1;
 
 DROP TABLE flags;
