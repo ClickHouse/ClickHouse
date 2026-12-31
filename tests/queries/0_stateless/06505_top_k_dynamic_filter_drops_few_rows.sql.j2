@@ -4,7 +4,7 @@
 
 -- `GROUP BY key ORDER BY key LIMIT n` and `ORDER BY key LIMIT n` compare the rows they read with the threshold of the top-K heap and
 -- drop those beyond it. While the comparison drops almost no rows, most rows are read without it. A sort by several columns always compares:
--- it is faster without the few rows beyond the threshold.
+-- the few rows beyond the threshold can make it slower.
 
 -- Blocks of 1000 rows, read by one thread, and a heap that is always used and never gives up: the counters depend on the data only.
 SET max_threads = 1, max_parsing_threads = 1, max_insert_threads = 1, max_block_size = 1000, preferred_block_size_bytes = 0;
@@ -70,46 +70,47 @@ SETTINGS parquet_adaptive_prewhere_step_order = {{ adaptive }}, log_comment = 'f
 {% endfor -%}
 
 SYSTEM FLUSH LOGS query_log;
+SET max_threads = DEFAULT, max_block_size = DEFAULT, preferred_block_size_bytes = DEFAULT;
 
 -- The heap drops the rows beyond the threshold that the read passed. Without the filter these are 3428 rows for `few`, 100000 for `alternating` and 199954 for `most`.
 SELECT 'most rows are read without the comparison';
 SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 2000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '% 1'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '% 1'
 ORDER BY log_comment;
 
 -- 691 rows or more, and fewer than 10 if every block is compared.
 SELECT 'with PREWHERE, most rows are read without the comparison';
 SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 500 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%'
 ORDER BY log_comment;
 
 -- The step has 200000 rows if every block is compared, as in the two sorts by two columns.
 SELECT 'and without the step that compares them, except for a sort by two columns';
 SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < 100000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND (log_comment = 'Parquet few 1' OR log_comment LIKE 'filter 1, Parquet, ORDER BY%')
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND (log_comment = 'Parquet few 1' OR log_comment LIKE 'filter 1, Parquet, ORDER BY%')
 ORDER BY log_comment;
 
 -- `v` is not read for the 10 blocks beyond the threshold.
 SELECT 'a sort by two columns compares every block of MergeTree as well';
 SELECT log_comment, ProfileEvents['RowsReadByMainReader'] < 195000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '%, ORDER BY rare_block'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '%, ORDER BY rare_block'
 ORDER BY log_comment;
 
 -- The steps of the PREWHERE add 300000 to 400000 rows. The steps of the PREWHERE with `few + 1` do not change, only the comparison stops there.
 SELECT 'with PREWHERE, most rows are read without that step';
 SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < 450000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%' AND log_comment NOT LIKE '%few + 1%'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%' AND log_comment NOT LIKE '%few + 1%'
 ORDER BY log_comment;
 
 SELECT 'the PREWHERE steps are reordered';
 SELECT log_comment, ProfileEvents['ParquetPrewhereConditionsReordered'] > 0 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%few < 1000%'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'filter 1, adaptive%few < 1000%'
 ORDER BY log_comment;
 
 -- At most as many rows are read without the comparison as were compared before, so the block of 65536 rows is compared after only 10 rows.
 SELECT 'a block larger than the rows compared before it is compared';
 SELECT log_comment, ProfileEvents['AggregationTopKRowsSkipped'] > 1000 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '%, large block'
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '%, large block'
 ORDER BY log_comment;
 
 DROP TABLE t;

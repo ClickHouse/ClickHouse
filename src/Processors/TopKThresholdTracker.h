@@ -42,7 +42,7 @@ public:
     void setSharedByPlanCopies() { shared_by_plan_copies.store(true, std::memory_order_relaxed); }
     bool isSharedByPlanCopies() const { return shared_by_plan_copies.load(std::memory_order_relaxed); }
 
-    /// For a sort by several columns: it is faster without the rows beyond the threshold, even if they are few.
+    /// For a sort by several columns, which even a few rows beyond the threshold can make slower.
     void setFilterAllRows() { filter_all_rows = true; }
 
     /// While comparing rows with the threshold drops almost none, as many next rows as were compared so far are read without it.
