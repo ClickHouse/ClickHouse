@@ -3285,7 +3285,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query, const Set
                 connection->sendData({}, "", false);
             else
                 sendData(sample, columns_description, parsed_query);
-            if (parsed_insert_query.returning)
+            if (parsed_insert_query && parsed_insert_query->returning)
                 receive_returning_result = true;
             else
                 receiveEndOfQueryForInsert(parsed_query);
