@@ -15,6 +15,7 @@
 #include <IO/ReadHelpers.h>
 #include <Common/ProfileEvents.h>
 
+#include <azure/core/http/http.hpp>
 #include <azure/core/http/raw_response.hpp>
 #include <azure/core/http/transport.hpp>
 #include <azure/core/io/body_stream.hpp>
@@ -31,6 +32,7 @@ namespace DB::ErrorCodes
 namespace ProfileEvents
 {
     extern const Event ReadBufferFromAzureRequestsErrors;
+    extern const Event ReadBufferFromAzureRequestsFailed;
 }
 
 namespace
@@ -90,6 +92,9 @@ public:
             }
         }
         requested_offsets.push_back(range_start);
+        if (requested_offsets.size() <= downloads_to_fail)
+            throw Azure::Core::Http::TransportException("Simulated download failure");
+
         if (ignore_range)
         {
             range_start = 0;
@@ -122,6 +127,7 @@ public:
 
     /// The offset every download request asked for, in order.
     std::vector<size_t> requested_offsets;
+    size_t downloads_to_fail = 0;
 
 private:
     size_t served_size;
@@ -131,7 +137,10 @@ private:
 };
 
 std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeBuffer(
-    const std::shared_ptr<BlobEndpoint> & endpoint, size_t buffer_size = DB::DBMS_DEFAULT_BUFFER_SIZE, size_t max_read_retries = 1)
+    const std::shared_ptr<BlobEndpoint> & endpoint,
+    size_t buffer_size = DB::DBMS_DEFAULT_BUFFER_SIZE,
+    size_t max_read_retries = 1,
+    size_t max_download_retries = 1)
 {
     Azure::Storage::Blobs::BlobClientOptions client_options;
     client_options.Retry.MaxRetries = 0;
@@ -148,7 +157,7 @@ std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeBuffer(
         "blob",
         read_settings,
         max_read_retries,
-        /* max_single_download_retries */ 1);
+        max_download_retries);
 }
 
 /// Every increment of a profile event reaches `global_counters` through the chain of parents,
@@ -156,6 +165,11 @@ std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeBuffer(
 size_t requestErrors()
 {
     return ProfileEvents::global_counters[ProfileEvents::ReadBufferFromAzureRequestsErrors];
+}
+
+size_t failedRequests()
+{
+    return ProfileEvents::global_counters[ProfileEvents::ReadBufferFromAzureRequestsFailed];
 }
 
 void assertCountsFrom(const std::string & data, size_t first)
@@ -180,6 +194,36 @@ std::string readWithRightBound(const std::shared_ptr<BlobEndpoint> & endpoint, s
     return result;
 }
 
+}
+
+TEST(AzureReadRequests, SuccessfulRetryOnlyCountsTheAttemptError)
+{
+    auto endpoint = std::make_shared<BlobEndpoint>(/* served_size */ 16, /* advertised_size */ 16, /* max_response_size */ 16);
+    endpoint->downloads_to_fail = 1;
+    auto buffer = makeBuffer(endpoint, /* buffer_size */ 16, /* max_read_retries */ 1, /* max_download_retries */ 2);
+    const size_t errors_before = requestErrors();
+    const size_t failed_before = failedRequests();
+
+    std::string data;
+    DB::readStringUntilEOF(data, *buffer);
+    ASSERT_EQ(data.size(), 16);
+    assertCountsFrom(data, 0);
+    EXPECT_EQ(requestErrors() - errors_before, 1);
+    EXPECT_EQ(failedRequests() - failed_before, 0);
+}
+
+TEST(AzureReadRequests, PositionedReadCountsExhaustedRetriesOnce)
+{
+    auto endpoint = std::make_shared<BlobEndpoint>(/* served_size */ 16, /* advertised_size */ 16, /* max_response_size */ 16);
+    endpoint->downloads_to_fail = 2;
+    auto buffer = makeBuffer(endpoint, /* buffer_size */ 16, /* max_read_retries */ 1, /* max_download_retries */ 2);
+    const size_t errors_before = requestErrors();
+    const size_t failed_before = failedRequests();
+
+    std::string data(8, '\0');
+    EXPECT_THROW(buffer->readBigAt(data.data(), data.size(), /* range_begin */ 4, {}), Azure::Core::Http::TransportException);
+    EXPECT_EQ(requestErrors() - errors_before, 2);
+    EXPECT_EQ(failedRequests() - failed_before, 1);
 }
 
 /// The endpoint caps every response to 40 bytes, while the caller asked to read until position
@@ -210,6 +254,7 @@ TEST(AzureBoundedRead, TruncatedBlobIsAnError)
     auto endpoint = std::make_shared<BlobEndpoint>(/* served_size */ 40, /* advertised_size */ 1000, /* max_response_size */ 40);
 
     const size_t errors_before = requestErrors();
+    const size_t failed_before = failedRequests();
 
     /// Expected to be set by an exception on a premature end of the response before the right bound.
     std::optional<int> error_code;
@@ -226,6 +271,7 @@ TEST(AzureBoundedRead, TruncatedBlobIsAnError)
     ASSERT_EQ(endpoint->requested_offsets, (std::vector<size_t>{0, 40, 40}));
     /// A reopened download that hands out nothing is the error case, and it is counted as one.
     ASSERT_GT(requestErrors(), errors_before);
+    EXPECT_EQ(failedRequests() - failed_before, 1);
 }
 
 /// A response that delivers the whole requested range is not reopened.
@@ -299,6 +345,7 @@ TEST(AzureBoundedRead, RangeIgnoringEndpointIsRejectedOnReopen)
 {
     auto endpoint = std::make_shared<BlobEndpoint>(
         /* served_size */ 100, /* advertised_size */ 100, /* max_response_size */ 50, /* ignore_range */ true);
+    const size_t failed_before = failedRequests();
 
     std::optional<int> error_code;
     try
@@ -311,6 +358,7 @@ TEST(AzureBoundedRead, RangeIgnoringEndpointIsRejectedOnReopen)
     }
     ASSERT_EQ(error_code, std::optional<int>(DB::ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE));
     ASSERT_EQ(endpoint->requested_offsets, (std::vector<size_t>{0, 50}));
+    EXPECT_EQ(failedRequests() - failed_before, 1);
 }
 
 /// A response that runs past the right bound - here the whole object in answer to a request for
