@@ -2106,8 +2106,8 @@ def test_all_users_limit_waits_for_queue_max_wait_ms(started_cluster):
                 },
             },
         )
-        # Let B reach the all-users limit. With fast-fail it would already be rejected.
-        time.sleep(2)
+        # Wait until B is parked at the all-users limit. With fast-fail it would be rejected instead.
+        wait_for_concurrency_limit_waiting(node, 1)
         assert not b_future.ready(), (
             f"B finished before the blocker was released: {b_future.get()}"
         )
