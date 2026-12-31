@@ -262,8 +262,10 @@ set(SOURCES
     ${ROCKSDB_SOURCE_DIR}/utilities/trie_index/bitvector.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/trie_index/louds_trie.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/trie_index/trie_index_factory.cc
+    ${ROCKSDB_SOURCE_DIR}/utilities/checkpoint/checkpoint_impl.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/compaction_filters.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/compaction_filters/remove_emptyvalue_compactionfilter.cc
+    ${ROCKSDB_SOURCE_DIR}/utilities/copy_engine/copy_engine.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/counted_fs.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/env_timed.cc
     ${ROCKSDB_SOURCE_DIR}/utilities/merge_operators.cc

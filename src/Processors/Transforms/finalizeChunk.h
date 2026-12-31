@@ -12,6 +12,8 @@ class Block;
 using ColumnsMask = VectorWithMemoryTracking<bool>;
 
 ColumnsMask getAggregatesMask(const Block & header, const AggregateDescriptions & aggregates);
+/// The same for a header that has the keys and then the aggregates.
+ColumnsMask getAggregatesMask(size_t keys_size, size_t aggregates_size);
 
 /// Convert ColumnAggregateFunction to real values.
 ///

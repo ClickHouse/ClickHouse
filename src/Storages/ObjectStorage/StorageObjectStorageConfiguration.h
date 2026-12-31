@@ -19,7 +19,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <optional>
-#include <Databases/DataLake/StorageCredentials.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
@@ -69,8 +69,6 @@ struct StorageObjectStorageQuerySettings
 class StorageObjectStorageConfiguration
 {
 public:
-    using CredentialsConfigurationCallback = std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>>;
-
     StorageObjectStorageConfiguration() = default;
     virtual ~StorageObjectStorageConfiguration() = default;
 
@@ -179,7 +177,7 @@ public:
     virtual void checkHeaders(ContextPtr /* context */, IObjectStorage & /* object_storage */) const {}
     virtual void validateNamespace(const String & /* name */) const {}
 
-    virtual ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) = 0;
+    virtual ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) = 0;
     [[nodiscard]] virtual bool isStaticConfiguration() const { return true; }
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
