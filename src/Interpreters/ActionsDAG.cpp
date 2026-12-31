@@ -426,6 +426,11 @@ bool ActionsDAG::Node::isDeterministic() const
     return deterministic_if_func && deterministic_if_const;
 }
 
+bool ActionsDAG::Node::isArrayJoin() const
+{
+    return type == ActionType::ARRAY_JOIN || (type == ActionType::FUNCTION && function_base->getName() == "arrayJoin");
+}
+
 const ActionsDAG::Node * ActionsDAG::Node::getWithoutAlias() const
 {
     const auto * node = this;
@@ -1363,7 +1368,7 @@ bool ActionsDAG::removeUnusedActions(bool allow_remove_inputs, bool allow_consta
 
     /// We cannot remove arrayJoin because it changes the number of rows.
     for (auto & node : nodes)
-        if (node.type == ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
 
     if (!allow_remove_inputs)
@@ -1383,7 +1388,7 @@ bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const 
     for (auto & node : nodes)
     {
         /// We cannot remove arrayJoin because it changes the number of rows.
-        if (node.type == ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
 
         if (node.type == ActionType::INPUT && used_inputs.contains(&node))
@@ -1715,7 +1720,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
         /// INPUT / PLACEHOLDER are positional, ARRAY_JOIN changes row count
         if (node.type == ActionType::INPUT
             || node.type == ActionType::PLACEHOLDER
-            || node.type == ActionType::ARRAY_JOIN)
+            || node.isArrayJoin())
             continue;
 
         if (node.type == ActionType::ALIAS)
@@ -2023,6 +2028,10 @@ static ColumnWithTypeAndName executeActionForPartialResult(
     {
         case ActionsDAG::ActionType::FUNCTION:
         {
+            /// one row has no single array element
+            if (input_rows_count && node->isArrayJoin())
+                break;
+
             CurrentThread::checkIfNotCancelled();
             try
             {
@@ -2836,11 +2845,7 @@ bool ActionsDAG::hasCorrelatedColumns() const noexcept
 
 bool ActionsDAG::hasArrayJoin() const noexcept
 {
-    for (const auto & node : nodes)
-        if (node.type == ActionType::ARRAY_JOIN)
-            return true;
-
-    return false;
+    return std::ranges::any_of(nodes, &Node::isArrayJoin);
 }
 
 /// Whether the node is not deterministic within the query (`rand`) or is stateful (`rowNumberInAllBlocks`),
@@ -2864,6 +2869,15 @@ bool ActionsDAG::hasStatefulFunctions() const
 bool ActionsDAG::hasNonDeterministicOrStatefulFunctions() const
 {
     return std::ranges::any_of(nodes, isNonDeterministicOrStateful);
+}
+
+bool ActionsDAG::hasBlockDependentFunctions() const
+{
+    for (const auto & node : nodes)
+        if (!allNodeFunctions(node, [](const IFunctionBase & function) { return !function.isBlockDependent(); }))
+            return true;
+
+    return false;
 }
 
 bool ActionsDAG::trivial() const noexcept
@@ -3490,13 +3504,14 @@ void ActionsDAG::splice(ActionsDAG && second, const NodeMapping & substitutions,
     outputs = std::move(new_outputs);
 }
 
-void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs)
+void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs, const NodeMapping * inputs_map)
 {
     NodeNameToNode node_name_to_node;
-    mergeNodes(std::move(second), node_name_to_node, out_outputs);
+    mergeNodes(std::move(second), node_name_to_node, out_outputs, inputs_map);
 }
 
-void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs)
+void ActionsDAG::mergeNodes(
+    ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs, const NodeMapping * inputs_map)
 {
     if (node_name_to_node.empty())
     {
@@ -3532,6 +3547,16 @@ void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_
         {
             nodes_to_process.pop_back();
             continue;
+        }
+
+        if (inputs_map)
+        {
+            if (auto it = inputs_map->find(node); it != inputs_map->end())
+            {
+                second_node_to_result.emplace(node, it->second);
+                nodes_to_process.pop_back();
+                continue;
+            }
         }
 
         auto node_it = node_name_to_node.find(node->result_name);
@@ -3861,15 +3886,10 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
 
 std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoin() const
 {
-    const Node * array_join = nullptr;
-    for (const auto & node : nodes)
-        if (node.type == ActionType::ARRAY_JOIN)
-        {
-            array_join = &node;
-            break;
-        }
-    if (!array_join)
+    const auto it = std::ranges::find_if(nodes, &Node::isArrayJoin);
+    if (it == nodes.end())
         return {};
+    const Node * array_join = &*it;
 
     /// ARRAY_JOIN and its argument go to `before`, the rest to `after`; the crossing columns get unique names.
     auto split_res = split({array_join}, /*create_split_nodes_mapping=*/true, /*avoid_duplicate_inputs=*/true);
@@ -3927,7 +3947,7 @@ ActionsDAG::SplitResult ActionsDAG::splitActionsBeforeArrayJoin(const Names & ar
     visitNodesPostOrder(getNodesPointers(), [&](const Node * node)
     {
         /// An arrayJoin moved below another one would swap their nesting and change the row order, so it stays put.
-        bool depend_on_array_join = node->type == ActionType::ARRAY_JOIN;
+        bool depend_on_array_join = node->isArrayJoin();
         if (node->type == ActionType::INPUT && array_joined_columns_set.contains(node->result_name))
             depend_on_array_join = true;
 
@@ -4164,7 +4184,7 @@ ConjunctionNodes getConjunctionNodes(
                 && !allNodeFunctions(
                     *node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
 
-            if (node->type != ActionsDAG::ActionType::ARRAY_JOIN
+            if (!node->isArrayJoin()
                 && node->type != ActionsDAG::ActionType::INPUT
                 && !is_deprecated_function
                 && allIndexHintsAllowed(*node, index_hints, is_index_hint_input_allowed))
@@ -6002,7 +6022,12 @@ void ActionsDAG::serializeNodes(
         /// `__getScalar` reads the sender's query scalars, which a receiver may not have, so ship its value.
         const bool write_as_column = !registry.for_cache_key && node.type == ActionType::FUNCTION && node.column
             && node.function_base->getName() == "__getScalar";
-        const ActionType type = write_as_column ? ActionType::COLUMN : node.type;
+        ActionType type = node.type;
+        if (write_as_column)
+            type = ActionType::COLUMN;
+        /// an older server knows arrayJoin only as this action
+        else if (node.isArrayJoin())
+            type = ActionType::ARRAY_JOIN;
         writeIntBinary(static_cast<UInt8>(type), out);
         /// A cache key must not depend on branch-local column names, and must still tell two same-typed
         /// inputs apart - see `Node::updateHash`, which this mirrors.
