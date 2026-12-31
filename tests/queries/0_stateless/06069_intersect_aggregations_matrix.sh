@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: long, no-fasttest, no-msan
+# long: ~300 statements; the flaky check runs copies of the test in parallel, and it takes 150-186 s there under ASan
 # no-fasttest: uniqTheta requires datasketches
 # no-msan: ~300 statements cost ~280 s under MSan; 05899 and 06070 run intersectAggregations under MSan
 
