@@ -88,6 +88,8 @@ void registerDataLakeClusterTableFunctions(TableFunctionFactory & factory);
 
 void registerTableFunctionTimeSeries(TableFunctionFactory & factory);
 
+void registerTableFunctionUnnest(TableFunctionFactory & factory);
+
 void registerTableFunctions();
 
 }
