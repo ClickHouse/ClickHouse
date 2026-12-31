@@ -103,6 +103,8 @@ struct JSONFormatSettings
     bool json_type_escape_dots_in_keys = false;
     /// Preserve floating-point and timestamp types when reconstructing a typed SQL literal.
     bool preserve_literal_types = false;
+    /// Only when a declared JSON schema will restore omitted paths on the receiving shard.
+    bool omit_default_typed_descendants = false;
     size_t max_row_size_for_json_each_row = 0;
 };
 
@@ -715,6 +717,8 @@ struct FormatSettings : FormatSettingsEnums
         bool validate_geometry = true;
     } geojson{};
 
+    [[nodiscard]] const FormatSettings & getInferredJSONSettings() const &;
+    const FormatSettings & getInferredJSONSettings() const && = delete;
 };
 
 /// A declared timestamp round-trips as a number even during a DST overlap.
@@ -731,6 +735,10 @@ inline const FormatSettings & getJSONLiteralSettings(bool inferred)
     static const FormatSettings typed_settings = []
     {
         auto settings = inferred_settings;
+        /// RapidJSON converts integer tokens outside the 64-bit range to Float64.
+        /// Only declared paths can read quoted numbers back without type inference.
+        settings.json.quote_64bit_integers = true;
+        settings.json.omit_default_typed_descendants = true;
         settings.json.quote_decimals = true;
         settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
         return settings;
@@ -738,9 +746,9 @@ inline const FormatSettings & getJSONLiteralSettings(bool inferred)
     return inferred ? inferred_settings : typed_settings;
 }
 
-inline const FormatSettings & getInferredJSONSettings(const FormatSettings & settings)
+inline const FormatSettings & FormatSettings::getInferredJSONSettings() const &
 {
-    return settings.json.preserve_literal_types ? getJSONLiteralSettings(/*inferred=*/true) : settings;
+    return json.preserve_literal_types ? getJSONLiteralSettings(/*inferred=*/true) : *this;
 }
 
 /// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.

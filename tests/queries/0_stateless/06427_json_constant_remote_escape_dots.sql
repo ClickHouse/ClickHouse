@@ -25,6 +25,27 @@ SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
 WITH materialize('{"a":7}'::JSON(a UInt32, `a.b` UInt32)) AS j
 SELECT j.a AS v, j.a.b FROM remote('127.0.0.1', system.one) ORDER BY v;
 
+-- The shard must not receive duplicate keys for a missing typed descendant.
+WITH materialize('{"a":7}'::JSON(a UInt32, `a.b` UInt32)) AS j
+SELECT j.a AS v, j.a.b FROM remote('127.0.0.1', system.one) ORDER BY v
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0;
+
+-- The declared default of the descendant is not the integer zero.
+WITH materialize('{"a":7}'::JSON(a UInt32, `a.b` Enum8('unset' = 1, 'set' = 2))) AS j
+SELECT j.a AS v, toInt8(j.a.b) FROM remote('127.0.0.1', system.one) ORDER BY v
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0;
+
+-- An escaped literal dot must remain distinct from the default-valued descendant.
+WITH materialize('{"a":7,"a.b":9}'::JSON(a UInt32, `a.b` UInt32)) AS j
+SELECT j.a AS v, j.a.b, JSONExtractInt(j, 'a.b')
+FROM remote('127.0.0.1', system.one) ORDER BY v
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0;
+
+-- With duplicates enabled, both non-default values must survive.
+WITH materialize('{"a":7,"a":{"b":43}}'::JSON(a UInt32, `a.b` UInt32)) AS j
+SELECT j.a AS v, j.a.b FROM remote('127.0.0.1', system.one) ORDER BY v
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 1;
+
 -- The typed timestamp is in a DST overlap. The inferred timestamp must remain a date-time.
 WITH materialize('{"t":1698541800,"d":"2024-01-15 12:30:45.123"}'::JSON(t DateTime('Europe/Berlin'))) AS j
 SELECT toUnixTimestamp(j.t) AS ts, startsWith(dynamicType(j.d), 'DateTime')
@@ -38,6 +59,12 @@ SELECT toUnixTimestamp(tupleElement(j.x, 1)) AS v FROM remote('127.0.0.1', syste
 -- Typed values must not round through a floating-point JSON token.
 WITH materialize('{"t":"2024-01-15 12:30:45.123456789","d":"123456789012345678.123456789"}'::JSON(t DateTime64(9, 'UTC'), d Decimal(36, 9))) AS j
 SELECT toString(j.t) AS ts, toString(j.d) FROM remote('127.0.0.1', system.one) ORDER BY ts;
+
+-- RapidJSON rounds bare wide integers. Inferred integers must remain numeric.
+WITH materialize('{"n":"18446744073709551617","xs":[["-18446744073709551617"]],"i":-7}'::JSON(n UInt128, xs Array(Array(Int256)))) AS j
+SELECT j.n AS v, j.xs[1][1], dynamicType(j.i), j.i
+FROM remote('127.0.0.1', system.one) ORDER BY v
+SETTINGS allow_simdjson = 0, input_format_json_try_infer_numbers_from_strings = 0;
 
 -- Four-digit Unix seconds must not be parsed as a year.
 WITH materialize('{"t":1234.125}'::JSON(t DateTime64(3, 'UTC'))) AS j

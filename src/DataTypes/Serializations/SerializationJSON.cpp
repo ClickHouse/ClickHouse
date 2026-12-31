@@ -104,6 +104,28 @@ struct Prefix
     bool root_is_first_flag = true;
 };
 
+/// A missing typed descendant is restored by the reader. Writing it alongside
+/// its scalar ancestor would manufacture duplicate keys in the SQL literal.
+bool isDefaultTypedDescendant(
+    const ColumnObject::SortedPathsIterator::PathInfo & info, const DataTypeObject::TypedPathsMap & types)
+{
+    for (size_t dot = info.path.find('.'); dot != std::string_view::npos; dot = info.path.find('.', dot + 1))
+    {
+        if (!types.contains(info.path.substr(0, dot)))
+            continue;
+
+        const auto & type = types.at(String(info.path));
+        if (type->isDefaultInsertTrivial())
+            return info.column->isDefaultAt(info.row);
+
+        /// For example, an Enum's default need not be zero.
+        auto default_column = type->createColumn();
+        type->insertDefaultInto(*default_column);
+        return info.column->compareAt(info.row, 0, *default_column, 1) == 0;
+    }
+    return false;
+}
+
 void writeJSONKey(std::string_view key, WriteBuffer & ostr, const FormatSettings & settings)
 {
     if (settings.json.json_type_escape_dots_in_keys)
@@ -140,6 +162,11 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
         if (settings.json.type_json_skip_null_typed_paths
             && path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED
             && path_info.column->isNullAt(path_info.row))
+            continue;
+
+        if (settings.json.omit_default_typed_descendants
+            && path_info.type == ColumnObject::SortedPathsIterator::PathType::TYPED
+            && isDefaultTypedDescendant(path_info, typed_paths_types))
             continue;
 
         PathElements path_elements(path_info.path);
