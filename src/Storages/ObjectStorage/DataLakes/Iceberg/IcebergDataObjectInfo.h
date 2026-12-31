@@ -88,6 +88,13 @@ struct IcebergDataObjectInfo : public ObjectInfo, std::enable_shared_from_this<I
         return std::nullopt;
     }
 
+    std::optional<size_t> getNumRowsHint() const override
+    {
+        if (info.record_count.has_value() && *info.record_count >= 0)
+            return static_cast<size_t>(*info.record_count);
+        return std::nullopt;
+    }
+
     void addPositionDeleteObject(Iceberg::ProcessedManifestFileEntryPtr position_delete_object, const String & resolved_storage_path);
 
     void addEqualityDeleteObject(const Iceberg::ProcessedManifestFileEntryPtr & equality_delete_object, const String & resolved_storage_path);
