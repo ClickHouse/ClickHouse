@@ -6,6 +6,7 @@ import string
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, read_metadata, replace_text_in_metadata
 from helpers.test_tools import TSV, assert_eq_with_retry, wait_condition
 
 cluster = ClickHouseCluster(__file__)
@@ -304,15 +305,18 @@ def test_table_function_with_nondeterministic_argument_into_replicated_database(
     # A backup can have an expression in the arguments of a table function if it was made before
     # `CREATE TABLE ... AS f(...)` stored their values. `CREATE` can't store it any more, so it is written to the metadata file.
     node1.query("CREATE TABLE tbl (x String) AS url('http://127.0.0.1:1/value', 'CSV', 'x String')")
-    metadata_path = os.path.join(
-        "/var/lib/clickhouse",
-        node1.query("SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'tbl'").strip(),
-    )
+    metadata_path = node1.query(
+        "SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'tbl'"
+    ).strip()
     node1.query("DETACH TABLE tbl")
     expression = "concat('http://127.0.0.1:1/', toString(randConstant()))"
-    node1.exec_in_container(["sed", "-i", f"s#'http://127.0.0.1:1/value'#{expression}#", metadata_path])
+    replace_text_in_metadata(node1, metadata_path, "'http://127.0.0.1:1/value'", expression)
+    # The server caches the size of this file if the database disk is remote.
+    db_disk_name = get_database_disk_name(node1)
+    if db_disk_name != "default":
+        node1.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
     node1.query("ATTACH TABLE tbl")
-    assert expression in node1.exec_in_container(["cat", metadata_path])
+    assert expression in read_metadata(node1, metadata_path)
 
     backup_name = new_backup_name()
     node1.query(f"BACKUP TABLE tbl TO {backup_name}")
