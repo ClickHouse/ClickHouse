@@ -251,6 +251,12 @@ bool ParsedManifestFileEntry::isDeletionVector() const
     return content_type == FileContentType::POSITION_DELETE && Poco::toLower(file_format) == "puffin";
 }
 
+bool ParsedManifestFileEntry::hasValueInEveryRow(Int32 field_id, bool is_in_struct) const
+{
+    const auto it = columns_infos.find(field_id);
+    return it != columns_infos.end() && it->second.nulls_count == 0 && (!is_in_struct || it->second.rows_count == record_count);
+}
+
 String ProcessedManifestFileEntry::dumpDeletesMatchingInfo() const
 {
     return fmt::format(

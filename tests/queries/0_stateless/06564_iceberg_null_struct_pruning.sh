@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel-replicas
 # Tag no-fasttest: Iceberg needs Avro, Parquet and ORC, which the fasttest build lacks.
+# Tag no-parallel-replicas: asserts on `ProfileEvents` of the initial query
 
 # Fixture written by Spark 4.0.0 with Iceberg 1.11.0. `s` is an optional struct with the required fields `x string` and
 # `d date`; it is NULL in rows 1 and 5, ('us', 2020-01-01) in row 2 and ('fr', 2021-01-01) in row 3.
@@ -8,6 +9,9 @@
 # `days`: partitioned by `id_mod, days(s.d)`. The second snapshot adds a manifest with row 9 (`s.d` = 2022-01-01) and was
 # committed after `s.d` became optional.
 # `orc`: not partitioned, one ORC data file.
+# `orc_top_k`: not partitioned, one manifest with 8 ORC data files, `s` has the required fields `x string` and `n int`. Six
+# files have `s.n` from 5 to 104. One has rows 1 and 5 with a NULL `s`, and `s.n` = 700 and 1000 in rows 2 and 3. The last one
+# has `s.n` = 800 and 900.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -44,6 +48,18 @@ for predicate in "s.x = ''" 'id = 100'; do
     check orc orc ORC "${predicate}"
 done
 
+# With the default format of the table function (Parquet) the files are taken in the order of their bounds; they are read as ORC.
+for order in 's.n, id LIMIT 2' 's.n DESC, id LIMIT 1'; do
+    for pruning in 1 0; do
+        SQL+="
+            SELECT 'orc_top_k: ORDER BY ${order}', 'pruning ${pruning}', groupArray(id)
+            FROM (SELECT id FROM icebergLocal('${LAKE}/orc_top_k') ORDER BY ${order})
+            SETTINGS use_iceberg_top_k_file_pruning = ${pruning}, use_top_k_dynamic_filtering = 1,
+                query_plan_max_limit_for_top_k_optimization = 1000, use_query_condition_cache = 0, max_threads = 1,
+                log_comment = 'top k, pruning ${pruning}: ${order}';"
+    done
+done
+
 SQL+="
     SYSTEM FLUSH LOGS query_log;
     SELECT 'files pruned by partition, files pruned by min/max, manifests pruned';
@@ -54,7 +70,11 @@ SQL+="
         ProfileEvents['IcebergPartitionPrunedManifestFiles']
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, 'pruning 1, ')
-    ORDER BY log_comment;"
+    ORDER BY log_comment;
+    SELECT 'files skipped by ORDER BY ... LIMIT';
+    SELECT log_comment, ProfileEvents['IcebergTopKPrunedFiles']
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'top k, pruning 1: s.n, id LIMIT 2';"
 
 ${CLICKHOUSE_CLIENT} --format TSVRaw --query "${SQL}"
 

@@ -578,11 +578,8 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                 continue;
             column_type = type_it->second;
 
+            has_no_nulls = entry->parsed_entry->hasValueInEveryRow(column_id, columns_in_struct.contains(column_id));
             auto info_it = entry->parsed_entry->columns_infos.find(column_id);
-            has_no_nulls = info_it != entry->parsed_entry->columns_infos.end() && info_it->second.nulls_count.has_value()
-                && *info_it->second.nulls_count == 0
-                /// Iceberg's ORC writer counts nothing for a field in the rows where the struct is NULL.
-                && (!columns_in_struct.contains(column_id) || info_it->second.rows_count == entry->parsed_entry->record_count);
             has_no_nans = info_it != entry->parsed_entry->columns_infos.end() && info_it->second.nans_count.has_value()
                 && *info_it->second.nans_count == 0;
         }
