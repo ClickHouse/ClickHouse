@@ -10,6 +10,9 @@ same watermark, 41 constants: only their hashes are kept, only 16384 rows are re
 {"result":[{"count()":1}],"rows_read":16384}
 same watermark, two conditions of 151 constants, 201 distinct: only their hashes are kept, only 16384 rows are read
 {"result":[{"count()":1}],"rows_read":16384}
+same for a UInt64 column with values above 2^63: one constant prunes, 301 constants do not
+{"result":[{"count()":1}],"rows_read":16384}
+{"result":[{"count()":1}],"rows_read":32768}
 extreme memory budget (1 byte): pruning is skipped, result is still correct
 {"result":[{"count()":1}],"rows_read":32768}
 results are identical regardless of the memory budget

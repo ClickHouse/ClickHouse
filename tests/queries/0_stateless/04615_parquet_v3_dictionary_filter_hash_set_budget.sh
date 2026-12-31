@@ -21,6 +21,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 DATA_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 ABSENT=$(seq -s ', ' 1000001 1000300)
 NULLS_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_nulls.parquet"
+WIDE_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_wide.parquet"
 
 # 2 row groups of 16384 rows. Every row has a distinct Int32 `category`, so each row group's
 # dictionary holds 16384 entries and its value set reserves a 128 KiB hash vector.
@@ -30,6 +31,11 @@ NULLS_FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}_nulls.parquet"
 ${CLICKHOUSE_CLIENT} --query="
     insert into function file('${DATA_FILE}', Parquet)
     select number as n, toInt32(intDiv(number, 16384) * 100000 + (number % 16384)) as category
+    from numbers(32768)
+    settings output_format_parquet_row_group_size = 16384, output_format_parquet_max_dictionary_size = 100000000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
+
+    insert into function file('${WIDE_FILE}', Parquet)
+    select toUInt64(18446744073709551615 - intDiv(number, 16384) * 100000 - (number % 16384)) as wide
     from numbers(32768)
     settings output_format_parquet_row_group_size = 16384, output_format_parquet_max_dictionary_size = 100000000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
 "
@@ -63,6 +69,10 @@ run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in
 
 echo "same watermark, two conditions of 151 constants, 201 distinct: only their hashes are kept, only 16384 rows are read"
 run 4000000 "select count() from file('${DATA_FILE}', Parquet) where category in (5, $(seq -s ', ' 1000001 1000150)) and category in (5, $(seq -s ', ' 1000051 1000200))"
+
+echo "same for a UInt64 column with values above 2^63: one constant prunes, 301 constants do not"
+run 4000000 "select count() from file('${WIDE_FILE}', Parquet) where wide = 18446744073709551610"
+run 4000000 "select count() from file('${WIDE_FILE}', Parquet) where wide in (18446744073709551610, ${ABSENT})"
 
 echo "extreme memory budget (1 byte): pruning is skipped, result is still correct"
 run 1 "select count() from file('${DATA_FILE}', Parquet) where category in (5, ${ABSENT})"
