@@ -538,15 +538,18 @@ void inline addMany(PaddedPODArray<UInt64> & values, UInt64 value, size_t num)
         values.resize_fill(values.size() + num, value);
 }
 
-/// A cheap check whether a run of matching unique keys may start at two equal keys that have one row each.
-/// Compares one key column only.
+/// A cheap check whether a run of matching unique keys may start at two equal keys that have one row each: the keys
+/// two rows ahead must be equal too. The last key column changes most often, it is compared first.
 class UniqueRunProbe
 {
 public:
-    UniqueRunProbe(const FullMergeJoinCursor & left_cursor, const FullMergeJoinCursor & right_cursor)
+    UniqueRunProbe(const FullMergeJoinCursor & left_cursor_, const FullMergeJoinCursor & right_cursor_)
+        : left_cursor(left_cursor_)
+        , right_cursor(right_cursor_)
     {
         if (!left_cursor.canCompareByBytes(right_cursor) || left_cursor.rows <= rows_ahead || right_cursor.rows <= rows_ahead)
             return;
+        num_other_keys = left_cursor.fixed_keys.size() - 1;
         value_size = left_cursor.fixed_keys.back().value_size;
         left_ahead = left_cursor.fixed_keys.back().data + rows_ahead * value_size;
         right_ahead = right_cursor.fixed_keys.back().data + rows_ahead * value_size;
@@ -558,13 +561,30 @@ public:
     {
         if (lpos >= left_end || rpos >= right_end)
             return false;
-        return valuesEqual(left_ahead + lpos * value_size, right_ahead + rpos * value_size, value_size);
+        if (!valuesEqual(left_ahead + lpos * value_size, right_ahead + rpos * value_size, value_size))
+            return false;
+        return num_other_keys == 0 || otherKeysEqual(lpos + rows_ahead, rpos + rows_ahead);
     }
 
 private:
+    [[nodiscard]] bool otherKeysEqual(size_t left_row, size_t right_row) const
+    {
+        for (size_t k = 0; k < num_other_keys; ++k)
+        {
+            const auto & left_key = left_cursor.fixed_keys[k];
+            const auto & right_key = right_cursor.fixed_keys[k];
+            if (!valuesEqual(left_key.data + left_row * left_key.value_size, right_key.data + right_row * right_key.value_size, left_key.value_size))
+                return false;
+        }
+        return true;
+    }
+
     /// To find a run of two keys costs more than it saves.
     static constexpr size_t rows_ahead = 2;
 
+    const FullMergeJoinCursor & left_cursor;
+    const FullMergeJoinCursor & right_cursor;
+    size_t num_other_keys = 0;
     size_t value_size = 0;
     const char * left_ahead = nullptr;
     const char * right_ahead = nullptr;
