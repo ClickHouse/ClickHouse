@@ -1,0 +1,56 @@
+valid
+4	[1,3,4,6]
+no_states
+4	[1,3,4,6]
+many_states
+4	[1,3,4,6]
+radius_min
+4	[2147483649,4294967299,6442450948,8589934598]
+radius_and_symbol_max
+4	[-2147483646,-6442450941,-8589934587,-12884901882]
+single_symbol_max
+4	[-2147483648,-4294967296,-6442450944,-8589934592]
+missing_child
+Cannot decompress SZ3 data: SZ3 Huffman: invalid child index in tree
+CORRUPTED_DATA
+0	[]
+own_child
+Cannot decompress SZ3 data: SZ3 Huffman: invalid child index in tree
+CORRUPTED_DATA
+0	[]
+child_out_of_range
+Cannot decompress SZ3 data: SZ3 Huffman: invalid child index in tree
+CORRUPTED_DATA
+0	[]
+missing_left_child
+Cannot decompress SZ3 data: SZ3 Huffman: invalid child index in tree
+CORRUPTED_DATA
+0	[]
+left_child_out_of_range
+Cannot decompress SZ3 data: SZ3 Huffman: invalid child index in tree
+CORRUPTED_DATA
+0	[]
+shared_child
+4	[1,2,3,4]
+selections
+4	[1,3,4,6]
+too_many_selections
+Cannot decompress SZ3 data: SZ3 composed predictor: invalid selection count
+CORRUPTED_DATA
+0	[]
+coefficients
+4	[2,4,4,6]
+too_many_coefficients
+Cannot decompress SZ3 data: SZ3 regression predictor: invalid coefficient count
+CORRUPTED_DATA
+0	[]
+fallback_predictor
+4	[1,3,4,6]
+deep_tree
+200000	200000
+prediction_block_size_0
+Cannot decompress SZ3 data: SZ3 blockwise: invalid block size
+CORRUPTED_DATA
+0	[]
+memory of many_states
+1

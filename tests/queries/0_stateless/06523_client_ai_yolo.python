@@ -1,0 +1,265 @@
+# The answer `yolo` to `Run this query?` lets the AI agent of the client run every later query of
+# the session without asking. The queries insert rows, so the rows of the table show what has run,
+# and the test counts how often the client asked.
+import json
+import os
+import pty
+import select
+import shlex
+import signal
+import termios
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+TIMEOUT_SECONDS = 120
+
+# How long a client may take to end after its terminal was closed, before it is killed.
+TEARDOWN_SECONDS = 30
+
+# `clickhouse-test` prints this file when the test fails, and it names it after the test case -
+# the `.sh` wrapper - not after this script.
+DEBUG_LOG = os.path.join(
+    os.environ["CLICKHOUSE_TMP"],
+    os.path.basename(os.path.abspath(__file__)).removesuffix(".python") + ".sh.debuglog",
+)
+
+PROMPT = "Run this query?"
+FINAL_ANSWER = "MOCK-DONE"
+
+# What the system prompt says while the queries run without asking.
+NOTE_FOR_MODEL = "run_query no longer asks for confirmation"
+
+# The server closes the connection after it was idle for this long. It polls the connection once in
+# a timeout, so it closes it in two timeouts at the latest; the rest of the wait is a margin.
+IDLE_CONNECTION_TIMEOUT_SECONDS = 1
+WAIT_FOR_RECONNECT_SECONDS = 5
+
+
+def insert(step):
+    return f"INSERT INTO t SELECT '{step}'"
+
+
+# The `run_query` calls of the model for each question.
+QUESTIONS = {
+    "first question": [
+        insert("a1"),
+        insert("a2"),
+        insert("a3"),
+        insert("refused") + "; SET format_display_secrets_in_show_and_select = 1",
+    ],
+    "second question": [insert("b1")],
+    # The server takes the timeout from the settings that are sent with a query.
+    "question after clear": [
+        f"SET idle_connection_timeout = {IDLE_CONNECTION_TIMEOUT_SECONDS}; " + insert("c1")
+    ],
+    "question after reconnect": [insert("d1")],
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    """A mock OpenAI-compatible provider. It answers a question with its `run_query` calls, one in a
+    step, and finishes the turn with a plain text message."""
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        messages = json.loads(self.rfile.read(length))["messages"]
+
+        last_question = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+        content = str(messages[last_question].get("content"))
+        queries = next(calls for question, calls in QUESTIONS.items() if question in content)
+        results = [str(m.get("content")) for m in messages[last_question:] if m.get("role") == "tool"]
+        self.server.results = results
+        self.server.model_told = any(
+            NOTE_FOR_MODEL in str(m.get("content")) for m in messages if m.get("role") == "system"
+        )
+
+        if len(results) < len(queries):
+            call = {
+                "id": f"call_{len(messages)}",
+                "type": "function",
+                "function": {
+                    "name": "run_query",
+                    "arguments": json.dumps({"query": queries[len(results)]}),
+                },
+            }
+            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            finish_reason = "tool_calls"
+        else:
+            message = {"role": "assistant", "content": FINAL_ANSWER}
+            finish_reason = "stop"
+
+        body = json.dumps(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4o",
+                "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        ).encode()
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def make_config(port):
+    """A client configuration that points the AI agent at the mock provider. The credentials come
+    from the configuration and not from the environment, so the agent does not ask for the
+    confirmation of using an API key found there."""
+    path = os.path.join(
+        os.environ["CLICKHOUSE_TMP"],
+        os.path.basename(os.path.abspath(__file__)).removesuffix(".python") + ".config.xml",
+    )
+    with open(path, "w") as f:
+        f.write(
+            "<clickhouse><ai>"
+            "<provider>openai</provider>"
+            "<api_key>mock-key</api_key>"
+            f"<base_url>http://127.0.0.1:{port}/v1</base_url>"
+            "<model>gpt-4o</model>"
+            "</ai></clickhouse>"
+        )
+    return path
+
+
+def client_argv(config):
+    """The interactive client of the test environment. The configuration file of the environment is
+    replaced by the one of the mock provider rather than added to it: the client accepts one."""
+    argv = shlex.split(os.environ["CLICKHOUSE_CLIENT_BINARY"])
+    for option in shlex.split(os.environ["CLICKHOUSE_CLIENT_EXPECT_OPT"]):
+        if option.startswith("--config-file"):
+            continue
+        argv.append(option)
+    return argv + [f"--config-file={config}", "--history_file=/dev/null"]
+
+
+class Client:
+    def __init__(self, argv):
+        self.gone = False
+        self.debug_log = open(DEBUG_LOG, "a")
+        self.pid, self.master = pty.fork()
+        if self.pid == 0:
+            os.environ["TERM"] = "xterm"
+            # An API key in the environment would take precedence over the configured mock provider.
+            os.environ.pop("OPENAI_API_KEY", None)
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            os.execv(argv[0], argv)
+
+    def read_until(self, predicate, timeout=TIMEOUT_SECONDS):
+        output = ""
+        deadline = time.time() + timeout
+        while time.time() < deadline and not predicate(output):
+            if not select.select([self.master], [], [], 0.3)[0]:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.gone = True
+                break
+            self.debug_log.write(repr(chunk) + "\n")
+            self.debug_log.flush()
+            output += chunk.decode(errors="replace")
+        return output
+
+    def type_line(self, line):
+        """Type a line when the client reads one: the line editor sets `VMIN` to 1 and `VTIME` to 0
+        with `ICANON` off, unlike the interceptor of the keystrokes of a running query."""
+        deadline = time.time() + TIMEOUT_SECONDS
+        while time.time() < deadline:
+            attributes = termios.tcgetattr(self.master)
+            if (
+                not attributes[3] & termios.ICANON
+                and attributes[6][termios.VMIN] == 1
+                and attributes[6][termios.VTIME] == 0
+            ):
+                break
+            time.sleep(0.01)
+        os.write(self.master, line.encode() + b"\n")
+
+    def run_turn(self, question, answers=()):
+        """Ask a question and answer the prompts with `answers`, then with `n`, so that a prompt
+        that is not expected does not block the test."""
+        self.type_line("? " + question)
+        answers = list(answers)
+        output = ""
+        prompts = 0
+        while True:
+            chunk = self.read_until(lambda o: PROMPT in o or FINAL_ANSWER in o)
+            output += chunk
+            if PROMPT not in chunk:
+                break
+            prompts += 1
+            os.write(self.master, (answers.pop(0) if answers else "n").encode() + b"\n")
+        print(f"{question}: {prompts} prompts")
+        return output
+
+    def close(self):
+        """There is no way to type an exit: the client is in AI-chat mode, where a line is a question
+        for the agent and not a command. Closing the terminal is what ends the client."""
+        os.close(self.master)
+        self.debug_log.close()
+        deadline = time.time() + TEARDOWN_SECONDS
+        while time.time() < deadline:
+            if os.waitpid(self.pid, os.WNOHANG)[0] == self.pid:
+                return
+            time.sleep(0.05)
+        os.kill(self.pid, signal.SIGKILL)
+        os.waitpid(self.pid, 0)
+
+
+def yes_no(value):
+    return "yes" if value else "no"
+
+
+def main():
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.results = []
+    server.model_told = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    client = Client(client_argv(make_config(server.server_port)))
+    try:
+        client.read_until(lambda o: ":)" in o)
+
+        # `y` allows one query, so the client asks again. `yolo` is accepted in any letter case.
+        output = client.run_turn("first question", ["y", "Yolo"])
+        print("  yolo offered:", yes_no("Run this query? [Y/n/yolo]" in output))
+        print("  announced:", yes_no("without asking until the session ends" in output))
+        refusal = server.results[-1] if server.results else ""
+        print("  refused:", yes_no("format_display_secrets_in_show_and_select" in refusal))
+        print("  model told:", yes_no(server.model_told))
+
+        output = client.run_turn("second question")
+        # After the `:)` of the client: the summary of the result has the text of the query as well.
+        print("  shown without a prompt:", yes_no(":) " + insert("b1") in output))
+
+        client.type_line("? clear")
+        client.read_until(lambda o: "conversation was cleared" in o)
+        client.run_turn("question after clear")
+
+        # A permission that was given for one session with the server is not valid for the next one.
+        # Ctrl+D declines the query, and the line that is typed after it does not change that.
+        client.read_until(lambda o: False, timeout=WAIT_FOR_RECONNECT_SECONDS)
+        output = client.run_turn("question after reconnect", ["\x04"])
+        print("  connected again:", yes_no("connection to the server was re-established" in output))
+        print("  model told:", yes_no(server.model_told))
+
+        if client.gone:
+            print("the client is gone")
+    finally:
+        client.close()
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

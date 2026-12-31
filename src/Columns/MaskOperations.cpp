@@ -140,7 +140,8 @@ static size_t extractMaskNumericImpl(
         {
             if (data_index == data.size())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The selected column has fewer rows than the mask");
-            index = data_index++;
+            index = data_index;
+            ++data_index;
         }
 
         UInt8 value = 0;
