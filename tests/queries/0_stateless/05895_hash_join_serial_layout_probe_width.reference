@@ -12,6 +12,8 @@ statistics estimate of no rows	1	1
 array join of a one-row probe	4	1
 grouping sets of a one-granule probe	4	1
 ties of an index-derived count	4	1
+EXCEPT of an index-derived count, estimated	1
+EXCEPT of an index-derived count	4	1
 exact count	1	1
 exact count, smaller blocks	4	1
 exact count, Memory	1	1

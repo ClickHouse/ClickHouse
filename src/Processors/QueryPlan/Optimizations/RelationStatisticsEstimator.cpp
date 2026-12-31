@@ -909,6 +909,9 @@ RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const Inter
     {
         *result.estimated_rows -= std::min(*result.estimated_rows, removable_rows) / 2;
         result.estimate_is_middle_of_range = true;
+        /// The output can have more rows than the middle.
+        if (result.source == RowEstimateSource::PrimaryIndex)
+            result.source = RowEstimateSource::NoStatistics;
     }
     result.imprecise_estimate = true;
     result.rows_exact = false;

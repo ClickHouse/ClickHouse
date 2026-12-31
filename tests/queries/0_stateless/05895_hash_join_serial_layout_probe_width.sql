@@ -102,6 +102,12 @@ FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v F
 SELECT 'ties of an index-derived count', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats ORDER BY intDiv(k, 1000000) LIMIT 10 WITH TIES) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
 
+-- `EXCEPT` is estimated at the middle of the possible range, so it can return more rows than the estimate.
+SELECT 'EXCEPT of an index-derived count, estimated', countIf(explain LIKE '%l[no_stats~50000] ⋈ %')
+FROM (EXPLAIN PLAN actions = 1, compact = 1, pretty = 1 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats EXCEPT ALL SELECT k, v FROM t_probe_width_no_stats) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+SELECT 'EXCEPT of an index-derived count', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT k, v FROM t_probe_width_no_stats EXCEPT ALL SELECT k, v FROM t_probe_width_no_stats) AS l JOIN t_probe_width_dim AS r ON l.v = r.k);
+
 -- An exact row count bounds the probe, up to `max_block_size`.
 SELECT 'exact count', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM t_probe_width_stats AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
