@@ -3414,23 +3414,24 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         }
         else
         {
-            /// Without exact ranges only `can_be_true` matters, so the atoms that cannot be evaluated may be assumed true.
+            /// Without exact ranges only `can_be_true` matters, so the atoms that cannot be evaluated may be assumed true,
+            /// and a NULL key value of a comparison folded to a constant may be ignored, see `createRelaxedForPruning`.
             /// Then a range where no subrange can be excluded is certainly true, and the search does not split it.
-            if (checked_key_condition && checked_key_condition->hasUnknownAtoms())
+            if (checked_key_condition && checked_key_condition->hasAtomsToRelaxForPruning())
             {
-                auto substituted = checked_key_condition->createWithUnknownAtomsAssumedTrue();
+                auto substituted = checked_key_condition->createRelaxedForPruning();
                 checked_key_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
 
-            if (checked_part_offset_condition && checked_part_offset_condition->hasUnknownAtoms())
+            if (checked_part_offset_condition && checked_part_offset_condition->hasAtomsToRelaxForPruning())
             {
-                auto substituted = checked_part_offset_condition->createWithUnknownAtomsAssumedTrue();
+                auto substituted = checked_part_offset_condition->createRelaxedForPruning();
                 checked_part_offset_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
 
-            if (checked_total_offset_condition && checked_total_offset_condition->hasUnknownAtoms())
+            if (checked_total_offset_condition && checked_total_offset_condition->hasAtomsToRelaxForPruning())
             {
-                auto substituted = checked_total_offset_condition->createWithUnknownAtomsAssumedTrue();
+                auto substituted = checked_total_offset_condition->createRelaxedForPruning();
                 checked_total_offset_condition = &substituted_conditions.emplace_back(std::move(substituted));
             }
 

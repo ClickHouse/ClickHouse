@@ -233,12 +233,14 @@ public:
     /// Returns whether there is such a column in the key.
     bool addCondition(const String & column, const Range & range);
 
-    /// Checks if the condition has unknown atoms.
-    [[nodiscard]] bool hasUnknownAtoms() const;
+    /// Checks if the condition has atoms that `createRelaxedForPruning` changes.
+    [[nodiscard]] bool hasAtomsToRelaxForPruning() const;
 
-    /// A copy where every atom that cannot be evaluated is replaced with the constant that maximizes the condition.
-    /// It has the same `can_be_true` on every range, but `can_be_false` is not exact, so it must not be used for exact ranges.
-    [[nodiscard]] KeyCondition createWithUnknownAtomsAssumedTrue() const;
+    /// A copy where every atom that cannot be evaluated is replaced with the constant that maximizes the condition,
+    /// and a comparison folded to a constant from the type of a `Nullable` key no longer reports that a NULL key
+    /// value makes it not true. It has the same `can_be_true` on every range, but `can_be_false` is not exact,
+    /// so it must not be used for exact ranges.
+    [[nodiscard]] KeyCondition createRelaxedForPruning() const;
 
     [[nodiscard]] String toString() const;
 

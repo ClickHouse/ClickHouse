@@ -2400,21 +2400,37 @@ bool KeyCondition::addCondition(const String & column, const Range & range)
     return true;
 }
 
-bool KeyCondition::hasUnknownAtoms() const
+namespace
+{
+
+/// A comparison folded to a constant from the key type, such as `b != 2.5` for an integer key, keeps its key column,
+/// because it is still NULL for a NULL value of a `Nullable` key, see `atomIsNullForNullArgument`.
+bool isFoldedConstantWithKeyColumn(const KeyCondition::RPNElement & element)
+{
+    return (element.function == KeyCondition::RPNElement::ALWAYS_TRUE || element.function == KeyCondition::RPNElement::ALWAYS_FALSE)
+        && !element.key_columns.empty();
+}
+
+}
+
+bool KeyCondition::hasAtomsToRelaxForPruning() const
 {
     return std::ranges::any_of(expandAtomGroups(rpn), [](const RPNElement & element)
     {
-        return element.function == RPNElement::FUNCTION_UNKNOWN;
+        return element.function == RPNElement::FUNCTION_UNKNOWN || isFoldedConstantWithKeyColumn(element);
     });
 }
 
-KeyCondition KeyCondition::createWithUnknownAtomsAssumedTrue() const
+KeyCondition KeyCondition::createRelaxedForPruning() const
 {
     KeyCondition result = *this;
     forEachAtomWithPolarity(result.rpn, [](RPNElement & atom, bool positive)
     {
         if (atom.function == RPNElement::FUNCTION_UNKNOWN)
             atom = RPNElement(positive ? RPNElement::ALWAYS_TRUE : RPNElement::ALWAYS_FALSE);
+        else if (isFoldedConstantWithKeyColumn(atom))
+            /// A NULL key value only makes the comparison not true, which matters for `can_be_false` only.
+            atom.key_columns.clear();
     });
     return result;
 }
