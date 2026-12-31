@@ -28,6 +28,9 @@ SELECT 'not constant';
 SELECT * FROM v_uint_parameter(x = rand()); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM v_array_parameter(a = arrayMap(x -> rand() % 10, [1, 2])); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM v_nullable_parameter(n = rand()); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM numbers(3) AS t, v_uint_parameter(x = t.number); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM numbers(3) AS t, v_nullable_parameter(n = t.number); -- { serverError BAD_ARGUMENTS }
+SELECT (SELECT n FROM v_nullable_parameter(n = number)) FROM numbers(3); -- { serverError BAD_ARGUMENTS }
 
 DROP VIEW v_nullable_parameter;
 DROP VIEW v_uint_parameter;
