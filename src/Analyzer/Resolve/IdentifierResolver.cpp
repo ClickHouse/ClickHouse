@@ -457,11 +457,17 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     }
 
     /// Resolve each candidate by its real name through the normal lookup and keep the ones the user may see.
+    /// A lazily loaded candidate that the user may not load is not loaded: it is a table the user cannot see,
+    /// so it must not stop the resolution from choosing the other, visible candidate.
     VectorWithMemoryTracking<std::shared_ptr<TableNode>> resolved;
     VectorWithMemoryTracking<std::shared_ptr<TableNode>> visible;
+    std::optional<StorageID> first_denied;
     for (const auto & [database_name, table_name] : candidates)
     {
-        auto node = tryResolveTableIdentifier(database_name, table_name, context, replaced_storage);
+        std::optional<StorageID> denied;
+        auto node = tryResolveTableIdentifier(database_name, table_name, context, replaced_storage, &denied);
+        if (denied && !first_denied)
+            first_denied = std::move(denied);
         if (!node)
             continue;
         resolved.push_back(node);
@@ -497,6 +503,10 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifierCaseInse
     /// No visible candidate: a single resolved table goes through the normal access check and is denied there.
     if (!resolved.empty())
         return resolved.front();
+
+    /// The only candidates are tables the user may not load.
+    if (first_denied)
+        context->checkAccess(AccessType::SELECT, *first_denied);
 
     return {};
 }
