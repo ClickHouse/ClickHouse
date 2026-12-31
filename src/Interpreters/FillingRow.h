@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/SortDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -18,6 +19,18 @@ bool fillValueFitsColumnType(const Field & value, const IDataType & type);
 /// the values the filling generates, so that the per-generated-value check does not have to redo the type
 /// dispatch. Null bounds mean the type is not checked and every value passes.
 std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & type);
+
+/// A `WITH FILL` element of `ORDER BY`.
+struct FillingColumn
+{
+    size_t position; /// In the header.
+    String name;     /// For the messages.
+    int direction;
+    int nulls_direction;
+    FillColumnDescription fill;
+};
+
+using FillingColumns = VectorWithMemoryTracking<FillingColumn>;
 
 /** Helps to implement modifier WITH FILL for ORDER BY clause.
  *  Stores row as array of fields and provides functions to generate next row for filling gaps and for comparing rows.
@@ -39,7 +52,7 @@ class FillingRow
     [[nodiscard]] bool isConstraintsSatisfied(size_t pos) const;
 
 public:
-    explicit FillingRow(const SortDescription & sort_description);
+    explicit FillingRow(FillingColumns fill_columns_);
 
     /// Generates next row according to fill 'from', 'to' and 'step' values.
     /// Returns true if filling values should be inserted into result set
@@ -69,9 +82,9 @@ public:
     bool operator>=(const FillingRow & other) const;
     [[nodiscard]] bool isNull() const;
 
-    [[nodiscard]] int getDirection(size_t index) const { return sort_description[index].direction; }
-    FillColumnDescription & getFillDescription(size_t index) { return sort_description[index].fill_description; }
-    [[nodiscard]] const FillColumnDescription & getFillDescription(size_t index) const { return sort_description[index].fill_description; }
+    [[nodiscard]] int getDirection(size_t index) const { return fill_columns[index].direction; }
+    FillColumnDescription & getFillDescription(size_t index) { return fill_columns[index].fill; }
+    [[nodiscard]] const FillColumnDescription & getFillDescription(size_t index) const { return fill_columns[index].fill; }
 
     [[nodiscard]] String dump() const;
 
@@ -82,7 +95,7 @@ private:
     /// by `checkFillingTowardsConstraintFitsColumnType`, so that the check runs once per walk, not once per step.
     Row checked_walk_cursor;
     Row checked_walk_constraint;
-    SortDescription sort_description;
+    FillingColumns fill_columns;
 };
 
 WriteBuffer & operator<<(WriteBuffer & out, const FillingRow & row);

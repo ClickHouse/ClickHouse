@@ -3,6 +3,7 @@
 #include <Core/Block_fwd.h>
 
 
+#include <Core/ColumnNumbers.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/SerializationVersions.h>
@@ -189,6 +190,8 @@ struct PositionalSortDescriptionWithFill
     PositionalSortDescriptionWithFill() = default;
     /// Finds the columns as `bindSortDescription` does.
     PositionalSortDescriptionWithFill(const SortDescription & description, const Block & header);
+
+    [[nodiscard]] ColumnNumbers getFillPositions() const;
 
     /// Takes the names from `header`.
     [[nodiscard]] SortDescription getNamed(const Block & header) const;

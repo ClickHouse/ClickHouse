@@ -3,6 +3,8 @@
 #include <Core/SortDescription.h>
 #include <Core/InterpolateDescription.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -26,8 +28,8 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] SortDescription getSortDescription() const override { return sort_description; }
-    [[nodiscard]] const InterpolateDescriptionPtr & getInterpolateDescription() const { return interpolate_description; }
+    [[nodiscard]] SortDescription getSortDescription() const override { return sort_description.getNamed(*input_headers.front()); }
+    [[nodiscard]] const std::optional<PositionalInterpolateDescription> & getInterpolateDescription() const { return interpolate_description; }
 
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
@@ -39,10 +41,16 @@ public:
     [[nodiscard]] size_t getPreservedSortPrefixSize() const;
 
 private:
+    FillingStep(
+        SharedHeader input_header_,
+        PositionalSortDescriptionWithFill sort_description_,
+        std::optional<PositionalInterpolateDescription> interpolate_description_,
+        bool use_with_fill_by_sorting_prefix_);
+
     void updateOutputHeader() override;
 
-    SortDescription sort_description;
-    InterpolateDescriptionPtr interpolate_description;
+    PositionalSortDescriptionWithFill sort_description;
+    std::optional<PositionalInterpolateDescription> interpolate_description;
     const bool use_with_fill_by_sorting_prefix;
 };
 

@@ -607,26 +607,19 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
 }
 
 /// Hashes the expressions of `INTERPOLATE`.
-void hashInterpolate(const InterpolateDescription & interpolate, const Block * header, SipHash & hash)
+void hashInterpolate(const PositionalInterpolateDescription & interpolate, const Block & header, SipHash & hash)
 {
     Block actions_header;
-    for (const auto * input : interpolate.actions.getInputs())
+    for (const auto * input : interpolate.actions->getInputs())
         actions_header.insert({nullptr, input->result_type, input->result_name});
-    hashActionsDAG(interpolate.actions, &actions_header, hash);
+    hashActionsDAG(*interpolate.actions, &actions_header, hash);
 
-    for (const auto * input : interpolate.actions.getInputs())
-    {
-        const auto it = std::ranges::find_if(
-            interpolate.required_columns_map, [&](const auto & column) { return column.second.name == input->result_name; });
-        if (it != interpolate.required_columns_map.end())
-            hashColumn(it->first, header, hash);
-        else
-            hashColumn(input->result_name, header, hash);
-    }
+    for (size_t position : interpolate.input_positions)
+        hashColumn(header.getByPosition(position).name, &header, hash);
 
-    hash.update(interpolate.result_columns_order.size());
-    for (const auto & result : interpolate.result_columns_order)
-        hashColumn(result, header, hash);
+    hash.update(interpolate.result_positions.size());
+    for (size_t position : interpolate.result_positions)
+        hashColumn(header.getByPosition(position).name, &header, hash);
 }
 
 void hashOutputNames(const IQueryPlanStep & step, SipHash & hash)
@@ -723,7 +716,7 @@ void hashStep(const FillingStep & filling, SipHash & hash)
     if (const auto & interpolate = filling.getInterpolateDescription())
     {
         hash.update(1);
-        hashInterpolate(*interpolate, header, hash);
+        hashInterpolate(*interpolate, *header, hash);
     }
     else
         hash.update(0);

@@ -3,10 +3,13 @@
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/QueryPlan/DistinctStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/WindowStep.h>
+#include <Common/tests/gtest_global_context.h>
 #include <Common/Exception.h>
 
 using namespace DB;
@@ -143,6 +146,56 @@ TEST(PositionalSortSteps, SortingKeepsFillDescription)
     EXPECT_TRUE(restored[1].with_fill);
     EXPECT_EQ(restored[1].alias, "b_alias");
     EXPECT_EQ(restored[1].fill_description.fill_step, Field(Int64(-2)));
+}
+
+TEST(PositionalSortSteps, WindowFollowsItsColumnsToNewHeader)
+{
+    WindowDescription description;
+    description.window_name = "w";
+    description.partition_by = sortBy({"c"});
+    description.order_by = sortBy({"a"});
+    description.full_sort_description = sortBy({"c", "a"});
+
+    WindowStep step(
+        makeHeader({"a", "b", "c"}), description, /*streams_fan_out_=*/ false, SortingStep::Settings(8192), WindowFunctionSettings{},
+        getContext().context);
+    EXPECT_EQ(positions(step.getDescription().getFullSortDescription()), (Positions{2, 0}));
+
+    step.updateInputHeader(makeHeader({"c", "x", "a"}));
+    EXPECT_EQ(positions(step.getDescription().partition_by), (Positions{0}));
+    EXPECT_EQ(positions(step.getDescription().order_by.columns), (Positions{2}));
+
+    const auto restored = step.getWindowDescription();
+    EXPECT_EQ(restored.window_name, "w");
+    EXPECT_EQ(restored.partition_by, sortBy({"c"}));
+    EXPECT_EQ(restored.order_by, sortBy({"a"}));
+    EXPECT_EQ(restored.full_sort_description, sortBy({"c", "a"}));
+}
+
+TEST(PositionalSortSteps, FillingFollowsItsColumnsToNewHeader)
+{
+    auto description = sortBy({"a", "b"});
+    description[1].with_fill = true;
+
+    /// INTERPOLATE (d AS c)
+    ActionsDAG actions;
+    const auto & input = actions.addInput("c", make_intrusive<DataTypeUInt64>());
+    actions.getOutputs().push_back(&actions.addAlias(input, "d"));
+    auto interpolate = std::make_shared<InterpolateDescription>(std::move(actions), Aliases{});
+
+    FillingStep step(makeHeader({"a", "b", "c", "d"}), description, interpolate, /*use_with_fill_by_sorting_prefix_=*/ true);
+    EXPECT_EQ(step.getInterpolateDescription()->input_positions, (ColumnNumbers{2}));
+    EXPECT_EQ(step.getInterpolateDescription()->result_positions, (ColumnNumbers{3}));
+
+    step.updateInputHeader(makeHeader({"d", "c", "b", "a"}));
+    EXPECT_EQ(step.getInterpolateDescription()->input_positions, (ColumnNumbers{1}));
+    EXPECT_EQ(step.getInterpolateDescription()->result_positions, (ColumnNumbers{0}));
+
+    const auto restored = step.getSortDescription();
+    EXPECT_EQ(restored[0].column_name, "a");
+    EXPECT_FALSE(restored[0].with_fill);
+    EXPECT_EQ(restored[1].column_name, "b");
+    EXPECT_TRUE(restored[1].with_fill);
 }
 
 TEST(PositionalSortSteps, HeaderWithoutSortColumnThrows)

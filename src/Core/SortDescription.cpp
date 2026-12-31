@@ -139,6 +139,15 @@ PositionalSortDescriptionWithFill::PositionalSortDescriptionWithFill(const SortD
     }
 }
 
+ColumnNumbers PositionalSortDescriptionWithFill::getFillPositions() const
+{
+    ColumnNumbers positions;
+    positions.reserve(fills.size());
+    for (const auto & [index, _] : fills)
+        positions.push_back(columns[index].column_number);
+    return positions;
+}
+
 SortDescription PositionalSortDescriptionWithFill::getNamed(const Block & header) const
 {
     auto description = getNamedSortDescription(columns, header);
