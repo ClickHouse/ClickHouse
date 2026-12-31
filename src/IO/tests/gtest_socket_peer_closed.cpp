@@ -152,7 +152,10 @@ TEST(SocketPeerClosed, HalfClosedWithPendingData)
     const int rc = ::shutdown(p.fds[1], SHUT_WR);
     ASSERT_EQ(0, rc);
     EXPECT_EQ(SocketState::DataPending, getSocketState(Socket{p.fds[0]}));
+    /// A half-close behind unread data is detected only through `POLLRDHUP`, see `hasTransportHangup`.
+#if defined(POLLRDHUP)
     EXPECT_TRUE(isSocketPeerClosed(Socket{p.fds[0]}));
+#endif
     /// The pending data is not consumed by the check.
     char tmp = 0;
     ASSERT_EQ(1, ::recv(p.fds[0], &tmp, 1, 0));
