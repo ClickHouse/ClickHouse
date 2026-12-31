@@ -36,6 +36,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <IO/ReadBufferFromString.h>
 
+#include <algorithm>
 #include <bit>
 
 namespace DB
@@ -97,19 +98,16 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
-namespace
-{
-
 /// The characters that can start or end something in a row: a string, a name, a comment or a bracket.
-constexpr auto row_symbols = ByteSetLookup::fromPredicate([](char c) { return std::string_view("\"#$'()-/\\`\xE2").contains(c); });
+static constexpr auto row_symbols = ByteSetLookup::fromPredicate([](char c) { return std::string_view("\"#$'()-/\\`\xE2").contains(c); });
 
 /// A minus counts only when another one follows, or can follow in the next buffer: most minuses belong to numbers.
-bool isRowSymbol(const char * pos, const char * end)
+static bool isRowSymbol(const char * pos, const char * end)
 {
     return row_symbols.contains(*pos) && (*pos != '-' || end - pos == 1 || pos[1] == '-');
 }
 
-NO_INLINE char * findFarRowSymbol(char * pos, char * end)
+static NO_INLINE char * findFarRowSymbol(char * pos, char * end)
 {
     /// The ASCII row symbols except '-' differ in the lower half of the byte: one table lookup gives the only one that a byte can be.
     static constexpr UInt8x16 symbol_by_lower_half = {'`', 0, '"', '#', '$', 0, 0, '\'', '(', ')', 0, 0, '\\', 0, 0, '/'};
@@ -142,7 +140,7 @@ NO_INLINE char * findFarRowSymbol(char * pos, char * end)
     return pos;
 }
 
-char * findRowSymbol(char * pos, char * end)
+static char * findRowSymbol(char * pos, char * end)
 {
     if (end - pos > 4)
     {
@@ -155,9 +153,23 @@ char * findRowSymbol(char * pos, char * end)
     return findFarRowSymbol(pos, end);
 }
 
+/// Skip everything up to the end of `closing`. There are no escapes.
+static void skipPast(ReadBuffer & buf, std::string_view closing)
+{
+    while (!buf.eof())
+    {
+        buf.position() = std::find(buf.position(), buf.buffer().end(), closing.front());
+        if (!buf.hasPendingData())
+            continue;
+        if (skipStringIfExists(buf, closing))
+            return;
+        ++buf.position();
+    }
+}
+
 /// A doubled quote is skipped as two adjacent strings.
 template <char quote>
-void skipQuoted(ReadBuffer & buf)
+static void skipQuoted(ReadBuffer & buf)
 {
     ++buf.position();
     while (!buf.eof())
@@ -175,85 +187,20 @@ void skipQuoted(ReadBuffer & buf)
     }
 }
 
-/// With `balance`, `closing` may be absent from the row: then brackets are counted, and the search stops at the end of the row.
-void skipToClosing(ReadBuffer & buf, std::string_view closing, int * balance)
+/// Skip `$tag$ ... $tag$`.
+static void skipHeredoc(ReadBuffer & buf)
 {
-    bool quoted = false;
-    while (!buf.eof() && (!balance || *balance))
-    {
-        buf.position() = find_first_symbols<'\\', '\'', ')', '(', '$', '\xE2'>(buf.position(), buf.buffer().end());
-        if (!buf.hasPendingData())
-            continue;
-        if (skipStringIfExists(buf, closing))
-            return;
-
-        const char c = *buf.position();
-        ++buf.position();
-        if (!balance)
-            continue;
-
-        if (c == '\\')
-        {
-            /// A heredoc has no escapes, so its closing tag can follow.
-            if (!buf.eof() && *buf.position() != '$')
-                ++buf.position();
-        }
-        else if (c == '\'')
-            quoted = !quoted;
-        else if (!quoted && c == '(')
-            ++*balance;
-        else if (!quoted && c == ')')
-            --*balance;
-    }
-}
-
-/// `$word$` starts a heredoc if it is closed in the same row, otherwise it is a part of an identifier.
-void skipHeredocOrIdentifier(ReadBuffer & buf, bool in_identifier, int & balance)
-{
-    if (in_identifier)
-    {
-        while (!buf.eof() && (isWordCharASCII(*buf.position()) || *buf.position() == '$'))
-            ++buf.position();
-        return;
-    }
-
-    StringWithMemoryTracking tag = "$";
-    ++buf.position();
-    while (!buf.eof() && isWordCharASCII(*buf.position()))
+    StringWithMemoryTracking tag;
+    do
     {
         tag += *buf.position();
         ++buf.position();
-    }
-    if (buf.eof() || *buf.position() != '$')
-        return;
+    } while (!buf.eof() && isWordCharASCII(*buf.position()));
 
+    if (!checkChar('$', buf))
+        return;
     tag += '$';
-    ++buf.position();
-    if (tag == "$$")
-    {
-        skipToClosing(buf, tag, nullptr);
-        return;
-    }
-
-    int identifier_balance = balance;
-    skipToClosing(buf, tag, &identifier_balance);
-    if (identifier_balance == 0)
-        balance = 0;
-}
-
-/// Not inlined, because the loop in `skipToEndOfRow` runs for every row, usually without a comment.
-NO_INLINE void skipCommentOrCharacter(ReadBuffer & buf, int balance, size_t & chunk_begin_buf_count)
-{
-    if (!skipSQLCommentIfExists(buf))
-        ++buf.position();
-    /// It is before the row, not the row itself.
-    if (!balance)
-    {
-        skipWhitespaceIfAny(buf);
-        chunk_begin_buf_count = buf.count();
-    }
-}
-
+    skipPast(buf, tag);
 }
 
 /// Stops right after the closing bracket of the row.
@@ -263,18 +210,12 @@ static bool skipToEndOfRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance
     if (buf->eof() || *buf->position() == ';')
         return false;
 
-    /// Whether the previous buffer ended inside a word: a `$` after it continues an identifier.
-    bool after_word = false;
-
     size_t chunk_begin_buf_count = buf->count();
-    while (!buf->eof() && (balance || buf->count() - chunk_begin_buf_count < min_chunk_bytes))
+    while (!buf->eof())
     {
         buf->position() = findRowSymbol(buf->position(), buf->buffer().end());
         if (!buf->hasPendingData())
-        {
-            after_word = isWordCharASCII(buf->position()[-1]);
             continue;
-        }
 
         const char c = *buf->position();
         if (c == '(')
@@ -285,33 +226,31 @@ static bool skipToEndOfRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance
         else if (c == ')')
         {
             ++buf->position();
-            --balance;
+            /// Only a closing bracket ends a row: a comment before the row is not a row.
+            if (--balance <= 0 && buf->count() - chunk_begin_buf_count >= min_chunk_bytes)
+                break;
         }
-        else if (c == '\'')
-            skipQuoted<'\''>(*buf);
         else if (c == '\\')
         {
             ++buf->position();
             if (!buf->eof())
                 ++buf->position();
         }
+        else if (c == '\'')
+            skipQuoted<'\''>(*buf);
         else if (c == '"')
             skipQuoted<'"'>(*buf);
         else if (c == '`')
             skipQuoted<'`'>(*buf);
-        else if (c == '$')
-        {
-            const bool in_identifier = buf->position() == buf->buffer().begin() ? after_word : isWordCharASCII(buf->position()[-1]);
-            skipHeredocOrIdentifier(*buf, in_identifier, balance);
-        }
+        /// A `$` inside a word is a part of an identifier.
+        else if (c == '$' && (buf->position() == buf->buffer().begin() || !isWordCharASCII(buf->position()[-1])))
+            skipHeredoc(*buf);
         else if (skipStringIfExists(*buf, "\xE2\x80\x98"))
-            skipToClosing(*buf, "\xE2\x80\x99", nullptr);
+            skipPast(*buf, "\xE2\x80\x99");
         else if (skipStringIfExists(*buf, "\xE2\x80\x9C"))
-            skipToClosing(*buf, "\xE2\x80\x9D", nullptr);
-        else
-            skipCommentOrCharacter(*buf, balance, chunk_begin_buf_count);
-
-        after_word = false;
+            skipPast(*buf, "\xE2\x80\x9D");
+        else if (!skipSQLCommentIfExists(*buf))
+            ++buf->position();
     }
 
     return true;
