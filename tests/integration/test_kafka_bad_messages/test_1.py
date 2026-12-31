@@ -109,16 +109,28 @@ def test_log_to_exceptions(kafka_cluster, max_retries=20):
     )
     instance.query("SYSTEM FLUSH LOGS")
 
-    # Every attempt to connect to the broker that is not reachable is recorded in
-    # `system.kafka_consumers.exceptions` with the address of the broker.
-    connect_failed_marker = f"Cannot connect to localhost:{non_existent_broker_port}:"
+    # `librdkafka` emits several log lines when the broker is unreachable.
+    # Both flow into `system.kafka_consumers.exceptions` via
+    # `KafkaConsumer::setExceptionInfo`:
+    #   - per-attempt `Connect to ... failed: Connection refused`
+    #   - periodic `N/M brokers are down` summary
+    # There is no guarantee that any specific line shows up first or at all
+    # under unusual broker-thread timing, so accept either form.
+    thrd_prefix = (
+        f"[thrd:localhost:{non_existent_broker_port}/bootstrap]:"
+    )
+    broker_down_marker = f"{thrd_prefix} 1/1 brokers are down"
+    connect_refused_marker = (
+        f"{thrd_prefix} localhost:{non_existent_broker_port}/bootstrap: Connect to"
+    )
     matching_count = instance.query_with_retry(
         f"""
         SELECT count()
         FROM system.kafka_consumers
         ARRAY JOIN exceptions
         WHERE table = 'foo_exceptions'
-          AND startsWith(exceptions.text, '{connect_failed_marker}')
+          AND (startsWith(exceptions.text, '{broker_down_marker}')
+               OR startsWith(exceptions.text, '{connect_refused_marker}'))
         """,
         check_callback=lambda res: int(res.strip()) >= 1,
         retry_count=max_retries,
@@ -132,7 +144,8 @@ def test_log_to_exceptions(kafka_cluster, max_retries=20):
         logging.debug(f"system.kafka_consumers content: {all_exceptions}")
         raise AssertionError(
             f"Expected at least one entry in system.kafka_consumers.exceptions starting with "
-            f"{connect_failed_marker!r}, but none was found. Captured exceptions:\n{all_exceptions}"
+            f"either {broker_down_marker!r} or {connect_refused_marker!r}, "
+            f"but none was found. Captured exceptions:\n{all_exceptions}"
         )
 
     instance.query("DROP TABLE foo_exceptions")

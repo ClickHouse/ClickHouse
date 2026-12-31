@@ -27,7 +27,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
-extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -48,9 +47,6 @@ struct GeoTypeEntry
     size_t min_points; /// Minimum points in each innermost array, or 0 when no minimum applies.
     bool ring; /// The innermost array is a polygon ring (>= 4 points and closed).
 };
-
-/// A collection is not in the table: it has geometries instead of coordinates.
-constexpr const char * geometry_collection_type_name = "GeometryCollection";
 
 constexpr std::array<GeoTypeEntry, 7> geo_type_table{{
     {"Point", "Point", 0, false, 0, false},
@@ -100,7 +96,7 @@ bool emitsPropertiesColumnDirectly(const Block & header)
         const auto & column = header.getByPosition(i);
         const auto geo_type = removeNullable(column.type);
         const String type_name = geo_type->getName();
-        const bool is_geometry = type_name == "Geometry" || type_name == geometry_collection_type_name
+        const bool is_geometry = type_name == "Geometry"
             || std::ranges::any_of(geo_type_table, [&](const auto & entry) { return type_name == entry.ch_name; });
         if (is_geometry)
             continue;
@@ -126,14 +122,12 @@ std::optional<GeoJSONRowOutputFormat::GeometryKind> GeoJSONRowOutputFormat::geom
     for (const auto & entry : geo_type_table)
         if (type_name == entry.ch_name)
             return GeometryKind{entry.geojson_type, entry.depth, entry.wrap_in_array, entry.min_points, entry.ring};
-    if (type_name == geometry_collection_type_name)
-        return GeometryKind{.geojson_type = geometry_collection_type_name, .collection = true};
     return std::nullopt;
 }
 
 GeoJSONRowOutputFormat::GeoJSONRowOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : RowOutputFormatWithExceptionHandlerAdaptor<RowOutputFormatWithUTF8ValidationAdaptor, bool>(
-          std::move(header_), out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
+          header_, out_, settings_.json.valid_output_on_exception, settings_.json.validate_utf8)
     , settings(settings_)
 {
     /// Coordinates and numeric feature ids are plain JSON numbers and must never be quoted, even when
@@ -154,13 +148,6 @@ GeoJSONRowOutputFormat::GeoJSONRowOutputFormat(WriteBuffer & out_, SharedHeader 
     properties_object_settings.json.write_map_as_array_of_tuples = false;
 
     validate_geometry = settings.geojson.validate_geometry;
-
-    collection_member_kind[static_cast<size_t>(GeometryCollectionMemberDiscriminator::LineString)] = *geometryKindFor("LineString");
-    collection_member_kind[static_cast<size_t>(GeometryCollectionMemberDiscriminator::MultiLineString)] = *geometryKindFor("MultiLineString");
-    collection_member_kind[static_cast<size_t>(GeometryCollectionMemberDiscriminator::MultiPoint)] = *geometryKindFor("MultiPoint");
-    collection_member_kind[static_cast<size_t>(GeometryCollectionMemberDiscriminator::MultiPolygon)] = *geometryKindFor("MultiPolygon");
-    collection_member_kind[static_cast<size_t>(GeometryCollectionMemberDiscriminator::Point)] = *geometryKindFor("Point");
-    collection_member_kind[static_cast<size_t>(GeometryCollectionMemberDiscriminator::Polygon)] = *geometryKindFor("Polygon");
 
     ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
 
@@ -199,8 +186,6 @@ GeoJSONRowOutputFormat::GeoJSONRowOutputFormat(WriteBuffer & out_, SharedHeader 
                 for (const auto & entry : geo_type_table)
                     if (auto discr = variant_type.tryGetVariantDiscriminator(entry.ch_name))
                         variant_kind[*discr] = GeometryKind{entry.geojson_type, entry.depth, entry.wrap_in_array, entry.min_points, entry.ring};
-                if (auto discr = variant_type.tryGetVariantDiscriminator(geometry_collection_type_name))
-                    variant_kind[*discr] = *geometryKindFor(geometry_collection_type_name);
             }
             else
             {
@@ -245,7 +230,7 @@ GeoJSONRowOutputFormat::GeoJSONRowOutputFormat(WriteBuffer & out_, SharedHeader 
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The GeoJSON output format requires exactly one geometry-typed column (Point, MultiPoint, LineString, "
-            "MultiLineString, Polygon, MultiPolygon, Ring, GeometryCollection, or Geometry), but found none");
+            "MultiLineString, Polygon, MultiPolygon, Ring, or Geometry), but found none");
 
     /// Emit a lone object-typed `properties` column directly as the properties object so that GeoJSON
     /// produced by the input format round-trips; otherwise build the object from the property columns.
@@ -337,40 +322,8 @@ void GeoJSONRowOutputFormat::writeGeometry(const IColumn & column, size_t row_nu
     }
 }
 
-void GeoJSONRowOutputFormat::writeGeometryCollection(const IColumn & column, size_t row_num)
-{
-    const auto & array = assert_cast<const ColumnArray &>(column);
-    const auto & members = assert_cast<const ColumnVariant &>(array.getData());
-    const auto & offsets = array.getOffsets();
-    const size_t begin = row_num == 0 ? 0 : offsets[static_cast<ssize_t>(row_num) - 1];
-    const size_t end = offsets[row_num];
-
-    writeCString(R"({"type":"GeometryCollection","geometries":[)", *ostr);
-    for (size_t i = begin; i < end; ++i)
-    {
-        if (i != begin)
-            writeChar(',', *ostr);
-
-        const auto discr = members.globalDiscriminatorAt(i);
-        /// The element type of the array allows NULL, but it is not a geometry, and `null` is not allowed in `geometries`.
-        if (discr == ColumnVariant::NULL_DISCRIMINATOR)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The GeoJSON output format cannot write a GeometryCollection with a NULL member");
-        if (discr >= collection_member_kind.size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected discriminator {} of a member of a GeometryCollection", UInt32(discr));
-
-        writeGeometryObject(collection_member_kind[discr], members.getVariantByGlobalDiscriminator(discr), members.offsetAt(i));
-    }
-    writeCString("]}", *ostr);
-}
-
 void GeoJSONRowOutputFormat::writeGeometryObject(const GeometryKind & kind, const IColumn & column, size_t row_num)
 {
-    if (kind.collection)
-    {
-        writeGeometryCollection(column, row_num);
-        return;
-    }
-
     writeCString(R"({"type":")", *ostr);
     writeCString(kind.geojson_type, *ostr);
     writeCString(R"(","coordinates":)", *ostr);
@@ -393,7 +346,7 @@ void GeoJSONRowOutputFormat::writeCoordinates(const IColumn & column, size_t row
     const auto & array = assert_cast<const ColumnArray &>(column);
     const IColumn & nested = array.getData();
     const auto & offsets = array.getOffsets();
-    const size_t begin = row_num == 0 ? 0 : offsets[static_cast<ssize_t>(row_num) - 1];
+    const size_t begin = row_num == 0 ? 0 : offsets[row_num - 1];
     const size_t end = offsets[row_num];
     const size_t count = end - begin;
 

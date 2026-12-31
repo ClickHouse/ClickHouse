@@ -1,13 +1,10 @@
 #pragma once
 
 #include <Core/Block.h>
-#include <Core/DistributedExecutionFormats.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
-#include <Processors/QueryPlan/WorkerPayload.h>
 
 #include <cstddef>
-#include <memory>
 
 
 namespace DB
@@ -25,35 +22,6 @@ struct IParameterLookup;
 using ParameterLookupPtr = std::shared_ptr<IParameterLookup>;
 struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
-class IQuerySnapshotParticipant;
-using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
-class IQueryConditionCacheSink;
-using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
-
-[[noreturn]] void throwMissingDistributedPlanTaskLookup();
-
-/// A lookup that only the pipeline of a task of a distributed query plan has. The steps that use it can also
-/// be in a query plan from a client, so using a missing lookup throws instead of dereferencing null.
-template <typename Lookup>
-class CheckedLookupPtr
-{
-public:
-    CheckedLookupPtr() = default;
-    template <typename T>
-    CheckedLookupPtr(std::shared_ptr<T> ptr_) : ptr(std::move(ptr_)) {} /// NOLINT(google-explicit-constructor)
-
-    explicit operator bool() const { return ptr != nullptr; }
-
-    Lookup * operator->() const
-    {
-        if (!ptr)
-            throwMissingDistributedPlanTaskLookup();
-        return ptr.get();
-    }
-
-private:
-    std::shared_ptr<Lookup> ptr;
-};
 
 struct BuildQueryPipelineSettings
 {
@@ -69,14 +37,9 @@ struct BuildQueryPipelineSettings
     ProgressCallback progress_callback;
     TemporaryFileLookupPtr temporary_file_lookup;
     BlockMarshallingCallback block_marshalling_callback;
-    QuerySnapshotParticipantPtr query_snapshot_participant;
-    CheckedLookupPtr<IParameterLookup> parameter_lookup;
-    CheckedLookupPtr<IExchangeLookup> exchange_lookup;
-    /// The formats of the data a distributed plan task exchanges, those of the version its initiator sent; the newest outside a task.
-    DistributedExecutionFormatsVersion distributed_execution_formats = DistributedExecutionFormatsVersion{};
-    /// The data that the tasks of this stage share on this worker (`IWorkerPayloadBuilder`). Null outside a distributed task.
-    WorkerPayloadsPtr worker_payloads;
-    QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
+    ParameterLookupPtr parameter_lookup;
+    ExchangeLookupPtr exchange_lookup;
+
 
     size_t max_threads;
     size_t aggregation_memory_efficient_merge_threads;
@@ -86,10 +49,6 @@ struct BuildQueryPipelineSettings
     size_t max_block_size;
 
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
-
-    /// Whether a memory scheduler can ask the processors of the query to spill: the query runs under a workload
-    /// memory reservation, and it has temporary storage.
-    [[nodiscard]] bool isSchedulerSpillingEnabled() const;
 };
 
 }

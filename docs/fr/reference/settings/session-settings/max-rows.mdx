@@ -93,20 +93,6 @@ La restriction est vérifiée pour chaque fragment de données traité, s&#39;ap
 l&#39;expression de table la plus profonde et, lors d&#39;une lecture depuis un serveur distant, n&#39;est vérifiée que sur
 le serveur distant.
 
-Pour une requête `STREAM` sur `MergeTree`, la limite comptabilise des parties sources entières avant leur lecture,
-et il s&#39;agit d&#39;une limite unique pour l&#39;ensemble de la requête, comme pour une requête ordinaire : tous ses fils d’exécution et toutes ses lectures la partagent.
-Le comportement adopté lorsque la limite est atteinte dépend de `read_overflow_mode` :
-
-* `throw` : la requête échoue avant de lire la part qui dépasse la limite.
-* `break` : la requête lit des parts entières jusqu&#39;à ce que la limite soit atteinte. La part qui atteint ou dépasse la limite
-  est la dernière lue, de sorte qu&#39;au moins une part est toujours lue. Un flux non borné cesse alors la lecture et se termine.
-  Le rafraîchissement d&#39;une vue matérialisée actualisable incrémentale constitue une requête de ce type : il lit jusqu&#39;à la limite,
-  et le rafraîchissement suivant reprend là où il s&#39;est arrêté.
-
-La limite porte sur les lignes renvoyées par la requête, et non sur les lignes qu&#39;elle parcourt. La lecture n&#39;ignore les parts situées hors de sa plage que
-si la table possède le paramètre MergeTree `part_minmax_index_columns = 'with_block_number_offset'` ; sinon, elle parcourt
-toute la partition et filtre les lignes.
-
 ## max_rows_to_read_leaf {#max_rows_to_read_leaf}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

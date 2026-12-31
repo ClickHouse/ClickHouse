@@ -5,7 +5,6 @@
 #include <DataTypes/getMostSubtype.h>
 
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -52,7 +51,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
     {
         if (throw_if_result_is_nothing)
             throw Exception::createDeprecated(getExceptionMessagePrefix(types) + reason, ErrorCodes::NO_COMMON_TYPE);
-        return make_intrusive<DataTypeNothing>();
+        return std::make_shared<DataTypeNothing>();
     };
 
     /// Trivial cases
@@ -61,7 +60,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
     {
         if (throw_if_result_is_nothing)
             throw Exception(ErrorCodes::NO_COMMON_TYPE, "There is no common type for empty type list");
-        return make_intrusive<DataTypeNothing>();
+        return std::make_shared<DataTypeNothing>();
     }
 
     if (types.size() == 1)
@@ -120,7 +119,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
             if (!all_arrays)
                 return get_nothing_or_throw(" because some of them are Array and some of them are not");
 
-            return make_intrusive<DataTypeArray>(getMostSubtype(nested_types, false, force_support_conversion));
+            return std::make_shared<DataTypeArray>(getMostSubtype(nested_types, false, force_support_conversion));
         }
     }
 
@@ -165,7 +164,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
                 common_tuple_types[elem_idx] =
                         getMostSubtype(nested_types[elem_idx], throw_if_result_is_nothing, force_support_conversion);
 
-            return make_intrusive<DataTypeTuple>(common_tuple_types);
+            return std::make_shared<DataTypeTuple>(common_tuple_types);
         }
     }
 
@@ -194,8 +193,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
         if (have_nullable)
         {
             if (all_nullable || force_support_conversion)
-                return make_intrusive<DataTypeNullable>(
-                    removeSimpleAggregateFunction(getMostSubtype(nested_types, false, force_support_conversion)));
+                return std::make_shared<DataTypeNullable>(getMostSubtype(nested_types, false, force_support_conversion));
 
             return getMostSubtype(nested_types, throw_if_result_is_nothing, force_support_conversion);
         }
@@ -233,7 +231,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
             if (!all_strings)
                 return get_nothing_or_throw(" because some of them are String/FixedString and some of them are not");
 
-            return fixed_string_type ? fixed_string_type : make_intrusive<DataTypeString>();
+            return fixed_string_type ? fixed_string_type : std::make_shared<DataTypeString>();
         }
     }
 
@@ -255,7 +253,7 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
             if (!all_date_or_datetime)
                 return get_nothing_or_throw(" because some of them are Date/DateTime and some of them are not");
 
-            return make_intrusive<DataTypeDate>();
+            return std::make_shared<DataTypeDate>();
         }
     }
 
@@ -287,8 +285,6 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
                 minimize(min_bits_of_unsigned_integer, 128);
             else if (typeid_cast<const DataTypeUInt256 *>(type.get()))
                 minimize(min_bits_of_unsigned_integer, 256);
-            else if (typeid_cast<const DataTypeUInt512 *>(type.get()))
-                minimize(min_bits_of_unsigned_integer, 512);
             else if (typeid_cast<const DataTypeInt8 *>(type.get()))
                 minimize(min_bits_of_signed_integer, 8);
             else if (typeid_cast<const DataTypeInt16 *>(type.get()))
@@ -301,8 +297,6 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
                 minimize(min_bits_of_signed_integer, 128);
             else if (typeid_cast<const DataTypeInt256 *>(type.get()))
                 minimize(min_bits_of_signed_integer, 256);
-            else if (typeid_cast<const DataTypeInt512 *>(type.get()))
-                minimize(min_bits_of_signed_integer, 512);
             else if (typeid_cast<const DataTypeBFloat16 *>(type.get()))
                 minimize(min_mantissa_bits_of_floating, 8);
             else if (typeid_cast<const DataTypeFloat32 *>(type.get()))
@@ -322,11 +316,11 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
             if (!min_bits_of_signed_integer && !min_bits_of_unsigned_integer)
             {
                 if (min_mantissa_bits_of_floating <= 8)
-                    return make_intrusive<DataTypeBFloat16>();
+                    return std::make_shared<DataTypeBFloat16>();
                 else if (min_mantissa_bits_of_floating <= 24)
-                    return make_intrusive<DataTypeFloat32>();
+                    return std::make_shared<DataTypeFloat32>();
                 if (min_mantissa_bits_of_floating <= 53)
-                    return make_intrusive<DataTypeFloat64>();
+                    return std::make_shared<DataTypeFloat64>();
                 throw Exception(
                     ErrorCodes::NO_COMMON_TYPE,
                     "Logical error: {} but as all data types are floats, "
@@ -339,19 +333,17 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
                 (min_bits_of_signed_integer == 0 || min_bits_of_unsigned_integer <= min_bits_of_signed_integer))
             {
                 if (min_bits_of_unsigned_integer <= 8)
-                    return make_intrusive<DataTypeUInt8>();
+                    return std::make_shared<DataTypeUInt8>();
                 if (min_bits_of_unsigned_integer <= 16)
-                    return make_intrusive<DataTypeUInt16>();
+                    return std::make_shared<DataTypeUInt16>();
                 if (min_bits_of_unsigned_integer <= 32)
-                    return make_intrusive<DataTypeUInt32>();
+                    return std::make_shared<DataTypeUInt32>();
                 if (min_bits_of_unsigned_integer <= 64)
-                    return make_intrusive<DataTypeUInt64>();
+                    return std::make_shared<DataTypeUInt64>();
                 if (min_bits_of_unsigned_integer <= 128)
-                    return make_intrusive<DataTypeUInt128>();
+                    return std::make_shared<DataTypeUInt128>();
                 if (min_bits_of_unsigned_integer <= 256)
-                    return make_intrusive<DataTypeUInt256>();
-                if (min_bits_of_unsigned_integer <= 512)
-                    return make_intrusive<DataTypeUInt512>();
+                    return std::make_shared<DataTypeUInt256>();
                 throw Exception(
                     ErrorCodes::NO_COMMON_TYPE,
                     "Logical error: {} but as all data types are integers, "
@@ -362,19 +354,17 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
             /// All signed.
             {
                 if (min_bits_of_signed_integer <= 8)
-                    return make_intrusive<DataTypeInt8>();
+                    return std::make_shared<DataTypeInt8>();
                 if (min_bits_of_signed_integer <= 16)
-                    return make_intrusive<DataTypeInt16>();
+                    return std::make_shared<DataTypeInt16>();
                 if (min_bits_of_signed_integer <= 32)
-                    return make_intrusive<DataTypeInt32>();
+                    return std::make_shared<DataTypeInt32>();
                 if (min_bits_of_signed_integer <= 64)
-                    return make_intrusive<DataTypeInt64>();
+                    return std::make_shared<DataTypeInt64>();
                 if (min_bits_of_signed_integer <= 128)
-                    return make_intrusive<DataTypeInt128>();
+                    return std::make_shared<DataTypeInt128>();
                 if (min_bits_of_signed_integer <= 256)
-                    return make_intrusive<DataTypeInt256>();
-                if (min_bits_of_signed_integer <= 512)
-                    return make_intrusive<DataTypeInt512>();
+                    return std::make_shared<DataTypeInt256>();
                 throw Exception(
                     ErrorCodes::NO_COMMON_TYPE,
                     "Logical error: {} but as all data types are integers, "

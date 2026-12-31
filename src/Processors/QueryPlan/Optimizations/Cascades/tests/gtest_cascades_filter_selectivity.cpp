@@ -24,7 +24,7 @@ struct Fixture
     Fixture()
     {
         tryRegisterFunctions();
-        auto type = DB::make_intrusive<DataTypeUInt64>();
+        auto type = std::make_shared<DataTypeUInt64>();
         for (const auto * name : {"k", "v", "u", "w", "a", "b"})
             inputs[name] = &dag.addInput(name, type);
         inputs["k_alias"] = &dag.addAlias(*inputs["k"], "k_alias");
@@ -37,7 +37,7 @@ struct Fixture
 
     const ActionsDAG::Node * constant(UInt64 value)
     {
-        auto type = DB::make_intrusive<DataTypeUInt64>();
+        auto type = std::make_shared<DataTypeUInt64>();
         return &dag.addColumn(type->createColumnConst(1, Field(value)), type, "const_" + std::to_string(value));
     }
 

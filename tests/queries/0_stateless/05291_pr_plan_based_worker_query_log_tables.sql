@@ -28,7 +28,7 @@ WITH (
     SELECT argMax(query_id, event_time_microseconds)
     FROM system.query_log
     WHERE type = 'QueryFinish' AND is_initial_query = 1
-      AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+      AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
       AND current_database = currentDatabase() AND log_comment = 'pr_worker_access_probe'
 ) AS probe_query_id
 SELECT count() > 0
@@ -37,7 +37,7 @@ SELECT count() > 0
    AND countIf(NOT has(columns, currentDatabase() || '.t_pr_worker_access.a')) = 0
 FROM system.query_log
 WHERE type = 'QueryFinish' AND is_initial_query = 0
-  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
   AND initial_query_id = probe_query_id;
 
 DROP TABLE t_pr_worker_access SYNC;

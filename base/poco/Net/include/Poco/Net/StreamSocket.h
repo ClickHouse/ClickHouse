@@ -175,6 +175,7 @@ namespace Net
         };
 
         friend class ServerSocket;
+        friend class SocketIOS;
     };
 
 

@@ -92,9 +92,6 @@ struct LocalQueryState
     Stopwatch after_send_profile_events;
 
     QueryScope query_scope_holder;
-
-    /// The client created an output for the result, which the query allocates and the client releases after it ends.
-    bool client_output_created = false;
 };
 
 
@@ -139,20 +136,6 @@ public:
 
     void setCancelCallback(std::function<bool()> callback) override { is_cancelled_callback = std::move(callback); }
 
-    void onQueryOutputCreated() override
-    {
-        if (state)
-            state->client_output_created = true;
-    }
-
-    void onQueryOutputReleased() override
-    {
-        finished_query_scope = {};
-        /// A client that abandons a query releases its output before the query ends.
-        if (state)
-            state->client_output_created = false;
-    }
-
     void getServerVersion(const ConnectionTimeouts & timeouts,
                           String & name,
                           UInt64 & version_major,
@@ -195,7 +178,6 @@ public:
     void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) override;
 
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
-    void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) override;
 
     bool poll(size_t timeout_microseconds/* = 0 */) override;
 
@@ -210,7 +192,7 @@ public:
 
     bool isConnected() const override { return true; }
 
-    bool checkConnected(const ConnectionTimeouts & timeouts) override;
+    bool checkConnected(const ConnectionTimeouts & /*timeouts*/) override { return true; }
 
     bool checkConnectedWithoutRoundTrip() override { return true; }
 
@@ -222,9 +204,6 @@ private:
     bool pullBlock(Block & block);
 
     void finishQuery();
-
-    /// Resets `state` of the query that ended; keeps the query attached if the client created an output for it.
-    void resetEndedQueryState();
 
     void updateProgress(const Progress & value);
 
@@ -253,9 +232,6 @@ private:
     String description = "clickhouse-local";
 
     std::optional<LocalQueryState> state;
-
-    /// Keeps the thread attached to the ended query until the client releases its output, which the query allocated.
-    QueryScope finished_query_scope;
 
     /// Last "server" packet.
     std::optional<UInt64> next_packet_type;

@@ -1,5 +1,5 @@
 #include <Compression/CachedCompressedReadBuffer.h>
-#include <Common/ServerOwnedMemory.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 
 #include <IO/WriteHelpers.h>
 #include <Compression/LZ4_decompress_faster.h>
@@ -32,13 +32,11 @@ void CachedCompressedReadBuffer::initInput()
 
 void CachedCompressedReadBuffer::prefetch(Priority priority)
 {
-    if ((read_until_position && file_pos >= *read_until_position) || cache->contains(UncompressedCache::hash(path, file_pos)))
+    /// The next block is served from the cache without touching the file, see `nextImpl`.
+    if (!(read_until_position && file_pos >= *read_until_position) && cache->contains(UncompressedCache::hash(path, file_pos)))
         return;
 
-    /// `seek` is lazy, so move `file_in` to the block that the next `nextImpl` reads,
-    /// otherwise the prefetch reads at a stale position and is discarded by that seek.
     initInput();
-    file_in->seek(file_pos, SEEK_SET);
     file_in->prefetch(priority);
 }
 
@@ -50,7 +48,7 @@ bool CachedCompressedReadBuffer::nextImpl()
         initInput();
         file_in->seek(file_pos, SEEK_SET);
 
-        auto cell = makeServerOwned<UncompressedCacheCell>();
+        auto cell = std::allocate_shared<UncompressedCacheCell>(ServerOwnedCacheEntryAllocator<UncompressedCacheCell>());
 
         size_t size_decompressed = 0;
         size_t size_compressed_without_checksum = 0;
@@ -60,7 +58,7 @@ bool CachedCompressedReadBuffer::nextImpl()
         {
             cell->additional_bytes = codec->getAdditionalSizeAtTheEndOfBuffer();
             {
-                ServerOwnedMemoryScope not_charged_to_query_or_user;
+                MemoryTrackerBlockerInThread not_charged_to_query_or_user;
                 cell->data.resize(size_decompressed + cell->additional_bytes);
             }
             decompressTo(cell->data.data(), size_decompressed, size_compressed_without_checksum);
@@ -112,17 +110,15 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
         && nextimpl_working_buffer_offset == offset_in_decompressed_block)
         return;
 
-    /// Guarded subtraction, so that a corrupt mark near `SIZE_MAX` cannot alias `file_pos` through a wrapped sum.
     if (owned_cell &&
-        offset_in_compressed_file <= file_pos &&
-        file_pos - offset_in_compressed_file == owned_cell->compressed_size &&
+        offset_in_compressed_file == file_pos - owned_cell->compressed_size &&
         offset_in_decompressed_block <= working_buffer.size())
     {
         pos = working_buffer.begin() + offset_in_decompressed_block;
     }
     else
     {
-        /// Defer the file seek until a cache miss in `prefetch` or `nextImpl`.
+        /// Remember position in compressed file (will be moved in nextImpl)
         file_pos = offset_in_compressed_file;
         /// We will discard our working_buffer, but have to account rest bytes
         bytes += offset();

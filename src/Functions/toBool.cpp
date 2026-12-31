@@ -53,7 +53,7 @@ namespace
                 arguments[0],
                 {
                     DataTypeString().createColumnConst(arguments[0].column->size(), target_name),
-                    make_intrusive<DataTypeString>(),
+                    std::make_shared<DataTypeString>(),
                     ""
                 }
             };

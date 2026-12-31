@@ -16,11 +16,11 @@ struct AbsImpl
 {
     using ResultType = std::conditional_t<is_decimal<A>, A, typename NumberTraits::ResultOfAbs<A>::Type>;
     static constexpr bool allow_string_or_fixed_string = false;
-    /// `NativeNumber` does not cover the 128-, 256- and 512-bit integers, for which `abs` returns the
+    /// `NativeNumber` does not cover the 128- and 256-bit integers, for which `abs` returns the
     /// unsigned counterpart, so they are listed explicitly.
     static constexpr auto signature =
         "(D : Decimal) -> D"
-        " OR (A : NativeNumber | UInt128 | Int128 | UInt256 | Int256 | UInt512 | Int512) -> nativeNumber(maxBits(A), 0, anyFloating(A))";
+        " OR (A : NativeNumber | UInt128 | Int128 | UInt256 | Int256) -> nativeNumber(maxBits(A), 0, anyFloating(A))";
 
     static NO_SANITIZE_UNDEFINED ResultType apply(A a)
     {
@@ -76,12 +76,6 @@ struct NameAbs
     static constexpr auto name = "abs";
 };
 using FunctionAbs = FunctionUnaryArithmetic<AbsImpl, NameAbs, false>;
-
-template <>
-bool FunctionAbs::isIdempotent(const ColumnsWithTypeAndName &) const
-{
-    return true;
-}
 
 template <>
 struct FunctionUnaryArithmeticMonotonicity<NameAbs>

@@ -49,14 +49,6 @@ MergedColumnOnlyOutputStream::MergedColumnOnlyOutputStream(
 
     writer_settings.external_packed_skip_indices_writer = external_packed_skip_indices_writer;
     writer_settings.stream_base_manifest = std::move(stream_base_manifest);
-    writer_settings.temporary_data_scope = data_part->storage.getContext()->getSerializationSpillsParentScope();
-    if (auto disk = data_part->storage.getStoragePolicy()->tryGetDiskByName(data_part_storage->getDiskName()))
-    {
-        writer_settings.create_part_disk_temporary_data_scope = [&storage = data_part->storage, disk](const TemporaryDataOnDiskSettings & settings)
-        {
-            return storage.createPartDiskTemporaryDataScope(disk, settings);
-        };
-    }
 
     writer = createMergeTreeDataPartWriter(
         data_part->getType(),
@@ -83,6 +75,11 @@ void MergedColumnOnlyOutputStream::write(const Block & block)
     new_serialization_infos.add(block);
 }
 
+void MergedColumnOnlyOutputStream::finalizeIndexGranularity()
+{
+    writer->finalizeIndexGranularity();
+}
+
 MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(MergeTreeData::MutableDataPartPtr & new_part, MergeTreeDataPartChecksums & all_checksums)
 {
     /// Finish columns serialization.
@@ -103,11 +100,11 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
         if (new_part->expired_columns.contains(column.name))
             empty_columns.emplace(column.name);
     }
-    auto removed_files = removeEmptyColumnsFromPart(new_part, columns, writer->getColumnsSubstreams(), empty_columns, serialization_infos, checksums);
+    auto removed_files = removeEmptyColumnsFromPart(new_part, columns, empty_columns, serialization_infos, checksums);
 
     for (const String & removed_file : removed_files)
     {
-        files_to_remove_after_finish.insert(removed_file);
+        new_part->getDataPartStorage().removeFileIfExists(removed_file);
         all_checksums.files.erase(removed_file);
     }
 
@@ -118,10 +115,6 @@ MergeTreeData::DataPart::Checksums MergedColumnOnlyOutputStream::fillChecksums(M
 void MergedColumnOnlyOutputStream::finish(bool sync)
 {
     writer->finish(sync);
-
-    /// Only after the writer finishes: a disk transaction registers a written file when its buffer is finalized.
-    for (const auto & file : files_to_remove_after_finish)
-        data_part_storage->removeFileIfExists(file);
 }
 
 void MergedColumnOnlyOutputStream::cancel() noexcept

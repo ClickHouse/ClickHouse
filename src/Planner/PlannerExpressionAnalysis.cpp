@@ -1,7 +1,9 @@
+#include <memory>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <optional>
+#include <stack>
 #include <Planner/PlannerExpressionAnalysis.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/FilterDescription.h>
 
@@ -13,8 +15,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-
-#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -31,26 +31,15 @@
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerAggregation.h>
 #include <Planner/PlannerWindowFunctions.h>
-#include <Planner/Streaming/PlannerStreamingAggregation.h>
 #include <Planner/Utils.h>
 
 #include <Core/Settings.h>
-#include <Core/Streaming/StreamColumns.h>
-
-#include <algorithm>
-#include <memory>
-#include <optional>
-#include <stack>
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsBool group_by_use_nulls;
-    extern const SettingsBool group_by_use_nulls_with_totals;
-    extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_mode;
-    extern const SettingsBool make_distributed_plan;
 }
 
 namespace ErrorCodes
@@ -82,7 +71,7 @@ std::optional<FilterAnalysisResult> analyzeFilter(
     const QueryTreeNodePtr & filter_expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     FilterAnalysisResult result;
@@ -116,16 +105,10 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
 
     std::stack<const IQueryTreeNode *> nodes;
     nodes.push(source_expression.get());
-
-    /// Constants share their source expressions, so the number of paths can be exponential in the number of nodes.
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
     while (!nodes.empty())
     {
         const auto * node = nodes.top();
         nodes.pop();
-
-        if (!visited_nodes.insert(node).second)
-            continue;
 
         if (node->getNodeType() == QueryTreeNodeType::QUERY)
             /// Allow removing constants from scalar subqueries. We send them to all the shards.
@@ -141,7 +124,7 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
         }
         else if (function_node)
         {
-            if (!function_node->isOrdinaryCall())
+            if (!function_node->isOrdinaryFunction())
             {
                 /// Non-ordinary functions (window, aggregate, lambda) cannot be server constants,
                 /// so it is safe to remove them from GROUP BY. We cannot call getFunctionOrThrow()
@@ -157,52 +140,11 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
             for (const auto & child : function_node->getArguments())
                 nodes.push(child.get());
         }
+        // else
+        //     return false;
     }
 
     return true;
-}
-
-/// A function of constants only. After aggregation such a key is computed again from the expression.
-bool isFunctionOfConstants(const QueryTreeNodePtr & key)
-{
-    if (!key->as<FunctionNode>())
-        return false;
-
-    std::stack<const IQueryTreeNode *> nodes;
-    nodes.push(key.get());
-    while (!nodes.empty())
-    {
-        const auto * node = nodes.top();
-        nodes.pop();
-
-        if (node->as<ConstantNode>())
-            continue;
-
-        const auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isOrdinaryCall() || function_node->getFunctionName() == "arrayJoin"
-            || !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
-            return false;
-
-        for (const auto & child : function_node->getArguments())
-            nodes.push(child.get());
-        for (const auto & child : function_node->getParameters())
-            nodes.push(child.get());
-    }
-
-    return true;
-}
-
-/// A key that is a constant expression the analyzer has not folded, which it does not do for a value of 1 MiB or more.
-bool isUnfoldedConstantKey(const QueryTreeNodePtr & key, const ActionsDAG::NodeRawConstPtrs & dag_nodes)
-{
-    if (dag_nodes.size() != 1)
-        return false;
-
-    const auto * column_const = dag_nodes[0]->column ? typeid_cast<const ColumnConst *>(dag_nodes[0]->column.get()) : nullptr;
-    if (!column_const || column_const->getDataColumn().isDummy())
-        return false;
-
-    return isFunctionOfConstants(key);
 }
 
 /** Construct aggregation analysis result if query tree has GROUP BY or aggregates.
@@ -212,7 +154,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto & query_node = query_tree->as<QueryNode &>();
@@ -241,24 +183,12 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     PlannerActionsVisitor actions_visitor(planner_context, correlated_columns_set);
 
     /// Add expressions from GROUP BY
-    /// WITH TOTALS produces an extra summary row in which all GROUP BY keys are meaningless and
-    /// must be reported as NULL when group_by_use_nulls is enabled, so the keys become Nullable too.
     bool group_by_use_nulls = planner_context->getQueryContext()->getSettingsRef()[Setting::group_by_use_nulls]
-        && (query_node.isGroupByWithGroupingSets() || query_node.isGroupByWithRollup() || query_node.isGroupByWithCube()
-            || (query_node.isGroupByWithTotals()
-                && planner_context->getQueryContext()->getSettingsRef()[Setting::group_by_use_nulls_with_totals]));
+        && (query_node.isGroupByWithGroupingSets() || query_node.isGroupByWithRollup() || query_node.isGroupByWithCube());
 
     bool is_secondary_query = planner_context->getQueryContext()->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     bool is_distributed_query = planner_context->getQueryContext()->isDistributed();
     bool check_constants_for_group_by_key = is_secondary_query || is_distributed_query;
-
-    /// Removing a key changes the keys of this plan only, so it is done only when no other server runs a part of the aggregation.
-    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
-    bool aggregation_is_local = !check_constants_for_group_by_key
-        && planner_context->getQueryContext()->getClientInfo().distributed_depth == 0
-        && !settings[Setting::allow_experimental_parallel_reading_from_replicas]
-        && !settings[Setting::automatic_parallel_replicas_mode]
-        && !settings[Setting::make_distributed_plan];
 
     if (query_node.hasGroupBy())
     {
@@ -270,11 +200,6 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                 grouping_sets_parameters_list.emplace_back();
                 auto & grouping_sets_parameters = grouping_sets_parameters_list.back();
 
-                /// An unfolded constant key is removed only when another key of the set stays: whether a set
-                /// without keys returns a row for empty input is decided for the whole aggregation.
-                bool another_key_stays = std::ranges::any_of(grouping_set_keys_list_node_typed.getNodes(),
-                    [](const QueryTreeNodePtr & key) { return !key->as<ConstantNode>() && !isFunctionOfConstants(key); });
-
                 for (auto & grouping_set_key_node : grouping_set_keys_list_node_typed.getNodes())
                 {
                     const auto * constant_key = grouping_set_key_node->as<ConstantNode>();
@@ -285,14 +210,6 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                     auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, grouping_set_key_node);
                     correlated_subtrees.assertEmpty("in aggregation keys");
-
-                    if (!constant_key && aggregation_is_local && isUnfoldedConstantKey(grouping_set_key_node, expression_dag_nodes))
-                    {
-                        group_by_with_constant_keys = true;
-                        if (!group_by_use_nulls && !aggregates_descriptions.empty() && another_key_stays)
-                            continue;
-                    }
-
                     aggregation_keys.reserve(expression_dag_nodes.size());
 
                     for (auto & expression_dag_node : expression_dag_nodes)
@@ -340,10 +257,6 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
             /// `GROUPING` is resolved against the full key list, so dropping a constant key here would
             /// lose grouping levels: `GROUP BY CUBE(1, number)` would produce the sets of a single key.
             bool keep_constant_keys = query_node.isGroupByWithRollup() || query_node.isGroupByWithCube();
-            /// Without aggregate functions such a key is removed only when another key stays, so that rows are still grouped.
-            bool remove_unfolded_constant_keys = !keep_constant_keys
-                && (!aggregates_descriptions.empty()
-                    || std::ranges::any_of(query_node.getGroupBy().getNodes(), [](const auto & key) { return !isFunctionOfConstants(key); }));
 
             for (auto & group_by_key_node : query_node.getGroupBy().getNodes())
             {
@@ -356,14 +269,6 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
 
                 auto [expression_dag_nodes, correlated_subtrees] = actions_visitor.visit(before_aggregation_actions->dag, group_by_key_node);
                 correlated_subtrees.assertEmpty("in aggregation keys");
-
-                if (!constant_key && aggregation_is_local && isUnfoldedConstantKey(group_by_key_node, expression_dag_nodes))
-                {
-                    group_by_with_constant_keys = true;
-                    if (remove_unfolded_constant_keys)
-                        continue;
-                }
-
                 aggregation_keys.reserve(expression_dag_nodes.size());
 
                 for (auto & expression_dag_node : expression_dag_nodes)
@@ -406,20 +311,11 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     if (aggregation_keys.empty() && aggregates_descriptions.empty() && grouping_sets_parameters_list.empty())
         return {};
 
-    /// Stream columns of the result rows are available after the aggregation; a key with such a name already is.
-    if (const auto stream_columns_after_aggregation = getStreamColumnsAfterAggregation(query_node); !stream_columns_after_aggregation.empty())
-    {
-        before_aggregation_actions->dag.tryRestoreColumn(getStreamColumnName(StreamColumn::TimeAttribute));
-        for (const auto & stream_column : stream_columns_after_aggregation)
-            if (!std::ranges::contains(aggregation_keys, stream_column.name))
-                available_columns_after_aggregation.push_back(stream_column);
-    }
-
     /** For non ordinary GROUP BY we add virtual __grouping_set column
       * With set number, which is used as an additional key at the stage of merging aggregating data.
       */
     if (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets())
-        available_columns_after_aggregation.emplace_back(nullptr, make_intrusive<DataTypeUInt64>(), "__grouping_set");
+        available_columns_after_aggregation.emplace_back(nullptr, std::make_shared<DataTypeUInt64>(), "__grouping_set");
 
     /// Only aggregation keys and aggregates are available for next steps after GROUP BY step
     auto aggregate_step = std::make_unique<ActionsChainStep>(before_aggregation_actions,
@@ -444,7 +340,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto window_function_nodes = collectWindowFunctionNodes(query_tree);
@@ -536,29 +432,18 @@ std::optional<WindowAnalysisResult> analyzeWindow(
                 }
             }
 
-            if (!types_changed)
-                continue;
-
-            if (window_function.general_function)
-            {
-                window_function.general_function = WindowFunctionFactory::instance().get(
-                    window_function.getFunctionName(),
-                    NullsAction::EMPTY,
-                    actual_argument_types,
-                    window_function.function_parameters);
-            }
-            else
+            if (types_changed)
             {
                 AggregateFunctionProperties properties;
-                window_function.aggregate_function = AggregateFunctionFactory::instance().get(
-                    window_function.getFunctionName(),
+                auto new_function = AggregateFunctionFactory::instance().get(
+                    window_function.aggregate_function->getName(),
                     NullsAction::EMPTY,
                     actual_argument_types,
                     window_function.function_parameters,
                     properties);
+                window_function.aggregate_function = std::move(new_function);
+                window_function.argument_types = std::move(actual_argument_types);
             }
-
-            window_function.argument_types = std::move(actual_argument_types);
         }
     }
 
@@ -566,7 +451,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
 
     for (auto & window_description : window_descriptions)
         for (auto & window_function : window_description.window_functions)
-            window_functions_additional_columns.emplace_back(nullptr, window_function.getResultType(), window_function.column_name);
+            window_functions_additional_columns.emplace_back(nullptr, window_function.aggregate_function->getResultType(), window_function.column_name);
 
     auto before_window_step = std::make_unique<ActionsChainStep>(before_window_actions,
         true /*use_actions_nodes_as_output_columns*/,
@@ -588,7 +473,7 @@ ProjectionAnalysisResult analyzeProjection(
     const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto [projection_actions_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
@@ -649,7 +534,7 @@ SortAnalysisResult analyzeSort(
     const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto before_sort_actions = std::make_shared<ActionsAndProjectInputsFlag>();
@@ -770,7 +655,7 @@ LimitByAnalysisResult analyzeLimitBy(const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
     const NameSet & required_output_nodes_names,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto [before_limit_by_actions_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
@@ -849,7 +734,7 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
 {
     auto & query_node = query_tree->as<QueryNode &>();
 
-    ActionsChain actions_chain(ExpressionActionsSettings(planner_context->getQueryContext()));
+    ActionsChain actions_chain;
 
     ColumnsWithTypeAndName current_output_columns = join_tree_input_columns;
 

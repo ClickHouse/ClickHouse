@@ -37,6 +37,11 @@ public:
         return children;
     }
 
+    [[nodiscard]] QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::LIST;
+    }
+
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
     iterator begin() { return children.begin(); }

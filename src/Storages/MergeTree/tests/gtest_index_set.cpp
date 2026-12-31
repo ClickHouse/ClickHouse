@@ -28,7 +28,7 @@ ColumnWithTypeAndName uint64Column(const String & name, UInt64 begin, UInt64 end
     auto column = ColumnUInt64::create();
     for (UInt64 value = begin; value < end; ++value)
         column->getData().push_back(value);
-    return {std::move(column), DB::make_intrusive<DataTypeUInt64>(), name};
+    return {std::move(column), std::make_shared<DataTypeUInt64>(), name};
 }
 
 ColumnWithTypeAndName dynamicColumn(const String & name, UInt64 begin, UInt64 end)
@@ -108,7 +108,7 @@ TEST(MergeTreeIndexSet, StopsCollectingOverfullGranule)
 {
     Block index_sample_block
     {
-        ColumnWithTypeAndName{ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "value"},
+        ColumnWithTypeAndName{ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "value"},
     };
 
     MergeTreeIndexAggregatorSet aggregator("idx", index_sample_block, 3);
@@ -120,7 +120,7 @@ TEST(MergeTreeIndexSet, StopsCollectingOverfullGranule)
 
     Block block
     {
-        ColumnWithTypeAndName{std::move(column), DB::make_intrusive<DataTypeUInt64>(), "value"},
+        ColumnWithTypeAndName{std::move(column), std::make_shared<DataTypeUInt64>(), "value"},
     };
 
     size_t pos = 0;

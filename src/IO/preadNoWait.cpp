@@ -46,7 +46,7 @@ namespace DB
 {
 
 ssize_t preadNoWait(
-    int fd, char * buf, size_t size, size_t offset)
+    [[maybe_unused]] int fd, [[maybe_unused]] char * buf, [[maybe_unused]] size_t size, [[maybe_unused]] size_t offset)
 {
 #if defined(OS_LINUX)
     struct iovec io_vec{ .iov_base = buf, .iov_len = size };
@@ -68,7 +68,6 @@ ssize_t preadNoWait(
 
     return res;
 #else
-    UNUSED(fd, buf, size, offset);
     errno = ENOSYS;
     return -1;
 #endif

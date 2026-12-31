@@ -38,7 +38,7 @@ uint32_t getDecimalColumnLength(const IDataType & data_type)
 ResultSetRow::ResultSetRow(const Serializations & serializations, const DataTypes & data_types, const Columns & columns_, size_t row_num_)
     : columns(columns_), row_num(row_num_)
 {
-    static const FormatSettings format_settings = {.bool_true_representation = "1", .bool_false_representation = "0"};
+    FormatSettings format_settings = {.bool_true_representation = "1", .bool_false_representation = "0"};
 
     for (size_t i = 0; i < columns.size(); ++i)
     {
@@ -132,13 +132,11 @@ void ColumnDefinition::readPayloadImpl(ReadBuffer & payload)
     readLengthEncodedString(name, payload);
     readLengthEncodedString(org_name, payload);
     next_length = readLengthEncodedNumber(payload);
-    readBinaryLittleEndian(character_set, payload);
-    readBinaryLittleEndian(column_length, payload);
-    UInt8 type = 0;
-    readBinary(type, payload);
-    column_type = static_cast<ColumnType>(type);
-    readBinaryLittleEndian(flags, payload);
-    readBinary(decimals, payload);
+    payload.readStrict(reinterpret_cast<char *>(&character_set), 2);
+    payload.readStrict(reinterpret_cast<char *>(&column_length), 4);
+    payload.readStrict(reinterpret_cast<char *>(&column_type), 1);
+    payload.readStrict(reinterpret_cast<char *>(&flags), 2);
+    payload.readStrict(reinterpret_cast<char *>(&decimals), 1);
     payload.ignore(2);
 }
 
@@ -151,11 +149,11 @@ void ColumnDefinition::writePayloadImpl(WriteBuffer & buffer) const
     writeLengthEncodedString(name, buffer);
     writeLengthEncodedString(org_name, buffer);
     writeLengthEncodedNumber(next_length, buffer);
-    writeBinaryLittleEndian(character_set, buffer);
-    writeBinaryLittleEndian(column_length, buffer);
-    writeBinary(static_cast<UInt8>(column_type), buffer);
-    writeBinaryLittleEndian(flags, buffer);
-    writeBinary(decimals, buffer);
+    buffer.write(reinterpret_cast<const char *>(&character_set), 2);
+    buffer.write(reinterpret_cast<const char *>(&column_length), 4);
+    buffer.write(reinterpret_cast<const char *>(&column_type), 1);
+    buffer.write(reinterpret_cast<const char *>(&flags), 2);
+    buffer.write(reinterpret_cast<const char *>(&decimals), 1);
     writeChar(0x0, 2, buffer);
     if (is_comm_field_list_response)
     {
@@ -255,7 +253,7 @@ ColumnDefinition getColumnDefinition(const String & column_name, const DataTypeP
             break;
         case TypeIndex::Decimal128: {
             // MySQL Decimal has max 65 precision and 30 scale
-            // Decimal256/Decimal512 typically exceed the MySQL DECIMAL precision/scale limits and are handled in the default case
+            // Decimal256 (min scale is 39) is higher than the MySQL supported range and handled in the default case
             // See https://dev.mysql.com/doc/refman/8.0/en/precision-math-decimal-characteristics.html
             const auto & type = assert_cast<const DataTypeDecimal128 &>(*normalized_data_type);
             if (type.getPrecision() > 65 || type.getScale() > 30)

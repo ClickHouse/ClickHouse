@@ -57,7 +57,7 @@ TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone
     description.name = "txt";
     description.type = TEXT_INDEX_NAME;
     description.column_names = {"s"};
-    description.data_types = {DB::make_intrusive<DataTypeString>()};
+    description.data_types = {std::make_shared<DataTypeString>()};
 
     auto expression_list = make_intrusive<ASTExpressionList>();
     expression_list->children.push_back(make_intrusive<ASTIdentifier>("s"));
@@ -78,6 +78,5 @@ TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone
     EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx"));
     EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"));
     EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"));
-    EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::TextIndexDocLengths, ".dl", ".idx"));
-    EXPECT_EQ(potential.size(), 5);
+    EXPECT_EQ(potential.size(), 4);
 }

@@ -28,8 +28,7 @@ CREATE TABLE tab (d DateTime, column_with_a_ttl_that_makes_the_ttl_file_long UIn
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO tab VALUES ('2000-01-01 00:00:00', 1);
--- The original part shares its files with the detached copy rewritten below, so remove it at once.
-ALTER TABLE tab DETACH PART '$(part_name 1)' SETTINGS drop_partition_removes_parts_immediately = 1;
+ALTER TABLE tab DETACH PART '$(part_name 1)';
 "
 
 detached=$(find "${workdir}/store" -type d -name detached | head -1)

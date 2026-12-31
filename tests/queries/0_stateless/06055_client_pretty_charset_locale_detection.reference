@@ -1,4 +1,0 @@
-1. LC_ALL empty, LC_CTYPE and LANG unset: ASCII
-2. LC_ALL=c.utf8: UTF-8
-3. LC_ALL=C.ut8: ASCII
-4. LANG=c.utf8, LC_ALL and LC_CTYPE unset: UTF-8

@@ -10,7 +10,7 @@
 
 #include <IO/S3/Client.h>
 #include <Databases/DataLake/StorageCredentials.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 namespace DB
 {
@@ -23,8 +23,7 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::string> opt_disk_name = {},
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback = std::nullopt,
     bool is_loading_from_existing_metadata = false,
-    bool force_anonymous_load_fallback = false,
-    bool is_replayed_definition = false);
+    bool force_anonymous_load_fallback = false);
 
 std::unique_ptr<S3::Client> getClient(
     const S3::URI & url_,
@@ -34,8 +33,7 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::string> opt_disk_name = {},
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback = std::nullopt,
     bool is_loading_from_existing_metadata = false,
-    bool force_anonymous_load_fallback = false,
-    bool is_replayed_definition = false);
+    bool force_anonymous_load_fallback = false);
 }
 
 #endif

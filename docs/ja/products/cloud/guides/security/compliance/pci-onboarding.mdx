@@ -36,9 +36,13 @@ ClickHouse のコンプライアンスプログラムおよびサードパーテ
     <br />
 
     <div className="ch-image-md ch-image-background-black">
-      <Frame>
-        ![PCI を有効化](/images/cloud/security/compliance/pci_1.webp)
-      </Frame>
+
+    <Frame>
+
+    ![PCI を有効化](/images/cloud/security/compliance/pci_1.webp)
+
+    </Frame>
+
     </div>
 
     <br />
@@ -48,37 +52,44 @@ ClickHouse のコンプライアンスプログラムおよびサードパーテ
     <br />
 
     <div className="ch-image-md ch-image-background-black">
-      <Frame>
-        ![PCI が有効](/images/cloud/security/compliance/pci_2.webp)
-      </Frame>
+
+    <Frame>
+
+    ![PCI が有効](/images/cloud/security/compliance/pci_2.webp)
+
+    </Frame>
+
     </div>
 
     <br />
   </Step>
 
   <Step title="サービスを PCI 準拠リージョンにデプロイする" id="deploy-pci-regions">
-    1. コンソールのホーム画面左上で **New service** を選択します。
-    2. クラウドプロバイダーと、PCI に対応したリージョンを選択します。リージョン一覧の **コンプライアンス availability** には、各リージョンが対応しているコンプライアンスの種類が表示されます。
-    3. **コンプライアンス** で **PCI** を選択します。
+    1. コンソールのホーム画面左上で **New service** を選択します
+    2. **Region type** を **HIPAA compliant** に変更します
 
     <br />
 
     <div className="ch-image-md ch-image-background-black">
-      <Frame>
-        ![PCI リージョンにデプロイ](/images/cloud/security/compliance/pci_3.webp)
-      </Frame>
+
+    <Frame>
+
+    ![PCI リージョンにデプロイ](/images/cloud/security/compliance/pci_3.webp)
+
+    </Frame>
+
     </div>
 
     <br />
 
-    4. サービス名を入力し、残りの情報を入力します。
+    3. サービス名を入力し、残りの情報を入力します
 
     PCI 準拠のクラウドプロバイダーとサービスの一覧については、[Supported cloud regions](/ja/products/cloud/reference/supported-regions) ページをご確認ください。
   </Step>
 </Steps>
 
 <div id="migrate-to-hipaa">
-  ## 既存のサービスを移行する {#migrate-to-hipaa}
+  ## 既存のサービスを移行する
 </div>
 
 必要に応じて、準拠環境にサービスをデプロイすることを強く推奨します。サービスを標準リージョンから PCI 準拠リージョンに移行するには、バックアップからの復元が必要であり、一定のダウンタイムが発生する場合があります。
@@ -86,9 +97,9 @@ ClickHouse のコンプライアンスプログラムおよびサードパーテ
 標準リージョンから PCI 準拠リージョンへの移行が必要な場合は、次の手順でセルフサービス移行を実行してください。
 
 1. 移行するサービスを選択します。
-2. 左側の **バックアップ** をクリックします。
-3. 復元するバックアップの横にある **復元** をクリックします。
-4. **コンプライアンス** で **PCI** を選択し、バックアップを PCI 準拠サービスに復元します。
+2. 左側の **Backups** をクリックします。
+3. 復元するバックアップの左側にある三点メニューを選択します。
+4. **Region type** を選択し、バックアップを PCI 準拠リージョンに復元します。
 5. 復元が完了したら、いくつかクエリを実行して、スキーマとレコード数が想定どおりであることを確認します。
 6. 古いサービスを削除します。
 
@@ -97,9 +108,3 @@ ClickHouse のコンプライアンスプログラムおよびサードパーテ
 
   サービスは、同じクラウドプロバイダーおよび同じ地理的リージョン内にとどめる必要があります。このプロセスでは、同じクラウドプロバイダーおよびリージョン内の準拠環境にサービスを移行します。
 </Info>
-
-## PCI準拠サービスのバックアップ {#backups}
-
-ClickHouseが管理するバックアップは、PCI準拠サービスでも他のサービスと同じように動作します。バックアップはサービスと同じクラウドプロバイダーおよびリージョンに保存され、Enterpriseプランのお客様はバックアップの頻度と保持期間を設定できます。バックアップは、同一リージョン内の新しいサービス (別のPCI準拠サービスを含む) に復元できます。
-
-PCI準拠サービスでは、お客様ご自身のクラウドアカウントへのバックアップのエクスポートはご利用いただけません。規制対象の環境では、環境外のストレージへの書き込みが許可されていないため、コンソールの **Set up external backup** オプションは無効化されており、これらのサービスでは `BACKUP` 権限も付与されません。

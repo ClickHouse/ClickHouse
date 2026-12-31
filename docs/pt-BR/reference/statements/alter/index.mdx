@@ -26,7 +26,6 @@ A maioria das consultas `ALTER TABLE` modifica configurações da tabela ou dado
 | [SETTING](/pt-BR/reference/statements/alter/setting)                       |
 | [APPLY DELETED MASK](/pt-BR/reference/statements/alter/apply-deleted-mask) |
 | [APPLY PATCHES](/pt-BR/reference/statements/alter/apply-patches)           |
-| [EXECUTE](/pt-BR/reference/statements/alter/execute)                       |
 
 <Note>
   A maioria das consultas `ALTER TABLE` é suportada apenas para tabelas [*MergeTree](/pt-BR/reference/engines/table-engines/mergetree-family/index), [Merge](/pt-BR/reference/engines/table-engines/special/merge) e [Distributed](/pt-BR/reference/engines/table-engines/special/distributed).
@@ -53,7 +52,6 @@ Estas instruções `ALTER` modificam entidades relacionadas ao Controle de Acess
 | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | [ALTER TABLE ... MODIFY COMMENT](/pt-BR/reference/statements/alter/comment)             | Adiciona, modifica ou remove comentários na tabela, independentemente de já terem sido definidos ou não.          |
 | [ALTER DATABASE ... MODIFY COMMENT](/pt-BR/reference/statements/alter/database-comment) | Adiciona, modifica ou remove comentários no banco de dados, independentemente de já terem sido definidos ou não.  |
-| [ALTER DATABASE ... MODIFY SETTING](/pt-BR/reference/statements/alter/database-setting) | Altera as configurações de um motor de banco de dados.                                                            |
 | [ALTER NAMED COLLECTION](/pt-BR/reference/statements/alter/named-collection)            | Modifica [coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections).                   |
 | [ALTER HANDLER](/pt-BR/reference/statements/create/handler#alter-handler)               | Modifica um manipulador HTTP definido em SQL e criado com [CREATE HANDLER](/pt-BR/reference/statements/create/handler). |
 
@@ -91,7 +89,7 @@ As mutações são totalmente ordenadas pela ordem de criação e são aplicadas
 
 Uma consulta de mutação retorna imediatamente após a entrada da mutação ser adicionada (no caso de tabelas replicadas, ao ZooKeeper; no caso de tabelas não replicadas, ao sistema de arquivos). A mutação em si é executada de forma assíncrona usando as configurações do perfil do sistema. Para acompanhar o progresso das mutações, você pode usar a tabela [`system.mutations`](/pt-BR/reference/system-tables/mutations). Uma mutação enviada com sucesso continuará a ser executada mesmo que os servidores ClickHouse sejam reiniciados. Não há como reverter a mutação depois que ela é enviada, mas, se a mutação ficar travada por algum motivo, ela pode ser cancelada com a consulta [`KILL MUTATION`](/pt-BR/reference/statements/kill#kill-mutation).
 
-As entradas de mutações concluídas não são excluídas imediatamente (o número de entradas preservadas é determinado pelo parâmetro do motor de armazenamento `finished_mutations_to_keep`; se ele for definido como zero, nenhuma entrada de mutação concluída será mantida). Entradas de mutação mais antigas são excluídas.
+As entradas de mutações concluídas não são excluídas imediatamente (o número de entradas preservadas é determinado pelo parâmetro do motor de armazenamento `finished_mutations_to_keep`). Entradas de mutação mais antigas são excluídas.
 
 ## Custo de execução e conclusão {#execution-cost-and-completion}
 

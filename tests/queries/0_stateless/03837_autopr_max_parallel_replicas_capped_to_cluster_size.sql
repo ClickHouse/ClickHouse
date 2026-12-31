@@ -5,10 +5,7 @@
 
 DROP TABLE IF EXISTS t;
 
--- The granularity is pinned: CI randomizes `index_granularity` down to 1, and a compact part compresses every granule
--- separately, so with tiny granules the read is priced at more than twice the GROUP BY output and the formula favours
--- parallel replicas.
-CREATE TABLE t(key UInt64, value UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+CREATE TABLE t(key UInt64, value UInt64) ENGINE = MergeTree ORDER BY tuple();
 
 -- max_parallel_replicas=1000 is intentionally much larger than the cluster size (3 replicas).
 -- merge_tree_min_bytes_per_task_for_remote_reading=0 disables the effective reading threads cap

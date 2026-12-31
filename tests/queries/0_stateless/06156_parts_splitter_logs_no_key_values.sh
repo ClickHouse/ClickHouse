@@ -10,7 +10,6 @@ user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 CLICKHOUSE_CLIENT_TEST_LOGS=$(echo ${CLICKHOUSE_CLIENT} | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=test/g')
 
 $CLICKHOUSE_CLIENT -m -q "
-    SET force_primary_key_reverse_order = 0;
     DROP USER IF EXISTS $user;
     CREATE USER $user IDENTIFIED WITH no_password;
     DROP TABLE IF EXISTS t_asc;
