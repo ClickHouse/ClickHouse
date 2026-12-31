@@ -64,7 +64,7 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// at a time to keep the merge table in cache. It merges the records from disk and memory with the local
 /// cells in those partitions, converts the table into chunks and frees the staged records as it goes.
 ///
-/// For a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min`, the tasks share a threshold (see
+/// For a top-K with bounds on the ranks of partial groups, the tasks share a threshold (see
 /// `AdaptiveTopKThreshold`). Each conversion drops groups ranked worse than the threshold. The merge skips
 /// partitions, records and cells whose groups cannot reach the top (see `AdaptiveTopKPruning`). For
 /// ascending counts it skips the remaining units once the top is settled.
@@ -99,12 +99,12 @@ struct AdaptiveMergeTask;
 
 /// Pruning by upper bounds on group ranks and the bins each producer fills for it.
 class AdaptiveTopKPruning;
-class AdaptiveTopKCountBins;
+class AdaptiveTopKBins;
 
 /// How a session divides the buckets into partitions, for its staged records and the producers' cell indexes.
 class AdaptivePartitionLayout;
 
-/// The threshold of a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min` that the merge threads share.
+/// The top-K threshold that the merge threads share.
 class AdaptiveTopKThreshold;
 
 /// A spilled group stores its key in `KeyFormat` followed by its aggregate states.
