@@ -73,6 +73,21 @@ SELECT `n.a`, count() FROM last_stored_dropped GROUP BY `n.a` SETTINGS optimize_
 SELECT `n.a`, m FROM last_stored_converted;
 SELECT `n.a`, count() FROM last_stored_converted GROUP BY `n.a` SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
+SELECT 'the same in one task with an index build, and CLEAR of an ordinary column';
+CREATE TABLE clear_with_index (id UInt64, v UInt64, b UInt64, mb UInt64 MATERIALIZED b + 1, `n.b` Array(UInt64)) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO clear_with_index VALUES (1, 7, 10, [3, 4]);
+ALTER TABLE clear_with_index ADD COLUMN `n.a` Array(UInt64);
+ALTER TABLE clear_with_index ADD COLUMN m UInt64 MATERIALIZED length(`n.a`), ADD INDEX idx v TYPE minmax;
+ALTER TABLE clear_with_index MATERIALIZE COLUMN m;
+SELECT b, mb, `n.a`, m FROM clear_with_index;
+SYSTEM STOP MERGES clear_with_index;
+ALTER TABLE clear_with_index MATERIALIZE INDEX idx SETTINGS mutations_sync = 0;
+ALTER TABLE clear_with_index CLEAR COLUMN b, DROP COLUMN `n.b` SETTINGS mutations_sync = 0, alter_sync = 0;
+SYSTEM START MERGES clear_with_index;
+ALTER TABLE clear_with_index MATERIALIZE INDEX idx;
+SELECT b, mb, `n.a`, m FROM clear_with_index;
+
 SELECT 'the same with a key calculated from an array that is not stored';
 CREATE TABLE last_stored_key (id UInt64, `n.b` Array(UInt64), `n.a` Array(UInt64), mk UInt64 MATERIALIZED length(`n.a`) + id) ENGINE = MergeTree ORDER BY mk
 SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
@@ -246,5 +261,5 @@ KILL MUTATION WHERE database = currentDatabase() AND table = 'patches' SYNC FORM
 SELECT `n.a` FROM patches ORDER BY id SETTINGS apply_patch_parts = 0;
 
 DROP TABLE materialize_wide, materialize_compact, clear_source, clear_source_ttl, recalculate, last_stored, last_stored_dropped,
-    last_stored_converted, last_stored_key, update_new, on_fly, on_fly_renamed, stored_as_string, ttl_merge, ttl_mutation, ttl_all,
+    last_stored_converted, clear_with_index, last_stored_key, update_new, on_fly, on_fly_renamed, stored_as_string, ttl_merge, ttl_mutation, ttl_all,
     ttl_lone, ttl_cleared, ttl_missing, ttl_not_written, key_not_stored, delete_rows, patches;

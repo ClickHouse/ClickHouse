@@ -2220,7 +2220,10 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// The cleared column entered the readonly stage above with its current DEFAULT value, so these
     /// level-ordered stages evaluate each hop against the freshly written value of the previous one.
     if (need_recalculate_materialized_for_clear)
+    {
+        mutation_kind.set(MutationKind::MUTATE_OTHER);
         emit_materialized_recompute_stages(clear_affected_materialized, std::nullopt);
+    }
 
     for (const auto & index : metadata_snapshot->getSecondaryIndices())
     {

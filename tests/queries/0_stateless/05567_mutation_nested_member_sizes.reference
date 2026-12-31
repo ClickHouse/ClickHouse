@@ -21,6 +21,9 @@ the last stored array of the Nested is removed
 []	1
 []	[]
 []	1
+the same in one task with an index build, and CLEAR of an ordinary column
+10	11	[0,0]	2
+0	1	[]	0
 the same with a key calculated from an array that is not stored
 2	[]	3
 1	[]	6
