@@ -64,3 +64,9 @@ Test push to count() MV over alias with a grant on only an ALIAS column of the t
 Test push to count() MV over alias without a grant on the target
 ACCESS_DENIED
 1
+Test push to MV over alias that filters by a revoked column
+ACCESS_DENIED
+0
+0
+Test push to MV over alias that filters by a granted column
+[21]

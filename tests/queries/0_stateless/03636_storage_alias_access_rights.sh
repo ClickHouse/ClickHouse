@@ -266,3 +266,20 @@ ${CLICKHOUSE_CLIENT} --query "REVOKE SELECT ON ${db_src}.t FROM ${definer}"
 echo "Test push to count() MV over alias without a grant on the target"
 insert "${db_al}.t" "(9, 'z')"
 ${CLICKHOUSE_CLIENT} --query "SELECT sum(c) FROM ${db_mine}.mv_cnt_y"
+
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP TABLE ${db_mine}.mv_cnt_y SYNC;
+    GRANT SELECT ON ${db_src}.t TO ${definer};
+"
+filter_secret="additional_table_filters = {'${db_al}.t': 'secret = \'canary_filter\''}"
+create_view mv_filter "SELECT id FROM ${db_al}.t SETTINGS ${filter_secret}"
+create_view mv_filter_cnt "SELECT count() AS c FROM ${db_al}.t SETTINGS ${filter_secret}"
+create_view mv_filter_id "SELECT id FROM ${db_al}.t SETTINGS additional_table_filters = {'${db_al}.t': 'id = 21'}"
+${CLICKHOUSE_CLIENT} --query "REVOKE SELECT(secret) ON ${db_src}.t FROM ${definer}"
+echo "Test push to MV over alias that filters by a revoked column"
+insert "${db_al}.t" "(20, 'canary_filter')"
+${CLICKHOUSE_CLIENT} --async_insert 0 --materialized_views_ignore_errors 1 --query "INSERT INTO ${db_al}.t (id, secret) VALUES (21, 'canary_filter'), (22, 'other')" > /dev/null 2>&1
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db_mine}.mv_filter"
+${CLICKHOUSE_CLIENT} --query "SELECT sum(c) FROM ${db_mine}.mv_filter_cnt"
+echo "Test push to MV over alias that filters by a granted column"
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(id) FROM ${db_mine}.mv_filter_id"
