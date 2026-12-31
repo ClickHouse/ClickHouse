@@ -14,6 +14,8 @@ U_SUB="u_sub_${DB}"
 U_ALIAS="u_alias_${DB}"
 U_NEW="u_new_${DB}"
 
+# `GRANT` refuses to combine `ALTER RENAME COLUMN` with `SELECT` on a part of the columns, so the users that try to
+# rename `secret` have no `SELECT` on its table.
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER IF EXISTS ${U_PARTIAL}, ${U_SUB}, ${U_ALIAS}, ${U_NEW};
 
@@ -28,7 +30,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     CREATE TABLE ta_alias ENGINE = Alias('ta');
 
     CREATE USER ${U_PARTIAL};
-    GRANT SELECT, ALTER RENAME COLUMN, ALTER MODIFY COLUMN ON ${DB}.t TO ${U_PARTIAL};
+    GRANT SELECT, ALTER RENAME COLUMN(other), ALTER MODIFY COLUMN ON ${DB}.t TO ${U_PARTIAL};
     REVOKE SELECT(secret, e) ON ${DB}.t FROM ${U_PARTIAL};
     CREATE USER ${U_SUB};
     GRANT SELECT(id, \`p.pub\`), ALTER MODIFY COLUMN ON ${DB}.t TO ${U_SUB};
@@ -36,8 +38,6 @@ ${CLICKHOUSE_CLIENT} -m --query "
     GRANT SELECT, ALTER ON ${DB}.ta_alias TO ${U_ALIAS};
     GRANT SELECT, ALTER ON ${DB}.ta_alias2 TO ${U_ALIAS};
     GRANT ALTER ON ${DB}.* TO ${U_ALIAS};
-    GRANT SELECT ON ${DB}.ta TO ${U_ALIAS};
-    REVOKE SELECT(secret) ON ${DB}.ta FROM ${U_ALIAS};
     CREATE USER ${U_NEW};
     GRANT ALTER ADD COLUMN, ALTER RENAME COLUMN, ALTER MODIFY COLUMN ON ${DB}.t TO ${U_NEW};
 "
@@ -65,7 +65,7 @@ check "${U_PARTIAL}" "same type" "ALTER TABLE t MODIFY COLUMN secret String CODE
 check "${U_PARTIAL}" "no type" "ALTER TABLE t MODIFY COLUMN secret CODEC(LZ4)"
 check "${U_PARTIAL}" "add enum values" "ALTER TABLE t MODIFY COLUMN e ADD ENUM VALUES ('b' = 2)"
 check "${U_PARTIAL}" "enum type change" "ALTER TABLE t MODIFY COLUMN e Enum8('a' = 1, 'b' = 2, 'c' = 3)"
-check "${U_PARTIAL}" "rename" "ALTER TABLE t RENAME COLUMN secret TO s2"
+check "${U_NEW}" "rename" "ALTER TABLE t RENAME COLUMN secret TO s2"
 check "${U_PARTIAL}" "rename, readable column" "ALTER TABLE t RENAME COLUMN other TO other2"
 check "${U_PARTIAL}" "type change, readable column" "ALTER TABLE t MODIFY COLUMN other2 LowCardinality(String)"
 check "${U_SUB}" "type change, granted subcolumn" "ALTER TABLE t MODIFY COLUMN p Tuple(String, String)"
@@ -78,6 +78,7 @@ check "${U_NEW}" "add an existing column if not exists, then rename it" \
 check "${U_ALIAS}" "alias table, type change" "ALTER TABLE ta_alias MODIFY COLUMN secret LowCardinality(String)"
 check "${U_ALIAS}" "alias chain, rename" "ALTER TABLE ta_alias2 RENAME COLUMN secret TO s4"
 check "${U_ALIAS}" "alias table, rename" "ALTER TABLE ta_alias RENAME COLUMN secret TO s3"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${DB}.ta TO ${U_ALIAS}"
 check "${U_ALIAS}" "alias table, rename, readable column" "ALTER TABLE ta_alias RENAME COLUMN other TO other2"
 
 echo "-- schema"
