@@ -2606,8 +2606,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
     if (allowed_transformers.isSet(ColumnTransformer::EXCEPT) && except.ignore(pos, expected))
     {
-        if (strict.ignore(pos, expected))
-            is_strict = true;
+        const bool is_strict = strict.ignore(pos, expected);
 
         ASTs identifiers;
         ASTPtr regexp_node;
@@ -2651,8 +2650,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
     if (allowed_transformers.isSet(ColumnTransformer::REPLACE) && replace.ignore(pos, expected))
     {
-        if (strict.ignore(pos, expected))
-            is_strict = true;
+        const bool is_strict = strict.ignore(pos, expected);
 
         ASTs replacements;
         ParserExpression element_p;

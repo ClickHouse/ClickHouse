@@ -6,6 +6,7 @@ from ci.defs.defs import (
     SECRETS,
     RunnerLabels,
 )
+from ci.defs.job_configs import CI_BUDDY_ALERT_HOOK
 
 # General nightly maintenance workflow. Hosts independent housekeeping jobs that
 # run once a day against master:
@@ -24,6 +25,8 @@ workflow = Workflow.Config(
     gh_auth_lambda_name=GH_AUTH_TRUSTED_LAMBDA_NAME,
     jobs=[
         Job.Config(
+            # No `CI_BUDDY_ALERT_HOOK`: the job runs an AI agent that can write to this
+            # checkout, and the hook would run from it.
             name="Prepare changelog",
             command="python3 ./ci/jobs/changelog_nightly.py",
             runs_on=RunnerLabels.ARM_TINY,
@@ -34,6 +37,7 @@ workflow = Workflow.Config(
             command="python3 ./ci/jobs/label_external_contributors.py",
             runs_on=RunnerLabels.ARM_TINY,
             enable_gh_auth=True,
+            post_hooks=[CI_BUDDY_ALERT_HOOK],
         ),
     ],
     secrets=SECRETS,
