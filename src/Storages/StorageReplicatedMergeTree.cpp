@@ -7619,8 +7619,10 @@ void StorageReplicatedMergeTree::alter(
                     pulled_queue = true;
                 }
 
-                if (command.isDropOrRename() || command.isModifyToAlias())
+                if (command.isDropOrRename())
                     checkDropOrRenameCommandDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
+                else if (command.isModifyToAlias())
+                    checkModifyToAliasDoesntAffectInProgressMutations(command, unfinished_mutations, query_context);
             }
         }
 
