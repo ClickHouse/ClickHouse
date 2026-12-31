@@ -95,7 +95,7 @@ public:
             return {};
         }
 
-        auto kills = ownKills();
+        auto kills = kills_per_part;
 
         /// Before the first deref of `own_part`: a write that stages anything must publish the part
         /// that resolves it, and `own_kills` is a bitmap for that part itself.
@@ -109,17 +109,11 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "UNIQUE KEY write has both a delta and its own bitmap for part {}", own_part->name);
 
+        writeKills(std::move(kills));
+
         StagedWrite staged;
-
-        for (const auto & [target, bitmap] : kills)
-        {
-            /// The name is the member's, not the index's: the store is keyed by info
-            DeleteBitmapFileOps::addBitmap(pack, {0, target.getPartNameV1()}, *bitmap);
+        for (const auto & [target, _] : written_kills)
             staged.targets.push_back(target);
-
-            LOG_TRACE(log, "UNIQUE KEY {} (partition {}): staged a {}-row delete bitmap for part {} in {}",
-                writeKind(), partitionId(), bitmap->cardinality(), target.getPartNameV1(), own_part->name);
-        }
 
         /// Added to `pack` by `prepare`.
         staged.carried = std::move(carried_ahead);
@@ -127,10 +121,6 @@ public:
             LOG_TRACE(log, "UNIQUE KEY {} (partition {}): carried the delete bitmap of part {} "
                 "at csn {} into {}",
                 writeKind(), partitionId(), link.target.getPartNameV1(), link.csn, own_part->name);
-
-        /// One pack holds all of the part's bitmaps.
-        if (pack.hasModifiedFiles())
-            recordPackChecksum(DeleteBitmapFileOps::writePack(own_part->getDataPartStorage(), pack, need_sync));
 
         return staged;
     }
@@ -143,30 +133,68 @@ protected:
     /// what this leaves behind. False means there is nothing to commit.
     virtual bool resolveConflicts() = 0;
 
-    void recordPackChecksum(const MergeTreeDataPartChecksum & checksum)
+    /// Does nothing if `own_part` already holds `kills`
+    void writeKills(KillsByPart kills)
     {
-        own_part->checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = checksum;
+        /// Only a merge carries bitmaps, and it writes once.
+        if (carried_ahead.empty() && sameKills(kills, written_kills))
+            return;
+
+        if (!written_kills.empty())
+            removePack();
+
+        for (const auto & [target, bitmap] : kills)
+        {
+            /// The name is the member's, not the index's: the store is keyed by info
+            DeleteBitmapFileOps::addBitmap(*pack, {0, target.getPartNameV1()}, *bitmap);
+
+            LOG_TRACE(log, "UNIQUE KEY {} (partition {}): wrote a {}-row delete bitmap for part {} in {}",
+                writeKind(), partitionId(), bitmap->cardinality(), target.getPartNameV1(), own_part->name);
+        }
+
+        writePackAndChecksums();
+        written_kills = std::move(kills);
+    }
+
+    static bool sameKills(const KillsByPart & lhs, const KillsByPart & rhs)
+    {
+        return std::ranges::equal(lhs, rhs, [](const auto & l, const auto & r)
+        {
+            return l.first == r.first && l.second->toVector() == r.second->toVector();
+        });
+    }
+
+    void removePack()
+    {
+        own_part->getDataPartStorage().removeFile(DeleteBitmapFileOps::PACKED_FILE_NAME);
+        own_part->checksums.remove(DeleteBitmapFileOps::PACKED_FILE_NAME);
+        pack = std::make_unique<PackedFilesWriter>();
+    }
+
+    /// In one storage transaction, so that a throw leaves no blobs behind
+    void writePackAndChecksums()
+    {
+        auto & storage = own_part->getDataPartStorage();
+        /// After `removePack`, or `writePack` would still see the old pack and throw
+        if (!storage.hasActiveTransaction())
+            storage.beginTransaction();
+
+        /// Syncs the directory on scope exit, after the files are written and synced.
+        auto sync_guard = need_sync ? storage.getDirectorySyncGuard() : nullptr;
+        /// One pack holds all of the part's bitmaps.
+        if (pack->hasModifiedFiles())
+            own_part->checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = DeleteBitmapFileOps::writePack(storage, *pack, need_sync);
 
         {
-            auto out = own_part->getDataPartStorage().writeFile("checksums.txt", 4096, {});
+            auto out = storage.writeFile("checksums.txt", 4096, {});
             own_part->checksums.write(*out);
             if (need_sync)
                 out->sync();
             out->finalize();
         }
+        storage.commitTransaction();
 
         own_part->setBytesOnDisk(own_part->checksums.getTotalSizeOnDisk());
-    }
-
-    KillsByPart ownKills()
-    {
-        KillsByPart prepared;
-
-        for (const auto & [part_info, kill] : kills_per_part)
-            if (kill && !kill->empty())
-                prepared.emplace(part_info, kill);
-
-        return prepared;
     }
 
     DeleteBitmapStore & delete_bitmap_store;
@@ -176,15 +204,17 @@ protected:
 
     /// The bitmaps a merge added to `pack` before the partition guard
     std::vector<DeleteBitmapStore::BitmapLink> carried_ahead;
-    /// The bitmaps `own_part` holds, written by `stage`
-    PackedFilesWriter pack;
+    /// The bitmaps `own_part` holds, written by `writeKills`
+    std::unique_ptr<PackedFilesWriter> pack = std::make_unique<PackedFilesWriter>();
 
     /// The part generated by this write
     MergeTreeMutableDataPartPtr own_part;
     /// The rows this write kills in the part it publishes, if any (a merge's late kills, an IGNORE's conflicting rows)
     DeleteBitmapPtr own_kills;
     /// The rows this write kills in parts OTHER than `own_part`, one delta per target
-    std::map<MergeTreePartInfo, ConstDeleteBitmapPtr> kills_per_part;
+    KillsByPart kills_per_part;
+    /// The kills in the pack on disk. Out of date if another write commits after `prepare`; `stage` then writes the pack again.
+    KillsByPart written_kills;
 };
 
 /// Rename `part` and make it active, but not visible to other transactions.
@@ -220,7 +250,15 @@ public:
     [[nodiscard]] std::string_view writeKind() const override { return "INSERT"; }
 
     /// Probes the parts that are active now, so that `finishProbe` finds little left to probe under the partition guard
-    void prepare() override { probeNewParts(); }
+    void prepare() override
+    {
+        dropStaleRows();
+        probeNewParts();
+        /// Both runs write: the first in parallel with other INSERTs, as only one is pending at a time; the second what changed since.
+        /// `ignore` writes in `stage`, as its bitmap is named by the block number taken under the guard.
+        if (temp_part.unique_key_conflict_action == UniqueKeyConflictAction::Overwrite)
+            writeKills(computeKillsPerPart());
+    }
     [[nodiscard]] bool optimizeRepeatedPrepare() const override { return true; }
 
     const IMergeTreeDataPart & publish(
@@ -451,6 +489,8 @@ UniqueKeyCommitBase::KillsByPart UniqueKeyTxnCommit::InsertCommit::computeKillsP
     KillsByPart kills_by_part;
     for (const auto & [part, found_rows] : probed_parts)
     {
+        if (found_rows.empty())
+            continue;
         auto kills = std::make_shared<DeleteBitmap>();
         for (const auto & row : found_rows)
             kills->add(row.row_number);
@@ -556,7 +596,7 @@ public:
         {
             /// The name carries the newest version in the union: this part did not create the kills and its own
             /// csn says nothing about when they apply.
-            DeleteBitmapFileOps::addBitmap(pack, {bitmap.link.csn, bitmap.link.target.getPartNameV1()}, bitmap.readUnion());
+            DeleteBitmapFileOps::addBitmap(*pack, {bitmap.link.csn, bitmap.link.target.getPartNameV1()}, bitmap.readUnion());
             carried_ahead.push_back(bitmap.link);
         }
 
@@ -686,6 +726,9 @@ public:
         , request(request_)
     {
     }
+
+    /// The part removes its directory before `marker_tmp_dir_holder` gives up the claim on it.
+    ~DeleteCommit() override { own_part.reset(); }
 
     String partitionId() const override { return request.partition_id; }
     std::string_view writeKind() const override { return "DELETE"; }

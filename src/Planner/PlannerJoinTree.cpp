@@ -3817,7 +3817,7 @@ JoinTreeQueryPlan buildQueryPlanForCrossJoinNode(
     {
         if (plan.stage != QueryProcessingStage::FetchColumns)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "JOIN {} table expression expected to process query to fetch columns stage. Actual {}",
+                "{} table expression expected to process query to fetch columns stage. Actual {}",
                 cross_join_node.formatASTForErrorMessage(),
                 QueryProcessingStage::toString(plan.stage));
     }
@@ -3943,7 +3943,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     auto & join_node = join_table_expression->as<JoinNode &>();
     if (left_join_tree_query_plan.stage != QueryProcessingStage::FetchColumns)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "JOIN {} left table expression expected to process query to fetch columns stage. Actual {}",
+            "{} left table expression expected to process query to fetch columns stage. Actual {}",
             join_node.formatASTForErrorMessage(),
             QueryProcessingStage::toString(left_join_tree_query_plan.stage));
 
@@ -4018,7 +4018,7 @@ JoinTreeQueryPlan buildQueryPlanForArrayJoinNode(const QueryTreeNodePtr & array_
     auto & array_join_node = array_join_table_expression->as<ArrayJoinNode &>();
     if (join_tree_query_plan.stage != QueryProcessingStage::FetchColumns)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "ARRAY JOIN {} table expression expected to process query to fetch columns stage. Actual {}",
+            "{} table expression expected to process query to fetch columns stage. Actual {}",
             array_join_node.formatASTForErrorMessage(),
             QueryProcessingStage::toString(join_tree_query_plan.stage));
 
