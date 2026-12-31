@@ -88,14 +88,14 @@ Int64 ALWAYS_INLINE orderedImage(T value)
 
 }
 
-std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const AggregateDescriptions & aggregates)
+std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const BoundAggregates & aggregates)
 {
     AdaptiveRowSelection selection;
     selection.aggregate_slots.resize(aggregates.size());
-    /// The name of an argument of an aggregate, by which the aggregates that read one column find each other.
-    const auto name_of = [&](size_t aggregate, size_t argument) -> const String &
+    /// The position of an argument of an aggregate, by which the aggregates that read one column find each other.
+    const auto position_of = [&](size_t aggregate, size_t argument)
     {
-        return aggregates[aggregate].argument_names[argument];
+        return aggregates[aggregate].arguments[argument];
     };
     for (size_t i = 0; i < aggregates.size(); ++i)
     {
@@ -117,11 +117,14 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const Aggrega
                 const TypeIndex type = function.getArgumentTypes()[argument]->getTypeId();
                 if (!isOrderingValueType(type))
                     break;
-                const String & name = name_of(i, argument);
+                const size_t position = position_of(i, argument);
                 const auto group = std::ranges::find_if(
                     selection.ordering_groups,
                     [&](const AdaptiveRowSelection::OrderingGroup & ordering)
-                    { return ordering.largest == function_selection.largest && name_of(ordering.aggregate, ordering.argument) == name; });
+                    {
+                        return ordering.largest == function_selection.largest
+                            && position_of(ordering.aggregate, ordering.argument) == position;
+                    });
                 if (group != selection.ordering_groups.end())
                 {
                     selection.aggregate_slots[i] = group - selection.ordering_groups.begin();
@@ -134,7 +137,7 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const Aggrega
                 const auto column = std::ranges::find_if(
                     selection.ordering_columns,
                     [&](const AdaptiveRowSelection::OrderingColumn & ordering_column)
-                    { return name_of(ordering_column.aggregate, ordering_column.argument) == name; });
+                    { return position_of(ordering_column.aggregate, ordering_column.argument) == position; });
                 if (column != selection.ordering_columns.end())
                 {
                     ordering.column = column - selection.ordering_columns.begin();
@@ -162,6 +165,53 @@ std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const Aggrega
         selection.compared_aggregates.push_back(i);
     }
     return std::make_unique<const AdaptiveRowSelection>(std::move(selection));
+}
+
+bool isRowSelectionOrderingType(TypeIndex type)
+{
+    return isOrderingValueType(type);
+}
+
+namespace
+{
+
+template <typename F>
+void withOrderingValues(TypeIndex type, const IColumn & column, F && f)
+{
+    const bool ordered = withOrderingValueType(type, [&]<typename T>(std::type_identity<T>)
+    {
+        using OrderingColumn = ColumnVectorOrDecimal<T>;
+        if (const auto * vector = typeid_cast<const OrderingColumn *>(&column))
+        {
+            f(vector->getData());
+            return;
+        }
+        const ColumnPtr full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        f(assert_cast<const OrderingColumn &>(*full).getData());
+    });
+    chassert(ordered);
+}
+
+}
+
+void fillOrderedImages(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images)
+{
+    withOrderingValues(type, column, [&](const auto & data)
+    {
+        if (rows)
+            for (size_t i = 0; i < size; ++i)
+                images[i] = orderedImage(data[rows[i]]);
+        else
+            for (size_t i = 0; i < size; ++i)
+                images[i] = orderedImage(data[i]);
+    });
+}
+
+Int64 orderedImageAt(TypeIndex type, const IColumn & column, size_t row)
+{
+    Int64 image = 0;
+    withOrderingValues(type, column, [&](const auto & data) { image = orderedImage(data[row]); });
+    return image;
 }
 
 void AdaptiveRowSelectionRanks::rankChunk(size_t chunk)

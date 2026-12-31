@@ -8,7 +8,11 @@ import requests
 
 from ci.praktika.info import Info
 from ci.praktika.settings import Settings
-from ci.settings.settings import SECRET_CI_DB_CONNECTION
+from ci.settings.settings import (
+    KEEPER_STRESS_METRICS_DB_NAME,
+    KEEPER_STRESS_METRICS_TABLE_NAME,
+    SECRET_CI_DB_CONNECTION,
+)
 
 
 class CIDBCluster:
@@ -221,8 +225,8 @@ class CIDBCluster:
         if not self.is_ready():
             print("ERROR: CIDBCluster not ready, skipping keeper metrics ingestion")
             return 0, 0
-        metrics_db = Settings.KEEPER_STRESS_METRICS_DB_NAME
-        table = Settings.KEEPER_STRESS_METRICS_TABLE_NAME
+        metrics_db = KEEPER_STRESS_METRICS_DB_NAME
+        table = KEEPER_STRESS_METRICS_TABLE_NAME
         for _ident in (metrics_db, table):
             if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", _ident):
                 raise ValueError(f"Invalid identifier for keeper metrics table: {_ident!r}")

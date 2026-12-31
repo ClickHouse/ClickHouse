@@ -16,6 +16,12 @@ namespace DB
 
 class Block;
 
+/// These charts give each series its own row along a common X axis.
+inline bool chartHasSeriesRows(FormatSettings::ChartType type)
+{
+    return type == FormatSettings::ChartType::Sparkline || type == FormatSettings::ChartType::Horizon;
+}
+
 /// What the values along an axis are.
 enum class ChartAxisKind : uint8_t
 {

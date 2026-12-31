@@ -1,7 +1,6 @@
 ---
 description: '2.5 billion rows of climate data for the last 120 yrs'
 sidebarTitle: 'NOAA Global Historical Climatology Network '
-slug: /getting-started/example-datasets/noaa
 title: 'NOAA Global Historical Climatology Network'
 doc_type: 'guide'
 keywords: ['example dataset', 'noaa', 'weather data', 'sample data', 'climate']
@@ -238,6 +237,8 @@ For how to speed this up, see our blog post on [tuning large data loads](https:/
 
 ## Sample queries {#sample-queries}
 
+Try these queries on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To use the weather data you loaded, replace `datasets.noaa` with `noaa`.
+
 ### Highest temperature ever {#highest-temperature-ever}
 
 ```sql
@@ -246,7 +247,7 @@ SELECT
     location,
     name,
     date
-FROM blogs.noaa
+FROM datasets.noaa
 WHERE tempMax > 500
 ORDER BY
     tempMax DESC,
@@ -270,7 +271,9 @@ Reassuringly consistent with the [documented record](https://en.wikipedia.org/wi
 
 ### Best ski resorts {#best-ski-resorts}
 
-Using a [list of ski resorts](https://gist.githubusercontent.com/gingerwizard/dd022f754fd128fdaf270e58fa052e35/raw/622e03c37460f17ef72907afe554cb1c07f91f23/ski_resort_stats.csv) in the united states and their respective locations, we join these against the top 1000 weather stations with the most in any month in the last 5 yrs. Sorting this join by [geoDistance](/reference/functions/regular-functions/geo/coordinates#geodistance) and restricting the results to those where the distance is less than 20km, we select the top result per resort and sort this by total snow. Note we also restrict resorts to those above 1800m, as a broad indicator of good skiing conditions.
+Which US ski resorts are closest to the snowiest weather stations? The query ranks stations above 1,800 meters by monthly snowfall since 2017. It takes the top 1,000 station-months and uses `geoDistance` to find resorts within 20 km. For each resort, it returns the snowiest month among nearby stations.
+
+For a local run, replace `datasets.noaa_ski_resorts` with the `url` table function using this [list of ski resorts](https://gist.githubusercontent.com/gingerwizard/dd022f754fd128fdaf270e58fa052e35/raw/622e03c37460f17ef72907afe554cb1c07f91f23/ski_resort_stats.csv) and the `CSVWithNames` format.
 
 ```sql
 SELECT
@@ -287,7 +290,7 @@ FROM
                state,
                (lon, lat) AS resort_location,
                'US' AS code
-           FROM url('https://gist.githubusercontent.com/gingerwizard/dd022f754fd128fdaf270e58fa052e35/raw/622e03c37460f17ef72907afe554cb1c07f91f23/ski_resort_stats.csv', CSVWithNames)
+           FROM datasets.noaa_ski_resorts
        )
    SELECT
        resort_name,
@@ -305,7 +308,7 @@ FROM
            any(location) AS station_location,
            month_year,
            substring(station_id, 1, 2) AS code
-       FROM noaa
+       FROM datasets.noaa
        WHERE (date > '2017-01-01') AND (code = 'US') AND (elevation > 1800)
        GROUP BY
            station_id,

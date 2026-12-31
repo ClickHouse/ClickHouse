@@ -29,9 +29,9 @@ static bool isReplicationSafe(const IQueryPlanStep & step)
         /// can produce different rows from identical inputs.
         if (join.strictness == JoinStrictness::Any || join.strictness == JoinStrictness::RightAny)
             return false;
-        /// A hash join is otherwise deterministic; only a non-deterministic function in the
-        /// join condition or residual filter could make per-node results differ.
-        return !QueryPlanOptimizations::dagContainsNonDeterministicFunction(join_step->getActionsDAG());
+        /// A hash join is otherwise deterministic; only a function in the join condition or
+        /// residual filter could make per-node results differ.
+        return QueryPlanOptimizations::dagGivesSameValuesOnEachServer(join_step->getActionsDAG());
     }
     return false;
 }

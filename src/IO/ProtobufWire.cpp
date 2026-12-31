@@ -27,7 +27,8 @@ UInt64 ProtobufWireReader::readVarint()
     for (size_t shift = 0; shift < 64; shift += 7)
     {
         check(1);
-        UInt8 byte = static_cast<UInt8>(*pos++);
+        UInt8 byte = static_cast<UInt8>(*pos);
+        ++pos;
         /// The 10th byte has only the highest bit of the value.
         if (shift == 63 && byte > 1)
             break;

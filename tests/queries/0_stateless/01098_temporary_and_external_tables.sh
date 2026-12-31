@@ -16,8 +16,9 @@ id=$(echo "SELECT uuid FROM system.tables WHERE name='tmp_table' AND is_temporar
 internal_table_name="_temporary_and_external_tables.\`_tmp_$id\`"
 
 ${CLICKHOUSE_CURL} -m 30 -sSk "$url" --data "SHOW CREATE TEMPORARY TABLE tmp_table"
-${CLICKHOUSE_CURL} -m 30 -sSk "$url" --data "SHOW CREATE TABLE $internal_table_name"
-${CLICKHOUSE_CURL} -m 30 -sSk "$url_without_session" --data "SHOW CREATE TABLE $internal_table_name"
+# The internal name of a temporary table is not resolved, also for the session that owns the table.
+${CLICKHOUSE_CURL} -m 30 -sSk "$url" --data "SHOW CREATE TABLE $internal_table_name" | grep -F "Code: 291" > /dev/null && echo "OK"
+${CLICKHOUSE_CURL} -m 30 -sSk "$url_without_session" --data "SHOW CREATE TABLE $internal_table_name" | grep -F "Code: 291" > /dev/null && echo "OK"
 
 echo "SELECT COUNT() FROM tmp_table" | ${CLICKHOUSE_CURL} -m 60 -sSgk "$url" -d @-
 echo "SELECT COUNT() FROM $internal_table_name" | ${CLICKHOUSE_CURL} -m 60 -sSgk "$url" -d @- | grep -F "Code: 291" > /dev/null && echo "OK"

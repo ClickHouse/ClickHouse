@@ -22,7 +22,7 @@ namespace DB
 /// for `Replacing`, see `ReplacingSortedAlgorithm`).
 void addMergingFinal(
     Pipe & pipe,
-    const SortDescription & sort_description,
+    const SortDescription & sort_description_by_names,
     MergeTreeData::MergingParams merging_params,
     const StorageMetadataPtr & metadata_snapshot,
     size_t max_block_size_rows,
@@ -74,7 +74,7 @@ Pipe buildFullFinalMergePipe(
 Pipe buildDistributedFinalPipe(
     const VectorWithMemoryTracking<DistributedReadBucket> & lanes,
     const StorageMetadataPtr & metadata_snapshot,
-    MergeTreeData::MergingParams merging_params,
+    const MergeTreeData::MergingParams & merging_params,
     size_t max_block_size_rows,
     bool enable_vertical_final,
     ContextPtr context,

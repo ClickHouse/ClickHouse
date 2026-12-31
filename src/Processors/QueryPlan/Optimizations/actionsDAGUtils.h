@@ -2,9 +2,11 @@
 
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ActionsDAGTraversal.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
+#include <optional>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -23,6 +25,10 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
 
 /// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
 VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
+
+/// Whether `dag`, e.g. a key expression, computes something in an implicit time zone other than `DateLUT::instance()`. The query
+/// can have an expression with the same name and other values then, so it must not be matched with `dag` by name.
+bool usesOtherImplicitTimeZone(const ActionsDAG & dag);
 
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
@@ -159,36 +165,25 @@ void applyActionsToSortDescription(
 /// a consistent input substitution map cannot be constructed.
 ///
 /// The primary use case is to construct the input substitution map required by `ActionsDAG::foldActionsByProjection`.
+///
+/// A node found in `substitutions` needs no match: the caller computes it another way and passes the same map to
+/// `ActionsDAG::foldActionsByProjection`. A match of the node itself still takes precedence.
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes);
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions = nullptr);
 
 /// The arguments of a function node in the shape `IFunctionBase` methods expect: the result type of
 /// every child, and its constant column where the child has one. Whether a function is injective or
 /// monotonic can depend on them, so a caller that has a node has no reason to pass nothing.
 ColumnsWithTypeAndName getFunctionArgumentColumns(const ActionsDAG::Node & node);
 
-/// What each column of a header is to a DAG's inputs: one entry per header column, in header order,
-/// holding the position in `inputs` of the input reading it, or `passes_through` when no input reads it
-/// and the column goes past the DAG untouched.
-///
-/// Names can repeat in both, so the n-th input named `x` reads the n-th header column named `x`, which
-/// is the rule `ActionsDAG::updateHeader` follows to build the block a step runs on. A caller holding
-/// some of the inputs can therefore ask where exactly those read from, which
-/// `ActionsDAG::matchInputPositionsToHeader` cannot answer: it returns a plain list of the positions
-/// something reads, with no way back to which input reads which.
-struct HeaderColumnsToInputs
-{
-    static constexpr size_t passes_through = std::numeric_limits<size_t>::max();
-
-    VectorWithMemoryTracking<size_t> read_by;
-
-    [[nodiscard]] size_t size() const { return read_by.size(); }
-    [[nodiscard]] bool passesThrough(size_t header_position) const { return read_by[header_position] == passes_through; }
-};
-
+/// `HeaderColumnsToInputs` for inputs that have no binding: the n-th input named `x` reads the n-th header
+/// column named `x`, which is the rule of `ActionsDAG::bindInputsByNames`.
 HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
+/// Returns nothing when the header has no column for one of the inputs.
+std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
 
 bool isInjectiveFunction(const ActionsDAG::Node * node);
 
@@ -211,5 +206,10 @@ bool allOutputsDependsOnlyOnAllowedNodes(
     const ActionsDAG::NodeRawConstPtrs & key_nodes, const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches);
 bool allOutputsDependsOnlyOnAllowedNodes(
     const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches, const ActionsDAG::Node * node, NodeMap & visited);
+
+/// Names of the outputs computed with a JIT-compiled function. The pipeline can have a full column for such an output
+/// where the output header of the step, computed before compilation, has a constant.
+/// An input named in `compiled_inputs` counts as computed with a JIT-compiled function.
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs = nullptr);
 
 }

@@ -15,10 +15,9 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/CommonParsers.h>
-#include <Parsers/CreateQueryUUIDs.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -372,6 +371,15 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
 
     if (columns)
     {
+        if (s.align_column_types && !s.one_line)
+        {
+            for (const auto & column : columns->children)
+            {
+                if (const auto * col = column->as<ASTColumnDeclaration>())
+                    frame.column_name_max_width = std::max(frame.column_name_max_width, col->getFormattedNameWidth(s));
+            }
+        }
+
         for (const auto & column : columns->children)
         {
             auto elem = make_intrusive<ASTColumnsElement>();
@@ -1318,17 +1326,6 @@ NameToNameMap ASTCreateQuery::getQueryParameters() const
 
     return select->getQueryParameters();
 }
-
-void ASTCreateQuery::generateRandomUUIDs()
-{
-    CreateQueryUUIDs{*this, /* generate_random= */ true}.copyToQuery(*this);
-}
-
-void ASTCreateQuery::resetUUIDs()
-{
-    CreateQueryUUIDs{}.copyToQuery(*this);
-}
-
 
 StorageID ASTCreateQuery::getTargetTableID(ViewTarget::Kind target_kind) const
 {
