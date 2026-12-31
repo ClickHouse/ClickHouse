@@ -200,13 +200,6 @@ bool isFunctionOverRange(std::string_view function_name)
 }
 
 
-bool functionOverRangeKeepsMetricName(std::string_view function_name)
-{
-    const auto * impl_info = getImplInfo(function_name);
-    return impl_info && !impl_info->drop_metric_name;
-}
-
-
 SQLQueryPiece applyFunctionOverRange(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {
