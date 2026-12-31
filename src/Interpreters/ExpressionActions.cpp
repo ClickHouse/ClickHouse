@@ -422,8 +422,7 @@ static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWi
     return lazy_executed_nodes.contains(node);
 }
 
-/// Must the function be executed at most once for a row? A random function like `arrayShuffle` returns another value when it is executed
-/// again, and each execution of an expensive function like `aiGenerate` sends requests to an external service.
+/// Each execution of a random function returns another value, and of an expensive one like `aiGenerate` sends requests to a service.
 static bool mustBeExecutedOncePerRow(const ActionsDAG::Node * node)
 {
     /// The result of a block-dependent function like `blockSize` describes all rows it is executed for, so it is not a value of the row.
@@ -1004,7 +1003,6 @@ namespace
         size_t num_rows = 0;
     };
 
-    /// Remembers the values of a function for the rows of one block, so a row that is requested again gets the same value.
     /// The first argument is the number of the row in the block.
     class FunctionExecutedOncePerRow final : public IFunction
     {
@@ -1063,7 +1061,6 @@ namespace
     };
 }
 
-/// Turns the function and its arguments into the ones for `ColumnFunction` that execute it once for each row.
 static FunctionBasePtr executeOncePerRow(const FunctionBasePtr & function, ColumnsWithTypeAndName & arguments, size_t num_rows)
 {
     auto row_numbers = ColumnUInt64::create(num_rows);
