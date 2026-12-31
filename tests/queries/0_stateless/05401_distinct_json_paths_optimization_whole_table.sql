@@ -14,6 +14,19 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT arrayJoin(distinctJSONPaths(j)) F
 SELECT arrayJoin(distinctJSONPaths(j)) AS p FROM t_djp ORDER BY p SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT arrayJoin(distinctJSONPaths(j)) AS p FROM t_djp ORDER BY p SETTINGS optimize_functions_to_subcolumns = 0;
 
+-- Under arrayElement, also through another function.
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT distinctJSONPaths(j)[1] FROM t_djp SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%groupUniqArrayArray%';
+SELECT distinctJSONPaths(j)[2] FROM t_djp SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT distinctJSONPaths(j)[2] FROM t_djp SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT distinctJSONPaths(j)[1] FROM t_djp WHERE key = 2 SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT distinctJSONPaths(j)[1] FROM t_djp WHERE key = 2 SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT array(distinctJSONPaths(j))[1] FROM t_djp WHERE key = 2 SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT array(distinctJSONPaths(j))[1] FROM t_djp WHERE key = 2 SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT key, distinctJSONPaths(j)[1] FROM t_djp GROUP BY key ORDER BY key SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT key, distinctJSONPaths(j)[1] FROM t_djp GROUP BY key ORDER BY key SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT key, arrayElement(distinctJSONPaths(j) OVER (PARTITION BY key), 1) FROM t_djp ORDER BY key SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT key, arrayElement(distinctJSONPaths(j) OVER (PARTITION BY key), 1) FROM t_djp ORDER BY key SETTINGS optimize_functions_to_subcolumns = 0;
+
 -- Window functions.
 SELECT key, distinctJSONPaths(j) OVER (PARTITION BY key) FROM t_djp ORDER BY key SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT key, distinctJSONPaths(j) OVER (PARTITION BY key) FROM t_djp ORDER BY key SETTINGS optimize_functions_to_subcolumns = 0;
@@ -80,6 +93,8 @@ INSERT INTO t_djp_lwd VALUES (1, '{"a":1}'), (2, '{"b":2}'), (3, '{"c":3}');
 DELETE FROM t_djp_lwd WHERE key = 1;
 SELECT distinctJSONPaths(j) FROM t_djp_lwd SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT distinctJSONPaths(j) FROM t_djp_lwd SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT distinctJSONPaths(j)[1] FROM t_djp_lwd SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT distinctJSONPaths(j)[1] FROM t_djp_lwd SETTINGS optimize_functions_to_subcolumns = 0;
 
 DROP TABLE IF EXISTS t_djp_on_fly;
 CREATE TABLE t_djp_on_fly (key UInt64, j JSON) ENGINE = MergeTree ORDER BY key;

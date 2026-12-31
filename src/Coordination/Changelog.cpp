@@ -189,7 +189,7 @@ struct ChangelogFileOperation
     ChangelogFileOperationVariant operation;
     std::atomic<bool> done = false;
 
-    void setError(std::exception_ptr e)
+    void setError(const std::exception_ptr & e)
     {
         if (!e)
             return;
@@ -443,10 +443,6 @@ public:
 
             auto latest_log_disk = getLatestLogDisk();
             chassert(file_description->disk == latest_log_disk);
-            if (!dynamic_cast<const DiskLocal *>(latest_log_disk.get()))
-                initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
-                    ? latest_log_disk->getFileSize(file_description->path) : 0;
-
             current_file_prefilled = false;
 #ifdef OS_LINUX
             /// A new segment takes the spare, if one is ready: no rotation waits for it. A file that exists is opened as before.
@@ -464,6 +460,10 @@ public:
 #endif
                 file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
+            /// Record positions are offsets in the file as the disk reads it.
+            /// A rewritten file starts empty, and object storage reports its old size until finalize.
+            initial_file_size = mode == WriteMode::Append && latest_log_disk->existsFile(file_description->path)
+                ? latest_log_disk->getFileSize(file_description->path) : 0;
 
             last_index_written.reset();
             current_file_description = std::move(file_description);
@@ -788,9 +788,6 @@ private:
             return;
         }
 
-        if (file_buffer)
-            initial_file_size = getSizeFromFileDescriptor(file_buffer->getFD());
-
         if (log_file_settings.max_size == 0 || !file_buffer)
         {
             prealloc_done = true;
@@ -1029,6 +1026,19 @@ std::optional<ChangelogRecord> readChangelogRecordOrZeroTail(ReadBuffer & read_b
 LogEntryPtr logEntryFromRecord(const ChangelogRecord & record)
 {
     return nuraft::cs_new<nuraft::log_entry>(record.header.term, record.blob, static_cast<nuraft::log_val_type>(record.header.value_type));
+}
+
+/// Decode one record from buf, validate the index, and emit the entry.
+/// IO errors propagate as exceptions (caller decides the policy).
+/// Returns false on index mismatch without throwing or logging.
+/// Caller increments the appropriate ProfileEvent so a decode is never double-counted.
+bool decodeOneRecord(ReadBuffer & buf, const String & path, uint64_t expected_index, LogEntryPtr & out)
+{
+    auto record = readChangelogRecord(buf, path);
+    if (record.header.index != expected_index)
+        return false;
+    out = logEntryFromRecord(record);
+    return true;
 }
 
 size_t logEntrySize(const LogEntryPtr & log_entry)
@@ -2062,8 +2072,13 @@ LogEntryPtr LogEntryStorage::getEntry(uint64_t index) const
                     position,
                     size_in_file);
 
-                auto record = readChangelogRecord(*file, changelog_description->path);
-                entry = logEntryFromRecord(record);
+                if (!decodeOneRecord(*file, changelog_description->path, index, entry))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Index mismatch while reading from {} at position {}, expected index {}",
+                        changelog_description->path,
+                        position,
+                        index);
             });
 
         /// if we fetched the first log entry, we will cache it because it's often accessed
@@ -2276,24 +2291,6 @@ LogReadPlan LogEntryStorage::getReadPlan(uint64_t start, uint64_t end, int64_t m
 
     flush_run();
     return plan;
-}
-
-namespace
-{
-
-/// Decode one record from buf, validate the index, and emit the entry.
-/// IO errors propagate as exceptions (caller decides the policy).
-/// Returns false on index mismatch without throwing or logging.
-/// Caller increments the appropriate ProfileEvent so a decode is never double-counted.
-bool decodeOneRecord(ReadBuffer & buf, const String & path, uint64_t expected_index, LogEntryPtr & out)
-{
-    auto record = readChangelogRecord(buf, path);
-    if (record.header.index != expected_index)
-        return false;
-    out = logEntryFromRecord(record);
-    return true;
-}
-
 }
 
 LogEntriesPtr LogEntryStorage::executeReadPlan(const LogReadPlan & plan, uint64_t read_deadline_ms) const
@@ -3964,6 +3961,14 @@ void Changelog::spliceChangelog(ChangelogFileDescriptionPtr source_changelog, Ch
     LogEntryStorage entry_storage{log_file_settings, ReadAheadSettings{}, keeper_context};
     readChangelog(source_changelog, entry_storage);
 
+    if (!entry_storage.contains(destination_changelog->from_log_index) || !entry_storage.contains(destination_changelog->to_log_index))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Index range [{}, {}) is out of entries read from changelog {}",
+            destination_changelog->from_log_index,
+            destination_changelog->to_log_index + 1,
+            source_changelog->path);
+
     std::map<uint64_t, ChangelogFileDescriptionPtr> existing_changelogs;
     ChangelogWriter writer(existing_changelogs, entry_storage, keeper_context, log_file_settings, /*move_changelog_cb_=*/{});
     writer.setFile(destination_changelog, WriteMode::Rewrite);
@@ -4639,24 +4644,47 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
         }
 
         LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
-        const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
+        /// A copy, not a reference: moving between disks updates the path in the description.
+        const std::filesystem::path source_path = changelog_description->path;
+
+        /// The same changelog can be detached more than once in the same second (e.g. after quick restarts),
+        /// so pick a path that is not taken yet. Keep the file name intact (put the copy into a numbered
+        /// subfolder instead of appending a suffix), so the log index range and the compression method
+        /// can still be inferred from the name by `getChangelogFileDescription` and `ChangelogReader`.
+        auto new_path = fs::path(timestamp_folder) / source_path.filename();
+        for (size_t attempt = 1; disk->existsFile(new_path.generic_string()); ++attempt)
+            new_path = fs::path(timestamp_folder) / std::to_string(attempt) / source_path.filename();
+        if (!disk->existsDirectory(new_path.parent_path().generic_string()))
+            disk->createDirectories(new_path.parent_path().generic_string());
 
         auto changelog_disk = changelog_description->disk;
-        if (changelog_disk == disk)
+
+        bool move_between_disks = changelog_disk != disk;
+        if (!move_between_disks)
         {
             try
             {
-                disk->moveFile(path.generic_string(), new_path.generic_string());
+                disk->moveFile(source_path.generic_string(), new_path.generic_string());
             }
             catch (const DB::Exception & e)
             {
-                if (e.code() == DB::ErrorCodes::NOT_IMPLEMENTED)
-                    moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+                if (e.code() != DB::ErrorCodes::NOT_IMPLEMENTED)
+                    throw;
+                move_between_disks = true;
             }
         }
-        else
+
+        if (move_between_disks)
             moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+
+        /// Keep the changelog registered if it was not detached, otherwise a stale file could be replayed after restart.
+        if (changelog_disk->existsFile(source_path.generic_string()))
+            throw Exception(
+                ErrorCodes::CANNOT_OPEN_FILE,
+                "Failed to detach changelog {} from disk {} to {}",
+                source_path.generic_string(),
+                changelog_disk->getName(),
+                new_path.generic_string());
 
         itr = existing_changelogs.erase(itr);
     }
@@ -5239,33 +5267,27 @@ LogEntryPtr Changelog::getLatestConfigChange() const
     return entry_storage.getLatestConfigChange();
 }
 
-nuraft::ptr<nuraft::buffer> Changelog::serializeEntriesToBuffer(uint64_t index, int32_t count)
+BufferPtr Changelog::serializeEntriesToBuffer(const LogEntries & entries)
 {
-    std::vector<nuraft::ptr<nuraft::buffer>> returned_logs;
-    returned_logs.reserve(count);
+    /// The same bytes as from `nuraft::log_entry::serialize`, which also rewinds the payload buffer. Other threads
+    /// use the buffers of entries from `latest_logs_cache`, so they are only read here.
+    constexpr size_t entry_header_size = sizeof(nuraft::ulong) + sizeof(nuraft::byte);
 
-    uint64_t size_total = 0;
-    for (uint64_t i = index; i < index + count; ++i)
+    size_t total_size = sizeof(int32_t);
+    for (const auto & entry : entries)
+        total_size += sizeof(int32_t) + entry_header_size + entry->get_buf().size();
+
+    auto buffer = nuraft::buffer::alloc(total_size);
+    buffer->put(static_cast<int32_t>(entries.size()));
+    for (const auto & entry : entries)
     {
-        auto entry = entry_storage.getEntry(i);
-        if (entry == nullptr)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Don't have log entry {}", i);
-
-        nuraft::ptr<nuraft::buffer> buf = entry->serialize();
-        size_total += buf->size();
-        returned_logs.push_back(std::move(buf));
+        const auto & payload = entry->get_buf();
+        buffer->put(static_cast<int32_t>(entry_header_size + payload.size()));
+        buffer->put(entry->get_term());
+        buffer->put(static_cast<nuraft::byte>(entry->get_val_type()));
+        buffer->put_raw(payload.data_begin(), payload.size());
     }
-
-    nuraft::ptr<nuraft::buffer> buf_out = nuraft::buffer::alloc(sizeof(int32_t) + count * sizeof(int32_t) + size_total);
-    buf_out->pos(0);
-    buf_out->put(count);
-
-    for (auto & entry : returned_logs)
-    {
-        buf_out->put(static_cast<int32_t>(entry->size()));
-        buf_out->put(*entry);
-    }
-    return buf_out;
+    return buffer;
 }
 
 void Changelog::applyEntriesFromBuffer(uint64_t index, nuraft::buffer & buffer)

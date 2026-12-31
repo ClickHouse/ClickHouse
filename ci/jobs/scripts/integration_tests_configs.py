@@ -1524,6 +1524,59 @@ def _parse_raw_durations(raw: str) -> dict[str, int]:
 
 TEST_DURATIONS: dict[str, int] = _parse_raw_durations(RAW_TEST_DURATIONS)
 
+# The parallel phase of a merge-queue targeted run takes about 0.65 of the sum of the
+# `TEST_DURATIONS` of its modules divided by the number of workers. Measured on 32 runs of
+# 2026-12-22 and 2026-12-23: the selections of 75 to 92 minutes of `TEST_DURATIONS` (the
+# selection budget is 90 minutes, `coverage_time_budget_ms`) took 10 to 14 minutes of pytest
+# on 4 workers, a median factor of 0.61, and smaller selections are slower relative to their
+# durations because of the cluster startup. With 0.5, a full 90-minute selection was planned at
+# 11 minutes, fit in one batch, and ran 13 to 14 minutes against the 15-minute limit.
+TARGETED_WALL_FACTOR = 0.65
+
+
+def split_targeted_batches(
+    tests: list[str],
+    sequential: set[str],
+    total_batches: int,
+    num_workers: int,
+    capacity_s: float,
+) -> tuple[list[list[str]], int]:
+    """Spread the targeted `tests` (in priority order) over at most `total_batches` batches.
+
+    `tests` are modules (`test_x/test.py`) or test cases (`test_x/test.py::case`); the entries
+    of one module stay in one batch, so its module-scoped fixtures start once. A module in
+    `sequential` runs alone, so it costs its whole duration; a parallel one costs its duration
+    over `num_workers`. Each module goes to the batch with the least estimated wall time so far,
+    so every batch gets a share of the high-priority modules, and a batch that runs out of time
+    cuts the tail of the ranking, not its head.
+
+    Only as many batches are used as the estimate needs at `capacity_s` of wall time each, the
+    first ones; the others get nothing and skip themselves. Returns the batches and that number.
+    Deterministic: every batch job of a run computes the same split from the same selection.
+    """
+    assert total_batches >= 1 and num_workers >= 1 and capacity_s > 0
+    by_module: dict[str, list[str]] = {}
+    for test in tests:
+        by_module.setdefault(test.split("::")[0], []).append(test)
+    if not by_module:
+        return [[] for _ in range(total_batches)], 0
+    known = sorted(TEST_DURATIONS.values())
+    default_ms = known[len(known) // 2]
+
+    def wall_s(module: str) -> float:
+        duration_s = TEST_DURATIONS.get(module, default_ms) / 1000 * TARGETED_WALL_FACTOR
+        return duration_s if module in sequential else duration_s / num_workers
+
+    walls = {module: wall_s(module) for module in by_module}
+    needed = min(total_batches, max(1, -(-int(sum(walls.values())) // int(capacity_s))))
+    batches: list[list[str]] = [[] for _ in range(total_batches)]
+    loads = [0.0] * needed
+    for module, entries in by_module.items():
+        i = min(range(needed), key=lambda b: (loads[b], b))
+        batches[i].extend(entries)
+        loads[i] += walls[module]
+    return batches, needed
+
 
 def get_tests_execution_time(info: Info, job_options: str) -> dict[str, int]:
     assert info.updated_at
