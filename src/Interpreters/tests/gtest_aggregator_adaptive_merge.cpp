@@ -216,7 +216,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
                     /*final=*/true,
                     bucket,
                     /*buckets=*/1,
-                    aggregator.parallelMergeThreshold(session.get(), /*workers=*/1),
+                    Aggregator::parallelMergeThreshold(session.get(), /*workers=*/1),
                     cancelled,
                     /*updater=*/nullptr,
                     /*merged_group_count=*/nullptr);
@@ -291,7 +291,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     {
         const auto chunks = aggregator.mergeAndConvertAdaptiveBucket(
             prepared, *session, task, /*final=*/true, static_cast<Int32>(bucket), /*buckets=*/1,
-            aggregator.parallelMergeThreshold(session.get(), /*workers=*/1), cancelled, /*updater=*/nullptr,
+            DB::Aggregator::parallelMergeThreshold(session.get(), /*workers=*/1), cancelled, /*updater=*/nullptr,
             /*merged_group_count=*/nullptr);
         for (const auto & converted : chunks)
         {
@@ -303,7 +303,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     }
 
     /// Both producers add every row of both keys.
-    const std::pair<UInt64, UInt64> all_rows{2 * rows, rows * (rows - 1)};
+    constexpr std::pair<UInt64, UInt64> all_rows{2 * rows, rows * (rows - 1)};
     const decltype(groups) expected{{{String(100, 'a'), 1}, all_rows}, {{String(100, 'b'), 2}, all_rows}};
     EXPECT_EQ(groups, expected);
 }
