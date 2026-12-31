@@ -16,3 +16,12 @@ IN u OR IN t	[1,2,3]
 RETURNING
 [1,2,3]
 [1,2,3]
+GLOBAL IN over a remote table
+1	1	0
+2	0	1
+3	0	1
+1	0	1
+2	1	0
+3	1	0
+IN inside GLOBAL JOIN with a remote table
+[1,2,3]

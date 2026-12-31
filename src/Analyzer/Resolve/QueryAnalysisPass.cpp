@@ -1,5 +1,7 @@
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/IQueryTreeNode.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/QueryNode.h>
@@ -10,12 +12,13 @@
 #include <Analyzer/ValidationUtils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Planner/Utils.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Storages/IStorage.h>
 
-#include <algorithm>
+#include <ranges>
 
 namespace DB
 {
@@ -68,6 +71,18 @@ bool canBeSentToOtherServers(const QueryTreeNodePtr & query_or_union_node)
         && canQueryPossiblyUseParallelReplicas(query_or_union_node, context);
 }
 
+/// This server runs such a subquery, and other servers get its result as a table with the hash of the subquery in the name.
+QueryTreeNodePtr getSubqueryOfGlobalInOrJoin(const QueryTreeNodePtr & node)
+{
+    if (const auto * function_node = node->as<FunctionNode>(); function_node && isNameOfGlobalInFunction(function_node->getFunctionName()))
+        return function_node->getArguments().getNodes().at(1);
+
+    if (const auto * join_node = node->as<JoinNode>(); join_node && join_node->getLocality() == JoinLocality::Global)
+        return join_node->getRightTableExpressionNode();
+
+    return nullptr;
+}
+
 class RecordFiltersSelectedByAliasVisitor : public InDepthQueryTreeVisitorWithContext<RecordFiltersSelectedByAliasVisitor>
 {
 public:
@@ -76,9 +91,15 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        if (auto subquery = getSubqueryOfGlobalInOrJoin(node))
+            subqueries_of_global_in_or_join.insert(subquery.get());
+
         const auto * query_node = node->as<QueryNode>();
         if (!query_node && !node->as<UnionNode>())
             return;
+
+        if (subqueries_of_global_in_or_join.contains(node.get()))
+            enclosing_queries.push_back(nullptr);
 
         /// Only the enclosing queries compare this query or use its hash in names.
         if (query_node)
@@ -97,7 +118,11 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (node->as<QueryNode>() || node->as<UnionNode>())
+        if (!node->as<QueryNode>() && !node->as<UnionNode>())
+            return;
+
+        enclosing_queries.pop_back();
+        if (subqueries_of_global_in_or_join.contains(node.get()))
             enclosing_queries.pop_back();
     }
 
@@ -113,8 +138,13 @@ private:
         if (!filter || filter == getAdditionalTableFilter(*storage, storage->getStorageID().getFullNameNotQuoted(), getContext()))
             return;
 
-        if (std::ranges::any_of(enclosing_queries, canBeSentToOtherServers))
-            return;
+        for (const auto & enclosing_query : enclosing_queries | std::views::reverse)
+        {
+            if (!enclosing_query)
+                break;
+            if (canBeSentToOtherServers(enclosing_query))
+                return;
+        }
 
         auto & modifiers = table_expression.getTableExpressionModifiers();
         if (!modifiers)
@@ -122,7 +152,9 @@ private:
         modifiers->setFilterSelectedByAlias(std::move(*filter));
     }
 
+    /// A null separates a subquery of `GLOBAL IN` or `GLOBAL JOIN` from the queries around it.
     QueryTreeNodes enclosing_queries;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> subqueries_of_global_in_or_join;
 };
 
 }

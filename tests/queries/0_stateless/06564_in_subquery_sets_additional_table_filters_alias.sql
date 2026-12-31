@@ -96,6 +96,7 @@ WHERE n IN (SELECT n FROM remote('127.0.0.{1,2}', currentDatabase(), t) AS b) OR
 -- The shards see only the unique aliases of the tables and return one column for both expressions, so they stay equal here.
 SELECT n, n IN (SELECT n FROM t AS a) AS x, n IN (SELECT n FROM t AS b) AS y
 FROM remote('127.0.0.{1,2}', currentDatabase(), t) ORDER BY n FORMAT Null;
+-- For each `GLOBAL IN` they get a table, so the two expressions are different columns.
 SELECT n, n GLOBAL IN (SELECT n FROM t AS a) AS x, n GLOBAL IN (SELECT n FROM t AS b) AS y
 FROM remote('127.0.0.{1,2}', currentDatabase(), t) ORDER BY n FORMAT Null;
 

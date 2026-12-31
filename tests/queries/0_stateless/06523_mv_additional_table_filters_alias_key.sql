@@ -63,5 +63,13 @@ SELECT 'RETURNING';
 INSERT INTO src RETURNING (SELECT arraySort(groupArray(n)) FROM src WHERE n IN (SELECT n FROM lookup AS t) OR n IN (SELECT n FROM lookup AS u)) VALUES (1), (2), (3);
 INSERT INTO src RETURNING (SELECT arraySort(groupArray(n)) FROM src WHERE n IN (SELECT n FROM lookup AS u) OR n IN (SELECT n FROM lookup AS t)) VALUES (1), (2), (3);
 
+SELECT 'GLOBAL IN over a remote table';
+SELECT DISTINCT n, n GLOBAL IN (SELECT n FROM lookup AS t), n GLOBAL IN (SELECT n FROM lookup AS u) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup) ORDER BY n;
+SELECT DISTINCT n, n GLOBAL IN (SELECT n FROM lookup AS u), n GLOBAL IN (SELECT n FROM lookup AS t) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup) ORDER BY n;
+
+SELECT 'IN inside GLOBAL JOIN with a remote table';
+SELECT arraySort(groupUniqArray(n)) FROM remote('127.0.0.{1,2}', currentDatabase(), lookup)
+GLOBAL JOIN (SELECT n FROM lookup WHERE n IN (SELECT n FROM lookup AS t) OR n IN (SELECT n FROM lookup AS u)) AS j USING (n);
+
 DROP TABLE mv_t_u, mv_u_t;
 DROP TABLE src, lookup, dst;
