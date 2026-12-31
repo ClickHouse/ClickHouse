@@ -679,7 +679,7 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     {
         if (join_expression_node->getNodeType() != QueryTreeNodeType::FUNCTION)
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                "JOIN {} join expression expected function",
+                "{} join expression expected function",
                 join_node.formatASTForErrorMessage());
 
         bool use_general_join_planning = (isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)

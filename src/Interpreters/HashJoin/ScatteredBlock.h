@@ -331,7 +331,7 @@ private:
 };
 
 /// A right-side block as stored by HashJoin for the build/probe lifetime. Owns the (already projected)
-/// columns together with the partition `selector` and the `block_no` that row refs (`RowRef`)
+/// columns together with the row count `rows` and the `block_no` that row refs (`RowRef`)
 /// index through `StoredColumnsIndex`. Replaces the former `ColumnsInfo` + `ScatteredColumns` split:
 /// the column bundle is inlined here, so the emit path can resolve a column to a direct `IColumn *`
 /// (see `StoredColumnsIndex::EmitColumn`) instead of going through a `ColumnsInfo` wrapper.
@@ -341,15 +341,16 @@ struct StoredBlock
     /// For each column: a pointer to it as `ColumnReplicated` if it is one, otherwise nullptr. Lets the
     /// emit loop insert from a replicated column without a per-row virtual call / cast.
     PODArray<const ColumnReplicated *> replicated_columns;
-    detail::Selector selector;
+    /// Rows charged to the join. `ASOF` excludes null times but addresses the original row
+    /// numbers. `ConstantJoin` can store a count without storing any columns.
+    size_t rows = 0;
     UInt32 block_no = 0;
 
     /// Row-major store for fixed size contiguous columns.
     RowDataStorePtr row_store;
 
     StoredBlock() = default;
-    explicit StoredBlock(Columns columns_, RowDataStorePtr row_store_ = nullptr);
-    StoredBlock(Columns columns_, detail::Selector selector_, RowDataStorePtr row_store_ = nullptr);
+    StoredBlock(Columns columns_, size_t rows_, RowDataStorePtr row_store_ = nullptr);
 
     /// Must be called after `columns` are replaced in-place (e.g. by cloneResized). The raw pointers in
     /// `replicated_columns` point into the old column objects and dangle once those objects are released.

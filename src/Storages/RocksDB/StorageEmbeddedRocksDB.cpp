@@ -61,6 +61,7 @@
 #include <Common/logger_useful.h>
 
 #include <Disks/DiskLocal.h>
+#include <Disks/TemporaryFileOnDisk.h>
 #include <IO/SharedThreadPools.h>
 #include <base/sort.h>
 
@@ -71,6 +72,7 @@
 #include <rocksdb/options.h>
 #include <rocksdb/statistics.h>
 #include <rocksdb/table.h>
+#include <rocksdb/utilities/checkpoint.h>
 #include <rocksdb/utilities/db_ttl.h>
 
 #include <cstddef>
@@ -618,7 +620,23 @@ static constexpr std::string_view rocksdb_backup_ttl_filename = "ttl.txt";
 /// full in-RAM copy of the table (EmbeddedRocksDB is an on-disk engine).
 static constexpr size_t rocksdb_restore_batch_flush_bytes = 64 * 1024 * 1024;
 
+/// `db` must be a root DB: a `DBWithTTL` wrapper strips the timestamp suffix from the values.
+static void dumpRocksDB(rocksdb::DB & db, WriteBuffer & out)
+{
+    /// The iterator reads from an implicit snapshot, so the dump is consistent.
+    std::unique_ptr<rocksdb::Iterator> iterator(db.NewIterator(rocksdb::ReadOptions()));
+    for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next())
+    {
+        writeStringBinary(iterator->key().ToStringView(), out);
+        writeStringBinary(iterator->value().ToStringView(), out);
+    }
+
+    if (!iterator->status().ok())
+        throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB iterator error: {}", iterator->status().ToString());
+}
+
 /// Lazily dumps all key-value pairs of a RocksDB table into a single compressed backup entry.
+/// The constructor runs under the lock of the backup on the table, `generate` runs after the lock is released.
 class EmbeddedRocksDBBackup : public IBackupEntriesLazyBatch, noncopyable
 {
 public:
@@ -630,9 +648,39 @@ public:
         , tmp_data(std::move(tmp_data_))
     {
         file_path = fs::path(data_path_in_backup) / rocksdb_backup_data_filename;
+
+        if (!storage->read_only)
+            createCheckpoint();
     }
 
 private:
+    void createCheckpoint()
+    {
+        SharedLockGuard lock(storage->rocksdb_ptr_mx);
+        if (!storage->rocksdb_ptr)
+            throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table is dropped");
+
+        /// Next to the data of the tables, because RocksDB copies the files if it cannot make hard links to them.
+        auto disk = std::make_shared<DiskLocal>("_tmp_rocksdb_backup", storage->getContext()->getPath());
+        checkpoint_owner = std::make_unique<TemporaryFileOnDisk>(disk, "tmp/");
+        disk->createDirectories(checkpoint_owner->getRelativePath());
+        checkpoint_path = checkpoint_owner->getAbsolutePath() + "/checkpoint";
+
+        rocksdb::DB * root_db = storage->rocksdb_ptr->GetRootDB();
+        rocksdb::Checkpoint * checkpoint_ptr = nullptr;
+        auto status = rocksdb::Checkpoint::Create(root_db, &checkpoint_ptr);
+        std::unique_ptr<rocksdb::Checkpoint> checkpoint(checkpoint_ptr);
+        if (status.ok())
+            status = checkpoint->CreateCheckpoint(checkpoint_path);
+        if (!status.ok())
+            throw Exception(ErrorCodes::ROCKSDB_ERROR, "Failed to create a RocksDB checkpoint at: {}: {}", checkpoint_path, status.ToString());
+
+        /// The options of an open DB have its directory in `db_paths` and `cf_paths` (and in `wal_dir`, if it is configured).
+        /// Opened with them, the checkpoint would read the files of the table.
+        checkpoint_options = rocksdb::Options(rocksdb::DBOptions(), root_db->GetOptions());
+        checkpoint_options.cf_paths.clear();
+    }
+
     size_t getSize() const override { return 1; }
 
     const String & getName(size_t i) const override
@@ -645,33 +693,40 @@ private:
     {
         auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
 
+        if (checkpoint_owner)
         {
-            /// A shared lock keeps the rocksdb handle alive for the whole scan without blocking
-            /// concurrent inserts (they take a shared lock too); it only excludes drop/truncate.
-            /// The iterator reads from an implicit snapshot, so the dump is consistent.
+            std::unique_ptr<rocksdb::DB> db;
+            auto status = rocksdb::DB::OpenForReadOnly(checkpoint_options, checkpoint_path, &db);
+            if (!status.ok())
+                throw Exception(ErrorCodes::ROCKSDB_ERROR, "Failed to open a RocksDB checkpoint at: {}: {}", checkpoint_path, status.ToString());
+
+            dumpRocksDB(*db, *data_out);
+        }
+        else
+        {
+            /// A shared lock keeps the rocksdb handle alive for the whole scan; it only excludes drop/truncate.
             SharedLockGuard lock(storage->rocksdb_ptr_mx);
             if (!storage->rocksdb_ptr)
                 throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table is dropped");
 
-            /// GetRootDB() bypasses the DBWithTTL wrapper so raw values keep their TTL timestamp suffix.
-            std::unique_ptr<rocksdb::Iterator> iterator(storage->rocksdb_ptr->GetRootDB()->NewIterator(rocksdb::ReadOptions()));
-            for (iterator->SeekToFirst(); iterator->Valid(); iterator->Next())
-            {
-                writeStringBinary(iterator->key().ToStringView(), *data_out);
-                writeStringBinary(iterator->value().ToStringView(), *data_out);
-            }
-
-            if (!iterator->status().ok())
-                throw Exception(ErrorCodes::ROCKSDB_ERROR, "RocksDB iterator error: {}", iterator->status().ToString());
+            dumpRocksDB(*storage->rocksdb_ptr->GetRootDB(), *data_out);
         }
 
         data_out->finishWriting();
+
+        /// This object lives until the end of the backup, and the hard links keep files that the table may have deleted.
+        checkpoint_owner.reset();
+
         return {{file_path, std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out))}};
     }
 
     std::shared_ptr<const StorageEmbeddedRocksDB> storage;
     TemporaryDataOnDiskScopePtr tmp_data;
     String file_path;
+
+    std::unique_ptr<TemporaryFileOnDisk> checkpoint_owner;
+    String checkpoint_path;
+    rocksdb::Options checkpoint_options;
 };
 
 /// Election id used to pick a single owner among tables sharing one rocksdb_dir. A writable table (there
