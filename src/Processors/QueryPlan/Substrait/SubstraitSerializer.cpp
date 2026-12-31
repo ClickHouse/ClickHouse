@@ -592,7 +592,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
 {
     ConvertedRelation out;
 
-    const auto & params = aggregating.getParams();
+    const Aggregator::Params params = aggregating.makeAggregatorParams();
     const auto & input_header = *aggregating.getInputHeaders().front();
 
     if (!aggregating.isFinal())
