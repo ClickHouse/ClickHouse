@@ -3,6 +3,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -1607,7 +1608,7 @@ NameSet getColumnsReadUnderOtherType(const SelectQueryInfo & query_info, const N
     if (!query_node)
         return names;
 
-    std::vector<const IQueryTreeNode *> nodes;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes;
     if (query_node->hasWhere())
         nodes.push_back(query_node->getWhere().get());
     if (query_node->hasPrewhere())
