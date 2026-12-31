@@ -191,7 +191,8 @@ private:
     {
         ASTs args;
         DatabaseDataLakeStorageType storage_type = DatabaseDataLakeStorageType::Other;
-        bool static_credentials_applied = false;
+        /// The credentials of the table metadata are in `args`, and not the static ones.
+        bool catalog_credentials_applied = false;
     };
 
     TableEngineArgs buildTableEngineArgs(

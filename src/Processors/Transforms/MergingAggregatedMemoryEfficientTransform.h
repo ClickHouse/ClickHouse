@@ -143,7 +143,7 @@ public:
     MergingAggregatedBucketTransform(
         AggregatingTransformParamsPtr params,
         bool output_is_sorted_by_bucket,
-        const SortDescription & required_sort_description_ = {},
+        const PositionalSortDescription & required_sort_description_ = {},
         RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater_ = nullptr);
     String getName() const override { return "MergingAggregatedBucketTransform"; }
 
@@ -153,7 +153,7 @@ protected:
 private:
     AggregatingTransformParamsPtr params;
     const bool set_aggregated_chunk_info;
-    const SortDescription required_sort_description;
+    const PositionalSortDescription required_sort_description;
     RuntimeDataflowStatisticsCacheUpdaterPtr dataflow_cache_updater;
 };
 

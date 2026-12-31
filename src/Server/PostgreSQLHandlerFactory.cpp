@@ -19,9 +19,7 @@ std::atomic<Int32> last_connection_id = 0;
 PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
     IServer & server_,
     bool secure_required_,
-#if USE_SSL
     const std::string & conf_name_,
-#endif
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_,
     std::optional<String> default_session_user_)
@@ -29,9 +27,7 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
     , log(getLogger("PostgreSQLHandlerFactory"))
     , read_event(read_event_)
     , write_event(write_event_)
-#if USE_SSL
     , conf_name(conf_name_)
-#endif
     , secure_required(secure_required_)
     , default_session_user(std::move(default_session_user_))
 {
@@ -58,11 +54,7 @@ Poco::Net::TCPServerConnection * PostgreSQLHandlerFactory::createHandler(const P
     Int32 connection_id = last_connection_id++;
     LOG_TRACE(log, "PostgreSQL connection. Id: {}. Address: {}", connection_id, socket.peerAddress().toString());
 
-#if USE_SSL
-    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, forwarded_for, auth_methods, read_event, write_event);
-#else
-    return new PostgreSQLHandler(socket, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, forwarded_for, auth_methods, read_event, write_event);
-#endif
+    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, secure_required, connection_id, default_session_user, forwarded_for, auth_methods, read_event, write_event);
 }
 
 }
