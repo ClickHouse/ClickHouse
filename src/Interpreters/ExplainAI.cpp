@@ -7,7 +7,6 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/SLRUCachePolicy.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
 #include <Core/Settings.h>
@@ -39,6 +38,7 @@
 #include <Storages/IStorage.h>
 
 #include <functional>
+#include <span>
 #include <utility>
 
 namespace DB
@@ -121,12 +121,10 @@ void checkSources(const IAST & node, const ContextPtr & context, bool bounded, s
 
 void checkPlanSources(const QueryPlan::Node & node)
 {
+    for (const auto * child : node.children)
+        checkPlanSources(*child);
     if (!node.children.empty())
-    {
-        for (const auto * child : node.children)
-            checkPlanSources(*child);
         return;
-    }
     const auto name = node.step->getName();
     if (name == "ReadFromMergeTree" || name == "ReadFromSystemNumbers" || name == "ReadFromSystemOne"
         || name == "ReadFromFile" || name == "ReadFromMemoryStorage")
@@ -180,23 +178,25 @@ struct HistoryLiterals
 /// Pick literals for a cheap check before parsing the logged SQL.
 void collectHistoryLiterals(const IAST & node, HistoryLiterals & result)
 {
-    if (const auto * function = node.as<ASTFunction>(); function && function->arguments)
+    const auto * function = node.as<ASTFunction>();
+    if (function && function->arguments)
     {
         const auto & name = function->name;
+        const bool strings = name == "aiGenerate" || name == "map";
+        const bool numbers = name == "plus" || name == "equals" || name == "numbers" || name == "numbers_mt";
         for (const auto & arg : function->arguments->children)
         {
             const auto * literal = arg->as<ASTLiteral>();
             if (!literal)
                 continue;
             const auto & value = literal->value;
-            if (value.getType() == Field::Types::String && (name == "aiGenerate" || name == "map"))
+            if (strings && value.getType() == Field::Types::String)
             {
                 const auto & text = value.safeGet<String>();
                 if (text.size() > result.text.size() && text.find('\'') == String::npos)
                     result.text = text;
             }
-            if (value.getType() == Field::Types::UInt64
-                && (name == "plus" || name == "equals" || name == "numbers" || name == "numbers_mt"))
+            if (numbers && value.getType() == Field::Types::UInt64)
                 result.number = std::max(result.number, value.safeGet<UInt64>());
         }
     }
@@ -287,6 +287,9 @@ struct CacheSimulation
     HashMap<UInt128, size_t, UInt128TrivialHash> initial_weights;
     HashSet<UInt128, UInt128TrivialHash> missing_keys;
     UInt64 call_limit = 0;
+    size_t streams = 1;
+    size_t concurrency = 1;
+    bool single = false;
     Snapshot snapshot{};
     size_t available = 0;
 
@@ -328,7 +331,7 @@ struct InputStats
     UInt64 text_bytes = 0;
     UInt64 unique_bytes = 0;
     UInt64 block_distinct = 0;
-    UInt64 cache_misses = 0;
+    UInt64 calls = 0;
     UInt128 input_tokens = 0;
     UInt64 observed_keys = 0;
     size_t observed_weight = 0;
@@ -379,15 +382,17 @@ struct InputStats
                 unique_bytes += text.size();
                 if (sample == 1)
                     input.tokens = request.fixed_tokens + FunctionBaseAI::estimatePromptTokens(text);
-                if (request.cache)
+                if (const auto * entry = request.cache ? simulation.initial_weights.find(key) : nullptr)
                 {
-                    if (const auto * entry = simulation.initial_weights.find(key))
-                    {
-                        observed_weight += entry->getMapped();
-                        ++observed_keys;
-                    }
-                    else if (simulation.call_limit && simulation.missing_keys.size() <= simulation.call_limit)
+                    observed_weight += entry->getMapped();
+                    ++observed_keys;
+                }
+                else if (request.cache)
+                {
+                    if (simulation.call_limit && simulation.missing_keys.size() <= simulation.call_limit)
                         simulation.missing_keys.insert(key);
+                    if (simulation.snapshot.capacity)
+                        input_tokens += input.tokens;
                 }
             }
             if (input.last_block != block_number)
@@ -401,47 +406,54 @@ struct InputStats
     }
 
     /// Concurrent streams can miss the same key before any response arrives.
-    void flush(CacheSimulation & simulation, size_t concurrency, UInt64 response_bytes, bool only_group = false)
+    void flush(CacheSimulation & simulation, UInt64 response_bytes, bool complete = false)
     {
         if (blocks.empty())
             return;
         if (!response_bytes && name == "aiGenerate" && observed_keys)
             entry_weight = observed_weight / observed_keys;
 
-        /// With all inputs known, we can skip unused entries at the front of the probationary queue.
-        const auto misses = initialMisses();
-        if (only_group && misses > simulation.available / entry_weight)
+        if (complete && simulation.single && simulation.snapshot.capacity)
         {
-            auto & entries = simulation.snapshot.entries;
-            auto first = entries.begin();
-            while (first != entries.end() && !first->is_protected && !inputs.contains(first->key))
+            const auto misses = initialMisses();
+            /// Only a complete scan can rule out future reads of the oldest entries.
+            if (misses > simulation.available / entry_weight)
             {
-                simulation.available += first->weight;
-                ++first;
+                auto & entries = simulation.snapshot.entries;
+                auto it = entries.begin();
+                while (it != entries.end() && !it->is_protected && !inputs.contains(it->key))
+                {
+                    simulation.available += it->weight;
+                    ++it;
+                }
+                entries.erase(entries.begin(), it);
             }
-            entries.erase(entries.begin(), first);
+            if (misses <= simulation.available / entry_weight)
+            {
+                calls = misses;
+                return;
+            }
         }
 
-        /// Without eviction, one stream sends each missing key once.
-        if (only_group && misses <= simulation.available / entry_weight)
-        {
-            cache_misses = misses;
-            for (const auto & entry : inputs)
-                if (!simulation.initial_weights.contains(entry.getKey()))
-                    input_tokens += entry.getMapped().tokens;
-            blocks.clear();
-            return;
-        }
-
+        if (simulation.snapshot.capacity)
+            input_tokens = 0;
         simulation.restoreQueues();
-        auto & cache = simulation.cache;
         auto weight = std::make_shared<size_t>(entry_weight);
+        for (size_t i = 0; i < blocks.size(); i += simulation.streams)
+            replay(simulation, std::span(blocks).subspan(i, std::min(simulation.streams, blocks.size() - i)), weight);
+        blocks.clear();
+    }
+
+    void replay(CacheSimulation & simulation, std::span<const KeyBlock> group, const std::shared_ptr<size_t> & weight)
+    {
+        auto & cache = simulation.cache;
+        const auto concurrency = simulation.concurrency;
         size_t rows_in_group = 0;
-        for (const auto & block : blocks)
+        for (const auto & block : group)
             rows_in_group = std::max(rows_in_group, block.rows);
 
         /// Repeated hits on a constant key leave the queues unchanged.
-        if (blocks.size() == 1 && blocks.front().keys.size() == 1 && rows_in_group > concurrency && entry_weight <= cache.maxSizeInBytes())
+        if (group.size() == 1 && group.front().keys.size() == 1 && rows_in_group > concurrency && entry_weight <= cache.maxSizeInBytes())
             rows_in_group = concurrency + 1;
 
         HashSet<UInt128, UInt128TrivialHash> sent;
@@ -449,7 +461,7 @@ struct InputStats
         for (size_t offset = 0; offset < rows_in_group; offset += concurrency)
         {
             pending.clear();
-            for (const auto & block : blocks)
+            for (const auto & block : group)
             {
                 sent.clear();
                 if (offset >= block.rows)
@@ -466,14 +478,13 @@ struct InputStats
                         pending.push_back(key);
                 }
             }
-            cache_misses += pending.size();
+            calls += pending.size();
             for (const auto & key : pending)
             {
                 input_tokens += inputs.find(key)->getMapped().tokens;
                 cache.set(key, weight);
             }
         }
-        blocks.clear();
     }
 };
 
@@ -575,110 +586,6 @@ InputStats prepare(const ActionsDAG::Node & action, const ExplainAISettings & op
     return item;
 }
 
-struct ScanResult
-{
-    VectorWithMemoryTracking<InputStats> functions;
-    bool dependent = false;
-    UInt64 rows = 0;
-    size_t streams = 0;
-    size_t cache_bytes = 0;
-    UInt64 required_calls = 0;
-};
-
-ScanResult scanInputs(QueryPlan & plan, const ContextPtr & context, const ExplainAISettings & options)
-{
-    const auto * root = plan.getRootNode();
-    const auto * expression = typeid_cast<const ExpressionStep *>(root->step.get());
-    if (!expression || root->children.empty() || plan.staysDistributed())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` requires a local final projection");
-    checkPlanSources(*root);
-
-    /// Count a function once even if it has several aliases.
-    ActionsDAG::NodeRawConstPtrs outputs;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> seen;
-    for (const auto * output : expression->getExpression().getOutputs())
-    {
-        const auto * action = output->getWithoutAlias();
-        if (seen.insert(action).second)
-            outputs.push_back(action);
-    }
-    if (outputs.empty())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` requires an AI projection");
-
-    ScanResult result;
-    result.dependent = selectFilter(plan, outputs);
-    ActionsDAG::NodeRawConstPtrs inputs;
-    CacheSimulation simulation;
-    for (const auto * action : outputs)
-    {
-        auto & item = result.functions.emplace_back(prepare(*action, options));
-        inputs.push_back(action->children.front());
-        if (item.request.cache && !result.cache_bytes)
-        {
-            simulation.load(*item.request.cache);
-            result.cache_bytes = simulation.snapshot.capacity;
-        }
-    }
-
-    /// Keep the optimized input plan, including `LIMIT`, joins and filters.
-    auto projection = ActionsDAG::cloneSubDAG(inputs, false);
-    if (projection.hasStatefulFunctions())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` cannot evaluate a stateful input");
-    auto * target = plan.getRootNode();
-    const auto & header = target->children.front()->step->getOutputHeader();
-    target->step = std::make_unique<ExpressionStep>(header, std::move(projection));
-    auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(context), BuildQueryPipelineSettings(context), false);
-    result.streams = std::max<size_t>(1, std::min(builder->getNumThreads(), builder->getNumStreams()));
-    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
-    for (const auto & processor : pipeline.getProcessors())
-        if (dynamic_cast<const RemoteSource *>(processor.get()) || dynamic_cast<const DelayedSource *>(processor.get()))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` requires local sources");
-
-    const auto & settings = context->getSettingsRef();
-    if (settings[Setting::result_overflow_mode] != OverflowMode::THROW
-        || settings[Setting::read_overflow_mode] != OverflowMode::THROW
-        || settings[Setting::timeout_overflow_mode] != OverflowMode::THROW)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`estimate_ai_calls` requires throwing overflow modes");
-
-    const auto quota = context->getQuota();
-    pipeline.setLimitsAndQuota(StreamLocalLimits::forQueryResult(settings), quota);
-    if (quota)
-        pipeline.setQuota(quota);
-
-    /// Count shared misses once, stopping as soon as they exceed the call limit.
-    if (result.functions.size() > 1)
-        simulation.call_limit = settings[Setting::ai_function_max_api_calls_per_query];
-    const size_t concurrency = settings[Setting::ai_function_max_concurrent_requests_per_thread];
-    PullingPipelineExecutor executor(pipeline);
-    Chunk chunk;
-    UInt64 block = 0;
-    /// A single block on one stream can skip cache replay.
-    const bool defer_first = result.functions.size() == 1 && result.streams == 1;
-    while (executor.pull(chunk))
-    {
-        ++block;
-        result.rows += chunk.getNumRows();
-        for (size_t i = 0; i < result.functions.size(); ++i)
-        {
-            auto & item = result.functions[i];
-            if (defer_first && block == 2)
-                item.flush(simulation, concurrency, options.response_bytes);
-            item.add(*chunk.getColumns()[i], block, options.sample, simulation);
-            if (item.blocks.size() == result.streams && !(defer_first && block == 1))
-                item.flush(simulation, concurrency, options.response_bytes);
-        }
-    }
-    result.required_calls = simulation.missing_keys.size();
-    const bool only_group = defer_first && block == 1;
-    for (auto & item : result.functions)
-    {
-        item.flush(simulation, concurrency, options.response_bytes, only_group);
-        if (!item.request.cache || result.functions.size() == 1)
-            result.required_calls += item.initialMisses();
-    }
-    return result;
-}
-
 void writeDistinct(const InputStats & item, UInt64 sample, WriteBuffer & out)
 {
     /// Below 100 sampled keys the relative standard error can exceed 10%.
@@ -719,25 +626,119 @@ void ExplainAISettings::explain(QueryPlan & plan, const IAST & query, const Cont
         return;
     }
 
-    const auto result = scanInputs(plan, context, *this);
-    const bool multiple = result.functions.size() > 1;
+    const auto * root = plan.getRootNode();
+    const auto * expression = typeid_cast<const ExpressionStep *>(root->step.get());
+    if (!expression || root->children.empty() || plan.staysDistributed())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` requires a local final projection");
+    checkPlanSources(*root);
+
+    /// Count a function once even if it has several aliases.
+    ActionsDAG::NodeRawConstPtrs outputs;
+    HashSet<const ActionsDAG::Node *> seen;
+    for (const auto * output : expression->getExpression().getOutputs())
+    {
+        const auto * action = output->getWithoutAlias();
+        if (seen.insert(action).second)
+            outputs.push_back(action);
+    }
+    if (outputs.empty())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` requires an AI projection");
+
+    const bool dependent = selectFilter(plan, outputs);
+    VectorWithMemoryTracking<InputStats> functions;
+    ActionsDAG::NodeRawConstPtrs inputs;
+    CacheSimulation simulation;
+    size_t cache_bytes = 0;
+    for (const auto * action : outputs)
+    {
+        auto & item = functions.emplace_back(prepare(*action, *this));
+        inputs.push_back(action->children.front());
+        if (item.request.cache && !cache_bytes)
+        {
+            simulation.load(*item.request.cache);
+            cache_bytes = simulation.snapshot.capacity;
+        }
+    }
+
+    /// Keep the optimized input plan, including `LIMIT`, joins and filters.
+    auto projection = ActionsDAG::cloneSubDAG(inputs, false);
+    if (projection.hasStatefulFunctions())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` cannot evaluate a stateful input");
+    auto * target = plan.getRootNode();
+    const auto & header = target->children.front()->step->getOutputHeader();
+    target->step = std::make_unique<ExpressionStep>(header, std::move(projection));
+    auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(context), BuildQueryPipelineSettings(context), false);
+    const size_t streams = std::max<size_t>(1, std::min(builder->getNumThreads(), builder->getNumStreams()));
+    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
+    for (const auto & processor : pipeline.getProcessors())
+        if (dynamic_cast<const RemoteSource *>(processor.get()) || dynamic_cast<const DelayedSource *>(processor.get()))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`estimate_ai_calls` requires local sources");
+
+    const auto & settings = context->getSettingsRef();
+    if (settings[Setting::result_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::read_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::timeout_overflow_mode] != OverflowMode::THROW)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`estimate_ai_calls` requires throwing overflow modes");
+
+    const auto quota = context->getQuota();
+    pipeline.setLimitsAndQuota(StreamLocalLimits::forQueryResult(settings), quota);
+    if (quota)
+        pipeline.setQuota(quota);
+
+    /// Count shared misses once, stopping as soon as they exceed the call limit.
+    const bool multiple = functions.size() > 1;
+    const UInt64 limit = settings[Setting::ai_function_max_api_calls_per_query];
+    simulation.call_limit = multiple ? limit : 0;
+    simulation.concurrency = settings[Setting::ai_function_max_concurrent_requests_per_thread];
+    simulation.streams = streams;
+    simulation.single = !multiple && streams == 1;
+    PullingPipelineExecutor executor(pipeline);
+    Chunk chunk;
+    UInt64 block = 0;
+    UInt64 rows = 0;
+    while (executor.pull(chunk))
+    {
+        ++block;
+        rows += chunk.getNumRows();
+        for (size_t i = 0; i < functions.size(); ++i)
+        {
+            auto & item = functions[i];
+            /// A warm block can change the estimated response weight for the next block.
+            if (simulation.single && block == 2 && item.initialMisses() && !simulation.initial_weights.empty())
+                item.flush(simulation, response_bytes);
+            item.add(*chunk.getColumns()[i], block, sample, simulation);
+            /// Keep up to four blocks for a scan of distinct keys that fit, or of cache hits.
+            if (simulation.single && simulation.snapshot.capacity && block <= 4)
+            {
+                const auto misses = item.initialMisses();
+                if (block == 1 || !misses || (misses == item.non_null_rows && misses <= simulation.available / item.entry_weight / 4))
+                    continue;
+            }
+            if (item.blocks.size() >= streams)
+                item.flush(simulation, response_bytes);
+        }
+    }
+    UInt64 required_calls = simulation.missing_keys.size();
     UInt64 total = 0;
     UInt64 forecast = 0;
-    for (const auto & item : result.functions)
+    for (auto & item : functions)
     {
+        item.flush(simulation, response_bytes, true);
+        if (!item.request.cache || !multiple)
+            required_calls += item.initialMisses();
         total += item.non_null_rows;
         writeString(fmt::format("{} rows={} calls_without_cache={} text_bytes={} sample=1/{} sampled_keys={}",
-            item.name, result.rows, item.non_null_rows, item.text_bytes, sample, item.inputs.size()), out);
+            item.name, rows, item.non_null_rows, item.text_bytes, sample, item.inputs.size()), out);
         if (sample == 1)
         {
-            const auto calls = item.request.cache ? item.cache_misses : item.non_null_rows;
+            const auto calls = item.request.cache ? item.calls : item.non_null_rows;
             forecast += calls;
             const auto misses = item.initialMisses();
             /// Another projection can populate the same entry before this one.
             const auto min_calls = item.request.cache && multiple ? 0 : misses;
             const auto max_calls = misses || multiple ? item.non_null_rows : 0;
             writeString(fmt::format(" estimated_calls={} cache_bytes={} streams={} assumed_entry_bytes={} initial_misses={} calls_range={}..{}",
-                calls, item.request.cache ? result.cache_bytes : 0, result.streams, item.entry_weight, misses, min_calls, max_calls), out);
+                calls, item.request.cache ? cache_bytes : 0, streams, item.entry_weight, misses, min_calls, max_calls), out);
 
             History history;
             if (calls && !multiple && item.name == "aiGenerate" && !output_tokens)
@@ -749,19 +750,18 @@ void ExplainAISettings::explain(QueryPlan & plan, const IAST & query, const Cont
         writeDistinct(item, sample, out);
     }
 
-    if (result.dependent)
+    if (dependent)
         writeString(fmt::format("aiClassify calls_without_cache=0..{} depends_on=aiFilter\n", total), out);
-    const UInt64 limit = context->getSettingsRef()[Setting::ai_function_max_api_calls_per_query];
     if (!limit)
         return;
 
-    const UInt64 upper = result.dependent ? total * 2 : total;
+    const UInt64 upper = dependent ? total * 2 : total;
     const char * status = total > limit ? "no" : (upper <= limit ? "yes" : "depends");
-    const String range = result.dependent ? fmt::format("{}..{}", total, upper) : toString(total);
+    const String range = dependent ? fmt::format("{}..{}", total, upper) : toString(total);
     writeString(fmt::format("total_calls_without_cache={} call_limit={} fits_without_cache={}", range, limit, status), out);
-    if (sample == 1 && !result.dependent)
+    if (sample == 1 && !dependent)
     {
-        const char * verdict = result.required_calls > limit ? "over" : (total <= limit || !result.required_calls ? "within" : "uncertain");
+        const char * verdict = required_calls > limit ? "over" : (total <= limit || !required_calls ? "within" : "uncertain");
         writeString(fmt::format(" forecast_calls={} budget_no_retries={}", forecast, verdict), out);
     }
     writeString("\n", out);

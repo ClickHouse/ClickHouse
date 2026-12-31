@@ -78,7 +78,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// Reject nested inference before it touches the cache.
 void checkInferenceAllowed(const AIQuotaTracker & quota)
 {
     if (quota.isExplaining())
@@ -791,41 +790,48 @@ struct FunctionBaseAI::PreparedChat
 FunctionBaseAI::PreparedChat FunctionBaseAI::prepareChat(
     const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const
 {
-    /// Even an empty input needs a user to resolve credentials.
+    /// Before resolving the credentials: their validation errors must not reveal a named collection.
     checkHasUser(getContext());
+
     const auto & settings = getContext()->getSettingsRef();
     auto params = resolveAIParams(getContext(), arguments, allParams(), settings[Setting::ai_function_text_default_credentials]);
 
-    PreparedChat chat;
-    auto & request = chat.request;
+    AIChatRequest request;
     request.model = params.getString("model");
     request.max_tokens = params.getUInt("max_tokens");
     if (params.has("temperature"))
         request.temperature = static_cast<float>(params.getFloat("temperature"));
+
+    /// Row-independent validation must run before the zero-row fast path so malformed constant
+    /// arguments fail consistently regardless of source size.
     checkSanityBeforeExecuteImpl(arguments, result_type, rows);
     request.system_prompt = sanitizeForModel(buildSystemPrompt(arguments, params));
     request.response_format = buildResponseFormat(arguments);
+
     request.function_name = getName();
     request.use_max_completion_tokens = params.collection.use_max_completion_tokens;
-    chat.collection = std::move(params.collection);
 
-    /// A non-zero temperature asks for a fresh sample on every call.
-    if (request.temperature ? *request.temperature <= 0 : cachesWithoutTemperature())
-        chat.cache = getResultCache(getContext());
-    if (chat.cache)
+    /// A non-zero `temperature` asks the model for a new sample with every request, so such requests are neither
+    /// answered from the cache nor stored in it. Without `temperature` the provider's default applies.
+    const bool use_result_cache = request.temperature ? *request.temperature <= 0 : cachesWithoutTemperature();
+    auto result_cache = use_result_cache ? getResultCache(getContext()) : nullptr;
+
+    /// The other arguments are constant, so the requests of this call differ only in the user message.
+    SipHash request_prefix;
+    if (result_cache)
     {
-        auto & prefix = chat.prefix;
-        prefix = hashRequestPrefix(request.function_name, chat.collection, request.model, getContext()->getUserID());
-        prefix.update(request.temperature.has_value());
+        request_prefix = hashRequestPrefix(getName(), params.collection, request.model, getContext()->getUserID());
+        request_prefix.update(request.temperature.has_value());
         if (request.temperature)
-            prefix.update(*request.temperature);
-        prefix.update(request.max_tokens);
-        hashString(prefix, request.system_prompt);
-        prefix.update(static_cast<bool>(request.response_format));
+            request_prefix.update(*request.temperature);
+        request_prefix.update(request.max_tokens);
+        hashString(request_prefix, request.system_prompt);
+        request_prefix.update(static_cast<bool>(request.response_format));
         if (request.response_format)
-            hashString(prefix, request.response_format->stringify());
+            hashString(request_prefix, request.response_format->stringify());
     }
-    return chat;
+
+    return {std::move(request), std::move(params.collection), std::move(result_cache), request_prefix};
 }
 
 FunctionBaseAI::RequestEstimate FunctionBaseAI::explainRequest(
@@ -837,17 +843,17 @@ FunctionBaseAI::RequestEstimate FunctionBaseAI::explainRequest(
 
 ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
 {
-    auto chat = prepareChat(arguments, result_type, input_rows_count);
+    auto [request, collection, result_cache, request_prefix] = prepareChat(arguments, result_type, input_rows_count);
     const auto & settings = getContext()->getSettingsRef();
     /// Shared with the submitted requests so each one is self-contained and nothing dangles even
     /// if this call stops waiting for a future it handed out.
     std::shared_ptr<IAIProvider> provider = createAIProvider(
         getContext(),
-        chat.collection.provider,
-        chat.collection.endpoint,
-        chat.collection.api_key,
-        chat.collection.api_version,
-        chat.collection.headers);
+        collection.provider,
+        collection.endpoint,
+        collection.api_key,
+        collection.api_version,
+        collection.headers);
 
     if (input_rows_count == 0)
         return result_type->createColumn();
@@ -862,13 +868,14 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         prompt_nullable = typeid_cast<const ColumnNullable *>(prompt_column.get());
     }
 
+    /// Shared across every AI function call in the query
     auto quota_tracker = getContext()->getAIQuotaTracker();
     checkInferenceAllowed(*quota_tracker);
+
     const auto policy = makeRequestPolicy(getContext());
 
-    chat.request.query_id = getContext()->getCurrentQueryId();
-    chat.request.initial_query_id = getContext()->getClientInfo().initial_query_id;
-    const auto & result_cache = chat.cache;
+    request.query_id = getContext()->getCurrentQueryId();
+    request.initial_query_id = getContext()->getClientInfo().initial_query_id;
 
     auto result_col = removeNullable(result_type)->createColumn();
     auto null_map_col = prompt_nullable ? ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0)) : nullptr;
@@ -939,7 +946,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             /// of this wave that sent it. This does not count against the quota.
             if (result_cache)
             {
-                wave_keys[slot] = resultCacheKey(chat.prefix, user_message);
+                wave_keys[slot] = resultCacheKey(request_prefix, user_message);
                 wave_results[slot] = result_cache->getIfFresh(wave_keys[slot]);
                 if (wave_results[slot])
                 {
@@ -970,7 +977,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             if (result_cache)
                 wave_sent_keys[wave_keys[slot]] = slot;
 
-            auto ai_request = chat.request;
+            auto ai_request = request;
             ai_request.user_message = std::move(user_message);
             wave.push_back(submitAIRequest(provider, std::move(ai_request), policy, quota_tracker));
         }
@@ -1024,7 +1031,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             }
 
             String & response = ai_response->result;
-            if (chat.request.response_format) /// Some models output whitespace around a structured reply
+            if (request.response_format) /// Some models output whitespace around a structured reply
                 response = String(trimWhitespace(response));
             String processed = postProcessResponse(arguments, response);
             insertProcessedResult(*result_col, processed);
