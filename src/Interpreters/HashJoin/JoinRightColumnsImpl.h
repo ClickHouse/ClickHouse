@@ -100,8 +100,7 @@ struct MatchHandling
     static constexpr bool mark_only = on_match == OnMatch::NoOutput && !add_missing && !keeps_rows_without_match;
     /// RIGHT and FULL `RightAny`. The join marks right rows instead of keys if it was promoted from ALL.
     static constexpr bool can_mark_rows = used_flag_action == UsedFlagAction::SetUsed && on_match == OnMatch::FirstRowOfKey;
-    /// Without default rows or replication, a join that always filters keeps one row ref per match, so the numbers of kept
-    /// rows, output rows and matches are equal. It drops a left row only on a miss.
+    /// Without default rows or replication, a join that always filters keeps one row ref per match: kept = output rows = matches.
     static constexpr bool kept_rows_are_matched_rows = filters_always && adds_row_ref && on_match != OnMatch::AllRowsOfKey
         && !add_missing && !keeps_rows_without_match && !need_replication;
 };
@@ -423,7 +422,6 @@ class AmacMatchAdder
     static constexpr bool indexed = layout == MatchLayout::Indexed;
     static constexpr bool selected = layout == MatchLayout::Selected;
     static_assert(!Handling::need_replication || indexed);
-    /// The pass stores the missed rows at the end of `matched_rows`, for `compactAmacFewMisses`.
     static constexpr bool tracks_misses = indexed && Handling::kept_rows_are_matched_rows;
 
 public:
@@ -524,7 +522,6 @@ public:
             {
                 const size_t missed = matched + data.batch_rows - missed_begin;
                 data.tables[0]->recordAmacBatch(missed == 0);
-                /// The kept positions are ascending, so `gather` can take them as they are. `filter` would copy them.
                 added.lazy_output.gather_selected_rows = missed != 0;
                 /// The limit is below the number of misses from which the pass over every row is faster.
                 if (missed <= data.batch_rows / 32)

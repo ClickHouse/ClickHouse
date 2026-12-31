@@ -334,9 +334,8 @@ public:
         return amac_support == AmacSupport::LargeTable;
     }
 
-    /// Whether one of the last `amac_full_batch_window` probe batches kept every left row (see `selectFunctions`).
     bool amacExpectsFullBatch() const { return amac_full_batch_credit.load(std::memory_order_relaxed) != 0; }
-    /// Threads may lose each other's updates. That can make a guess worse, but never a result wrong.
+    /// A lost concurrent update can make a guess worse, but never a result wrong.
     void recordAmacBatch(bool kept_every_row)
     {
         const UInt8 credit = amac_full_batch_credit.load(std::memory_order_relaxed);
