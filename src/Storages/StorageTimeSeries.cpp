@@ -395,7 +395,7 @@ bool StorageTimeSeries::copyHasOwnData() const
             return false;
         /// The default engine is of the MergeTree family.
         const auto * storage = create_query->as<const ASTCreateQuery &>().getTargetInnerEngine(target.kind);
-        return !storage || !storage->engine || StorageFactory::instance().copyHasOwnData(*storage->engine, getContext());
+        return !storage || !storage->engine || StorageFactory::instance().copyHasOwnData(*storage->engine);
     });
 }
 

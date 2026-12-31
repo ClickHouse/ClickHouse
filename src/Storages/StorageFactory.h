@@ -238,7 +238,7 @@ public:
     [[nodiscard]] const StorageFeatures & getStorageFeatures(const String & storage_name) const;
 
     /// IStorage::copyHasOwnData() of a table with this `engine` that is not created yet.
-    [[nodiscard]] bool copyHasOwnData(const ASTFunction & engine, const ContextPtr & context) const;
+    [[nodiscard]] bool copyHasOwnData(const ASTFunction & engine) const;
 
     /// Whether `storage_name` is a registered engine with `parses_background_data_as_definer`. Unlike
     /// `getStorageFeatures`, an unknown name is not an error: it is, for example, the storage of a view.

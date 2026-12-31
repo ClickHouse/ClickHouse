@@ -436,7 +436,7 @@ StorageMaterializedView::StorageMaterializedView(
 
                     /// Checked before the inner table is created, so that a refused `CREATE` has nothing to drop: a concurrent
                     /// `EXCHANGE TABLES` can give its name to another table, and `DROP` of a `RabbitMQ` table deletes the queue.
-                    if (check_target_keeps_own_rows && !StorageFactory::instance().copyHasOwnData(*storage->engine, local_context))
+                    if (check_target_keeps_own_rows && !StorageFactory::instance().copyHasOwnData(*storage->engine))
                         throwRefreshCannotReplaceRows(inner_engine);
                 }
             }
@@ -1505,7 +1505,7 @@ bool StorageMaterializedView::copyHasOwnData() const
     auto view_id = getStorageID();
     auto create_query = DatabaseCatalog::instance().getDatabase(view_id.database_name)->getCreateTableQuery(view_id.table_name, getContext());
     const auto * storage = create_query->as<const ASTCreateQuery &>().getTargetInnerEngine(ViewTarget::To);
-    return storage && storage->engine && StorageFactory::instance().copyHasOwnData(*storage->engine, getContext());
+    return storage && storage->engine && StorageFactory::instance().copyHasOwnData(*storage->engine);
 }
 
 StoragePtr StorageMaterializedView::getTargetTable() const

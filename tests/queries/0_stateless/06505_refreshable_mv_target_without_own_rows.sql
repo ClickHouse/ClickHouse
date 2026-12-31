@@ -84,10 +84,13 @@ SET enable_time_series_table = 1;
 CREATE TABLE samples (id UUID, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp);
 CREATE TABLE ts_external ENGINE = TimeSeries SETTINGS version = 9 SAMPLES samples;
 CREATE TABLE ts_buffer ENGINE = TimeSeries SETTINGS version = 9 SAMPLES ENGINE = Buffer(currentDatabase(), 'samples', 1, 100, 100, 100, 100, 100000, 100000);
+CREATE TABLE ts_expression ENGINE = TimeSeries SETTINGS version = 9
+    SAMPLES ENGINE = Buffer(currentDatabase(), if(currentDatabase() = 'default', '', 'samples'), 1, 100, 100, 100, 100, 100000, 100000);
 CREATE TABLE ts_inner ENGINE = TimeSeries;
 CREATE TABLE ts_src (a UInt64) ENGINE = MergeTree ORDER BY a;
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO ts_external EMPTY AS SELECT 'm' AS metric_name; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO ts_buffer EMPTY AS SELECT 'm' AS metric_name; -- { serverError BAD_ARGUMENTS }
+CREATE MATERIALIZED VIEW v REFRESH AFTER 1 YEAR TO ts_expression EMPTY AS SELECT 'm' AS metric_name; -- { serverError BAD_ARGUMENTS }
 CREATE MATERIALIZED VIEW v_ts REFRESH AFTER 1 YEAR TO ts_inner EMPTY AS
     SELECT 'm' AS metric_name, map('k', 'v')::Map(String, String) AS tags, [(toDateTime64(a, 3), a::Float64)] AS samples FROM ts_src
     SETTINGS enable_time_series_table = 1;
@@ -123,6 +126,6 @@ DROP TABLE v;
 RESTORE TABLE v FROM Memory('v') FORMAT Null;
 SELECT 'restored', name FROM system.tables WHERE database = currentDatabase() AND name = 'v';
 
-DROP TABLE v, v_buffer, v_append_kafka_inner, v_append_kafka, v_append, v_ts, v_inner, rmv_inner, mv_inner, mv_buffer, mv_to, ts_inner, ts_buffer, ts_external, ts_src, samples;
+DROP TABLE v, v_buffer, v_append_kafka_inner, v_append_kafka, v_append, v_ts, v_inner, rmv_inner, mv_inner, mv_buffer, mv_to, ts_inner, ts_expression, ts_buffer, ts_external, ts_src, samples;
 DROP TABLE t_keeper_map, t_kafka, t_arrow_flight, t_redis, t_jdbc, t_odbc, t_sqlite;
 DROP TABLE t_alias, t, t_distributed, t_buffer, t_mysql_function, t_postgresql, t_mysql, base, src;
