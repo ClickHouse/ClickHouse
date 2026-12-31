@@ -2595,6 +2595,7 @@ def test_s3_table_function_server_credentials_anonymous_on_reload(started_cluste
     tables = {
         "t_s3_function_reload": f"s3('{endpoint}/{path}', 'CSV', 'x UInt8')",
         "t_url_function_reload": f"url('s3://{path}', 'CSV', 'x UInt8')",
+        "t_s3_function_no_structure_reload": f"s3('{endpoint}/{path}', 'CSV')",
     }
     # Sorted after `use_environment_credentials.xml`.
     config_path = "/etc/clickhouse-server/config.d/zz_table_function_reload.xml"
@@ -2618,9 +2619,10 @@ def test_s3_table_function_server_credentials_anonymous_on_reload(started_cluste
         for table, function in tables.items():
             error = instance.query_and_get_error(f"SELECT * FROM {table}")
             assert "HTTP response code: 403" in error and "(S3_ERROR)" in error, error
-            # A new table is still refused.
-            error = instance.query_and_get_error(f"CREATE TABLE {table}_new (x UInt8) AS {function}")
-            assert "(ACCESS_DENIED)" in error, error
+            # A new table is still refused, except without a structure: that one creates its client at the first read.
+            if table != "t_s3_function_no_structure_reload":
+                error = instance.query_and_get_error(f"CREATE TABLE {table}_new (x UInt8) AS {function}")
+                assert "(ACCESS_DENIED)" in error, error
     finally:
         instance.exec_in_container(["rm", "-f", config_path])
         instance.query("SYSTEM RELOAD CONFIG")
