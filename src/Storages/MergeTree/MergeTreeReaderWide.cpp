@@ -419,7 +419,8 @@ void MergeTreeReaderWide::setRowsKeptByFilter(const PaddedPODArray<UInt64> * row
     {
         if (requested == getColumns().end())
             return;
-        const auto & name = (requested++)->name;
+        const auto & name = requested->name;
+        ++requested;
         if (!isColumnFilledAfterReading(pos))
             continue;
         const bool filled_from_positions_or_part = column_kinds[pos].absent_from_part && !storage_columns.has(name)
