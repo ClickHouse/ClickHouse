@@ -8855,6 +8855,25 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                                 command.data_type->getName(),
                                 backQuoteIfNeed(index.name));
                     }
+
+                    /// The mutation makes every `Bool` in the column 0 or 1, and an old part can have other bytes in one that orders rows.
+                    Names ordering_subcolumns;
+                    if (auto it = column_to_subcolumns_used_in_keys.find(command.column_name); it != column_to_subcolumns_used_in_keys.end())
+                        ordering_subcolumns = it->second;
+                    if (belongs_to(version_column, command.column_name))
+                        ordering_subcolumns.push_back(version_column->name);
+                    for (const auto & name : ordering_subcolumns)
+                    {
+                        const auto subcolumn = new_metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                        if (subcolumn && convertsToBool(*replaceBoolWithUInt8(subcolumn->type), *subcolumn->type))
+                            throw Exception(
+                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                                "ALTER of column {} from {} to {} is forbidden because its subcolumn {} is used in a key or as the version",
+                                backQuoteIfNeed(command.column_name),
+                                old_type->second->getName(),
+                                command.data_type->getName(),
+                                backQuoteIfNeed(name));
+                    }
                 }
             }
 

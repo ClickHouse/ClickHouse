@@ -123,6 +123,17 @@ CREATE TABLE ver (k UInt32, v UInt8) ENGINE = ReplacingMergeTree(v) ORDER BY k;
 ALTER TABLE ver MODIFY COLUMN v Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE ver_sub (k UInt32, t Tuple(v UInt8)) ENGINE = ReplacingMergeTree(t.v) ORDER BY k;
 ALTER TABLE ver_sub MODIFY COLUMN t Tuple(v Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- The mutation makes every `Bool` in the column 0 or 1, so none of them may be in a key or be the version.
+CREATE TABLE keyed_sub (t Tuple(k Bool, v UInt8)) ENGINE = MergeTree ORDER BY t.k;
+ALTER TABLE keyed_sub MODIFY COLUMN t Tuple(k Bool, v Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE pkeyed_sub (t Tuple(k Bool, v UInt8)) ENGINE = MergeTree PARTITION BY t.k ORDER BY tuple();
+ALTER TABLE pkeyed_sub MODIFY COLUMN t Tuple(k Bool, v Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE ver_sub_bool (k UInt32, t Tuple(v Bool, o UInt8)) ENGINE = ReplacingMergeTree(t.v) ORDER BY k;
+ALTER TABLE ver_sub_bool MODIFY COLUMN t Tuple(v Bool, o Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE keyed_sub_int (t Tuple(k UInt8, v UInt8)) ENGINE = MergeTree ORDER BY t.k SETTINGS index_granularity = 1;
+INSERT INTO keyed_sub_int VALUES ((1, 0)), ((2, 2)), ((3, 3));
+ALTER TABLE keyed_sub_int MODIFY COLUMN t Tuple(k UInt8, v Bool) SETTINGS mutations_sync = 2;
+SELECT t.k, toUInt8(t.v) FROM keyed_sub_int WHERE t.k = 2;
 CREATE TABLE ver_vc (k UInt32, s Int8, v UInt8) ENGINE = VersionedCollapsingMergeTree(s, v) ORDER BY k;
 ALTER TABLE ver_vc MODIFY COLUMN v Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE back (id UInt32, active Bool) ENGINE = MergeTree ORDER BY id;
@@ -196,5 +207,5 @@ SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT material
 
 DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
 DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, m_dist, legacy;
-DROP TABLE pending, flags, renamed, flags_saf, there_and_back, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
+DROP TABLE pending, flags, renamed, flags_saf, there_and_back, keyed, keyed_lc, pkeyed, keyed_sub, pkeyed_sub, keyed_sub_int, ver, ver_sub, ver_sub_bool, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
 DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;
