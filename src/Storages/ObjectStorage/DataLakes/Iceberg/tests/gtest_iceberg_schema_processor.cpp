@@ -566,122 +566,6 @@ TEST(IcebergSchemaProcessor, GetSimpleTypeDecimalSignOnlyScaleThrows)
     EXPECT_THROW(IcebergSchemaProcessor::getSimpleType("decimal(20,+)"), DB::Exception);
 }
 
-/// A ClickHouse identifier resolves a flattened name to one column or subcolumn, so a name that two
-/// of them share denotes neither. Here a top-level field literally named `s.c` and the `c` element of
-/// the struct `s` both flatten to `s.c`, while the sibling element `s.d` stays unambiguous.
-TEST(IcebergSchemaProcessor, FlatNameSharedByTopLevelFieldAndStructElement)
-{
-    auto schema = parseSchema(R"json({"schema-id":0,"fields":[
-        {"id":1,"name":"id","required":false,"type":"long"},
-        {"id":2,"name":"s","required":false,"type":{"type":"struct","fields":[
-            {"id":3,"name":"c","required":false,"type":"string"},
-            {"id":4,"name":"d","required":false,"type":"long"}]}},
-        {"id":5,"name":"s.c","required":false,"type":"string"}]})json");
-    IcebergSchemaProcessor processor;
-    processor.addIcebergTableSchema(schema);
-
-    EXPECT_FALSE(processor.flatNameIdentifiesOneColumn(0, "s.c"));
-    EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s.d"));
-    EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s"));
-    EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "id"));
-
-    /// The element path tells the two fields apart.
-    EXPECT_EQ(processor.tryGetFieldIdByPath(0, {"s", "c"}), 3);
-    EXPECT_EQ(processor.tryGetFieldIdByPath(0, {"s.c"}), 5);
-    EXPECT_FALSE(processor.tryGetFieldIdByPath(0, {"s", "c", "d"}).has_value());
-    EXPECT_FALSE(processor.tryGetFieldIdByPath(1, {"s", "c"}).has_value());
-}
-
-/// Subcolumn flattening reaches through an array of structs, so the `b` element of the `s.a` element
-/// struct occupies the flattened name `s.a.b` beside the sibling element literally named `a.b`. Their
-/// Iceberg full names differ (`s.a.element.b` and `s.a.b`), so field bookkeeping does not see the clash.
-TEST(IcebergSchemaProcessor, FlatNameSharedByArrayDescendantAndStructElement)
-{
-    auto schema = parseSchema(R"json({"schema-id":0,"fields":[
-        {"id":1,"name":"id","required":false,"type":"long"},
-        {"id":2,"name":"s","required":false,"type":{"type":"struct","fields":[
-            {"id":3,"name":"a","required":false,"type":{"type":"list","element-id":4,"element-required":false,
-                "element":{"type":"struct","fields":[{"id":5,"name":"b","required":false,"type":"long"}]}}},
-            {"id":6,"name":"a.b","required":false,"type":"long"}]}}]})json");
-    IcebergSchemaProcessor processor;
-    processor.addIcebergTableSchema(schema);
-
-    EXPECT_FALSE(processor.flatNameIdentifiesOneColumn(0, "s.a.b"));
-    EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s.a"));
-}
-
-/// A name no column or subcolumn of the schema flattens to is not identified either, so an absent
-/// name is declined rather than read as unambiguous.
-TEST(IcebergSchemaProcessor, FlatNameAbsentFromSchemaIsNotIdentified)
-{
-    auto schema = parseSchema(R"json({"schema-id":0,"fields":[
-        {"id":1,"name":"id","required":false,"type":"long"},
-        {"id":2,"name":"s","required":false,"type":{"type":"struct","fields":[
-            {"id":3,"name":"c","required":false,"type":"string"}]}}]})json");
-    IcebergSchemaProcessor processor;
-    processor.addIcebergTableSchema(schema);
-
-    EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s.c"));
-    EXPECT_FALSE(processor.flatNameIdentifiesOneColumn(0, "no.such.name"));
-}
-
-/// The census counts names rather than marking them, and the paths outlive nothing, so both have to
-/// go when a metadata.json copy replaces a schema that came from a manifest header: a retained count
-/// reads as a second column sharing the name, and a retained path describes a field that is gone.
-TEST(IcebergSchemaProcessor, ReplacingManifestSchemaDropsFlatNamesAndPaths)
-{
-    auto from_manifest = parseSchema(R"json({"schema-id":0,"fields":[
-        {"id":1,"name":"s","required":false,"type":{"type":"struct","fields":[
-            {"id":2,"name":"c","required":false,"type":"string"},
-            {"id":3,"name":"dropped","required":false,"type":"long"}]}}]})json");
-    auto from_metadata = parseSchema(R"json({"schema-id":0,"fields":[
-        {"id":1,"name":"s","required":false,"type":{"type":"struct","fields":[
-            {"id":2,"name":"c","required":false,"type":"string"}]}}]})json");
-    IcebergSchemaProcessor processor;
-    processor.addIcebergTableSchema(
-        from_manifest, IcebergSchemaProcessor::SchemaSource::ManifestFile, /*tolerate_conflicting_manifest_schemas=*/true);
-    ASSERT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s.c"));
-    ASSERT_EQ(processor.getFieldPath(0, 3), (DB::Names{"s", "dropped"}));
-
-    processor.addIcebergTableSchema(from_metadata);
-
-    EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s.c"));
-    EXPECT_EQ(processor.getFieldPath(0, 2), (DB::Names{"s", "c"}));
-    EXPECT_FALSE(processor.tryGetFieldCharacteristics(0, 3).has_value());
-    EXPECT_THROW(processor.getFieldPath(0, 3), DB::Exception);
-}
-
-/// A manifest schema without `schema-id` gets 0 only when metadata.json binds 0 to the same fields; every other schema gets a
-/// negative id derived from its fields, the same in every processor, so a cluster function worker can register it by itself.
-TEST(IcebergSchemaProcessor, ManifestSchemasWithoutIdGetDistinctIds)
-{
-    const std::string current = R"json({"fields":[{"id":1,"name":"new_name","required":false,"type":"int"}]})json";
-    const std::string old = R"json({"fields":[{"id":1,"name":"old_name","required":false,"type":"int"}]})json";
-    const std::string older = R"json({"fields":[{"id":1,"name":"oldest_name","required":false,"type":"int"}]})json";
-
-    IcebergSchemaProcessor processor;
-    processor.addIcebergTableSchema(parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"new_name","required":false,"type":"int"}]})json"));
-    EXPECT_EQ(processor.addIcebergTableSchemaWithoutId(parseSchema(current)), 0);
-    const Int32 old_id = processor.addIcebergTableSchemaWithoutId(parseSchema(old));
-    const Int32 older_id = processor.addIcebergTableSchemaWithoutId(parseSchema(older));
-    EXPECT_LT(old_id, 0);
-    EXPECT_LT(older_id, 0);
-    EXPECT_NE(old_id, older_id);
-    EXPECT_EQ(processor.addIcebergTableSchemaWithoutId(parseSchema(old)), old_id);
-    EXPECT_EQ(processor.getClickHouseTableSchemaById(0)->front().name, "new_name");
-    EXPECT_EQ(processor.getClickHouseTableSchemaById(old_id)->front().name, "old_name");
-    EXPECT_EQ(processor.getClickHouseTableSchemaById(older_id)->front().name, "oldest_name");
-
-    /// Another processor, which meets the schemas in another order.
-    IcebergSchemaProcessor worker;
-    worker.addIcebergTableSchema(parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"new_name","required":false,"type":"int"}]})json"));
-    EXPECT_EQ(worker.addIcebergTableSchemaWithoutId(parseSchema(older)), older_id);
-    EXPECT_EQ(worker.addIcebergTableSchemaWithoutId(parseSchema(old)), old_id);
-
-    /// A placeholder without fields is not registered.
-    EXPECT_EQ(processor.addIcebergTableSchemaWithoutId(parseSchema(R"json({"fields":[]})json")), 0);
-}
-
 /// A copy of a schema in a manifest header carries no `initial-default`: the identical metadata.json copy replaces it,
 /// so a field added with a default reads as that default even if the manifest header copy was registered first.
 TEST(IcebergSchemaProcessor, MetadataSchemaWithInitialDefaultReplacesIdenticalManifestHeader)
@@ -702,7 +586,7 @@ TEST(IcebergSchemaProcessor, MetadataSchemaWithInitialDefaultReplacesIdenticalMa
     ASSERT_NE(dag, nullptr);
     EXPECT_NE(dag.get(), stale_dag.get());
 
-    auto type = DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeInt32>());
+    auto type = std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeInt32>());
     auto column = type->createColumn();
     column->insert(DB::Field(1));
     DB::Block block{{std::move(column), type, "i"}};

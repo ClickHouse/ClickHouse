@@ -2,12 +2,8 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromFileView.h>
-#include <IO/ReadPipeline.h>
 
-#include <algorithm>
-#include <bit>
 #include <filesystem>
-#include <limits>
 
 namespace DB
 {
@@ -58,27 +54,15 @@ static void assertFileNameIsRelativeAndContained(const String & file_name)
 PackedFilesIO::Index PackedFilesReader::readIndex(ReadBuffer & in)
 {
     UInt8 version = 0;
-    readBinaryLittleEndian(version, in);
+    readIntBinary(version, in);
 
     if (version > PackedFilesIO::MAX_VERSION)
         throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION,
             "Unknown format ({}) of packed data", std::to_string(version));
 
     PackedFilesIO::Index index;
-    UInt64 num_files = 0;
-    readBinaryLittleEndian(num_files, in);
-
-    /// Old s390x parts stored the entire directory in native order, with no change of version.
-    /// For a non-empty directory of up to `UINT32_MAX` files the two encodings are disjoint.
-    auto byte_order = std::endian::little;
-    if constexpr (std::endian::native == std::endian::big)
-    {
-        if (num_files && std::byteswap(num_files) <= std::numeric_limits<UInt32>::max())
-        {
-            num_files = std::byteswap(num_files);
-            byte_order = std::endian::big;
-        }
-    }
+    size_t num_files = 0;
+    readIntBinary(num_files, in);
 
     for (size_t i = 0; i < num_files; ++i)
     {
@@ -86,10 +70,10 @@ PackedFilesIO::Index PackedFilesReader::readIndex(ReadBuffer & in)
         PackedFilesIO::FileOffset offset{};
 
         readStringBinary(file_name, in);
-        readBinaryEndian(offset.offset, in, byte_order);
-        readBinaryEndian(offset.size, in, byte_order);
+        readIntBinary(offset.offset, in);
+        readIntBinary(offset.size, in);
         if (version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE)
-            readBinaryEndian(offset.uncompressed_size, in, byte_order);
+            readIntBinary(offset.uncompressed_size, in);
 
         assertFileNameIsRelativeAndContained(file_name);
 
@@ -140,27 +124,11 @@ Names PackedFilesReader::getFileNames() const
     return res;
 }
 
-ReadSettings PackedFilesReader::disableDirectIOAndMmap(ReadSettings settings)
+static ReadSettings patchSettings(ReadSettings settings)
 {
     settings.local_fs_settings.direct_io_threshold = 0;
     if (settings.local_fs_settings.method == LocalFSReadMethod::mmap)
         settings.local_fs_settings.method = LocalFSReadMethod::pread;
-    return settings;
-}
-
-static ReadSettings patchSettings(ReadSettings settings, size_t file_size)
-{
-    settings = PackedFilesReader::disableDirectIOAndMmap(settings);
-
-    /// The buffers for reading a separate file are not larger than the file. Here the file on disk is the whole
-    /// archive, so bound them by the size of the file inside it: nothing is read past its end anyway, see
-    /// `ReadBufferFromFileView`. It matters with the filesystem cache, where the buffer may grow up to
-    /// `large_buffer_size`: otherwise every stream of a data part in packed storage takes a buffer of the full
-    /// size and one more for the prefetch, however small its file is.
-    settings = settings.adjustBufferSize(file_size);
-    settings.remote_fs_settings.large_buffer_size
-        = std::min(std::max<size_t>(1, file_size), settings.remote_fs_settings.large_buffer_size);
-
     return settings;
 }
 
@@ -181,18 +149,8 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// ReadBufferFromFileView doesn't support reading with mmap and direct io methods, because
     /// they require special alignment which cannot be achieved while reading archive file.
     /// So just disable them.
-    ReadPipeline pipeline;
-    disk->prepareRead(data_file_name, patchSettings(settings, size), read_hint, pipeline);
-    /// The view sets no cache bounds: the cache aligns the reads of the file as for any file, so that it also caches the
-    /// small files next to it in the archive for their reads.
-    pipeline.boundEncryptionHeaderRead();
-    return viewMember(pipeline.build(), file_name, offset, size);
-}
-
-std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::viewMember(
-    std::unique_ptr<ReadBufferFromFileBase> archive_buffer, const String & member_name, size_t offset, size_t size)
-{
-    return std::make_unique<ReadBufferFromFileView>(std::move(archive_buffer), member_name, offset, offset + size);
+    auto in = disk->readFile(data_file_name, patchSettings(settings), read_hint);
+    return std::make_unique<ReadBufferFromFileView>(std::move(in), file_name, offset, offset + size);
 }
 
 }

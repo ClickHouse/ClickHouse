@@ -129,8 +129,6 @@ public:
 
     /// Returns attached query context or nullptr if there is no query context
     static ContextPtr tryGetQueryContext();
-    /// Whether `context` has the owner of the query context of the thread, or is empty if the thread has none. Does not lock it.
-    [[nodiscard]] static bool isQueryContext(const ContextWeakPtr & context);
 
     static std::string_view getQueryId();
 

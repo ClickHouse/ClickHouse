@@ -1,5 +1,5 @@
 #pragma once
-#include <Common/ListWithMemoryTracking.h>
+#include <list>
 #include <memory>
 
 namespace DB
@@ -57,10 +57,6 @@ bool isTableNodeEligibleForParallelReplicas(const TableNode & table_node, const 
 /// Same, resolving a View / MaterializedView storage to the table that would actually be read.
 bool canUseTableForParallelReplicas(const TableNode & table_node, const ContextPtr & context);
 
-/// Whether concatenating the results of the query run by each replica on its share of the rows gives the result
-/// of the query: it does not aggregate, number, sort, deduplicate, limit or skip rows.
-bool canRunQueryOnEachReplicaShare(const QueryNode & query_node);
-
 /// Find a UNION node whose every child query reads from a table eligible for parallel replicas.
 /// Used for views with UNION ALL where each branch reads from a separate MergeTree table.
 const UnionNode * findTableUnionForParallelReplicas(const QueryTreeNodePtr & query_tree_node, const SelectQueryOptions & select_query_options);
@@ -82,7 +78,7 @@ class PlannerContext;
 using PlannerContextPtr = std::shared_ptr<PlannerContext>;
 
 struct StorageLimits;
-using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
+using StorageLimitsList = std::list<StorageLimits>;
 
 /// Execute QueryNode with parallel replicas up to WithMergableStage and return a plan.
 /// This method does not check that QueryNode is valid. Ideally it should be a result of findParallelReplicasQuery.

@@ -25,7 +25,7 @@ SET
   automatic_parallel_replicas_mode = 0;
 
 -- Three-way join written as `(a JOIN b) JOIN c` with `a` (100 rows) < `b` (1000) < `c` (100000).
--- A join of two tables can only swap its sides, so this test forces
+-- The 2-table swap can also go through the legacy `optimizeJoinLegacy` path, so this test forces
 -- `query_plan_optimize_join_order_algorithm='dpsize'` and uses a 3-way join to exercise the actual
 -- DP optimizer (`query_graph_size_limit > 2` in `optimizeJoinLogicalImpl`).
 SELECT count() FROM pr_dp_a AS a JOIN pr_dp_b AS b ON a.x = b.x JOIN pr_dp_c AS c ON b.x = c.x
@@ -43,7 +43,7 @@ SELECT ProfileEvents['ParallelReplicasQueryCount'] > 0, ProfileEvents['JoinReord
 FROM system.query_log
 WHERE log_comment = '04277_dp_reorder' AND type = 'QueryFinish'
   AND current_database = currentDatabase() AND is_initial_query
-  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE pr_dp_a;

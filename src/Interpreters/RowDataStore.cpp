@@ -2,14 +2,13 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Interpreters/RowDataStore.h>
-#include <Core/Block.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/TableJoin.h>
 #include <base/types.h>
 #include <base/PackedStringRef.h>
 #include <base/unaligned.h>
@@ -53,16 +52,7 @@ void gatherFieldRows(const IColumn & column, const RowDataStore::FieldLayout & f
     const IColumn * tuple_column = &column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        if (const auto * null_map = nullable->tryGetNullMapColumn())
-        {
-            null_map->gatherRangeIntoRows(dst, row_length, field.offset, start, length, overflow_cursor, /*null_map=*/ nullptr);
-        }
-        else
-        {
-            /// A column without a null map has no NULLs.
-            for (size_t row = 0; row < length; ++row)
-                dst[row * row_length + field.offset] = 0;
-        }
+        nullable->getNullMapColumn().gatherRangeIntoRows(dst, row_length, field.offset, start, length, overflow_cursor, /*null_map=*/ nullptr);
         tuple_column = &nullable->getNestedColumn();
     }
 
@@ -78,7 +68,7 @@ void doGatherRows(const RowDataStore::RowLayout & layout, size_t row_length, con
 }
 
 /// Reads the rows of `row_store` back into columns through the join's gather kernels.
-MutableColumns doScatterRows(const RowDataStore & row_store, const RowDataStore::RowLayout & layout, size_t row_length, PaddedSpan<const UInt64> words)
+MutableColumns doScatterRows(const RowDataStore & row_store, const RowDataStore::RowLayout & layout, size_t row_length, const PaddedPODArray<UInt64> & words)
 {
     MutableColumns columns(layout.size());
     for (size_t i = 0; i < layout.size(); ++i)
@@ -232,9 +222,6 @@ std::shared_ptr<RowDataStore> RowDataStore::create(const RowLayoutPtr & layout, 
         materialized_columns.push_back(col->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
 
     auto row_store = std::make_shared<RowDataStore>(layout);
-    row_store->field_byte_sizes.reserve(materialized_columns.size());
-    for (const auto & col : materialized_columns)
-        row_store->field_byte_sizes.push_back(col->byteSize());
     if (!materialized_columns.empty() && !materialized_columns[0]->empty())
         row_store->gatherRows(materialized_columns, 0, materialized_columns[0]->size());
     return row_store;
@@ -279,7 +266,7 @@ MutableColumns RowDataStore::scatterRows(size_t start, size_t length) const
     return doScatterRows(*this, *layout, row_length, words);
 }
 
-MutableColumns RowDataStore::scatterRows(PaddedSpan<const UInt64> row_nums) const
+MutableColumns RowDataStore::scatterRows(const PaddedPODArray<UInt64> & row_nums) const
 {
     PaddedPODArray<UInt64> words(row_nums.size());
     for (size_t i = 0; i < row_nums.size(); ++i)
@@ -324,29 +311,29 @@ size_t rowStoreBatchSize(size_t row_length)
     return std::max<size_t>(1, batch_bytes / std::max<size_t>(row_length, CH_CACHE_LINE_SIZE));
 }
 
-VectorWithMemoryTracking<size_t> computeRowStoreCandidateColumns(
-    const JoinSpec & spec, const VectorWithMemoryTracking<Float64> & right_column_avg_bytes, UInt64 right_rows, UInt64 min_string_column_bytes)
+NameSet computeRowStoreCandidateColumns(
+    const TableJoin & table_join, const Block & right_sample_block, UInt64 right_rows, UInt64 min_string_column_bytes)
 {
     /// ANY joins materialize eagerly and don't run the batched fill the row store accelerates.
-    if (spec.kind == JoinKind::Cross || spec.strictness == JoinStrictness::Any || spec.clauses.empty() || spec.mixed)
+    if (table_join.kind() == JoinKind::Cross || table_join.strictness() == JoinStrictness::Any
+        || table_join.getClauses().empty() || table_join.getMixedJoinExpression())
         return {};
 
-    VectorWithMemoryTracking<size_t> columns;
-    for (size_t position = 0; position < spec.right_header->columns(); ++position)
+    NameSet columns;
+    for (const auto & column : right_sample_block)
     {
-        const auto & column = spec.right_header->getByPosition(position);
         const auto nested = removeNullable(column.type)->createColumn();
         if (typeid_cast<const ColumnString *>(nested.get()))
         {
             /// The average comes from the statistics and includes the 8-byte offset. 0 means the average is unknown.
-            const Float64 avg_value_bytes = right_column_avg_bytes.empty() ? 0 : right_column_avg_bytes.at(position);
+            const Float64 avg_value_bytes = table_join.getRightColumnAvgBytes(column.name);
             if (min_string_column_bytes != 0 && avg_value_bytes > 0
                 && avg_value_bytes <= UnhashedPackedStringRef::MAX_SMALL_LEN + sizeof(ColumnString::Offset)
                 && static_cast<Float64>(right_rows) * avg_value_bytes >= static_cast<Float64>(min_string_column_bytes))
-                columns.push_back(position);
+                columns.insert(column.name);
         }
         else if (isSupportedFixedType(column.type))
-            columns.push_back(position);
+            columns.insert(column.name);
     }
     return columns;
 }

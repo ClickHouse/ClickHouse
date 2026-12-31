@@ -2,7 +2,6 @@
 
 #include <limits>
 #include <optional>
-#include <set>
 
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
@@ -15,8 +14,7 @@
 namespace DB
 {
 
-struct JoinParameters;
-struct JoinSpec;
+class TableJoin;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
 class RowBitmaps;
@@ -32,9 +30,9 @@ class MergeJoin : public IJoin
 public:
     static constexpr Int32 nulls_direction = -1;
 
-    /// `size_limits_override` replaces the `max_rows_in_join` / `max_bytes_in_join` limits of
-    /// `parameters_`.
-    MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_block, std::optional<SizeLimits> size_limits_override = {});
+    /// `size_limits_override` replaces the `max_rows_in_join` / `max_bytes_in_join` limits of the
+    /// TableJoin.
+    MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block, std::optional<SizeLimits> size_limits_override = {});
 
     /// State of the order-preserving probe of one left block (`keep_left_block_order` mode).
     /// Filled by `matchInOrder`, drained by `emitInOrder`, and carried across continuation
@@ -108,11 +106,13 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
-    const JoinParameters & getParameters() const override { return *parameters; }
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
-    bool addChunk(Chunk chunk, JoinBuildContext context) override;
-    JoinResultPtr joinChunk(Chunk chunk) override;
+    const TableJoin & getTableJoin() const override { return *table_join; }
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
+    void checkTypesOfKeys(const Block & block) const override;
+    JoinResultPtr joinBlock(Block block) override;
     void joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> & not_processed);
+
+    void setTotals(const Block &) override;
 
     bool hasPostBuildPhase() const override { return true; }
     void runPostBuildPhase() override;
@@ -120,9 +120,12 @@ public:
     size_t getTotalRowCount() const override { return right_blocks.row_count; }
     size_t getTotalByteCount() const override { return right_blocks.bytes; }
     /// Has to be called only after `runPostBuildPhase`
-    bool alwaysReturnsEmptySet() const override;
+    bool alwaysReturnsEmptySet() const override
+    {
+        return (is_right || is_inner || (is_left && is_semi_join)) && min_max_right_blocks.empty();
+    }
 
-    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override;
+    IBlocksStreamPtr getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override;
 
     StepAnalysisReport getAnalysisReport() const override;
 
@@ -131,7 +134,7 @@ public:
     /// away instead of waiting for the size limits to trip.
     void spillRightBlocksToDisk();
 
-    static bool isSupported(const JoinSpec & join_spec);
+    static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
     static bool isSupported(JoinKind kind, JoinStrictness strictness);
 
 private:
@@ -160,32 +163,28 @@ private:
     using Cache = CacheBase<size_t, Block, std::hash<size_t>, BlockByteWeight>;
 
     mutable SharedMutex rwlock;
-    JoinParametersPtr parameters;
+    std::shared_ptr<TableJoin> table_join;
     SizeLimits size_limits;
     SortDescription left_sort_description;
     SortDescription right_sort_description;
-    /// The columns of the right input, and then the condition key if the join has one.
+    SortDescription left_merge_description;
+    SortDescription right_merge_description;
     Block right_sample_block;
+    Block right_table_keys;
     /// Columns from right side of join, both key and additional
     Block right_columns_to_add;
-    VectorWithMemoryTracking<size_t> right_columns_to_add_positions;
     SortedBlocksWriter::Blocks right_blocks;
 
-    VectorWithMemoryTracking<size_t> left_key_positions;
-    VectorWithMemoryTracking<size_t> right_key_positions;
+    Names key_names_right;
+    Names key_names_left;
 
     /// Additional conditions for rows to join from JOIN ON section.
     /// Only rows where conditions are met can be joined.
-    std::optional<size_t> left_condition;
-    std::optional<size_t> right_condition;
-    String left_condition_key_name;
-    String right_condition_key_name;
+    String mask_column_name_left;
+    String mask_column_name_right;
 
-    /// The left columns that the result does not have, and the condition key.
-    std::set<size_t> left_positions_to_remove;
-
-    /// The keys of the first and of the last row of each right block.
-    VectorWithMemoryTracking<Columns> min_max_right_blocks;
+    Blocks min_max_right_blocks;
+    std::shared_ptr<SortedBlocksBuffer> left_blocks_buffer;
     std::shared_ptr<RowBitmaps> used_rows_bitmap;
     /// INNER ANY must emit one row per KEY, not one row per matching left row - the semantics
     /// `HashJoin` implements with a claim-once flag per hash-table entry. Here the claim target
@@ -219,6 +218,11 @@ private:
     const bool is_left;
     const bool is_right;
     const bool is_full;
+    /// Mirror of `HashJoin::canRemoveColumnsFromLeftBlock`: the join emits only the output left
+    /// columns, matching the hash join's layout (and the plan's join output header) exactly -
+    /// required for the `SpillingHashJoin` fallback, whose header the plan computes from the
+    /// hash join. See `removeNonOutputLeftColumns`.
+    const bool prune_left_columns;
     bool keep_left_block_order = false;
     const size_t max_joined_block_rows;
     /// Byte cap of one output chunk, honored by the order-preserving probe (the classic probe
@@ -237,9 +241,12 @@ private:
     std::atomic<UInt64> total_left_rows{0};
     std::atomic<UInt64> matched_left_rows{0};
 
+    Names lowcard_right_keys;
+
     LoggerPtr log;
 
     void changeLeftColumns(Block & block, MutableColumns && columns) const;
+    void removeNonOutputLeftColumns(Block & block) const;
     void addRightColumns(Block & block, MutableColumns && columns);
 
     template <bool is_all>
@@ -290,8 +297,8 @@ private:
 
     void initRightTableWriter();
 
-    bool hasConditionKey() const;
-    void addConditionKey(Block & block, JoinTableSide side) const;
+    bool needConditionJoinColumn() const;
+    void addConditionJoinColumn(Block & block, JoinTableSide block_side) const;
 };
 
 }

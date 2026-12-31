@@ -21,6 +21,9 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+class TableJoin;
+class IJoin;
+using JoinPtr = std::shared_ptr<IJoin>;
 struct ColumnSize;
 
 class ExpressionActions;
@@ -42,9 +45,6 @@ public:
         /// True if there is another action which will use this column.
         /// Otherwise column will be removed.
         bool needed_later = false;
-        /// True if no other argument of the action has the same position, so the column can be moved to the arguments
-        /// of the function and back.
-        bool unique_in_action = false;
     };
 
     using Arguments = std::vector<Argument>;
@@ -90,8 +90,6 @@ private:
     NamesAndTypesList required_columns;
     NameToInputMap input_positions;
     ColumnNumbers result_positions;
-    /// Whether `result_positions[i]` is the last occurrence of its position in `result_positions`.
-    VectorWithMemoryTracking<bool> result_position_is_last_use;
     Block sample_block;
 
     bool project_inputs = false;
@@ -126,22 +124,15 @@ public:
     /// pass available virtual columns, which cannot be moved in case they are
     /// used multiple times.
     /// @param is_cancelled - optional flag checked after each action.
-    /// @param check_query_cancellation - also check the cancellation state of the current query after each action
-    /// and throw its cause (e.g. `TIMEOUT_EXCEEDED`). Off by default, because it is not free on the per-block path.
     void execute(
         Block & block,
         size_t & num_rows,
         bool dry_run = false,
         bool allow_duplicates_in_input = false,
-        const std::atomic<bool> * is_cancelled = nullptr,
-        bool check_query_cancellation = false) const;
+        const std::atomic<bool> * is_cancelled = nullptr) const;
     /// The same, but without `num_rows`. If result block is empty, adds `_dummy` column to keep block size.
-    void execute(
-        Block & block,
-        bool dry_run = false,
-        bool allow_duplicates_in_input = false,
-        const std::atomic<bool> * is_cancelled = nullptr,
-        bool check_query_cancellation = false) const;
+    void
+    execute(Block & block, bool dry_run = false, bool allow_duplicates_in_input = false, const std::atomic<bool> * is_cancelled = nullptr) const;
 
     /// Positional execution for callers whose input structure is fixed (e.g. ExpressionTransform).
     ///
@@ -153,10 +144,6 @@ public:
     /// `executeOnColumns` consumes `columns` (chunk data, in `header` order) and returns the result
     /// columns in `getSampleBlock()` order. It assumes `allow_duplicates_in_input == false`.
     [[nodiscard]] VectorWithMemoryTracking<ssize_t> getInputPositions(const Block & header) const;
-    /// The same mapping for inputs that are bound already: `bound_positions[i]` is the position in `header`
-    /// that input `i` of the DAG reads, if any. Throws unless each position is a column of `header` that one input reads.
-    [[nodiscard]] VectorWithMemoryTracking<ssize_t> getInputPositions(
-        const Block & header, const ActionsDAG::InputPositions & bound_positions) const;
     Columns executeOnColumns(
         Columns columns,
         const Block & header,
@@ -177,9 +164,6 @@ public:
 
     [[nodiscard]] JSONBuilder::ItemPtr toTree() const;
 
-    /// Throws the cancellation cause of the current query if `execute` was asked to check it (see `check_query_cancellation`).
-    static void checkQueryCancellationIfRequested();
-
     /// Find the column with the smallest estimated in-memory size.
     /// When skip_subcolumns=true (default), meta-subcolumns like .size0/.keys
     /// are skipped — correct for storage column lists but not for subquery
@@ -190,11 +174,6 @@ public:
     /// uncompressed size> among the columns in `column_sizes`, otherwise `getSmallestColumn`.
     static NameAndTypePair getCheapestColumnToRead(
         const NamesAndTypesList & columns, const std::unordered_map<std::string, ColumnSize> & column_sizes, bool skip_subcolumns = true);
-
-    /// Nodes executed lazily (inside a short-circuit argument) that cannot be executed on all rows, see `canBeExecutedOnMoreRows`.
-    /// A DAG output is always executed on all rows, so such a node must not become one.
-    static UnorderedSetWithMemoryTracking<const Node *> findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
-        const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings);
 
     [[nodiscard]] ExpressionActionsPtr clone() const;
 
@@ -296,6 +275,22 @@ struct ArrayJoinStep : public Step
     [[nodiscard]] std::string dump() const override { return "ARRAY JOIN"; }
 };
 
+struct JoinStep : public Step
+{
+    std::shared_ptr<TableJoin> analyzed_join;
+    JoinPtr join;
+
+    NamesAndTypesList required_columns;
+    ColumnsWithTypeAndName result_columns;
+
+    JoinStep(std::shared_ptr<TableJoin> analyzed_join_, JoinPtr join_, const ColumnsWithTypeAndName & required_columns_);
+    [[nodiscard]] NamesAndTypesList getRequiredColumns() const override { return required_columns; }
+    [[nodiscard]] ColumnsWithTypeAndName getResultColumns() const override { return result_columns; }
+    void finalize(const NameSet & required_output_) override;
+    void prependProjectInput() override {} /// TODO: remove unused columns before JOIN ?
+    [[nodiscard]] std::string dump() const override { return "JOIN"; }
+};
+
 }
 
 /** The sequence of transformations over the block.
@@ -316,7 +311,7 @@ struct ExpressionActionsChain : WithContext
 
     Steps steps;
 
-    void addStep(const NameSet & non_constant_inputs = {});
+    void addStep(NameSet non_constant_inputs = {});
 
     void finalize();
 

@@ -7,7 +7,6 @@
 
 #include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/ResourceAccessMode.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,7 +25,7 @@ public:
         friend bool operator !=(const Operation & lhs, const Operation & rhs) { return !(lhs == rhs); }
     };
 
-    using Operations = VectorWithMemoryTracking<Operation>;
+    using Operations = std::vector<Operation>;
 
     ASTPtr resource_name;
     Operations operations; /// List of operations that require this resource

@@ -49,8 +49,7 @@ DistributedAsyncInsertHeader readHeader(ReadBufferFromFile & in, LoggerPtr log)
 
     /// Check the checksum of the header.
     CityHash_v1_0_2::uint128 expected_checksum;
-    readBinaryLittleEndian(expected_checksum.low64, in);
-    readBinaryLittleEndian(expected_checksum.high64, in);
+    readPODBinary(expected_checksum, in);
     CityHash_v1_0_2::uint128 calculated_checksum =
         CityHash_v1_0_2::CityHash128(header_data.data(), header_data.size());
     if (expected_checksum != calculated_checksum)
@@ -117,15 +116,6 @@ DistributedAsyncInsertHeader readHeader(ReadBufferFromFile & in, LoggerPtr log)
 
     if (header_buf.hasPendingData())
         readStringBinary(distributed_header.client_info.http_request_url, header_buf);
-
-    /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI extension
-    /// of the initiating query (kept out of the embedded `ClientInfo` above for layout compatibility,
-    /// like `client_agent`).
-    if (header_buf.hasPendingData())
-        readStringBinary(distributed_header.client_info.http_host, header_buf);
-
-    if (header_buf.hasPendingData())
-        readStringBinary(distributed_header.client_info.tls_sni, header_buf);
 
     /// Add handling new data here, for example:
     ///

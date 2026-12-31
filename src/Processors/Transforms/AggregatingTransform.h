@@ -181,7 +181,7 @@ public:
     String getName() const override { return "AggregatingTransform"; }
     Status prepare() override;
     void work() override;
-    void updatePipeline(PipelineUpdate & update) override;
+    PipelineUpdate updatePipeline() override;
     void setRowsBeforeAggregationCounter(RowsBeforeStepCounterPtr counter) override { rows_before_aggregation.swap(counter); }
 
     std::span<ISpillable * const> getSpillables() override { return {spillables.data(), adaptive_spillable ? 2uz : 1uz}; }
@@ -199,11 +199,7 @@ private:
 
     size_t getGeneratingStepGroup() const;
 
-    /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
-    /// the table in it between blocks.
-    [[nodiscard]] AggregatedDataVariantsPtr & activeTable() const { return many_data->variants[variant_index]; }
-
-    /// Rebuilds the active table with the shared kept keys (see `ManyAggregatedData::SharedKeptKeys`).
+    /// Rebuilds `variants` to the shared kept key set (see ManyAggregatedData::SharedKeptKeys).
     /// With `may_freeze` (this stream has just exceeded `max_rows_to_group_by`), publishes the
     /// kept key set first unless another stream has already frozen it.
     void applySharedKeptKeysCutoff(bool may_freeze);
@@ -231,6 +227,8 @@ private:
     bool no_more_keys = false;
 
     ManyAggregatedDataPtr many_data;
+    AggregatedDataVariants & variants;
+    /// Index of `variants` in `many_data->variants` (for `SharedKeptKeys::applied`).
     size_t variant_index = 0;
 
     /// Per-transform context of the adaptive aggregation, created when the shared state exists
@@ -240,7 +238,6 @@ private:
     /// Held past the reset of `many_data` at the finish of this producer: the executor keeps the registration of the
     /// component until this transform finishes.
     std::shared_ptr<AdaptiveSessionSpillable> adaptive_spillable;
-    /// The merge threads of the step: the most that an in-memory merge takes (see `initGenerate`).
     size_t max_threads = 1;
     size_t temporary_data_merge_threads = 1;
     bool should_produce_results_in_order_of_bucket_number = true;

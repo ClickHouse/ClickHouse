@@ -24,17 +24,13 @@ inline ALWAYS_INLINE void packBits(const T * in, size_t n, unsigned b, uint8_t *
         bits += b;
         while (bits >= 8)
         {
-            *p = static_cast<uint8_t>(acc);
-            ++p;
+            *p++ = static_cast<uint8_t>(acc);
             acc >>= 8;
             bits -= 8;
         }
     }
     if (bits)
-    {
-        *p = static_cast<uint8_t>(acc);
-        ++p;
-    }
+        *p++ = static_cast<uint8_t>(acc);
 }
 
 // Unpack n values whose width B is a compile-time constant: the refill loop unrolls and
@@ -51,8 +47,7 @@ inline ALWAYS_INLINE void unpackFixed(const uint8_t * in, size_t n, T * out) noe
     {
         while (bits < B)
         {
-            acc |= static_cast<W>(*p) << bits;
-            ++p;
+            acc |= static_cast<W>(*p++) << bits;
             bits += 8;
         }
         out[i] = static_cast<T>(acc & mask);

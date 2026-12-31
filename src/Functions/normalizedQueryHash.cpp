@@ -28,8 +28,8 @@ private:
     bool unordered;
 
     void process(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         PaddedPODArray<UInt64> & res_data,
         size_t input_rows_count) const
     {
@@ -64,7 +64,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeUInt64>();
+        return std::make_shared<DataTypeUInt64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

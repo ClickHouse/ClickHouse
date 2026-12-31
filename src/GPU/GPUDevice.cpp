@@ -1,13 +1,11 @@
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUKernelCache.h>
-#include <base/clickhouseGetEnv.h>
 
 #if USE_GPU
 
 #include <Core/ServerSettings.h>
 #include <Interpreters/Context.h>
 
-#include <cstdlib>
 #include <string_view>
 
 namespace DB::ErrorCodes
@@ -73,27 +71,21 @@ cudaMemPool_t defaultMemoryPool()
     return pool;
 }
 
-/// The queues of work of the device, as `CUDA_DEVICE_MAX_CONNECTIONS` sets them, 8 by default.
-size_t numDeviceQueues()
-{
-    const char * connections = clickhouseGetEnv("CUDA_DEVICE_MAX_CONNECTIONS");
-    if (!connections || !*connections)
-        return 8;
-    const size_t queues = std::strtoull(connections, nullptr, 10);
-    if (queues == 0)
-        throw Exception(ErrorCodes::GPU_ERROR, "`CUDA_DEVICE_MAX_CONNECTIONS` is `{}`, not a number of queues", connections);
-    return queues;
-}
-
 }
 
 GPUDevice::GPUDevice(const GPUDeviceSettings & settings)
-    : gpu_resources{.memory_pool = defaultMemoryPool()}
+    : gpu_resources{
+          .compute = cuda::stream_ref{cudaStreamLegacy},
+          .upload = {},
+          .decompression = {},
+          .memory_pool = defaultMemoryPool(),
+      }
+    , upload_stream(createStream())
+    , decompression_stream(createStream())
     , kernel_cache(std::make_unique<GPUKernelCache>(settings.kernel_cache_max_size_in_bytes, settings.kernel_cache_max_count))
 {
-    const size_t num_queues = numDeviceQueues();
-    for (size_t i = 0; i < num_queues; ++i)
-        pooled_streams.push_back(std::make_shared<StreamPtr>(createStream()));
+    gpu_resources.upload = cuda::stream_ref{upload_stream.get()};
+    gpu_resources.decompression = cuda::stream_ref{decompression_stream.get()};
 
     uint64_t release_threshold = settings.memory_pool_release_threshold;
     checkCuda(
@@ -121,28 +113,6 @@ GPUDevice::~GPUDevice()
     PinnedMemoryPool::instance().drain();
 }
 
-std::shared_ptr<StreamPtr> GPUDevice::nextStream()
-{
-    return pooled_streams[next_pooled_stream.fetch_add(1, std::memory_order_relaxed) % pooled_streams.size()];
-}
-
-GPUMemoryUsage GPUDevice::memoryUsage() const
-{
-    GPUMemoryUsage usage;
-    usage.pool_used = poolAttribute(gpu_resources.memory_pool, cudaMemPoolAttrUsedMemCurrent, "Cannot tell the device memory in use");
-    usage.pool_reserved
-        = poolAttribute(gpu_resources.memory_pool, cudaMemPoolAttrReservedMemCurrent, "Cannot tell the device memory of the pool");
-
-    size_t free = 0;
-    size_t total = 0;
-    checkCuda(cudaMemGetInfo(&free, &total), "Cannot tell the free memory of the device");
-    usage.device_free = free;
-    usage.device_total = total;
-
-    std::tie(usage.pinned_used, usage.pinned_reserved) = PinnedMemoryPool::instance().usedAndReservedBytes();
-    return usage;
-}
-
 GPUDevice & GPUDevice::instance()
 {
     const ContextPtr context = Context::getGlobalContextInstance();
@@ -159,20 +129,6 @@ const GPUResources & GPUResources::get()
 void synchronizeStream(cuda::stream_ref stream)
 {
     checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for a CUDA stream");
-}
-
-void waitForInDestructor(cuda::stream_ref waiter, cuda::stream_ref producer) noexcept
-{
-    try
-    {
-        waitFor(waiter, producer);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        cudaStreamSynchronize(producer.get());
-        clearDeviceError();
-    }
 }
 
 }

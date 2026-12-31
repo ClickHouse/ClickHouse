@@ -11,7 +11,7 @@ doc_type: 'reference'
 Cria uma [política de linha](/pt-BR/concepts/features/security/access-rights#row-policy-management), ou seja, um filtro usado para determinar quais linhas um usuário pode ler em uma tabela.
 
 <Tip>
-  Só se deve confiar em políticas de linha para usuários com acesso read-only em todo o servidor. Privilégios de gravação ou de DDL, mesmo em outras tabelas, podem permitir contornar as políticas de linha.
+  Políticas de linha só fazem sentido para usuários com acesso de somente leitura. Se um usuário puder modificar uma tabela ou copiar partições entre tabelas, isso contorna as restrições das políticas de linha.
 </Tip>
 
 Sintaxe:

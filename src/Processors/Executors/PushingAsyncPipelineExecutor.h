@@ -1,5 +1,5 @@
 #pragma once
-#include <Processors/IProcessor_fwd.h>
+#include <list>
 #include <memory>
 #include <vector>
 
@@ -13,6 +13,10 @@ class PushingAsyncSource;
 
 class IExecutor;
 using ExecutorPtr = std::shared_ptr<IExecutor>;
+
+class IProcessor;
+using ProcessorPtr = std::shared_ptr<IProcessor>;
+using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 /// Pushing executor for Chain of processors using several background threads.
 /// Typical usage is:

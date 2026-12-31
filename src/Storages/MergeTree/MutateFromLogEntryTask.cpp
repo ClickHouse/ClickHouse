@@ -111,16 +111,6 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
         };
     }
 
-    if (String patch_part = storage.queue.getPatchPartBlockedByDropPart(entry); !patch_part.empty())
-    {
-        LOG_DEBUG(log, "Will fetch part {} because patch part {} is going to be dropped before it is fetched", entry.new_part_name, patch_part);
-        return PrepareResult{
-            .prepared_successfully = false,
-            .need_to_check_missing_part_in_fetch = true,
-            .part_log_writer = part_log_writer,
-        };
-    }
-
     MergeTreeData::DataPartPtr source_part = storage.getActiveContainingPart(source_part_name);
     if (!source_part)
     {
@@ -154,7 +144,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
     }
 
     /// TODO - some better heuristic?
-    size_t estimated_space_for_result = CompactionStatistics::estimateNeededDiskSpaceForMutation(source_part);
+    size_t estimated_space_for_result = CompactionStatistics::estimateNeededDiskSpace({source_part}, false);
 
     if (entry.create_time + (*storage_settings_ptr)[MergeTreeSetting::prefer_fetch_merged_part_time_threshold].totalSeconds() <= time(nullptr)
         && estimated_space_for_result >= (*storage_settings_ptr)[MergeTreeSetting::prefer_fetch_merged_part_size_threshold])
@@ -288,9 +278,6 @@ ReplicatedMergeMutateTaskBase::PrepareResult MutateFromLogEntryTask::prepare()
         }
     }
 
-    /// The mutation has been listed in `system.merges` since the task was created; from now on the new element lists it.
-    waiting_merge_list_entry.reset();
-
     merge_mutate_entry = storage.getContext()->getMergeList().insert(
         storage.getStorageID(),
         future_mutated_part,
@@ -354,7 +341,6 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
     /// LOGICAL_ERROR if the old guard is still alive. Resetting the task here
     /// releases these guards before the fallback fetch can run.
     auto hardlinked_files = mutate_task->getHardlinkedFiles();
-    auto affected_rows = mutate_task->getAffectedRows();
     mutate_task->updateProfileEvents();
     mutate_task.reset();
 
@@ -398,9 +384,6 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
 
         throw;
     }
-
-    /// Register the number of affected rows by each delete and update command.
-    storage.queue.addAffectedRowsToMutations(affected_rows);
 
     if (zero_copy_lock)
     {

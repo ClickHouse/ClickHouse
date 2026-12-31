@@ -423,15 +423,16 @@ macro (external_googleapis_install_pc_common target)
     endif ()
 endmacro ()
 
-# Add the proto include directory to the search path for protos.
+# Find the proto include directory
 #
-# Upstream looks for an installed protobuf with `find_path`. ClickHouse always uses the bundled
-# protobuf: the caller sets the variable (see ../CMakeLists.txt) and the system is not searched.
+# Sometimes (this happens often with vcpkg) protobuf is installed in a non-
+# standard directory. We need to find out where, and then add that directory to
+# the search path for protos.
 macro (google_cloud_cpp_find_proto_include_dir VAR)
-    if (NOT ${VAR})
-        message (FATAL_ERROR "${VAR} must be set to the include directory of the bundled protobuf")
+    find_path(${VAR} google/protobuf/descriptor.proto)
+    if (${VAR})
+        list(INSERT PROTOBUF_IMPORT_DIRS 0 "${${VAR}}")
     endif ()
-    list(INSERT PROTOBUF_IMPORT_DIRS 0 "${${VAR}}")
 endmacro ()
 
 # We used to offer the proto library by another name. Maintain backwards

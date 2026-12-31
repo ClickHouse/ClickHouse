@@ -47,7 +47,7 @@ Block InterpreterShowCreateQuery::getSampleBlock()
 {
     return Block{{
         ColumnString::create(),
-        make_intrusive<DataTypeString>(),
+        std::make_shared<DataTypeString>(),
         "statement"}};
 }
 
@@ -216,7 +216,7 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
 
     return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{
         std::move(column),
-        make_intrusive<DataTypeString>(),
+        std::make_shared<DataTypeString>(),
         "statement"}})));
 }
 

@@ -1,7 +1,0 @@
---- tables in the database ---
-3
---- of the three tables only the Iceberg one is listed ---
-1	1	ice
-0
---- a user who may not see the Iceberg table gets no rows for it ---
-0

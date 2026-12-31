@@ -13,7 +13,6 @@
 
 
 #include "Poco/Path_UNIX.h"
-#include <base/clickhouseGetEnv.h>
 #include "Poco/Exception.h"
 #include "Poco/Environment_UNIX.h"
 #include "Poco/Ascii.h"
@@ -134,7 +133,7 @@ std::string PathImpl::tempHomeImpl()
 std::string PathImpl::tempImpl()
 {
 	std::string path;
-	const char* tmp = clickhouseGetEnv("TMPDIR");
+	char* tmp = getenv("TMPDIR");
 	if (tmp)
 	{
 		path = tmp;
@@ -178,7 +177,7 @@ std::string PathImpl::expandImpl(const std::string& path)
 		++it;
 		if (it != end && *it == '/')
 		{
-			const char* homeEnv = clickhouseGetEnv("HOME");
+			const char* homeEnv = getenv("HOME");
 			if (homeEnv)
 			{
 				result += homeEnv;
@@ -210,7 +209,7 @@ std::string PathImpl::expandImpl(const std::string& path)
 			{
 				while (it != end && (Ascii::isAlphaNumeric(*it) || *it == '_')) var += *it++;
 			}
-			const char* val = clickhouseGetEnv(var.c_str());
+			char* val = getenv(var.c_str());
 			if (val) result += val;
 		}
 		else result += *it++;

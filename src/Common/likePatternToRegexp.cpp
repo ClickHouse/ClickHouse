@@ -24,16 +24,12 @@ String likePatternToRegexp(std::string_view pattern, bool * has_end_anchor)
     const char * const end = pattern.data() + pattern.size();
 
     if (pos < end && *pos == '%')
-    {
         /// Eat leading %
-        ++pos;
-        while (pos < end)
+        while (++pos < end)
         {
             if (*pos != '%')
                 break;
-            ++pos;
         }
-    }
     else
         res = "^";
 

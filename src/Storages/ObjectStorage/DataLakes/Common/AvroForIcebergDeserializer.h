@@ -38,7 +38,7 @@ class AvroForIcebergDeserializer
 private:
     Iceberg::IcebergPathFromMetadata manifest_file_path;
     DB::ColumnPtr parsed_column;
-    boost::intrusive_ptr<const DB::DataTypeTuple> parsed_column_data_type;
+    std::shared_ptr<const DB::DataTypeTuple> parsed_column_data_type;
     mutable std::optional<ColumnsWithTypeAndName> cache_parsed_columns TSA_GUARDED_BY(cache_mutex);
     mutable std::unordered_map<std::string, std::optional<std::pair<ColumnPtr, DataTypePtr>>>
         cache_extracted_subcolumns_with_types TSA_GUARDED_BY(cache_mutex);
@@ -83,7 +83,7 @@ public:
     /// If expected type is provided will throw an exception if types don't match
     DB::Field getValueFromRowByName(size_t row_num, const std::string & path, std::optional<DB::TypeIndex> expected_type = std::nullopt) const;
 
-    std::optional<std::string> tryGetAvroMetadataValue(const std::string & metadata_key) const;
+    std::optional<std::string> tryGetAvroMetadataValue(std::string metadata_key) const;
 
     ParsedManifestFileEntryPtr getParsedManifestFileEntry(size_t row_index) const;
 

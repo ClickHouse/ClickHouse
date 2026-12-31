@@ -18,7 +18,7 @@ namespace
 using Element = ASTSnapshotQuery::Element;
 using ElementType = ASTSnapshotQuery::ElementType;
 
-bool parseExceptDatabases(IParser::Pos & pos, Expected & expected, ExceptDatabaseNames & except_databases)
+bool parseExceptDatabases(IParser::Pos & pos, Expected & expected, std::set<String> & except_databases)
 {
     return IParserBase::wrapParseImpl(
         pos,
@@ -28,7 +28,7 @@ bool parseExceptDatabases(IParser::Pos & pos, Expected & expected, ExceptDatabas
                 && !ParserKeyword(Keyword::EXCEPT_DATABASES).ignore(pos, expected))
                 return false;
 
-            ExceptDatabaseNames result;
+            std::set<String> result;
             auto parse_list_element = [&]
             {
                 ASTPtr ast;
@@ -46,7 +46,7 @@ bool parseExceptDatabases(IParser::Pos & pos, Expected & expected, ExceptDatabas
 }
 
 bool parseExceptTables(
-    IParser::Pos & pos, Expected & expected, const std::optional<String> & database_name, ExceptTableNames & except_tables)
+    IParser::Pos & pos, Expected & expected, const std::optional<String> & database_name, std::set<DatabaseAndTableName> & except_tables)
 {
     return IParserBase::wrapParseImpl(
         pos,
@@ -55,7 +55,7 @@ bool parseExceptTables(
             if (!ParserKeyword(Keyword::EXCEPT_TABLE).ignore(pos, expected) && !ParserKeyword(Keyword::EXCEPT_TABLES).ignore(pos, expected))
                 return false;
 
-            ExceptTableNames result;
+            std::set<DatabaseAndTableName> result;
             auto parse_list_element = [&]
             {
                 DatabaseAndTableName table_name;

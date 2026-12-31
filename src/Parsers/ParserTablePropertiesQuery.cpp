@@ -2,10 +2,8 @@
 
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
-#include <Parsers/parseDatabaseAndTableName.h>
 
 #include <Common/typeid_cast.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -22,6 +20,7 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     ParserKeyword s_table(Keyword::TABLE);
     ParserKeyword s_view(Keyword::VIEW);
     ParserKeyword s_dictionary(Keyword::DICTIONARY);
+    ParserToken s_dot(TokenType::Dot);
     ParserIdentifier name_p(true);
 
     ASTPtr database;
@@ -118,8 +117,14 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
         query->setIsTemporary(temporary);
 
-        if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
+        if (!name_p.parse(pos, table, expected))
             return false;
+        if (s_dot.ignore(pos, expected))
+        {
+            database = table;
+            if (!name_p.parse(pos, table, expected))
+                return false;
+        }
     }
 
     query->database = database;
@@ -136,9 +141,9 @@ bool ParserTablePropertiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserTablePropertiesQuery::getDocumentation() const
+std::map<String, Documentation> ParserTablePropertiesQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["EXISTS"] =
     {

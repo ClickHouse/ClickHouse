@@ -1,12 +1,10 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Formats/FormatSettings.h>
-#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
@@ -103,17 +101,15 @@ void SerializationInfo::Data::add(const Data & other)
     /// The default value of `exact_num_defaults` is false and would otherwise pin
     /// the merged result to non exact even when every input is exact.
     bool was_empty = (num_rows == 0);
-    /// The counts are modular, like in `remove`.
-    num_rows = common::addIgnoreOverflow(num_rows, other.num_rows);
-    num_defaults = common::addIgnoreOverflow(num_defaults, other.num_defaults);
+    num_rows += other.num_rows;
+    num_defaults += other.num_defaults;
     exact_num_defaults = was_empty ? other.exact_num_defaults : (exact_num_defaults && other.exact_num_defaults);
 }
 
 void SerializationInfo::Data::remove(const Data & other)
 {
-    /// The counts are modular: the aggregated hints of a table can have less than the removed part had.
-    num_rows = common::subIgnoreOverflow(num_rows, other.num_rows);
-    num_defaults = common::subIgnoreOverflow(num_defaults, other.num_defaults);
+    num_rows -= other.num_rows;
+    num_defaults -= other.num_defaults;
     exact_num_defaults = exact_num_defaults && other.exact_num_defaults;
 }
 
@@ -131,13 +127,13 @@ void SerializationInfo::Data::addDefaults(size_t length)
 
 SerializationInfo::SerializationInfo(ISerialization::KindStack kind_stack_, const Settings & settings_)
     : settings(settings_)
-    , kind_stack(std::move(kind_stack_))
+    , kind_stack(kind_stack_)
 {
 }
 
 SerializationInfo::SerializationInfo(ISerialization::KindStack kind_stack_, const Settings & settings_, const Data & data_)
     : settings(settings_)
-    , kind_stack(std::move(kind_stack_))
+    , kind_stack(kind_stack_)
     , data(data_)
 {
 }
@@ -771,7 +767,7 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
             mc.type_name = elem_object->getValue<String>(KEY_MISSING_COL_TYPE);
             if (physical_column_names.contains(mc.name))
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Column '{}' is both physical and missing in serialization infos", mc.name);
-            (void)getStoredDataType(mc.type_name);
+            (void)DataTypeFactory::instance().get(mc.type_name);
             missing_columns.push_back(std::move(mc));
         }
         infos.setMissingColumns(std::move(missing_columns));

@@ -26,7 +26,7 @@ VolumePtr createVolumeFromReservation(const ReservationPtr & reservation, Volume
 }
 
 VolumePtr createVolumeFromConfig(
-    const String & name,
+    String name,
     const Poco::Util::AbstractConfiguration & config,
     const String & config_prefix,
     DiskSelectorPtr disk_selector

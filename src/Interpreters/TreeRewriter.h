@@ -13,6 +13,8 @@ namespace DB
 {
 
 class ASTFunction;
+struct ASTTablesInSelectQueryElement;
+class TableJoin;
 struct Settings;
 struct SelectQueryOptions;
 struct StorageInMemoryMetadata;
@@ -24,8 +26,8 @@ struct TreeRewriterResult
 {
     ConstStoragePtr storage;
     StorageSnapshotPtr storage_snapshot;
-    /// Columns that a joined table provides, under the names that the query uses for them.
-    NamesAndTypesList columns_from_joined_table;
+    std::shared_ptr<TableJoin> analyzed_join;
+    const ASTTablesInSelectQueryElement * ast_join = nullptr;
 
     NamesAndTypesList source_columns;
     NameSet source_columns_set; /// Set of names of source_columns.
@@ -48,6 +50,8 @@ struct TreeRewriterResult
     Aliases aliases;
 
     ASTs aggregates;
+    ASTs window_function_asts;
+    ASTs expressions_with_window_function;
 
     /// Which column is needed to be ARRAY-JOIN'ed to get the specified.
     /// For example, for `SELECT s.v ... ARRAY JOIN a AS s` will get "s.v" -> "a.v".
@@ -133,7 +137,8 @@ public:
         TreeRewriterResult && result,
         const SelectQueryOptions & select_options = {},
         const std::vector<TableWithColumnNamesAndTypes> & tables_with_columns = {},
-        const Names & required_result_columns = {}) const;
+        const Names & required_result_columns = {},
+        std::shared_ptr<TableJoin> table_join = {}) const;
 
 private:
     static void normalize(ASTPtr & query, Aliases & aliases, const NameSet & source_columns_set, bool ignore_alias, const Settings & settings, bool allow_self_aliases, ContextPtr context_, bool is_create_parameterized_view = false);

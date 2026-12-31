@@ -34,9 +34,6 @@ public:
 
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
 
-    /// With `enable_named_columns_in_function_tuple` the names of the arguments become the names of the tuple elements.
-    [[nodiscard]] bool dependsOnArgumentNames() const override { return enable_named_columns; }
-
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
@@ -71,7 +68,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.empty())
-            return make_intrusive<DataTypeTuple>(DataTypes{});
+            return std::make_shared<DataTypeTuple>(DataTypes{});
 
         DataTypes types;
         Names names;
@@ -85,8 +82,8 @@ public:
 
         if (enable_named_columns && name_set.size() == names.size()
             && std::all_of(names.cbegin(), names.cend(), [](const auto & n) { return isUnquotedIdentifier(n); }))
-            return make_intrusive<DataTypeTuple>(types, names);
-        return make_intrusive<DataTypeTuple>(types);
+            return std::make_shared<DataTypeTuple>(types, names);
+        return std::make_shared<DataTypeTuple>(types);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

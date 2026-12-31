@@ -61,8 +61,6 @@ public:
             bool file_deletion_on_processed_enabled_,
             std::atomic<bool> & shutdown_called_);
 
-        ~FileIterator() override;
-
         bool isFinished();
 
         ObjectInfoPtr next(size_t processor) override;
@@ -86,9 +84,6 @@ public:
         /// the TTL, after which the cleanup removes them as abandoned (the TTL is
         /// meant to remove locks of dead servers).
         void refreshExpiringBucketLocks();
-
-        /// Stop the iterator, so that the next streaming cycle lists the files again.
-        void invalidate() { iterator_invalidated = true; }
 
         bool useBucketsForProcessing() const { return use_buckets_for_processing; }
 
@@ -141,7 +136,7 @@ public:
         /// Is glob_iterator finished?
         std::atomic_bool iterator_finished = false;
 
-        /// Set when a bucket lock refresh or release fails (e.g. lost ownership), or by `invalidate`:
+        /// Set when a bucket lock refresh or release fails (e.g. lost ownership):
         /// next() stops returning keys, isFinished returns true.
         std::atomic_bool iterator_invalidated = false;
 
@@ -242,9 +237,6 @@ public:
     /// we received the response ("failed after operation").
     void setUncertainCommit();
 
-    /// Whether some file was taken from the iterator, was not committed as processed and can be retried.
-    bool hasFilesForRetry(bool insert_succeeded) const;
-
     /// Do some work after Processed/Failed files were successfully committed to keeper.
     void finalizeCommit(
         bool insert_succeeded,
@@ -318,8 +310,6 @@ private:
         time_t last_modified = 0;
     };
     std::vector<ProcessedFile> processed_files;
-    /// `createReader` failed and the file which it took from the iterator, if any, is not in `processed_files`.
-    bool failed_without_file = false;
     Source::ReaderHolder reader;
 };
 

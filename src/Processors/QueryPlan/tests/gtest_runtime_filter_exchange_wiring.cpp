@@ -61,7 +61,7 @@ RuntimeFilterBuildOptions testBuildOptions()
 
 SharedHeader dataHeader()
 {
-    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")});
+    return std::make_shared<const Block>(Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
 }
 
 void expectGeometryEq(const RuntimeFilterGeometry & left, const RuntimeFilterGeometry & right)
@@ -99,7 +99,7 @@ ActionsDAG makeApplyFilterDAG(const String & filter_key, const String & filter_n
     ActionsDAG dag(dataHeader()->getColumnsWithTypeAndName());
     const auto & key_input = dag.findInOutputs("x");
 
-    auto string_type = DB::make_intrusive<DataTypeString>();
+    auto string_type = std::make_shared<DataTypeString>();
     auto id_column = string_type->createColumnConst(0, filter_key);
     const auto & label = dag.addColumn(
         std::move(id_column),
@@ -144,7 +144,7 @@ void addBuildStage(DistributedQueryPlan & plan, const String & name, size_t num_
     fragment.addStep(std::make_unique<ReadFromPreparedSource>(Pipe(std::make_shared<NullSource>(dataHeader()))));
     fragment.addStep(
         std::make_unique<BuildRuntimeFilterStep>(
-            dataHeader(), "x", DB::make_intrusive<DataTypeUInt64>(), "f", filter_key, testBuildOptions()));
+            dataHeader(), "x", std::make_shared<DataTypeUInt64>(), "f", filter_key, testBuildOptions()));
     stage.query_plan_fragment = std::move(fragment);
     for (size_t task = 0; task < num_tasks; ++task)
         stage.tasks.push_back(makeTask(name, task));
@@ -418,7 +418,7 @@ TEST_F(RuntimeFilterExchangeWiring, MixedLocalAndRemoteSkipsProducerStageExchang
     QueryPlan both_fragment;
     both_fragment.addStep(std::make_unique<ReadFromPreparedSource>(Pipe(std::make_shared<NullSource>(dataHeader()))));
     both_fragment.addStep(
-        std::make_unique<BuildRuntimeFilterStep>(dataHeader(), "x", DB::make_intrusive<DataTypeUInt64>(), "f", "key", testBuildOptions()));
+        std::make_unique<BuildRuntimeFilterStep>(dataHeader(), "x", std::make_shared<DataTypeUInt64>(), "f", "key", testBuildOptions()));
     auto dag = makeApplyFilterDAG("key", "f");
     const String filter_column_name = applyFilterResultName(dag);
     both_fragment.addStep(std::make_unique<FilterStep>(dataHeader(), std::move(dag), filter_column_name, /*remove_filter_column_=*/true));

@@ -10,8 +10,10 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <base/range.h>
-#include <ranges>
-#include <algorithm>
+#include <boost/range/adaptor/map.hpp>
+#include <boost/range/algorithm/copy.hpp>
+#include <boost/range/algorithm/lower_bound.hpp>
+#include <boost/range/algorithm/stable_sort.hpp>
 #include <boost/smart_ptr/make_shared.hpp>
 
 
@@ -39,7 +41,7 @@ void QuotaCache::QuotaInfo::setQuota(const QuotaPtr & quota_, const UUID & quota
     /// The unknown limit is preserved in the definition but has no effect. Report it here, once per
     /// publication of the quota, rather than in `rebuildIntervals`, which runs for every new quota key.
     for (const auto & limits : quota->all_limits)
-        for (const auto & event_name : limits.profile_events_max | std::views::keys)
+        for (const auto & event_name : limits.profile_events_max | boost::adaptors::map_keys)
             if (!ProfileEvents::tryGetByName(event_name))
                 LOG_WARNING(getLogger("QuotaCache"), "Quota {} defines a limit over an unknown profile event {}; this limit is ignored",
                     backQuote(quota->getName()), backQuote(event_name));
@@ -178,7 +180,7 @@ void QuotaCache::QuotaInfo::rebuildAllIntervals()
     if (key_to_intervals.empty())
         return;
     auto current_time = std::chrono::system_clock::now();
-    for (const String & key : key_to_intervals | std::views::keys)
+    for (const String & key : key_to_intervals | boost::adaptors::map_keys)
         rebuildIntervals(key, current_time);
 }
 
@@ -222,7 +224,7 @@ boost::shared_ptr<const EnabledQuota::Intervals> QuotaCache::QuotaInfo::rebuildI
     {
         bool operator()(const Interval & lhs, const Interval & rhs) const { return lhs.duration > rhs.duration; }
     };
-    std::ranges::stable_sort(intervals, GreaterByDuration{});
+    boost::range::stable_sort(intervals, GreaterByDuration{});
 
     auto it = key_to_intervals.find(key);
     if (it == key_to_intervals.end())
@@ -237,7 +239,7 @@ boost::shared_ptr<const EnabledQuota::Intervals> QuotaCache::QuotaInfo::rebuildI
         for (auto & new_interval : new_intervals->intervals)
         {
             /// Check if an interval with the same duration is already in use.
-            auto lower_bound = std::ranges::lower_bound(old_intervals, new_interval, GreaterByDuration{});
+            auto lower_bound = boost::range::lower_bound(old_intervals, new_interval, GreaterByDuration{});
             if ((lower_bound == old_intervals.end()) || (lower_bound->duration != new_interval.duration))
                 continue;
 
@@ -415,7 +417,7 @@ void QuotaCache::chooseQuotaToConsumeFor(EnabledQuota & enabled)
     /// A user/context may be governed by several quotas at once. Collect every quota whose
     /// `APPLY TO` matches; all of them are enforced together by `EnabledQuota`.
     auto new_quotas = boost::make_shared<Quotas>();
-    for (auto & info : all_quotas | std::views::values)
+    for (auto & info : all_quotas | boost::adaptors::map_values)
     {
         if (!info.roles->match(enabled.params.user_id, enabled.params.enabled_roles)
             || access_control.shouldSkipSQLAccessEntityForUser(info.quota_id, enabled.params.user_id))
@@ -481,9 +483,9 @@ std::vector<QuotaUsage> QuotaCache::getAllQuotasUsage() const
     std::lock_guard lock{mutex};
     std::vector<QuotaUsage> all_usage;
     auto current_time = std::chrono::system_clock::now();
-    for (const auto & info : all_quotas | std::views::values)
+    for (const auto & info : all_quotas | boost::adaptors::map_values)
     {
-        for (const auto & intervals : info.key_to_intervals | std::views::values)
+        for (const auto & intervals : info.key_to_intervals | boost::adaptors::map_values)
         {
             auto usage = intervals->getUsage(current_time);
             if (usage)

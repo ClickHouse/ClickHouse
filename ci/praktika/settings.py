@@ -30,9 +30,6 @@ class _Settings:
 
     FINISH_WORKFLOW_JOB_NAME = "Finish Workflow"
     READY_FOR_MERGE_CUSTOM_STATUS_NAME = ""
-    # Base URL of the status badges (`<name>.svg` and `<name>-dark.svg`) in PR comments; empty: bold text.
-    # `{ref}` in it is the commit of a PR that changes the files under its rest, otherwise MAIN_BRANCH.
-    GH_STATUS_BADGE_URL = ""
     CI_CONFIG_RUNS_ON: Optional[List[str]] = None
     VALIDATE_FILE_PATHS: bool = True
     DISABLED_WORKFLOWS: Optional[List[str]] = None
@@ -190,6 +187,8 @@ class _Settings:
     SECRET_CI_DB_CONNECTION: str = ""
     CI_DB_DB_NAME = ""
     CI_DB_TABLE_NAME = ""
+    KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
+    KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
     CI_DB_INSERT_TIMEOUT_SEC = 20
     CI_DB_QUERY_TIMEOUT_SEC = 60
 
@@ -243,7 +242,6 @@ _USER_DEFINED_SETTINGS = [
     "DOCKER_BUILD_AMD_RUNS_ON",
     "ENABLE_MULTIPLATFORM_DOCKER_IN_ONE_JOB",
     "CI_CONFIG_JOB_NAME",
-    "GH_STATUS_BADGE_URL",
     "PYTHON_INTERPRETER",
     "PYTHON_PACKET_MANAGER",
     "MAX_RETRIES_S3",
@@ -264,6 +262,8 @@ _USER_DEFINED_SETTINGS = [
     "SECRET_CI_DB_CONNECTION",
     "CI_DB_DB_NAME",
     "CI_DB_TABLE_NAME",
+    "KEEPER_STRESS_METRICS_DB_NAME",
+    "KEEPER_STRESS_METRICS_TABLE_NAME",
     "CI_DB_INSERT_TIMEOUT_SEC",
     "GH_AUTH_LAMBDA_NAME",
     "GH_AUTH_LAMBDA_REGION",

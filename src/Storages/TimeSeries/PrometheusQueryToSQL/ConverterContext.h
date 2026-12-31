@@ -1,15 +1,11 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLSubquery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 
-namespace DB
-{
-class ColumnsDescription;
-}
 
 namespace DB::PrometheusQueryToSQL
 {
@@ -31,15 +27,8 @@ struct ConverterContext
     const NodeEvaluationRangeGetter node_range_getter;
     SQLSubqueries subqueries;
 
-    /// Data types of the result columns `value`, `histogram` and `histograms`, see getResultColumns.
-    /// Null if the result doesn't have the column.
-    const DataTypePtr result_value_type;
-    const DataTypePtr result_histogram_type;
-    const DataTypePtr result_histograms_type;
-
     ConverterContext(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
-                     const PrometheusQueryEvaluationSettings & settings_,
-                     const ColumnsDescription & result_columns_description);
+                     const PrometheusQueryEvaluationSettings & settings_);
 };
 
 }

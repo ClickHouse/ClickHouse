@@ -1,8 +1,6 @@
 #pragma once
 
-#include <memory>
 #include <mutex>
-#include <unordered_map>
 #include <Core/Defines.h>
 #if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
 #   include <sanitizer/asan_interface.h>
@@ -51,15 +49,6 @@ private:
     /// The first two elements are not used, but are intended to simplify arithmetic.
     Block * free_lists[16] {};
 
-    /// Blocks larger than `max_fixed_block_size` bypass `pool`, so they are owned here to be freed with the arena.
-    struct LargeBlockDeleter
-    {
-        size_t size;
-        void operator()(char * ptr) const { Allocator<false>().free(ptr, size); }
-    };
-
-    std::unordered_map<char *, std::unique_ptr<char, LargeBlockDeleter>> large_blocks;
-
 public:
     explicit ArenaWithFreeLists(
         const size_t initial_size = 4096, const size_t growth_factor = 2,
@@ -71,12 +60,7 @@ public:
     char * alloc(const size_t size)
     {
         if (size > max_fixed_block_size)
-        {
-            std::unique_ptr<char, LargeBlockDeleter> block(static_cast<char *>(Allocator<false>::alloc(size)), LargeBlockDeleter{size});
-            char * res = block.get();
-            large_blocks.emplace(res, std::move(block));
-            return res;
-        }
+            return static_cast<char *>(Allocator<false>::alloc(size));
 
         /// find list of required size
         const auto list_idx = findFreeListIndex(size);
@@ -104,7 +88,7 @@ public:
     {
         if (size > max_fixed_block_size)
         {
-            large_blocks.erase(ptr);
+            Allocator<false>::free(ptr, size);
             return;
         }
 

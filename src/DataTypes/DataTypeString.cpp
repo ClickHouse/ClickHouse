@@ -30,7 +30,7 @@ MutableColumnPtr DataTypeString::createColumn() const
 
 bool DataTypeString::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this));
+    return typeid(rhs) == typeid(*this);
 }
 
 SerializationPtr DataTypeString::doGetSerialization(const SerializationInfoSettings & settings) const
@@ -57,7 +57,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         }
     }
 
-    return make_intrusive<DataTypeString>();
+    return std::make_shared<DataTypeString>();
 }
 
 void registerDataTypeString(DataTypeFactory & factory)

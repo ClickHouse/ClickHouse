@@ -1,7 +1,0 @@
--- the untouched index
-500,200
-c1_embedded_positions_without_flag CORRUPTED_DATA
-c2_embedded_positions_over_maximum CORRUPTED_DATA
-c3_no_blocks_but_row_ids CORRUPTED_DATA
-c4_inverted_row_range CORRUPTED_DATA
-c5_row_ranges_not_increasing CORRUPTED_DATA

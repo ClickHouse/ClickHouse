@@ -89,16 +89,12 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     /// for unsupported overloads and mixed expressions.
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> volume_reducing_functions;
     if (settings.push_down_volume_reducing_functions)
-    {
-        ActionsDAG::NodeRawConstPtrs sort_column_nodes;
-        for (const auto & sort_column : sort_columns)
-            sort_column_nodes.push_back(expression.tryFindInOutputs(sort_column));
-        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expression, sort_column_nodes, /*is_filter=*/ false);
-    }
-    auto split = expression.splitActionsBySortingDescription(sort_columns, std::move(volume_reducing_functions));
+        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expression);
+    auto [needed_for_sorting, unneeded_for_sorting, _]
+        = expression.splitActionsBySortingDescription(sort_columns, std::move(volume_reducing_functions));
 
     // No calculations can be postponed.
-    if (split.second.trivial())
+    if (unneeded_for_sorting.trivial())
         return 0;
 
     /// `arrayJoin` can change the number of rows produced by an expression.
@@ -114,15 +110,10 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     /// the lift makes the sort run on the un-expanded rows and lets
     /// `arrayJoin` produce its per-group rows in array-element order
     /// above the sort).
-    if (sorting_step->getLimit() != 0 && split.second.hasArrayJoin())
+    if (sorting_step->getLimit() != 0 && unneeded_for_sorting.hasArrayJoin())
         return 0;
 
-    if (!areNodesConvertableToBlock(split.first.getOutputs()) || !areNodesConvertableToBlock(split.second.getInputs()))
-        return 0;
-
-    /// The sorting step returns the columns of its input in their order, so the part above it reads what the part below returns.
-    auto parts = tryBindSplit(expression_step->getBoundExpression(), *expression_step->getInputHeaders().front(), std::move(split));
-    if (!parts)
+    if (!areNodesConvertableToBlock(needed_for_sorting.getOutputs()) || !areNodesConvertableToBlock(unneeded_for_sorting.getInputs()))
         return 0;
 
     // Sorting (parent_node) -> Expression (child_node)
@@ -130,7 +121,7 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     std::swap(node_with_needed.children, child_node->children);
     child_node->children = {&node_with_needed};
 
-    node_with_needed.step = std::make_unique<ExpressionStep>(getChildOutputHeader(node_with_needed), std::move(parts->first));
+    node_with_needed.step = std::make_unique<ExpressionStep>(getChildOutputHeader(node_with_needed), std::move(needed_for_sorting));
     node_with_needed.step->setStepDescription(*child_step);
     // Sorting (parent_node) -> so far the origin Expression (child_node) -> NeededCalculations (node_with_needed)
 
@@ -140,7 +131,7 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     sorting_step->updateInputHeader(getChildOutputHeader(*child_node));
 
     auto description = parent_step->getStepDescription();
-    auto new_expression_step = std::make_unique<DB::ExpressionStep>(child_step->getOutputHeader(), std::move(parts->second));
+    auto new_expression_step = std::make_unique<DB::ExpressionStep>(child_step->getOutputHeader(), std::move(unneeded_for_sorting));
     new_expression_step->setStepDescription(fmt::format("{} [lifted up part]", description), settings.max_step_description_length);
     parent_step = std::move(new_expression_step);
     // UneededCalculations (parent_node) -> Sorting (child_node) -> NeededCalculations (node_with_needed)

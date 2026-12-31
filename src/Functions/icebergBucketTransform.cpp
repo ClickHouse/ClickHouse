@@ -73,7 +73,7 @@ public:
 
         WhichDataType which(type);
 
-        if ((which.isInteger() && !which.isNativeInteger()) || which.isDecimal256() || which.isDecimal512())
+        if ((which.isInteger() && !which.isNativeInteger()) || which.isDecimal256())
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Type `{}` is not supported by icebergHash: the Iceberg specification only defines hashing "
@@ -103,7 +103,7 @@ public:
             auto murmur_result = FunctionFactory::instance()
                                      .get("murmurHash3_32", context)
                                      ->build(arguments)
-                                     ->execute(arguments, make_intrusive<DataTypeUInt32>(), input_rows_count, false);
+                                     ->execute(arguments, std::make_shared<DataTypeUInt32>(), input_rows_count, false);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 result_data[i] = static_cast<Int32>(murmur_result->getUInt(i));
@@ -115,7 +115,7 @@ public:
             ColumnPtr intermediate_representation = FunctionFactory::instance()
                                                         .get("toUInt128", context)
                                                         ->build(arguments)
-                                                        ->execute(arguments, make_intrusive<DataTypeUInt128>(), input_rows_count, false);
+                                                        ->execute(arguments, std::make_shared<DataTypeUInt128>(), input_rows_count, false);
             const IColumn * wrapper_column = intermediate_representation.get();
             size_t idx_mask = ~size_t(0);
             if (const ColumnConst * const_column = checkAndGetColumn<ColumnConst>(intermediate_representation.get()))
@@ -338,22 +338,22 @@ public:
         auto iceberg_hash_result_type = iceberg_hash_func->getResultType();
         auto iceberg_hash_result = iceberg_hash_func->execute(iceberg_hash_arguments, iceberg_hash_result_type, input_rows_count, false);
 
-        auto iceberg_hash_result_with_type = ColumnWithTypeAndName(iceberg_hash_result, make_intrusive<DataTypeInt32>(), "");
+        auto iceberg_hash_result_with_type = ColumnWithTypeAndName(iceberg_hash_result, std::make_shared<DataTypeInt32>(), "");
         auto max_int_with_type = ColumnWithTypeAndName(
-            make_intrusive<DataTypeInt32>()->createColumnConst(input_rows_count, std::numeric_limits<Int32>::max()),
-            make_intrusive<DataTypeInt32>(),
+            std::make_shared<DataTypeInt32>()->createColumnConst(input_rows_count, std::numeric_limits<Int32>::max()),
+            std::make_shared<DataTypeInt32>(),
             "");
-        auto bitand_result_type = make_intrusive<DataTypeInt32>();
+        auto bitand_result_type = std::make_shared<DataTypeInt32>();
         auto bitand_result = FunctionFactory::instance().get("bitAnd", context)->build({iceberg_hash_result_with_type, max_int_with_type})->execute({iceberg_hash_result_with_type, max_int_with_type}, bitand_result_type, input_rows_count, false);
 
         ColumnWithTypeAndName bitand_result_with_type(bitand_result, bitand_result_type, "");
         auto modulo_column = ColumnWithTypeAndName(
-            make_intrusive<DataTypeUInt32>()->createColumnConst(input_rows_count, static_cast<UInt32>(value)),
-            make_intrusive<DataTypeUInt32>(),
+            std::make_shared<DataTypeUInt32>()->createColumnConst(input_rows_count, static_cast<UInt32>(value)),
+            std::make_shared<DataTypeUInt32>(),
             "");
         ColumnsWithTypeAndName modulo_arguments = {bitand_result_with_type, modulo_column};
         auto modulo_func = FunctionFactory::instance().get("positiveModulo", context)->build(modulo_arguments);
-        return modulo_func->execute(modulo_arguments, make_intrusive<DataTypeUInt32>(), input_rows_count, false);
+        return modulo_func->execute(modulo_arguments, std::make_shared<DataTypeUInt32>(), input_rows_count, false);
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

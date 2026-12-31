@@ -4,7 +4,6 @@
 #include <Parsers/Access/ASTCheckGrantQuery.h>
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -29,16 +28,14 @@ bool ParserCheckGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserCheckGrantQuery::getDocumentation() const
+std::map<String, Documentation> ParserCheckGrantQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["CHECK GRANT"] =
     {
         .description = R"DOCS_MD(
 The `CHECK GRANT` query is used to check whether the current user/role has been granted a specific privilege.
-
-Since version 27.1, the result depends only on the grants, not on the settings `readonly`, `allow_ddl` and `allow_introspection_functions`.
 
 ## Syntax {#syntax}
 

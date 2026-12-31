@@ -34,7 +34,10 @@ namespace ErrorCodes
 /// Guards a size stream against requesting an unbounded String data allocation.
 static constexpr UInt64 MAX_TOTAL_STRING_SIZE = 1ULL << 48;
 
-void SerializationString::checkStringSize(UInt64 size, const FormatSettings & settings)
+/// The size of a string comes from the data, so it has to be validated before it is used to resize anything.
+/// `format_binary_max_string_size` is a user-facing limit that can be disabled by setting it to `0`,
+/// while `MAX_STRING_SIZE` is a hard limit that is always enforced.
+static void checkStringSize(UInt64 size, const FormatSettings & settings)
 {
     if (settings.binary.max_binary_string_size && size > settings.binary.max_binary_string_size)
         throw Exception(
@@ -104,11 +107,9 @@ void SerializationString::deserializeBinary(Field & field, ReadBuffer & istr, co
 }
 
 
-namespace
+void SerializationString::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-
-ALWAYS_INLINE void serializeStringBinary(std::string_view s, WriteBuffer & ostr, const FormatSettings & settings)
-{
+    const std::string_view & s = assert_cast<const ColumnString &>(column).getDataAt(row_num);
     if (settings.binary.max_binary_string_size && s.size() > settings.binary.max_binary_string_size)
         throw Exception(
             ErrorCodes::TOO_LARGE_STRING_SIZE,
@@ -119,25 +120,6 @@ ALWAYS_INLINE void serializeStringBinary(std::string_view s, WriteBuffer & ostr,
 
     writeVarUInt(s.size(), ostr);
     writeString(s, ostr);
-}
-
-}
-
-void SerializationString::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    serializeStringBinary(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr, settings);
-}
-
-void SerializationString::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    const auto & column_string = assert_cast<const ColumnString &>(column);
-    for (size_t row = begin; row < end; ++row)
-        serializeStringBinary(column_string.getDataAt(row), ostr, settings);
-}
-
-bool SerializationString::hasFastSerializeBinaryRange() const
-{
-    return true;
 }
 
 
@@ -186,8 +168,8 @@ void SerializationString::deserializeBinary(IColumn & column, ReadBuffer & istr,
 void SerializationString::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const
 {
     const ColumnString & column_string = typeid_cast<const ColumnString &>(column);
-    ColumnString::CharsView data = column_string.getChars();
-    ColumnString::OffsetsView offsets = column_string.getOffsets();
+    const ColumnString::Chars & data = column_string.getChars();
+    const ColumnString::Offsets & offsets = column_string.getOffsets();
 
     size_t size = column_string.size();
     if (!size)
@@ -197,24 +179,14 @@ void SerializationString::serializeBinaryBulk(const IColumn & column, WriteBuffe
         ? offset + limit
         : size;
 
-    if (offset >= end)
-        return;
-
-    /// The offsets are walked with a pointer, and the offset of the previous string is read from the array for every
-    /// string instead of being carried over from the previous iteration. `writeVarUInt` and `WriteBuffer::write` can
-    /// call `WriteBuffer::next`, so whatever the loop keeps has to survive a call, and x86-64 has six registers
-    /// for that. A carried offset does not fit into them: the loop stores it into a stack slot and loads it back
-    /// for every string.
-    const UInt8 * data_begin = data.data();
-    const UInt64 * offsets_pos = offsets.data() + offset;
-    const UInt64 * const offsets_end = offsets.data() + end;
-    for (; offsets_pos != offsets_end; ++offsets_pos)
+    ColumnString::Offset prev_string_offset = offsets[offset - 1];
+    for (size_t i = offset; i < end; ++i)
     {
-        /// For the first string of the column it is the element before the array of the offsets, which is zero.
-        const UInt64 prev_string_offset = offsets_pos[-1];
-        const UInt64 str_size = *offsets_pos - prev_string_offset;
+        ColumnString::Offset next_string_offset = offsets[i];
+        UInt64 str_size = next_string_offset - prev_string_offset;
         writeVarUInt(str_size, ostr);
-        ostr.write(reinterpret_cast<const char *>(data_begin + prev_string_offset), str_size);
+        ostr.write(reinterpret_cast<const char *>(&data[prev_string_offset]), str_size);
+        prev_string_offset = next_string_offset;
     }
 }
 
@@ -248,7 +220,7 @@ try
         if (size)
         {
             /// An optimistic branch in which more efficient copying is possible.
-            if (offset + copy_size <= data.capacity() && istr.available() >= size + copy_size)
+            if (offset + copy_size <= data.capacity() && istr.position() + size + copy_size <= istr.buffer().end())
             {
                 const char * src_pos = istr.position();
                 const char * src_end = src_pos + size;
@@ -401,45 +373,39 @@ static NO_INLINE void deserializeBinaryFilteredWithKnownSizes(
             filter.findBulkScanMatches(buffer_begin, scan_original_start, offsets.data(), i, j, matched_values);
 
             /// Materialize the values: copy the matched ones (checking the remaining conditions
-            /// of the filter), replace the rest with empty strings. The values between the matched
-            /// ones become empty all at once: their offsets are all equal to the current `offset`.
-            const size_t scan_first_row = i;
-            const size_t scan_first_offset = offset;
-            size_t values_copied = 0;
-            for (const size_t matched : matched_values)
+            /// of the filter), replace the rest with empty strings.
+            size_t next_matched = 0;
+            for (; i < j; ++i)
             {
-                size_t value_original_start = matched == i ? original_pos : offsets[matched - 1];
-                std::fill(offsets.begin() + i, offsets.begin() + matched, offset);
-                i = matched;
-
-                size_t value_size = offsets[i] - value_original_start;
-                const char * value_data = buffer_begin + (value_original_start - scan_original_start);
+                size_t value_size = offsets[i] - original_pos;
+                const char * value_data = buffer_begin + (original_pos - scan_original_start);
                 original_pos = offsets[i];
 
-                bulk_values_checked_individually += has_other_conditions;
-                if (filter.matchOtherConditions(value_data, value_size))
+                ++bulk_values_checked;
+
+                bool matches = false;
+                if (next_matched < matched_values.size() && matched_values[next_matched] == i)
+                {
+                    ++next_matched;
+                    matches = filter.matchOtherConditions(value_data, value_size);
+                    bulk_values_checked_individually += has_other_conditions;
+                }
+
+                if (matches)
                 {
                     if (unlikely(offset + value_size > data.size()))
                         data.resize_exact(roundUpToPowerOfTwoOrZero(std::max(offset + value_size, data.size() * 2)));
                     memcpy(&data[offset], value_data, value_size);
                     offset += value_size;
-                    ++values_copied;
+                }
+                else
+                {
+                    ++bulk_values_replaced;
+                    bulk_bytes_skipped += value_size;
                 }
 
                 offsets[i] = offset;
-                ++i;
             }
-
-            if (i < j)
-            {
-                original_pos = offsets[j - 1];
-                std::fill(offsets.begin() + i, offsets.begin() + j, offset);
-                i = j;
-            }
-
-            bulk_values_checked += j - scan_first_row;
-            bulk_values_replaced += j - scan_first_row - values_copied;
-            bulk_bytes_skipped += (original_pos - scan_original_start) - (offset - scan_first_offset);
 
             istr.position() += scan_end - buffer_begin;
         }
@@ -621,7 +587,7 @@ void SerializationString::enumerateStreamsWithoutSize(
         settings.path.push_back(Substream::InlinedStringSizes);
 
         auto substream_data = SubstreamData(sizes_serialization)
-                                  .withType(type_string ? make_intrusive<DataTypeUInt64>() : nullptr)
+                                  .withType(type_string ? std::make_shared<DataTypeUInt64>() : nullptr)
                                   .withColumn(nullptr)
                                   .withSerializationInfo(data.serialization_info);
 
@@ -774,9 +740,7 @@ bool SerializationString::tryDeserializeTextEscaped(IColumn & column, ReadBuffer
 
 void SerializationString::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    if (settings.values.mysql_string_literals)
-        writeQuotedStringMySQL(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
-    else if (settings.values.escape_quote_with_quote)
+    if (settings.values.escape_quote_with_quote)
         writeQuotedStringPostgreSQL(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
     else
         writeQuotedString(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
@@ -939,7 +903,7 @@ void serializeStringSizes(const IColumn & column, WriteBuffer & ostr, UInt64 off
         return;
 
     size_t end = limit && (offset + limit < size) ? offset + limit : size;
-    UInt64 prev_offset = offset_values[static_cast<ssize_t>(offset) - 1];
+    UInt64 prev_offset = offset_values[offset - 1];
     if constexpr (std::endian::native == std::endian::big)
     {
         for (size_t i = offset; i < end; ++i)
@@ -966,9 +930,9 @@ void serializeStringSizes(const IColumn & column, WriteBuffer & ostr, UInt64 off
     }
 }
 
-void serializeStringOffsets(ColumnString::OffsetsView offsets, WriteBuffer & ostr, size_t offset, size_t limit)
+void serializeStringOffsets(const ColumnString::Offsets & offsets, WriteBuffer & ostr, size_t offset, size_t limit)
 {
-    const ColumnString::Offset base = offsets[static_cast<ssize_t>(offset) - 1];
+    const ColumnString::Offset base = offsets[offset - 1];
     if (base == 0)
     {
         SerializationNumber<ColumnString::Offset>::serializeBinaryBulk(offsets, ostr, offset, limit);
@@ -1038,7 +1002,7 @@ void SerializationString::enumerateStreamsWithSize(
     settings.path.push_back(Substream::StringSizes);
 
     auto substream_data = SubstreamData(sizes_serialization)
-                              .withType(type_string ? make_intrusive<DataTypeUInt64>() : nullptr)
+                              .withType(type_string ? std::make_shared<DataTypeUInt64>() : nullptr)
                               .withColumn(nullptr)
                               .withSerializationInfo(data.serialization_info);
 
@@ -1094,8 +1058,8 @@ void SerializationString::serializeBinaryBulkWithSizeStream(
         throw Exception(ErrorCodes::INCORRECT_DATA, "String stream is missing when try to serialize string with separate size stream");
 
     /// Serialize string data
-    size_t begin = (offset == 0) ? 0 : offsets[static_cast<ssize_t>(offset) - 1];
-    size_t end = offsets[static_cast<ssize_t>(offset + limit) - 1];
+    size_t begin = (offset == 0) ? 0 : offsets[offset - 1];
+    size_t end = offsets[offset + limit - 1];
     size_t bytes = end - begin;
     stream->write(reinterpret_cast<const char *>(&column_string.getChars()[begin]), bytes);
     settings.path.pop_back();
@@ -1234,8 +1198,7 @@ void SerializationString::deserializeBinaryBulkWithSizeStream(
     else
     {
         data.resize(initial_size + bytes_to_read);
-        stream->readBigStrict(
-            reinterpret_cast<char*>(&data[initial_size]), bytes_to_read, data.capacity() - data.size() + ColumnString::Chars::pad_right);
+        stream->readBigStrict(reinterpret_cast<char*>(&data[initial_size]), bytes_to_read);
     }
 
     /// Nothing is shared across reads, so the rows read equal the growth of the offsets column.

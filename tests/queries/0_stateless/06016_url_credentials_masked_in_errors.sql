@@ -19,9 +19,6 @@ SELECT * FROM url('http://127.0.0.1:8123/?query=SELECT+throwIf(1,%7Btoken:String
 -- An invalid S3 URL is quoted in the error.
 SELECT count() FROM s3('http://localhost:11111/bucketname/k.csv?api_key=SECRET_06016_K', 'CSV') SETTINGS s3_uri_style = 'virtual_hosted'; -- { serverError BAD_ARGUMENTS }
 
--- A rejected setting value is quoted in the error.
-SET format_avro_schema_registry_url = 'http://[?X-Amz-Signature=SECRET_06016_F'; -- { serverError BAD_ARGUMENTS }
-
 -- The schema inference cache keeps the URL.
 DESCRIBE url('http://127.0.0.1:8123/?query=SELECT+1&param_api_key=SECRET_06016_C&param_page=2', 'TSV') FORMAT Null;
 

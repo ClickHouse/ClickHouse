@@ -3,14 +3,10 @@ title: 'Установка в самоуправляемой среде'
 sidebarTitle: 'Обзор'
 description: 'Установите ClickHouse в собственной инфраструктуре.'
 doc_type: 'landing-page'
-keywords: ['установка', 'самоуправляемый', 'linux', 'macOS', 'windows', 'docker', 'kubernetes']
+keywords: ['установка', 'самоуправляемый', 'linux', 'macOS', 'windows', 'docker']
 ---
 
 Установите ClickHouse на платформе под вашим управлением.
-
-<Note>
-  Бинарные файлы для Linux на архитектурах `amd64` и `aarch64` статически скомпонованы с библиотекой C `musl`. Имена хостов разрешаются только через `/etc/hosts` и DNS-серверы, указанные в `/etc/resolv.conf`: механизм Name Service Switch (`/etc/nsswitch.conf`) не используется, поэтому имена хостов, которые предоставляются только модулями NSS, например `sss`, `mdns` или `ldap`, разрешить не удастся.
-</Note>
 
 ## Локальная разработка {#local-development}
 
@@ -53,27 +49,5 @@ keywords: ['установка', 'самоуправляемый', 'linux', 'mac
 
   <Card title="Другие дистрибутивы Linux" href="/ru/get-started/setup/self-managed/other-linux" icon="linux">
     Универсальная установка для Linux из tar-архива.
-  </Card>
-</CardGroup>
-
-## Kubernetes {#kubernetes}
-
-Запускайте кластеры ClickHouse и ClickHouse Keeper в Kubernetes с помощью официального ClickHouse Operator.
-
-<CardGroup cols={2}>
-  <Card title="ClickHouse Operator" href="/ru/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
-    Назначение оператора и то, как он управляет ресурсами `ClickHouseCluster` и `KeeperCluster`.
-  </Card>
-
-  <Card title="Helm" href="/ru/products/kubernetes-operator/install/helm" icon="box-archive">
-    Установка оператора из официального Helm-чарта.
-  </Card>
-
-  <Card title="kubectl" href="/ru/products/kubernetes-operator/install/kubectl" icon="terminal">
-    Установка оператора из манифестов релиза.
-  </Card>
-
-  <Card title="OLM" href="/ru/products/kubernetes-operator/install/olm" icon="layer-group">
-    Установка оператора с помощью Operator Lifecycle Manager.
   </Card>
 </CardGroup>
