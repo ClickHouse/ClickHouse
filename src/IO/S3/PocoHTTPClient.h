@@ -48,6 +48,11 @@ namespace Poco::Net
 class HTTPMessage;
 }
 
+namespace DB
+{
+class StorageCredentialsProvider;
+}
+
 namespace DB::S3
 {
 
@@ -99,6 +104,8 @@ struct PocoHTTPClientConfiguration : public Aws::Client::ClientConfiguration
     HTTPRequestThrottler request_throttler;
 
     NormalizedHTTPHeaderEntries extra_headers;
+    /// When set, its `BearerToken` is sent in the `Authorization` header of every request.
+    std::shared_ptr<StorageCredentialsProvider> bearer_token_provider;
     /// When set, every request checks `headers_to_check` against this filter: a config reload can change it after the client is built.
     const HTTPHeaderFilter * http_header_filter = nullptr;
     HTTPHeaderEntries headers_to_check;
@@ -298,6 +305,7 @@ protected:
     HTTPRequestThrottler request_throttler;
 
     const NormalizedHTTPHeaderEntries extra_headers;
+    const std::shared_ptr<StorageCredentialsProvider> bearer_token_provider;
     const HTTPHeaderFilter * http_header_filter = nullptr;
     const HTTPHeaderEntries headers_to_check;
 

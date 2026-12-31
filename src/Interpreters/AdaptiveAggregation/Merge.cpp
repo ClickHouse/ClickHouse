@@ -965,7 +965,7 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
     /// A unit gets a batch proportional to its share of the work. Small units merge in place.
     /// Flush at block boundaries so the reader never has to retain a whole partition.
     const size_t bytes = largeStateBytes();
-    const size_t shares = std::min(aggregator.params.max_threads, bytes / std::max<size_t>(parallel_merge.large_state_bytes, 1));
+    const size_t shares = std::min(aggregator.params.settings.max_threads, bytes / std::max<size_t>(parallel_merge.large_state_bytes, 1));
     task.large_state_batch_bytes = bytes > parallel_merge.large_state_bytes
         ? std::max(adaptive_group_buffer_bytes, shares * adaptive_large_states_job_bytes) : 0;
     const auto flush = [&]
@@ -1006,7 +1006,7 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                 break;
         }
         if (!task.large_states.empty()
-            && (task.large_state_bytes >= task.large_state_batch_bytes || task.large_states.size() >= aggregator.params.max_threads))
+            && (task.large_state_bytes >= task.large_state_batch_bytes || task.large_states.size() >= aggregator.params.settings.max_threads))
             flush();
     }, task.large_state_batch_bytes ? aggregator.thread_pool.get() : nullptr);
     if (!task.large_states.empty())
@@ -1649,7 +1649,7 @@ size_t Aggregator::adaptiveMergeBucketsPerClaim(
         return 1;
     /// A claim converts to one chunk, so it takes at most `max_block_size` records.
     size_t claim_records = std::min<size_t>(
-        params.max_block_size,
+        params.settings.max_block_size,
         max_merge_threads > adaptive_merge_few_threads ? adaptive_merge_unit_records : adaptive_merge_unit_records / 2);
     claim_records = std::min(claim_records, std::max<size_t>(1, adaptive_merge_claim_bytes / adaptiveMergeBytesPerGroup(session)));
     const size_t work = std::max<size_t>(1, session.records + session.table_cells);
@@ -1666,7 +1666,7 @@ size_t Aggregator::adaptiveMergeBytesPerGroup(const AdaptiveAggregationSession &
 
 size_t Aggregator::adaptiveMergeRowsPerChunk(const AdaptiveAggregationSession & session) const
 {
-    return std::clamp<size_t>(adaptive_merge_block_bytes / adaptiveMergeBytesPerGroup(session), 1, params.max_block_size);
+    return std::clamp<size_t>(adaptive_merge_block_bytes / adaptiveMergeBytesPerGroup(session), 1, params.settings.max_block_size);
 }
 
 Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
@@ -1884,7 +1884,7 @@ void Aggregator::releaseAdaptiveMergeSources(ManyAggregatedDataVariants & data, 
 
     /// Each item frees what one producer left in the sources.
     const size_t items = std::max({data.size() - 1, pools.size(), buffers.size(), bins.size()});
-    const size_t jobs = std::min<size_t>(params.max_threads, items / adaptive_release_producers_per_job);
+    const size_t jobs = std::min<size_t>(params.settings.max_threads, items / adaptive_release_producers_per_job);
     forEachOnPool(*thread_pool, items, jobs, [&](size_t i)
     {
         if (i + 1 < data.size())
