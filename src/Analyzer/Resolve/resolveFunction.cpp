@@ -3339,6 +3339,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             String untuple_alias = node->getAlias();
             const IdentifierResolveScope * outermost_inlined_call_scope = nullptr;
             bool through_inlined_calls = true;
+            bool inner_calls_on_stack = true;
             const auto * current_scope = &scope;
             const auto * current_node = node.get();
             while (current_scope->parent_scope)
@@ -3353,12 +3354,15 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                 /// Only a call is inlined; the lambda of an `APPLY` transformer sits under the matcher it expands.
                 /// A call built by a rewrite (`ARRAY[x]`, `NOT IN`) is not on the stack.
-                const auto & call_node = current_scope->inlined_call ? current_scope->inlined_call : parent_expressions_stack.getTop();
+                const auto & stack_top = parent_expressions_stack.getTop();
+                const auto & call_node = current_scope->inlined_call ? current_scope->inlined_call : stack_top;
                 if (call_node->getNodeType() != QueryTreeNodeType::FUNCTION)
                     break;
 
-                if (call_node->hasAlias())
+                /// Around a call that is not on the stack, stored view definitions have names without the alias.
+                if (call_node->hasAlias() && (inner_calls_on_stack || current_scope->inlines_sql_udf))
                     untuple_alias = call_node->getAlias();
+                inner_calls_on_stack = inner_calls_on_stack && call_node == stack_top;
                 through_inlined_calls = through_inlined_calls && current_scope->inlined_call_arguments_projection_names.has_value();
                 if (through_inlined_calls)
                     outermost_inlined_call_scope = current_scope;

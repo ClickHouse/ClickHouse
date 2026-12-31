@@ -53,12 +53,15 @@ l(11).1	l(22).1
 11	22
 l(11).1	l(22).1
 11	22
+a.1
+11
 -- WITH lambdas without a SQL UDF call keep their names: stored view definitions keep WITH lambdas
 l(__projection_name_placeholder, 1)
 2
 tupleElement((x), \'1\')
 11
 tupleElement((x), \'1\')
+11
 11
 l(__projection_name_placeholder, [1])
 [2]
