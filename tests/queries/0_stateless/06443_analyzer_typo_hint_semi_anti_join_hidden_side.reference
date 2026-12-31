@@ -1,0 +1,34 @@
+-- Hidden side
+LEFT SEMI
+Unknown expression identifier `right_col`
+RIGHT SEMI
+Unknown expression identifier `left_cox`
+LEFT ANTI
+Unknown expression identifier `right_cox`
+RIGHT ANTI
+Unknown expression identifier `left_col`
+similar column of the visible side
+Unknown expression identifier `val_b`. Maybe you meant: ['val_a']
+table alias
+Unknown expression identifier `hidden_tb_.right_col`
+subcolumn
+Unknown expression identifier `tup.val_x`
+USING
+Unknown expression identifier `right_col`
+ON of an outer join
+Unknown expression or function identifier `right_col`
+correlated subquery
+Unknown expression identifier `right_col`
+-- Visible side
+default settings
+Unknown expression identifier `right_cox`. Maybe you meant: ['right_col']
+ON of the same join
+Unknown expression or function identifier `right_cox`. Maybe you meant: ['right_col']
+lambda in ON of the same join
+Unknown expression or function identifier `right_cox`. Maybe you meant: ['right_col']
+subquery in ON of the same join
+Unknown expression identifier `right_cox`. Maybe you meant: ['right_col']
+ON of an inner join on the hidden side
+Unknown expression or function identifier `right_cox`. Maybe you meant: ['right_col']
+ARRAY JOIN on the hidden side
+Unknown expression identifier `arr_cox`. Maybe you meant: ['arr_col']
