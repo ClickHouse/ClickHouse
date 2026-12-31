@@ -319,7 +319,8 @@ bool namesUnsafeFunctionAfterStripping(String name)
 }
 
 /// As above, but a name is also unsafe when the aggregate function it is an
-/// alias of is, or when it names an aggregate registered as order-dependent.
+/// alias of is, when it names an aggregate registered as order-dependent,
+/// or when it returns an aggregate function state.
 bool isOracleUnsafeFunctionName(String name)
 {
     /// Window functions are registered as order-dependent too; their order comes from `OVER`.
@@ -330,6 +331,10 @@ bool isOracleUnsafeFunctionName(String name)
     while (true)
     {
         if (nonDeterministicFunctionsLower().contains(Poco::toLower(name)))
+            return true;
+        /// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on
+        /// the order of the rows: equal states can differ as text. `-SimpleState` returns a plain value.
+        if (name.ends_with("State") && !name.ends_with("SimpleState"))
             return true;
         /// The raw spelling is tested first and separately, never replaced by
         /// the canonical one: the set is free to name a function by whichever
