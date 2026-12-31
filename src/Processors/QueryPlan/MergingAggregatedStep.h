@@ -37,6 +37,7 @@ public:
 
     [[nodiscard]] const AggregationDescription & getDescription() const { return description; }
     [[nodiscard]] const AggregationSettings & getSettings() const { return aggregation_settings; }
+    [[nodiscard]] const AggregationHints & getHints() const { return hints; }
     [[nodiscard]] Names getKeyNames() const { return description.getKeyNames(); }
     [[nodiscard]] AggregateDescriptions getAggregateDescriptions() const { return description.getAggregateDescriptions(); }
     /// The parameters of the `Aggregator`, for the execution of the step.
