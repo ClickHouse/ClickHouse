@@ -1165,6 +1165,10 @@ StorageWriteSessionPtr StorageObjectStorage::beginWrite(
 
 void StorageObjectStorage::checkInsertIsAllowed(ContextPtr local_context) const
 {
+    /// The checks of `write` that come before the sink is created. The client is refreshed without the metadata of a data lake.
+    if (!is_table_function)
+        configuration->StorageObjectStorageConfiguration::update(object_storage, local_context);
+    checkHeadersAndFormat(local_context);
     checkInsertIsPossible(configuration, catalog, local_context);
 }
 
