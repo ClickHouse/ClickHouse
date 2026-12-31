@@ -372,6 +372,9 @@ inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String
         return rejection;
     }
 
+    /// Frees the database if the allocation of the scratch space fails.
+    DataBasePtr database(db);
+
     ProfileEvents::increment(ProfileEvents::RegexpWithMultipleNeedlesCreated);
 
     /// We allocate the scratch space only once, then copy it across multiple threads with hs_clone_scratch
@@ -383,7 +386,7 @@ inline RegexpsOrRejection constructRegexps(const VectorWithMemoryTracking<String
     if (err != HS_SUCCESS)
         throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Could not allocate scratch space for vectorscan");
 
-    return Regexps(db, scratch);
+    return Regexps(database.release(), scratch);
 }
 
 /// Maps string pattern vectors + edit distance to compiled vectorscan regexps. Uses the same eviction mechanism as the LocalCacheTable for

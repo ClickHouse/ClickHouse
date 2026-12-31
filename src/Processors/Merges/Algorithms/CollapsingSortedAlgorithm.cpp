@@ -26,7 +26,7 @@ namespace ErrorCodes
 CollapsingSortedAlgorithm::CollapsingSortedAlgorithm(
     SharedHeader header_,
     size_t num_inputs,
-    SortDescription description_,
+    PositionalSortDescription description_,
     const String & sign_column,
     bool only_positive_sign_,
     size_t max_block_size_rows_,
