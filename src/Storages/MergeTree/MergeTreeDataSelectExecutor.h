@@ -23,6 +23,8 @@ namespace DB
 {
 
 class KeyCondition;
+class QueryStatus;
+class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;
@@ -32,7 +34,25 @@ using ProjectionDescriptionRawPtr = const ProjectionDescription *;
 class MergeTreeDataSelectExecutor
 {
 public:
-    using PartialDisjunctionResult = boost::dynamic_bitset<>;
+    /// The result of each element of the RPN template on each mark of `[first_mark, first_mark + marks_count)`, one bit per
+    /// element per mark, merged by `mergePartialResultsForDisjunctions`. It covers the marks of a part, or only those of the
+    /// ranges of a read task that evaluates the indexes itself, so that its size does not grow with the part.
+    struct PartialDisjunctionResult
+    {
+        boost::dynamic_bitset<> bits;
+        size_t first_mark = 0;
+        size_t marks_count = 0;
+
+        void init(size_t first_mark_, size_t marks_count_, size_t rpn_size)
+        {
+            first_mark = first_mark_;
+            marks_count = marks_count_;
+            bits.resize(marks_count * rpn_size, true);
+        }
+
+        /// Wraps around for a mark before `first_mark`, which the callers check as out of range.
+        [[nodiscard]] size_t bitIndex(size_t mark, size_t rpn_size, size_t position) const { return ((mark - first_mark) * rpn_size) + position; }
+    };
 
     explicit MergeTreeDataSelectExecutor(const MergeTreeData & data_, ProjectionDescriptionRawPtr projection_ = nullptr);
 
@@ -63,7 +83,10 @@ public:
         PartitionIdToMaxBlockPtr max_block_numbers_to_read = nullptr,
         ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr = nullptr,
         bool enable_parallel_reading = false,
-        std::shared_ptr<ParallelReadingExtension> extension_ = nullptr) const;
+        std::shared_ptr<ParallelReadingExtension> extension_ = nullptr,
+        /// A deserialized bucketed read must get a step even when this replica's local snapshot is
+        /// empty; initializePipeline checks it against the coordinator's buckets.
+        bool build_empty_step_for_distributed_read = false) const;
 
     /// Get an estimation for the number of marks we are going to read.
     /// Reads nothing. Secondary indexes are not used.
@@ -107,7 +130,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -127,7 +151,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -139,7 +164,8 @@ public:
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
         LoggerPtr log,
-        bool stop_at_first_match = false);
+        bool stop_at_first_match = false,
+        QueryStatus * query_status = nullptr);
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
@@ -156,7 +182,10 @@ public:
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
-        LoggerPtr log);
+        LoggerPtr log,
+        /// A reader of the index kept between calls over ranges of the same part: created over `ranges` when null and
+        /// left null when the part has no file of the index, extended to the end of `ranges` otherwise.
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
@@ -195,7 +224,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot,
         const KeyCondition & key_condition,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        QueryStatus * query_status);
 
     struct PartFilterCounters
     {
@@ -325,6 +355,7 @@ public:
 
     struct IndexAnalysisContext
     {
+        const MergeTreeData & data;
         StorageMetadataPtr metadata_snapshot;
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
         const SelectQueryInfo & query_info;
@@ -370,6 +401,7 @@ public:
         std::atomic<size_t> marks_after_primary_key = 0;
         std::atomic<size_t> parts_after_primary_key = 0;
         std::atomic<size_t> marks_after_disjunctions = 0;
+        std::atomic<size_t> parts_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
     };
@@ -440,7 +472,7 @@ public:
     static RangesInDataParts filterPartsByPrimaryKeyAndSkipIndexes(IndexAnalysisContext & filter_context, RangesInDataParts parts_with_ranges, ReadFromMergeTree::IndexStats & index_stats);
 
     /// Throws if an index in `force_data_skipping_indices` is not among the useful ones.
-    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings);
+    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context);
 
     /// Filter parts using query condition cache.
     static void filterPartsByQueryConditionCache(
@@ -495,7 +527,7 @@ public:
         const MarkRanges & ranges,
         const KeyCondition & rpn_template_for_eval_result,
         const PartialDisjunctionResult & partial_eval_results,
-        MergeTreeReaderSettings reader_settings,
+        const MergeTreeReaderSettings & reader_settings,
         LoggerPtr log);
 
     /// Orders the useful indices for one part: vector similarity first, then minmax, then coarser granularity, then smaller index files.
