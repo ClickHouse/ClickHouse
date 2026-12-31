@@ -280,6 +280,21 @@ public:
         return delegate->isRemote();
     }
 
+    [[nodiscard]] bool isPlain() const override
+    {
+        return delegate->isPlain();
+    }
+
+    [[nodiscard]] bool isWriteOnce() const override
+    {
+        return delegate->isWriteOnce();
+    }
+
+    [[nodiscard]] bool supportsHardLinks() const override
+    {
+        return delegate->supportsHardLinks();
+    }
+
     void updateCache(const std::vector<std::string> & paths, bool recursive, bool enforce_fresh, std::string * serialized_cache_update_description) override
     {
         delegate->updateCache(wrappedPaths(paths), recursive, enforce_fresh, serialized_cache_update_description);
