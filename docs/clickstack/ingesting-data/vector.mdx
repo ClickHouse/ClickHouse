@@ -1,5 +1,4 @@
 ---
-slug: /use-cases/observability/clickstack/ingesting-data/vector
 description: 'Data ingestion with Vector for ClickStack - The ClickHouse Observability Stack'
 title: 'Ingesting with Vector'
 toc_max_heading_level: 2
@@ -276,7 +275,7 @@ Start Vector with the following command.
 
 ```bash
 mkdir ./.vector-data
-vector --config nginx-local.yaml
+vector --config nginx.yaml
 ```
 </Step>
 <Step title="Create a datasource" id="create-a-datasource-nginx-oss">
@@ -303,7 +302,7 @@ In the example above, a `Body` column doesn't exist in the data. Instead, it is 
 concat(
   remote_addr, ' ',
   remote_user, ' ',
-  '[', formatDateTime(time_local, '%d/%b/%Y:%H:%M:%S %z'), '] ',
+  '[', formatDateTime(time_local, '%d/%b/%Y:%H:%i:%S %z'), '] ',
   '"', request, '" ',
   toString(status), ' ',
   toString(body_bytes_sent), ' ',

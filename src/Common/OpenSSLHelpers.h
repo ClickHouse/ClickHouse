@@ -1,9 +1,13 @@
 #pragma once
 
-#include "config.h"
-
 #include <Common/Exception.h>
 #include <Common/NoDumpAllocator.h>
+#include <base/types.h>
+#include <openssl/evp.h>
+#include <openssl/kdf.h>
+#include <openssl/stack.h>
+#include <openssl/x509.h>
+#include <span>
 
 namespace DB
 {
@@ -18,21 +22,6 @@ struct TLSConnectionParameters
     /// Empty if no group was used, for example with a key exchange that is not based on (EC)DHE.
     String group;
 };
-
-}
-
-#if USE_SSL
-
-#include <base/types.h>
-#include <openssl/evp.h>
-#include <openssl/kdf.h>
-#include <openssl/stack.h>
-#include <openssl/x509.h>
-#include <span>
-
-
-namespace DB
-{
 
 struct X509ExtensionStackDeleter
 {
@@ -94,7 +83,7 @@ bool rsaSHA256Verify(EVP_PKEY * pkey, const std::string & data, const std::strin
 bool ecdsaP256Verify(EVP_PKEY * pkey, const std::string & data, const std::string & signature);
 
 /// Generate Certificate Signing Request with given `subject(s)` and private key.
-std::string generateCSR(std::vector<std::string>, EVP_PKEY * pkey);
+std::string generateCSR(const std::vector<std::string> &, EVP_PKEY * pkey);
 
 /// Returns concatenation of error strings for all errors that OpenSSL has recorded, emptying the error queue.
 String getOpenSSLErrors();
@@ -104,4 +93,3 @@ String getOpenSSLErrors();
 TLSConnectionParameters getTLSConnectionParameters(SSL * ssl);
 
 }
-#endif

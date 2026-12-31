@@ -1548,6 +1548,8 @@ The following kinds of entities are collected (the value of the `type` column is
 - System tables (`System Table`)
 - SQL statements (`Statement`)
 
+For regular functions, the documentation ends with the declarative signature of the function: the types of the arguments it accepts and the type of its result, as in the `signature` column of [`system.functions`](/reference/system-tables/functions), with the alternatives of the signature on separate lines. A function without a declarative signature, an alias, and a function whose `description` is the entire reference page do not have this section.
+
 For settings (of any kind), the documentation is the setting's description, together with its type and default value; obsolete settings are not exposed. It also carries the history of the changes of the setting's default value across ClickHouse versions: the version in which the setting was introduced and every later change of its default, with the previous value, the new value and the reason for the change. This is the same data that backs the `compatibility` setting and [`system.settings_changes`](/reference/system-tables/settings_changes), so it covers the changes recorded since that mechanism was introduced: an older setting whose default never changed has no history, and neither do server settings, which `compatibility` does not cover. The records are part of the declaration of a setting, so the history of a setting that was renamed is not cut at the rename. An alias carries the history of its own name: the records of its setting that name it as an alias or as a former name of the setting.
 
 For system tables, the description, examples, and related material are stored in the table metadata comment using lightweight section markers. The complete generated page body is assembled from that comment and the live column schema. Event and metric catalogs are rendered from their registries, so generated details stay synchronized with the running binary.
@@ -1774,7 +1776,7 @@ Contains filters for one particular table, as well as a list of roles and/or use
 .description
 Contains information about all masking policies defined in the system.
 
-Masking policies can only be created and applied in ClickHouse Cloud. In open-source builds the `system.masking_policies` table is always empty, but it is still present so that introspection queries such as `SHOW MASKING POLICIES` work and return an empty result instead of throwing.
+Masking policies can only be created and applied in ClickHouse Cloud. In open-source builds the `system.masking_policies` table is always empty, but it is still present so that introspection queries such as `SHOW MASKING POLICIES` work and return an empty result instead of throwing an exception.
 )DOCS_MD");
     attach<StorageSystemQuotas>(context, system_database, "quotas", R"DOCS_MD(
 .description
@@ -1819,6 +1821,10 @@ To show all possible error codes, including ones which were not triggered, set s
 <Note>
 Counters for some errors may increase during successful query execution. It's not recommended to use this table for server monitoring purposes unless you are sure that corresponding error can not be a false positive.
 
+`value` counts every occurrence of an error, while `last_error_message` holds only the most recent cause. For example, `S3_ERROR` can increase even when a later read attempt succeeds.
+
+The `ReadBufferFromS3RequestsErrors` and `ReadBufferFromAzureRequestsErrors` profile events include errors followed by a successful retry. To count reads that ultimately failed, use `ReadBufferFromS3RequestsFailed` and `ReadBufferFromAzureRequestsFailed`. For native GCS reads, `ReadBufferFromGCSRequestsErrors` already excludes errors that the client resolved by retrying.
+
 `last_error_symbols` and `last_error_lines` are resolved from the binary's symbol table and debug info.
 `last_error_symbols` is populated wherever the symbol table is available (Linux and macOS builds).
 `last_error_lines` additionally requires DWARF debug info - read directly from the binary on Linux, or from a co-located `.dSYM` bundle on macOS - so it is empty when that debug info is not available. Both arrays are empty on platforms without introspection support (for example FreeBSD).
@@ -1855,6 +1861,7 @@ If current value drops below the threshold, the entry is removed from the table.
 The table can be configured with these settings:
 
 - [max_table_num_to_warn](/reference/settings/server-settings/settings/max-table#max_table_num_to_warn)
+- [max_replicated_table_num_to_warn](/reference/settings/server-settings/settings/max-replicated#max_replicated_table_num_to_warn)
 - [max_database_num_to_warn](/reference/settings/server-settings/settings/max-database#max_database_num_to_warn)
 - [max_dictionary_num_to_warn](/reference/settings/server-settings/settings/max-dictionary#max_dictionary_num_to_warn)
 - [max_view_num_to_warn](/reference/settings/server-settings/settings/max-view#max_view_num_to_warn)
@@ -3049,6 +3056,8 @@ If there were problems with mutating some data parts, the following columns cont
 - `latest_fail_time` ([DateTime](/reference/data-types/datetime)) — The date and time of the most recent part mutation failure.
 - `latest_fail_reason` ([String](/reference/data-types/string)) — The exception message that caused the most recent part mutation failure.
 
+`latest_fail_reason` is empty without the `SELECT` privilege on the table, or when a row policy or a masking policy restricts the table for you, because an exception message can contain the table's values. Before version 27.1, `SHOW TABLES` was enough.
+
 For `DELETE` and `UPDATE` commands on `MergeTree` and `ReplicatedMergeTree` tables, the following column shows how many rows the command has changed:
 
 - `affected_rows` ([UInt64](/reference/data-types/int-uint)) — The number of rows affected by the command in the parts mutated so far. It counts:
@@ -3157,6 +3166,8 @@ is_session_expired:  0
     attach<StorageSystemReplicationQueue>(context, system_database, "replication_queue", R"DOCS_MD(
 .description
 Contains information about tasks from replication queues stored in ClickHouse Keeper, or ZooKeeper, for tables in the `ReplicatedMergeTree` family.
+
+`last_exception` is empty without the `SELECT` privilege on the table, or when a row policy or a masking policy restricts the table for you, because an exception message can contain the table's values. Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql
