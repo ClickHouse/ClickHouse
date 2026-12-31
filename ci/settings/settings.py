@@ -65,7 +65,7 @@ SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
 # stays import-free (the controller reads it without praktika installed).
 RESULT_EXPORT = ["legacy_cidb"]
 
-GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token-min"
+GH_AUTH_LAMBDA_NAME = f"{PROJECT_SLUG}-gh-token"
 GH_AUTH_LAMBDA_REGION: str = "us-east-1"
 
 INSTALL_PYTHON_REQS_FOR_NATIVE_JOBS = ""

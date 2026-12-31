@@ -11,7 +11,7 @@ SYNC = "CH Inc sync"
 GH_AUTH_TRUSTED_LAMBDA_NAME = "mint-token-trusted-lambda-terraform"
 
 # `contents: write` token
-GH_AUTH_WRITE_LAMBDA_NAME = "clickhouse-gh-token"
+GH_AUTH_WRITE_LAMBDA_NAME = "clickhouse-gh-token-write"
 
 S3_BUCKET_NAME = "clickhouse-builds"
 S3_REPORT_BUCKET_NAME = "clickhouse-test-reports"
