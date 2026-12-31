@@ -101,7 +101,7 @@ def test_formats_errors(kafka_cluster):
                 DROP TABLE IF EXISTS test.{table_name};
 
                 CREATE TABLE test.{table_name} (key UInt64, value UInt64)
-                    ENGINE = Kafka
+                    ENGINE = Kafka1
                     SETTINGS kafka_broker_list = 'kafka1:19092',
                             kafka_topic_list = '{format_name}',
                             kafka_group_name = '{format_name}',

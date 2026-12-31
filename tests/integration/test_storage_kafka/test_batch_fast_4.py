@@ -139,7 +139,7 @@ def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
         DROP TABLE IF EXISTS test.{kafka_table}2;
 
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic}',
                      kafka_group_name = '{topic}',
@@ -147,7 +147,7 @@ def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
                      kafka_format = 'JSONEachRow';
 
         CREATE TABLE test.{kafka_table}2 (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic}',
                      kafka_commit_on_select = 1,
@@ -260,7 +260,7 @@ def test_system_kafka_consumers_rebalance_mv(kafka_cluster, max_retries=15):
         DROP TABLE IF EXISTS test.{kafka_table}_persistent2;
 
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic}',
                      kafka_group_name = '{topic}',
@@ -268,7 +268,7 @@ def test_system_kafka_consumers_rebalance_mv(kafka_cluster, max_retries=15):
                      kafka_format = 'JSONEachRow';
 
         CREATE TABLE test.{kafka_table}2 (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic}',
                      kafka_commit_on_select = 1,

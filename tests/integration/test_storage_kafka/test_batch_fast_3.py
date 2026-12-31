@@ -285,7 +285,7 @@ def test_exception_from_destructor(kafka_cluster):
 
     instance.query(f"""
         CREATE TABLE test.{kafka_table} (key UInt64, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = 'xyz',
                      kafka_group_name = '',
@@ -297,7 +297,7 @@ def test_exception_from_destructor(kafka_cluster):
 
     instance.query(f"""
         CREATE TABLE test.{kafka_table} (key UInt64, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = 'xyz',
                      kafka_group_name = '',

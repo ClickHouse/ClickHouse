@@ -150,6 +150,7 @@ alter_collection_of_existing_table 'kafka.ssl_key_location\0suffix' kafka_altere
 
 echo '--- A stored table is loaded at server startup, and its consumers and producers are refused'
 # Each `clickhouse-local` run over the same path loads the stored tables as a server start does.
+# It has no Keeper, which `Kafka2` requires.
 local_path="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "$local_path"
 
@@ -170,8 +171,8 @@ run_local "
     CREATE NAMED COLLECTION nc_path AS ${required_keys};
     CREATE NAMED COLLECTION nc_null AS ${required_keys};
     CREATE DATABASE d ENGINE = Atomic;
-    CREATE TABLE d.kafka_path (x UInt64) ENGINE = Kafka(nc_path) ${table_settings};
-    CREATE TABLE d.kafka_null (x UInt64) ENGINE = Kafka(nc_null) ${table_settings};
+    CREATE TABLE d.kafka_path (x UInt64) ENGINE = Kafka1(nc_path) ${table_settings};
+    CREATE TABLE d.kafka_null (x UInt64) ENGINE = Kafka1(nc_null) ${table_settings};
     ALTER NAMED COLLECTION nc_path SET \`kafka.ssl_key_location\` = '/etc/passwd';
     ALTER NAMED COLLECTION nc_null SET \`kafka.ssl_key_location\\0suffix\` = '/etc/passwd';"
 run_local "SELECT arrayStringConcat(groupArray(name), ',') FROM (SELECT name FROM system.tables WHERE database = 'd' ORDER BY name)"

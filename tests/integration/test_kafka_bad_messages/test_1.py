@@ -35,7 +35,7 @@ def test_system_kafka_consumers_grant(kafka_cluster, max_retries=20):
         DROP TABLE IF EXISTS kafka_grant_hidden;
 
         CREATE TABLE kafka_grant_visible (key UInt64, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = 'visible',
                      kafka_group_name = 'visible',
@@ -44,7 +44,7 @@ def test_system_kafka_consumers_grant(kafka_cluster, max_retries=20):
                      kafka_num_consumers = 1;
 
         CREATE TABLE kafka_grant_hidden (key UInt64, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = 'hidden',
                      kafka_group_name = 'hidden',
@@ -99,7 +99,7 @@ def test_log_to_exceptions(kafka_cluster, max_retries=20):
         DROP TABLE IF EXISTS foo_exceptions;
 
         CREATE TABLE foo_exceptions(a String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'localhost:{non_existent_broker_port}', kafka_topic_list = 'foo', kafka_group_name = 'foo', kafka_format = 'RawBLOB';
     """
     )

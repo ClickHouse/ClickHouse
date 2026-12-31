@@ -70,7 +70,7 @@ def test_kafka_sasl(kafka_cluster):
         CREATE DATABASE test;
 
         CREATE TABLE test.kafka_sasl (key int, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka_sasl:19092',
                      kafka_security_protocol = 'sasl_plaintext',
                      kafka_sasl_mechanism = 'PLAIN',
@@ -149,7 +149,7 @@ def test_kafka_sasl_server_credentials_need_server_brokers(kafka_cluster):
         CREATE DATABASE test;
 
         CREATE TABLE test.kafka_sasl (key int, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = '{broker_list}',
                      kafka_flush_interval_ms = 1000,
                      kafka_topic_list = 'topic_server_credentials',
@@ -207,7 +207,7 @@ def test_dead_letter_segfault(kafka_cluster):
         CREATE DATABASE segfault;
 
         CREATE TABLE segfault.kafka_sasl (key int, value String)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka_sasl:19092',
                      kafka_security_protocol = 'sasl_plaintext',
                      kafka_sasl_mechanism = 'PLAIN',

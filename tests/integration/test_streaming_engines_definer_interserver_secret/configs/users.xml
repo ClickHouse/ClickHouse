@@ -1,6 +1,8 @@
 <clickhouse>
     <profiles>
         <default>
+            <!-- There is no Keeper in this cluster, and `Kafka2` requires it. -->
+            <default_kafka_implementation>1</default_kafka_implementation>
         </default>
     </profiles>
 

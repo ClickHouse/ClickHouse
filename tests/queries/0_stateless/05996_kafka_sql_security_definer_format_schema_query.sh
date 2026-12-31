@@ -84,7 +84,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE USER ${u}_reader, ${u}_noreader, ${u}_low;
     GRANT SELECT ON ${db}.pb_schemas TO ${u}_reader;
 
-    CREATE TABLE producer (id Int64, name String) ENGINE = Kafka
+    CREATE TABLE producer (id Int64, name String) ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_group_name = '${group}_producer',
              kafka_format = 'ProtobufSingle', format_schema_source = 'string', format_schema = '${schema}',
              format_schema_message_name = '${message}';
@@ -100,7 +100,7 @@ $CLICKHOUSE_CLIENT -q "
 
 # Offsets in Keeper, created with the definer.
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE k2 (id Int64, name String) ENGINE = Kafka
+    CREATE TABLE k2 (id Int64, name String) ENGINE = Kafka2
     SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_group_name = '${group}_k2',
              kafka_format = 'ProtobufSingle', ${consumer_settings},
              kafka_keeper_path = '/clickhouse/${db}/${CLICKHOUSE_TEST_UNIQUE_NAME}', kafka_replica_name = 'r1'
@@ -113,7 +113,7 @@ $CLICKHOUSE_CLIENT -q "
 # collection sets later wins over it.
 $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc} AS kafka_group_name = '${group}_k';
-    CREATE TABLE k (id Int64, name String) ENGINE = Kafka(${nc})
+    CREATE TABLE k (id Int64, name String) ENGINE = Kafka1(${nc})
     SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_format = 'ProtobufSingle',
              format_schema_source = 'query', kafka_schema = '${schema_query}', format_schema_message_name = '${message}',
              kafka_max_block_size = 100;
@@ -137,7 +137,7 @@ wait_for_rows dst2 3
 
 echo "-- a query run by a user runs the schema query as that user"
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE k_direct (id Int64, name String) ENGINE = Kafka
+    CREATE TABLE k_direct (id Int64, name String) ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_group_name = '${group}_direct',
              kafka_format = 'ProtobufSingle', ${consumer_settings}
     DEFINER = ${u}_reader SQL SECURITY DEFINER;
@@ -164,7 +164,7 @@ rpk topic create ${KAFKA_TOPIC}-p -p 1 --brokers $KAFKA_BROKER > /dev/null 2>&1 
 $CLICKHOUSE_CLIENT -q "
     CREATE USER ${u}_clamp;
     CREATE SETTINGS PROFILE ${u}_profile SETTINGS output_format_json_quote_64bit_integers = 0 CONST TO ${u}_clamp;
-    CREATE TABLE k_prod (x UInt64) ENGINE = Kafka
+    CREATE TABLE k_prod (x UInt64) ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '${KAFKA_TOPIC}-p', kafka_group_name = '${group}_p',
              kafka_format = 'JSONEachRow'
     DEFINER = ${u}_clamp SQL SECURITY DEFINER;
