@@ -1,6 +1,7 @@
--- Tags: zookeeper, no-fasttest, no-replicated-database
+-- Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree
 -- Tag no-fasttest: the base directory of custom local disks is not configured in fasttest
 -- Tag no-replicated-database: DETACH TABLE
+-- Tag no-shared-merge-tree: the disks of the test are local
 
 -- The stored definition of a disk identifies the disk when the table is loaded, so `ALTER TABLE ... MODIFY SETTING disk`
 -- has to store it in the same form as `CREATE TABLE`. Otherwise the table does not find its disk or its data.
