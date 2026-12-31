@@ -1737,7 +1737,6 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
                     assert_header_forbidden(node1.query_and_get_error(f"SELECT * FROM {name}"), definition)
                     assert_header_forbidden(node1.query_and_get_error(f"INSERT INTO {name} VALUES (3)"), definition)
             assert authorization_requests() == 0
-            # A table loaded with `NOSIGN` sends no headers, so a listing would not carry the forbidden one.
             assert [key for key in get_index_page_server_stats() if "hive_glob" in key] == []
 
         # Until it is attached again, a table whose format was not detected names itself in the error, also after a rename.
@@ -1872,7 +1871,6 @@ def test_s3_table_endpoint_header_replaced_with_allowed_one(insert_first):
 
 
 DELTA_REGION_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_delta_region.xml"
-SERVER_CREDENTIALS_CONFIG_PATH = "/etc/clickhouse-server/users.d/s3_server_credentials.xml"
 
 
 def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
@@ -1891,12 +1889,6 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
         write_config(
             DELTA_REGION_CONFIG_PATH,
             "<s3><delta_region><endpoint>http://resolver:8087/data/delta/</endpoint><region>us-east-1</region></delta_region></s3>",
-        )
-        # Else a stored table loads without its headers.
-        write_config(
-            SERVER_CREDENTIALS_CONFIG_PATH,
-            "<profiles><default><s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>"
-            "</default></profiles>",
         )
         node1.query("SYSTEM RELOAD CONFIG")
         node1.query("DROP TABLE IF EXISTS delta_request_payer")
@@ -1918,7 +1910,7 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
             assert 'http header "x-amz-request-payer" is forbidden' in error.lower(), error
     finally:
         node1.query("DROP TABLE IF EXISTS delta_request_payer")
-        node1.exec_in_container(["rm", "-f", DELTA_REGION_CONFIG_PATH, SERVER_CREDENTIALS_CONFIG_PATH])
+        node1.exec_in_container(["rm", "-f", DELTA_REGION_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
 
 

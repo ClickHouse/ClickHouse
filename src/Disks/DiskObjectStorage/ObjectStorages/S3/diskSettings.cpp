@@ -253,31 +253,11 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     String access_key_id = auth_settings[S3AuthSetting::access_key_id];
     SecretString secret_access_key = auth_settings[S3AuthSetting::secret_access_key];
     SecretString session_token = auth_settings[S3AuthSetting::session_token];
+    /// Under the restriction, parsing already dropped the server's own headers and encryption keys.
     auto headers = auth_settings.getHeaders();
     SecretString server_side_encryption_customer_key_base64 = auth_settings[S3AuthSetting::server_side_encryption_customer_key_base64];
     auto server_side_encryption_kms_config = auth_settings.server_side_encryption_kms_config;
 
-    /// When a persistent S3-engine table is downgraded to anonymous on metadata load, drop the request-auth
-    /// material merged from the server `<s3>`/endpoint config (generic headers and per-request access headers --
-    /// either can carry an `Authorization` -- and the SSE-C/SSE-KMS keys) so they cannot keep authorizing with
-    /// the server identity. `auth_settings.headers` is the merged result of the stored definition and the server
-    /// config and they cannot be told apart here, so all of them are cleared (the storage is anonymous and
-    /// inaccessible anyway). A forced-anonymous dynamic S3 disk already had this material removed from its
-    /// resolved config by `forceAnonymousS3DiskConfig`, so this is keyed on the metadata-load fallback only and
-    /// must not fire for an ordinary server disk (`for_disk_s3`) that the operator configured `no_sign_request`
-    /// with its own headers/encryption keys.
-    if (context->shouldRestrictUserQueryS3Credentials()
-        && (credentials_configuration.no_sign_request || credentials_configuration.anonymous_fallback_for_server_credentials)
-        && is_loading_from_existing_metadata)
-    {
-        /// Not sent, but still checked on every request: the requests of a stored definition with a forbidden header are refused.
-        client_configuration.headers_to_check.assign(headers.begin(), headers.end());
-        headers.clear();
-        server_side_encryption_customer_key_base64.clear();
-        server_side_encryption_kms_config = {};
-    }
-
-    /// Not request-auth material, so it survives the metadata-load clear above.
     headers.append(auth_settings.getRequestPayerHeaders());
 
     if (refresh_credentials_callback)
