@@ -138,7 +138,7 @@ struct ComparisonChains
     }
 
     /// inputs by name, the index analysis matches columns the same way
-    MapWithMemoryTracking<std::string_view, Bounds> deriveTightest() const
+    [[nodiscard]] MapWithMemoryTracking<std::string_view, Bounds> deriveTightest() const
     {
         MapWithMemoryTracking<std::string_view, Bounds> tightest;
         /// most filters have no chain
