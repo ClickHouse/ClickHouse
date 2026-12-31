@@ -2,6 +2,8 @@
 -- subqueries, can generate other names than CREATE. A materialized view matches columns by name, so it must use the names
 -- of its definition: otherwise a column gets its default value, or the value of another column.
 
+DROP TABLE IF EXISTS mv_dropped_named;
+DROP TABLE IF EXISTS mv_dropped_ephemeral;
 DROP TABLE IF EXISTS mv_dropped;
 DROP TABLE IF EXISTS dropped;
 DROP TABLE IF EXISTS src_dropped;
@@ -142,10 +144,19 @@ CREATE TABLE src_dropped (a Int32) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE dropped (a Int32) ENGINE = MergeTree ORDER BY a;
 CREATE MATERIALIZED VIEW mv_dropped (a Int32, x UInt8, `_subquery_1` UInt8, y UInt8, z UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
     SELECT a, (SELECT 5), if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
+-- The query does not give the column `f(a)`, which is named like an expression.
+CREATE MATERIALIZED VIEW mv_dropped_ephemeral (a Int32 EPHEMERAL, `f(a)` UInt8 EPHEMERAL, x UInt8, `_subquery_1` UInt8, y Int32 DEFAULT a + 1) ENGINE = MergeTree ORDER BY x AS
+    SELECT a, (SELECT 5), if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
+CREATE MATERIALIZED VIEW mv_dropped_named (a Int32, x UInt8, `f(a)` UInt8 DEFAULT 9) ENGINE = MergeTree ORDER BY a AS
+    SELECT a, if(EXISTS (SELECT 1), 6, (SELECT a FROM dropped)) AS x FROM src_dropped;
 DROP TABLE dropped;
 INSERT INTO src_dropped VALUES (1);
 SELECT 'mv_dropped', * FROM mv_dropped;
+SELECT 'mv_dropped_ephemeral', * FROM mv_dropped_ephemeral;
+SELECT 'mv_dropped_named', * FROM mv_dropped_named;
 
+DROP TABLE mv_dropped_named;
+DROP TABLE mv_dropped_ephemeral;
 DROP TABLE mv_dropped;
 DROP TABLE src_dropped;
 DROP TABLE rmv_to_src;

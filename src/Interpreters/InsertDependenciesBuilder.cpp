@@ -54,6 +54,8 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Formats/FormatFactory.h>
@@ -562,6 +564,23 @@ static bool hasSubquery(const IAST & ast)
 }
 
 
+/// The names of the result columns if the query gives all of them itself, by an alias or by selecting a column, otherwise nothing.
+static Names getExplicitResultNames(const ASTSelectQuery & select_query)
+{
+    Names names;
+    for (const auto & expression : select_query.select()->children)
+    {
+        if (const auto alias = expression->tryGetAlias(); !alias.empty())
+            names.push_back(alias);
+        else if (const auto * identifier = expression->as<ASTIdentifier>())
+            names.push_back(identifier->name());
+        else
+            return {};
+    }
+    return names;
+}
+
+
 /// Whether every table has the same columns wherever the two query trees read it. Then the result columns have the same positions.
 /// A tree can miss a table of the other one, for example if a subquery is folded.
 static bool haveSameTableColumns(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
@@ -673,6 +692,7 @@ private:
     bool async_insert = false;
     bool deduplicate_blocks_in_view = false;
     const bool has_subquery = hasSubquery(*select_query);
+    const Names explicit_result_names = getExplicitResultNames(select_query->as<const ASTSelectQuery &>());
 
     struct State
     {
@@ -702,12 +722,21 @@ private:
     /// the query does not give, unless it is named by an expression (`_subquery_<N>` or a function call), like the ones of the definition.
     bool canHaveOtherNames(const Block & header) const
     {
+        /// Compared with the result, because `untuple` expands its alias into several names.
+        if (header.getNames() == explicit_result_names)
+            return false;
+
         size_t found = 0;
-        for (const auto & column : view_metadata->getColumns().getOrdinary())
+        for (const auto & column : view_metadata->getColumns())
         {
+            const auto kind = column.default_desc.kind;
+            if (kind != ColumnDefaultKind::Default && kind != ColumnDefaultKind::Ephemeral)
+                continue;
+
             if (header.has(column.name))
                 ++found;
-            else if (column.name.starts_with("_subquery_") || column.name.contains('('))
+            /// An `EPHEMERAL` column can be missing in the query too.
+            else if (kind == ColumnDefaultKind::Default && (column.name.starts_with("_subquery_") || column.name.contains('(')))
                 return true;
         }
         return found != header.columns();
@@ -720,7 +749,8 @@ private:
         const Block & header, const InterpreterSelectQueryAnalyzer & execution, InterpreterSelectQueryAnalyzer & definition) const
     {
         auto columns = header.getColumnsWithTypeAndName();
-        const auto definition_names = definition.getSampleBlock()->getNames();
+        const auto definition_header = definition.getSampleBlock();
+        const auto definition_names = definition_header->getNames();
         if (header.getNames() == definition_names)
             return columns;
 
@@ -731,12 +761,15 @@ private:
                 "or add aliases to the expressions with subqueries in the view",
                 view_id.getNameForLogs());
 
-        const auto target_columns = inner_metadata->getColumns().getInsertable();
+        const auto target_columns = inner_metadata->getColumns().getInsertable().getNameSet();
         for (size_t i = 0; i < columns.size(); ++i)
         {
             auto & name = columns[i].name;
+            if (name == definition_names[i])
+                continue;
+
             /// The target of a view created with `allow_materialized_view_with_bad_select` can have only the executed name.
-            if (target_columns.contains(definition_names[i]) || std::ranges::contains(definition_names, name))
+            if (target_columns.contains(definition_names[i]) || definition_header->has(name))
                 name = definition_names[i];
         }
 

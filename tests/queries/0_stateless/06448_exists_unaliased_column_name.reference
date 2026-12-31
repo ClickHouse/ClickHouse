@@ -34,3 +34,5 @@ rmv_from_src	1	6	1
 rmv_from_src	2	6	1
 rmv_from_src	3	6	1
 mv_dropped	1	6	5	0	9
+mv_dropped_ephemeral	6	5	2
+mv_dropped_named	1	6	9
