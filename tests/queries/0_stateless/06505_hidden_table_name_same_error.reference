@@ -19,6 +19,7 @@ ACCESS_DENIED: CREATE TABLE default.c ENGINE = Memory AS SELECT * FROM %D.%T
 ACCESS_DENIED: SELECT * FROM prometheusQuery(%D.%T, 'up', 0)
 ACCESS_DENIED: SELECT * FROM timeSeriesSelector(%D.%T, 'up', min_time = 0, max_time = 1)
 ACCESS_DENIED: SELECT * FROM timeSeriesSamples(%D.%T)
+ACCESS_DENIED: SELECT * FROM timeSeriesFindMetricFamilies(%D.%T)
 -- A name without a database
 ACCESS_DENIED: SELECT * FROM %T
 ACCESS_DENIED: SELECT * FROM %T SETTINGS enable_table_namespaces = 1

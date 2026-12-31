@@ -68,6 +68,7 @@ same "$u_none" "CREATE TABLE $own.c ENGINE = Memory AS SELECT * FROM %D.%T"
 same "$u_none" "SELECT * FROM prometheusQuery(%D.%T, 'up', 0)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesSelector(%D.%T, 'up', min_time = 0, max_time = 1)" hid_ts hid_mt
 same "$u_none" "SELECT * FROM timeSeriesSamples(%D.%T)" hid_ts hid_mt
+same "$u_none" "SELECT * FROM timeSeriesFindMetricFamilies(%D.%T)" hid_ts hid_mt
 
 section "A name without a database"
 current_database="$hid"
