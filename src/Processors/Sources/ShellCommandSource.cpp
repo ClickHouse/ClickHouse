@@ -532,7 +532,8 @@ namespace
     {
     public:
 
-        using SendDataTask = std::function<void()>;
+        /// The argument stores the exception of a failed task.
+        using SendDataTask = std::function<void(const std::function<void(std::exception_ptr)> &)>;
 
         ShellCommandSource(
             ContextPtr context_,
@@ -580,16 +581,11 @@ namespace
                     {
                         try
                         {
-                            task();
+                            task([this](std::exception_ptr exception) { storeExceptionDuringSendData(std::move(exception)); });
                         }
                         catch (...)
                         {
-                            /// The command got only a part of its input, and the input is closed.
-                            command_is_invalid = true;
-                            std::lock_guard lock(send_data_lock);
-                            /// Another input can fail as a consequence, with a broken pipe.
-                            if (!exception_during_send_data)
-                                exception_during_send_data = std::current_exception();
+                            storeExceptionDuringSendData(std::current_exception());
                         }
 
                         /// The task is destroyed here to account the memory deallocation in the thread group that sends the data.
@@ -813,6 +809,16 @@ namespace
         String getName() const override { return "ShellCommandSource"; }
 
     private:
+
+        void storeExceptionDuringSendData(std::exception_ptr exception)
+        {
+            /// The command got only a part of its input, and the input is closed.
+            command_is_invalid = true;
+            std::lock_guard lock(send_data_lock);
+            /// Another input can fail as a consequence, with a broken pipe.
+            if (!exception_during_send_data)
+                exception_during_send_data = std::move(exception);
+        }
 
         void rethrowExceptionDuringSendDataIfNeeded()
         {
@@ -1038,7 +1044,8 @@ Pipe ShellCommandSourceCoordinator::createPipe(
         pipeline->setNumThreads(num_streams);
         pipeline->complete(std::move(out));
 
-        ShellCommandSource::SendDataTask task = [pipeline, timeout_write_buffer, write_buffer, is_executable_pool]() mutable
+        ShellCommandSource::SendDataTask task
+            = [pipeline, timeout_write_buffer, write_buffer, is_executable_pool](const auto & store_exception) mutable
         {
             try
             {
@@ -1053,9 +1060,10 @@ Pipe ShellCommandSourceCoordinator::createPipe(
                 timeout_write_buffer->cancel();
                 /// The destructor of an output format can still write to the buffer.
                 pipeline.reset();
+                /// Before the close: the command can exit after it, and then another input fails with a broken pipe.
+                store_exception(std::current_exception());
                 /// The command waits for the end of its input, and the source waits for the command.
                 write_buffer->close();
-                throw;
             }
 
             if (!is_executable_pool)
