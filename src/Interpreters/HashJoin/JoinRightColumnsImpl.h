@@ -100,6 +100,10 @@ struct MatchHandling
     static constexpr bool mark_only = on_match == OnMatch::NoOutput && !add_missing && !keeps_rows_without_match;
     /// RIGHT and FULL `RightAny`. The join marks right rows instead of keys if it was promoted from ALL.
     static constexpr bool can_mark_rows = used_flag_action == UsedFlagAction::SetUsed && on_match == OnMatch::FirstRowOfKey;
+    /// Without default rows or replication, a join that always filters keeps one row ref per match, so the numbers of kept
+    /// rows, output rows and matches are equal. It drops a left row only on a miss.
+    static constexpr bool kept_rows_are_matched_rows = filters_always && adds_row_ref && on_match != OnMatch::AllRowsOfKey
+        && !add_missing && !keeps_rows_without_match && !need_replication;
 };
 
 /// What a join kind does with a match and with a row that has none, derived from `JoinFeatures`.
@@ -281,7 +285,7 @@ public:
         AddedColumns & added_columns = data.added_columns;
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
-        if constexpr (kept_rows_are_matched_rows)
+        if constexpr (Handling::kept_rows_are_matched_rows)
         {
             if (record_row_refs)
             {
@@ -323,12 +327,6 @@ private:
     /// one disjunct to `LeftBlockState::probe_hit_rate_sink`, which decides from them whether to build the join Bloom filter.
     /// `addMatchesOfDisjuncts` does not, because only a join with one `ON` disjunct leaves a Bloom filter to the join.
 
-    /// Without default rows or replication, a join that always filters keeps one row ref per match,
-    /// so `kept`, `row_count`, and `matches` all equal `matched_count` and can be derived in `finish()`.
-    static constexpr bool kept_rows_are_matched_rows = Handling::filters_always && Handling::adds_row_ref
-        && Handling::on_match != OnMatch::AllRowsOfKey && !Handling::add_missing && !Handling::keeps_rows_without_match
-        && !Handling::need_replication;
-
     /// A default row advances the replication offset just like a match.
     static constexpr bool output_shows_found_keys
         = (Handling::filters_always && Handling::sets_filter_on_match)
@@ -349,7 +347,7 @@ private:
 
     ALWAYS_INLINE void addMatch(size_t i, MatchWord word)
     {
-        if constexpr (kept_rows_are_matched_rows)
+        if constexpr (Handling::kept_rows_are_matched_rows)
         {
             if (record_row_refs)
             {
@@ -425,6 +423,8 @@ class AmacMatchAdder
     static constexpr bool indexed = layout == MatchLayout::Indexed;
     static constexpr bool selected = layout == MatchLayout::Selected;
     static_assert(!Handling::need_replication || indexed);
+    /// The pass stores the missed rows at the end of `matched_rows`, for `compactAmacFewMisses`.
+    static constexpr bool tracks_misses = indexed && Handling::kept_rows_are_matched_rows;
 
 public:
     ALWAYS_INLINE explicit AmacMatchAdder(JoinRightColumnsData & data_)
@@ -445,11 +445,13 @@ public:
             added.filter.resize(rows);
             filter = added.filter.data();
         }
-        if constexpr (selected)
+        if constexpr (selected || tracks_misses)
         {
             added.matched_rows.resize(rows);
             matched = added.matched_rows.data();
         }
+        if constexpr (tracks_misses)
+            missed_begin = matched + rows;
         if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
         if constexpr (Handling::can_mark_rows)
@@ -518,12 +520,23 @@ public:
         {
             if constexpr (Handling::need_replication)
                 return replicateAmacMatches<Handling::add_missing>(data);
-            else
-                return compactAmacMatches<Handling::keeps_rows_without_match>(data);
+            if constexpr (tracks_misses)
+            {
+                const size_t missed = matched + data.batch_rows - missed_begin;
+                data.tables[0]->recordAmacBatch(missed == 0);
+                /// The kept positions are ascending, so `gather` can take them as they are. `filter` would copy them.
+                added.lazy_output.gather_selected_rows = missed != 0;
+                /// The limit is below the number of misses from which the pass over every row is faster.
+                if (missed <= data.batch_rows / 32)
+                    return compactAmacFewMisses(data, missed);
+            }
+            return compactAmacMatches<Handling::keeps_rows_without_match>(data);
         }
 
         if constexpr (selected)
         {
+            if constexpr (Handling::kept_rows_are_matched_rows)
+                data.tables[0]->recordAmacBatch(matched_count == data.batch_rows);
             added.matched_rows.resize_assume_reserved(matched_count);
             /// When every left row is kept, `ScatteredBlock::filter` leaves the left block in place, so put the
             /// right refs in left-row order instead of gathering.
@@ -564,6 +577,11 @@ private:
                 words[i] = keep;
             else
                 words[i] = keep ? word : 0;
+            if constexpr (tracks_misses && !hit)
+            {
+                --missed_begin;
+                *missed_begin = i;
+            }
         }
         else if constexpr (layout == MatchLayout::Fixed)
         {
@@ -594,6 +612,7 @@ private:
     MatchWord * words = nullptr;
     UInt8 * filter = nullptr;
     UInt64 * matched = nullptr;
+    UInt64 * missed_begin = nullptr;
     size_t matched_count = 0;
     size_t matches = 0;
     size_t found_keys_in_batch = 0;
@@ -1143,6 +1162,9 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     {
         constexpr bool fixed = Handling::add_missing && !Handling::need_replication
             && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
+        /// `Selected` has to put the right refs back in row order when a block keeps every left row; `Indexed` does not.
+        const bool expects_full_batch
+            = Handling::kept_rows_are_matched_rows && added.record_row_refs && tables.front()->amacExpectsFullBatch();
 
         if constexpr (Handling::mark_only)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::MarkOnly>(key_type, robin_hood, fast_path);
@@ -1150,7 +1172,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Fixed>(key_type, robin_hood, fast_path);
         else if constexpr (Handling::need_replication)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Indexed>(key_type, robin_hood, fast_path);
-        else if (added.allow_reordering)
+        else if (added.allow_reordering && !expects_full_batch)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Selected>(key_type, robin_hood, fast_path);
         else
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Indexed>(key_type, robin_hood, fast_path);

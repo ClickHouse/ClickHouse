@@ -1,0 +1,66 @@
+-- A hash join with AMAC picks the output layout of a left block by whether recent blocks kept every row. The joins below keep
+-- one right row per matched left row. Each must pair its rows correctly whatever the guess was and wherever the misses are.
+-- A left block has 1000 rows, and up to 1000 / 32 = 31 misses take the path for few misses.
+-- The keys are multiplied by an odd constant, so they are distinct and the table does not become a flat array without AMAC.
+
+SET join_algorithm = 'hash', max_threads = 1, max_block_size = 1000;
+SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, any_join_distinct_right_table_keys = 0;
+SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
+SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+
+-- `idx` is the number of the left row, `v` the right row it belongs to. Blocks without a condition keep every row.
+CREATE VIEW left_blocks AS
+SELECT number AS idx,
+    intDiv(number, 1000) AS block,
+    number % 1000 AS pos,
+    multiIf(
+        block = 1, pos = 0,
+        block = 2, pos = 999,
+        block = 3, pos IN (500, 501, 502),
+        block = 6, pos % 32 = 10, -- 31 rows
+        block = 7, pos % 32 = 5, -- 32 rows
+        block = 8, true,
+        block = 10, pos % 2 = 0,
+        block IN (12, 13, 14, 15), pos % 7 = 0, -- the fourth block in a row that drops rows is not expected to be full
+        false) AS missed,
+    -- The key of the row before. `INNER ANY` gives it only to the first of the two rows, and `ASOF` finds no right row for t = 0.
+    block = 17 AND pos % 100 = 50 AS repeated,
+    toUInt64(number - repeated) AS v,
+    (if(missed, 1000000 + number, v) + 1) * 11400714819323198485 AS key,
+    if(repeated, 0, number + 1) AS t
+FROM numbers(19000);
+
+CREATE VIEW right_rows AS SELECT number AS v, (number + 1) * 11400714819323198485 AS key, number + 1 AS t FROM numbers(19000);
+
+{% for layout in ['serial', 'parallel'] -%}
+{% for kind in ['INNER', 'INNER ANY', 'LEFT SEMI', 'INNER ASOF', 'RIGHT'] -%}
+{% for mode in ['off', 'on'] -%}
+SELECT '{{ layout }}', '{{ kind }}', '{{ mode }}', count(), countIf(l.key != 0 AND r.v != l.v), sum(r.v), sum(l.idx)
+FROM left_blocks AS l {{ kind }} JOIN right_rows AS r ON l.key = r.key{{ ' AND l.t >= r.t' if kind == 'INNER ASOF' }}
+SETTINGS hash_join_layout = '{{ layout }}', enable_amac_in_hash_join = '{{ mode }}';
+{% endfor -%}
+{% endfor -%}
+{% endfor -%}
+
+-- A join that must keep the left row order and misses every 100th row.
+SET enable_analyzer = 1, enable_parallel_replicas = 0, optimize_read_in_order = 1, query_plan_read_in_order = 1,
+    query_plan_read_in_order_through_join = 'force', explain_query_plan_default = 'legacy';
+
+CREATE TABLE left_sorted (idx UInt64, key UInt64) ENGINE = MergeTree ORDER BY idx;
+INSERT INTO left_sorted SELECT number, (if(number % 100 = 7, 1000000 + number, number) + 1) * 11400714819323198485 FROM numbers(5000);
+
+{% set ordered_join -%}
+SELECT l.idx AS idx, r.v AS v FROM left_sorted AS l INNER JOIN right_rows AS r ON l.key = r.key ORDER BY idx LIMIT 4000
+{%- endset %}
+SELECT 'left order', 'plan', countIf(replaceOne(trim(explain), 'InReverseOrder', 'InOrder') = 'ReadType: InOrder') > 0
+FROM (EXPLAIN PLAN actions = 1 {{ ordered_join }});
+{% for mode in ['off', 'on'] -%}
+SELECT 'left order', '{{ mode }}',
+    groupArray((idx, v)) = arraySlice(arrayMap(i -> (i, i), arrayFilter(i -> i % 100 != 7, range(5000))), 1, 4000)
+FROM ({{ ordered_join }})
+SETTINGS enable_amac_in_hash_join = '{{ mode }}';
+{% endfor -%}
+
+DROP TABLE left_sorted;
+DROP VIEW left_blocks;
+DROP VIEW right_rows;

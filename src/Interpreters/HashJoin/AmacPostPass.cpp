@@ -1,5 +1,9 @@
 #include <Interpreters/HashJoin/JoinRightColumns.h>
 
+#include <base/sort.h>
+#include <Common/iota.h>
+
+#include <cstring>
 #include <utility>
 
 namespace DB::JoinProbe
@@ -87,6 +91,58 @@ size_t compactAmacMatches(JoinRightColumnsData & data)
         if constexpr (!keeps_rows_without_match)
             for (MatchWord word : refs)
                 added.checkColumnsOfRef(word);
+#endif
+    }
+    return rows;
+}
+
+size_t compactAmacFewMisses(JoinRightColumnsData & data, size_t missed)
+{
+    auto & added = data.added_columns;
+    auto & output = added.lazy_output;
+    auto & refs = output.row_refs;
+    const size_t rows = data.batch_rows;
+    chassert(added.need_filter);
+    chassert(added.matched_rows.size() == rows && refs.size() == rows && missed <= rows);
+
+    /// If no row was dropped, the refs are already in row order, and only the size of `matched_rows` matters.
+    if (missed)
+    {
+        UInt64 * const positions = added.matched_rows.data();
+        UInt64 * const missed_begin = positions + (rows - missed);
+        UInt64 * const missed_end = positions + rows;
+        ::sort(missed_begin, missed_end);
+
+        size_t kept = 0;
+        size_t begin = 0;
+        const auto keep_run = [&](size_t end)
+        {
+            const size_t length = end - begin;
+            if (kept != begin)
+                memmove(refs.data() + kept, refs.data() + begin, length * sizeof(MatchWord));
+            iota(positions + kept, length, UInt64(begin));
+            kept += length;
+        };
+        /// There are `rows - missed` kept positions, so they never reach the missed rows behind them.
+        for (const UInt64 * row = missed_begin; row != missed_end; ++row)
+        {
+            keep_run(*row);
+            begin = *row + 1;
+        }
+        keep_run(rows);
+        chassert(kept == rows - missed);
+    }
+
+    const bool record_refs = added.record_row_refs;
+    added.matched_rows.resize_assume_reserved(rows - missed);
+    refs.resize_assume_reserved(record_refs ? rows - missed : 0);
+    if (record_refs)
+    {
+        output.row_count = rows - missed;
+        output.hash_table_matches = rows - missed;
+#ifndef NDEBUG
+        for (MatchWord word : refs)
+            added.checkColumnsOfRef(word);
 #endif
     }
     return rows;
