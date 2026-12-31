@@ -1228,6 +1228,8 @@ bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType>
                 return false;
             continue;
         }
+        if (isVariance(aggregate.aggregation))
+            return false;
         if (aggregate.column >= values.size() || values[aggregate.column] == GPUElementType::String)
             return false;
         const GPUElementType type = values[aggregate.column];

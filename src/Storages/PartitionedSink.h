@@ -3,7 +3,7 @@
 #include <Columns/IColumn.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/Arena.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/Context_fwd.h>
@@ -47,7 +47,7 @@ private:
     SharedHeader source_header;
     IPartitionStrategy::PartitionExpressionActionsAndColumnName partition_key_actions;
 
-    absl::flat_hash_map<std::string_view, SinkPtr> partition_id_to_sink;
+    AbslFlatHashMap<std::string_view, SinkPtr> partition_id_to_sink;
     HashMapWithSavedHash<std::string_view, size_t> partition_id_to_chunk_index;
     IColumn::Selector chunk_row_index_to_partition_index;
     Arena partition_keys_arena;

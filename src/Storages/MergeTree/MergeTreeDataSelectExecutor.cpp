@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <DataTypes/DataTypeString.h>
@@ -41,6 +44,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -53,6 +57,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
 #include <Common/SipHash.h>
+#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -70,7 +75,9 @@
 #include <Common/ProfileEvents.h>
 #include <Common/quoteString.h>
 #include <Common/FailPoint.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadPool.h>
+#include <Common/UniqueLock.h>
 #include <Interpreters/allocateCPUSlots.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/scope_guard_safe.h>
@@ -105,6 +112,8 @@ extern const Event IndexGenericExclusionSearchStepLimitReached;
 extern const Event TextIndexGenericExclusionSearchAlgorithm;
 extern const Event TextIndexGenericExclusionSearchStepLimitReached;
 extern const Event FilterPartsByVirtualColumnsMicroseconds;
+extern const Event IndexBulkFilteringEvaluatedGranules;
+extern const Event IndexBulkFilteringBatches;
 extern const Event QueryConditionCacheHits;
 extern const Event QueryConditionCacheMisses;
 }
@@ -151,6 +160,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char slowdown_index_analysis_per_part[];
+    extern const char pause_before_primary_key_exclusion_search[];
 }
 
 namespace ErrorCodes
@@ -215,7 +225,7 @@ struct CPUSlotHolder : boost::noncopyable
 /// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
 /// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
 ///
-/// With `use_concurrency_control` every thread runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
+/// With `use_concurrency_control` every thread that takes parts runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
 /// - The calling thread always runs: it gets a slot at once and never renews it. Otherwise it could wait forever for
 ///   the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
 ///   does not interrupt such a wait. In return, the workload is not charged with its CPU time.
@@ -237,8 +247,17 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
         : std::make_shared<GrantedAllocation>(num_threads);
 
+    AcquiredSlotPtr calling_thread_slot = cpu_slots->acquire();
+    /// The workload scheduler grants even free slots asynchronously and without a notification. Only its slots are leases.
+    const bool wait_for_slots = dynamic_cast<ISlotLease *>(calling_thread_slot.get()) != nullptr;
+
     std::atomic<size_t> next_part_index = 0;
     std::atomic<bool> stopped = false;
+
+    auto has_parts = [&]
+    {
+        return next_part_index.load(std::memory_order_relaxed) < num_parts && !stopped.load(std::memory_order_relaxed);
+    };
 
     /// Returns false if no part is left or the processing is stopped.
     auto process_next_part = [&]
@@ -263,6 +282,18 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         return true;
     };
 
+    /// The waiting thread is not joined: it may use the variables of this function only under `mutex`, while not `finished`.
+    struct SlotWaiter
+    {
+        std::mutex mutex;
+        std::condition_variable finished_cv;
+        bool finished TSA_GUARDED_BY(mutex) = false;
+    };
+    auto waiter = makeServerOwned<SlotWaiter>();
+    std::exception_ptr waiter_exception;
+    const ThreadGroupPtr thread_group = getCurrentThreadGroup();
+    const auto component_name = Coordination::getCurrentComponent();
+
     /// Declared after everything its jobs use: its destructor joins them.
     ThreadPool pool(
         CurrentMetrics::MergeTreeDataSelectExecutorThreads,
@@ -273,40 +304,91 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
     /// If the calling thread throws, stop the jobs before the pool joins them.
     SCOPE_EXIT({ stopped.store(true, std::memory_order_relaxed); });
 
+    auto start_thread = [&](AcquiredSlotPtr granted_slot)
+    {
+        pool.scheduleOrThrowOnError(
+            attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot), component_name] mutable
+            {
+                /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
+                /// explicitly: index analysis may read from a Keeper-backed disk.
+                auto local_component_guard = Coordination::setCurrentComponent(component_name);
+                CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
+                while (process_next_part() && slot_holder.renew())
+                    ;
+            }));
+    };
+
     /// Starts a thread for each granted slot, but only while parts are left: a thread that finds no part
     /// releases its slot, which is granted here again, and so on without an end.
+    /// Needs `waiter->mutex`: only one of two concurrent `schedule` calls gets the exception of a job that stopped the pool.
     auto start_threads = [&]
     {
-        while (next_part_index.load(std::memory_order_relaxed) < num_parts && !stopped.load(std::memory_order_relaxed))
+        while (has_parts())
         {
             auto granted_slot = cpu_slots->tryAcquire();
             if (!granted_slot)
                 break;
+            start_thread(std::move(granted_slot));
+        }
+    };
 
-            pool.scheduleOrThrowOnError(
-                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot),
-                 component_name = Coordination::getCurrentComponent()] mutable
+    auto wait_for_slots_and_start_threads = [&, waiter]
+    {
+        /// An overloaded server has such a thread for every query, so it looks less often while no slot is granted.
+        std::chrono::milliseconds pause{1};
+        UniqueLock lock(waiter->mutex);
+        while (!waiter->finished && has_parts())
+        {
+            try
+            {
+                if (auto granted_slot = cpu_slots->tryAcquire())
                 {
-                    /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
-                    /// explicitly: index analysis may read from a Keeper-backed disk.
-                    auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                    CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
-                    while (process_next_part() && slot_holder.renew())
-                        ;
-                }));
+                    pause = std::chrono::milliseconds(1);
+                    ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGETREE_INDEX);
+                    start_thread(std::move(granted_slot));
+                    start_threads();
+                }
+            }
+            catch (...)
+            {
+                waiter_exception = std::current_exception();
+                stopped.store(true, std::memory_order_relaxed);
+                return;
+            }
+            waiter->finished_cv.wait_for(lock.getUnderlyingLock(), pause);
+            pause = std::min(pause * 2, std::chrono::milliseconds(8));
         }
     };
 
     {
         /// Main thread cannot be preemptible, since we need at least one thread which will do the job and check for cancellation
-        CPUSlotHolder slot_holder(cpu_slots->acquire(), /*preemptible=*/ false);
+        CPUSlotHolder slot_holder(std::move(calling_thread_slot), /*preemptible=*/ false);
+
+        SCOPE_EXIT({
+            {
+                std::lock_guard lock(waiter->mutex);
+                waiter->finished = true;
+            }
+            waiter->finished_cv.notify_one();
+        });
+
+        if (wait_for_slots)
+        {
+            /// The thread frees its job when it is not attached to the query.
+            ServerOwnedMemoryScope server_owned;
+            ThreadFromGlobalPool(NamedJob{ThreadName::MERGETREE_INDEX, wait_for_slots_and_start_threads}).detach();
+        }
+
         /// Slots are granted at any time, also after a pool thread has been preempted, so check for them before every part.
         do
         {
+            std::lock_guard lock(waiter->mutex);
             start_threads();
         } while (process_next_part());
     }
 
+    if (waiter_exception)
+        std::rethrow_exception(waiter_exception);
     pool.wait();
 }
 
@@ -352,7 +434,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     const StorageMetadataPtr & metadata_snapshot,
     const KeyCondition & key_condition,
     const Settings & settings,
-    LoggerPtr log)
+    LoggerPtr log,
+    QueryStatus * query_status)
 {
     size_t rows_count = 0;
 
@@ -367,7 +450,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     for (const auto & part : parts)
     {
         MarkRanges part_ranges = markRangesFromPKRange(
-            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log);
+            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log,
+            /*stop_at_first_match=*/false, query_status);
         for (const auto & range : part_ranges)
             rows_count += part.data_part->index_granularity->getRowsCountInRange(range);
     }
@@ -591,7 +675,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         /// read) into the relative `SAMPLE 0.1` (how much data to read).
         size_t approx_total_rows = 0;
         if (relative_sample_size > 1 || relative_sample_offset > 1)
-            approx_total_rows = getApproximateTotalRowsToRead(parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log);
+            approx_total_rows = getApproximateTotalRowsToRead(
+                parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log, context->getProcessListElementSafe().get());
 
         if (relative_sample_size > 1)
         {
@@ -1441,8 +1526,10 @@ static bool partHasStaleTopKIndex(
     return false;
 }
 
-void MergeTreeDataSelectExecutor::checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings)
+void MergeTreeDataSelectExecutor::checkForcedSkipIndexes(
+    const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context)
 {
+    const auto & settings = context->getSettingsRef();
     if (!settings[Setting::force_data_skipping_indexes].changed)
         return;
 
@@ -1455,6 +1542,9 @@ void MergeTreeDataSelectExecutor::checkForcedSkipIndexes(const UsefulSkipIndexes
     std::unordered_set<std::string> useful_indices_names;
     for (const auto & useful_index : skip_indexes.useful_indices)
         useful_indices_names.insert(useful_index.index->index.name);
+    if (context->skipsForcedHypotheticalIndexCheck())
+        for (const auto & hypothetical : context->getHypotheticalObjectStore().getForTable(data.getStorageID()))
+            useful_indices_names.insert(hypothetical.name());
 
     for (const auto & index_name : forced_indices)
     {
@@ -1578,7 +1668,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.pk_to_minmax_slot,
             params.settings,
             log,
-            params.stop_at_first_match);
+            params.stop_at_first_match,
+            params.query_status.get());
 
         stats.primary_key.search_algorithm.store(ranges.ranges.search_algorithm, std::memory_order_relaxed);
         stats.primary_key.granules_dropped.fetch_add(total_marks_count - ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
@@ -1649,8 +1740,10 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
 
         PartialDisjunctionResult partial_eval_results;
         if (rpn_template_for_part)
-            partial_eval_results.resize(
-                part.getIndexGranularity().getMarksCountWithoutFinal() * rpn_template_for_part->getRPN().size(), true);
+            partial_eval_results.init(
+                /*first_mark=*/ 0,
+                part.getIndexGranularity().getMarksCountWithoutFinal(),
+                rpn_template_for_part->getRPN().size());
 
         /// in a disjunction the indexes exclude granules together in the merge below
         std::vector<size_t> indexes_without_own_drops;
@@ -1721,6 +1814,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     stats.used_skip_indexes[index_idx] = true;
 
             stats.marks_after_disjunctions.fetch_add(ranges.ranges.getNumberOfMarks(), std::memory_order_relaxed);
+            if (!ranges.ranges.empty())
+                stats.parts_after_disjunctions.fetch_add(1, std::memory_order_relaxed);
         }
 
     }
@@ -1758,7 +1853,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const Settings & settings = context->getSettingsRef();
 
     if (use_skip_indexes)
-        checkForcedSkipIndexes(skip_indexes, settings);
+        checkForcedSkipIndexes(skip_indexes, filter_context.data, context);
 
     size_t stat_size = skip_indexes.useful_indices.size();
     if (settings[Setting::per_part_index_stats])
@@ -2120,7 +2215,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                 .type = ReadFromMergeTree::IndexType::Skip,
                 .name = "<Combined skip indexes>",
                 .description = "Final set of granules after AND/OR processing",
-                .num_parts_after = stats.parts_after_primary_key.load(std::memory_order_relaxed),
+                .num_parts_after = stats.parts_after_disjunctions.load(std::memory_order_relaxed),
                 .num_granules_after = stats.marks_after_disjunctions.load(std::memory_order_relaxed)});
         }
     }
@@ -2727,7 +2822,8 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     ReadFromMergeTree::AnalysisResultPtr merge_tree_select_result_ptr,
     bool enable_parallel_reading,
-    std::shared_ptr<ParallelReadingExtension> extension_) const
+    std::shared_ptr<ParallelReadingExtension> extension_,
+    bool build_empty_step_for_distributed_read) const
 {
     /// If merge_tree_select_result_ptr != nullptr, we use analyzed result so parts will always be empty.
     if (merge_tree_select_result_ptr)
@@ -2737,7 +2833,10 @@ QueryPlanStepPtr MergeTreeDataSelectExecutor::readFromParts(
     }
     else if (!parts)
         return {};
-    else if (parts->empty())
+    /// A deserialized bucketed read still needs a step when this replica's snapshot is empty;
+    /// initializePipeline resolves it to an empty read, or to a retryable divergence error when the
+    /// coordinator pinned bucket marks to parts this replica does not have.
+    else if (parts->empty() && !build_empty_step_for_distributed_read)
         return {};
 
     std::optional<MergeTreeAllRangesCallback> all_ranges_callback;
@@ -2828,7 +2927,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         part_with_ranges.data_part,
@@ -2842,7 +2942,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -2857,7 +2958,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         LoadedMergeTreeDataPartInfoForReader(part, /*alter_conversions_=*/ nullptr),
@@ -2871,7 +2973,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -2886,7 +2989,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     MarkRanges res;
 
@@ -3370,12 +3474,39 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             part.getIndexGranularityInfo().fixed_index_granularity,
             part.getIndexGranularityInfo().index_granularity_bytes);
 
+        /// Set when the query reaches its execution deadline with `timeout_overflow_mode = 'break'`: `checkTimeLimit`
+        /// returns false instead of throwing, and the search accepts the remaining ranges whole.
+        bool deadline_reached = false;
+
         GenericExclusionSearchSettings search_settings
         {
             .coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity],
             .max_steps = settings[Setting::merge_tree_generic_exclusion_search_max_steps],
             .min_marks_for_seek = min_marks_for_seek,
             .stop_at_first_match = stop_at_first_match,
+            .stop_requested = &deadline_reached,
+        };
+
+        FailPointInjection::pauseFailPoint(FailPoints::pause_before_primary_key_exclusion_search);
+
+        /// A single part can take a long time to analyze. Check the cancellation flag at each probe,
+        /// but amortize the clock and mutex in `checkTimeLimit` when the query is still running.
+        static constexpr size_t probes_per_time_limit_check = 256;
+        size_t probes = 0;
+        auto check_range_with_cancellation = [&](const MarkRange & mark_range)
+        {
+            if (query_status)
+            {
+                const bool need_time_limit_check = query_status->isKilled() || probes % probes_per_time_limit_check == 0;
+                ++probes;
+                if (need_time_limit_check && !query_status->checkTimeLimit())
+                {
+                    /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                    deadline_reached = true;
+                    return BoolMask(true, true);
+                }
+            }
+            return check_in_range(mark_range, BoolMask());
         };
 
         GenericExclusionSearchResult search_result;
@@ -3385,7 +3516,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         {
             search_result = genericExclusionSearch(
                 part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+                check_range_with_cancellation,
                 search_settings,
                 /*collect_exact_ranges=*/ true);
 
@@ -3415,7 +3546,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
 
             search_result = genericExclusionSearch(
                 part_ranges,
-                [&](const MarkRange & mark_range) { return check_in_range(mark_range, BoolMask()); },
+                check_range_with_cancellation,
                 search_settings,
                 /*collect_exact_ranges=*/ false);
         }
@@ -3427,11 +3558,15 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchStepLimitReached);
         LOG_TRACE(
             log,
-            "Used generic exclusion search {}over index for part {} with {} steps{}",
+            "Used generic exclusion search {}over index for part {} with {} steps{}{}",
             exact_ranges ? "with exact ranges " : "",
             part_name,
             search_result.num_steps,
-            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "",
+            search_result.stopped ? " (execution deadline reached, remaining ranges were accepted without checks)" : "");
+
+        if (query_status)
+            query_status->checkTimeLimit();
     }
     else
     {
@@ -3606,20 +3741,26 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     bool use_skip_indexes_for_disjunctions,
     PartialDisjunctionResult & partial_disjunction_result,
     const QueryStatusPtr & query_status,
-    LoggerPtr log)
+    LoggerPtr log,
+    std::unique_ptr<MergeTreeIndexReader> * kept_reader)
 {
-    if (!index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
+    /// A reader kept between calls is only created for an index whose file the part has.
+    if (!(kept_reader && *kept_reader) && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
         LOG_DEBUG(log, "File for index {} does not exist ({}.*). Skipping it.", backQuote(index_helper->index.name),
             (fs::path(part_info->getDataPartStorage()->getFullPath()) / index_helper->getFileName()).string());
         return {ranges, in_read_hints};
     }
 
-    /// Whether we should use a more optimal filtering.
-    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering && index_helper->supportsBulkFiltering() && !use_skip_indexes_for_disjunctions;
-
     auto skip_index_granularity = index_helper->index.granularity;
     const auto & index_granularity = part_info->getIndexGranularity();
+
+    /// Whether we should use a more optimal filtering. The decision depends on the whole part and not on the ranges
+    /// of this call, so that the calls for the tasks of one part agree.
+    bool bulk_filtering = reader_settings.secondary_indices_enable_bulk_filtering
+        && index_helper->supportsBulkFiltering()
+        && condition->useBulkFilteringForPart(index_granularity.getMarksCountForSkipIndex(skip_index_granularity))
+        && (!use_skip_indexes_for_disjunctions || condition->bulkFilteringPreservesPartialDisjunctions());
     size_t marks_count = index_granularity.getMarksCountWithoutFinal();
 
     const auto & index_granularity_info = part_info->getIndexGranularityInfo();
@@ -3647,15 +3788,23 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         index_ranges.push_back(index_range);
     }
 
-    MergeTreeIndexReader reader(
-        index_helper, part_info,
-        index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
-        index_ranges,
-        mark_cache,
-        uncompressed_cache,
-        vector_similarity_index_cache,
-        reader_settings,
-        /*interruptible_marks_read=*/ true);
+    /// A kept reader is created over the granules of the first call, as a reader of one call would be: the size of what it
+    /// reads chooses the buffers, e.g. direct I/O for a large read. Later calls extend how far it reads.
+    std::unique_ptr<MergeTreeIndexReader> own_reader;
+    auto & reader_ptr = kept_reader ? *kept_reader : own_reader;
+    if (!reader_ptr)
+        reader_ptr = std::make_unique<MergeTreeIndexReader>(
+            index_helper, part_info,
+            index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
+            index_ranges,
+            mark_cache,
+            uncompressed_cache,
+            vector_similarity_index_cache,
+            reader_settings,
+            /*interruptible_marks_read=*/ true);
+    else
+        reader_ptr->adjustRightMark(getLastMark(index_ranges));
+    MergeTreeIndexReader & reader = *reader_ptr;
 
     MarkRanges res;
     size_t ranges_size = ranges.size();
@@ -3677,16 +3826,16 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (is_unknown || position >= rpn_size)
                     return;
 
-                const auto bit_index = (range_begin * rpn_size) + position;
-                if (bit_index >= partial_disjunction_result.size())
+                const auto bit_index = partial_disjunction_result.bitIndex(range_begin, rpn_size, position);
+                if (bit_index >= partial_disjunction_result.bits.size())
                 {
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
-                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, position: {}",
-                        bit_index, partial_disjunction_result.size(), range_begin, position);
+                        "Partial disjunction result bit index {} is out of range, bitset size: {}, mark: {}, first mark: {}, position: {}",
+                        bit_index, partial_disjunction_result.bits.size(), range_begin, partial_disjunction_result.first_mark, position);
                 }
 
-                partial_disjunction_result[bit_index] = element_result;
+                partial_disjunction_result.bits[bit_index] = element_result;
             };
         }
         return nullptr;
@@ -3769,73 +3918,126 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     }
     else if (bulk_filtering)
     {
-        IMergeTreeIndexCondition::FilteredGranules filtered_granules;
-        MergeTreeIndexBulkGranulesPtr granules;
-        auto filter_granules = [&]
+        /// Granules are evaluated in batches. A batch is not tied to one index range: when an earlier index
+        /// or the primary key leaves the ranges fragmented, it collects the granules of many ranges, so the
+        /// number of evaluations of the condition depends on the number of granules and not on the number of
+        /// ranges. `batchCapacity` bounds a `minmax` batch by both `max_block_size` and the size of the
+        /// bounds in bytes. A `set` batch is limited by the number of values across its granules.
+        const size_t max_granules_in_batch = reader_settings.bulk_filtering_chunk_size;
+
+        /// Bulk evaluation does not write the per-atom bits for partial-disjunction merging. Report a rejected
+        /// granule instead: a later index may restore its marks by merging the ranges across a seek gap, and
+        /// the final merge must still exclude them.
+        const bool report_rejected_granules = use_skip_indexes_for_disjunctions && key_condition_rpn_template;
+
+        /// The granules of a batch are numbered densely from zero in the order they are read, because they
+        /// are not consecutive index marks once the batch spans several ranges. A segment maps a run of
+        /// these numbers back to the index marks of one range.
+        struct BatchSegment
         {
-            auto batch = condition->getPossibleGranules(granules);
-            filtered_granules.append_range(batch);
-            granules.reset();
+            size_t range_idx;
+            size_t index_mark_begin;
+            size_t num_granules;
+        };
+        VectorWithMemoryTracking<BatchSegment> batch_segments;
+        MergeTreeIndexBulkGranulesPtr batch_granules;
+        size_t num_granules_in_batch = 0;
+
+        auto filter_batch = [&]
+        {
+            /// Observable signal that the vectorized bulk path was actually taken for this
+            /// part (as opposed to silently falling back to the per-granule scalar path).
+            ProfileEvents::increment(ProfileEvents::IndexBulkFilteringEvaluatedGranules, num_granules_in_batch);
+            ProfileEvents::increment(ProfileEvents::IndexBulkFilteringBatches);
+
+            /// Granule numbers are visited in ascending order, so the segment is found by moving forward.
+            size_t segment_idx = 0;
+            size_t segment_first_granule = 0;
+            auto data_range_of = [&](size_t granule_num)
+            {
+                while (granule_num >= segment_first_granule + batch_segments[segment_idx].num_granules)
+                {
+                    segment_first_granule += batch_segments[segment_idx].num_granules;
+                    ++segment_idx;
+                }
+                const BatchSegment & segment = batch_segments[segment_idx];
+                const size_t index_mark = segment.index_mark_begin + (granule_num - segment_first_granule);
+                return MarkRange(
+                    std::max(ranges[segment.range_idx].begin, index_mark * skip_index_granularity),
+                    std::min(ranges[segment.range_idx].end, (index_mark + 1) * skip_index_granularity));
+            };
+
+            auto report_rejected = [&](size_t granule_num_begin, size_t granule_num_end)
+            {
+                if (!report_rejected_granules)
+                    return;
+                for (size_t granule_num = granule_num_begin; granule_num < granule_num_end; ++granule_num)
+                {
+                    const MarkRange data_range = data_range_of(granule_num);
+                    for (size_t mark = data_range.begin; mark < data_range.end; ++mark)
+                        condition->reportBulkRejectedGranule(create_update_partial_disjunction_result_fn(mark));
+                }
+            };
+
+            /// `getPossibleGranules` returns granule numbers in ascending order.
+            size_t next_granule_num = 0;
+            for (size_t granule_num : condition->getPossibleGranules(batch_granules))
+            {
+                report_rejected(next_granule_num, granule_num);
+                next_granule_num = granule_num + 1;
+
+                const MarkRange data_range = data_range_of(granule_num);
+                if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
+                    res.push_back(data_range);
+                else
+                    res.back().end = data_range.end;
+            }
+            report_rejected(next_granule_num, num_granules_in_batch);
+
+            /// Release the memory of the batch before the next one starts.
+            batch_granules.reset();
+            batch_segments.clear();
+            num_granules_in_batch = 0;
         };
 
-        size_t current_granule_num = 0;
         for (size_t i = 0; i < ranges_size; ++i)
         {
             const MarkRange & index_range = index_ranges[i];
-
-            for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
+            size_t index_mark = index_range.begin;
+            while (index_mark < index_range.end)
             {
                 if (query_status)
                     query_status->throwIfKilled();
-                reader.read(index_mark, current_granule_num, granules);
-                ++current_granule_num;
-                /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
-                if (granules->numValues() >= DEFAULT_BLOCK_SIZE)
-                    filter_granules();
+
+                if (!batch_granules)
+                    batch_granules = index_helper->createIndexBulkGranules();
+
+                /// Not zero: a full batch is evaluated right after the read that filled it.
+                const size_t capacity = batch_granules->batchCapacity(max_granules_in_batch);
+                const size_t granules_read = reader.readRange(
+                    index_mark, std::min(index_range.end - index_mark, capacity), num_granules_in_batch, *batch_granules);
+
+                batch_segments.push_back({i, index_mark, granules_read});
+                num_granules_in_batch += granules_read;
+                index_mark += granules_read;
+
+                if (batch_granules->batchCapacity(max_granules_in_batch) == 0)
+                    filter_batch();
             }
         }
-        if (granules)
-            filter_granules();
-
-        if (filtered_granules.empty())
-            return {res, read_hints};
-
-        auto it = filtered_granules.begin();
-        current_granule_num = 0;
-        for (size_t i = 0; i < ranges_size; ++i)
-        {
-            const MarkRange & index_range = index_ranges[i];
-
-            for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
-            {
-                if (current_granule_num == *it)
-                {
-                    MarkRange data_range(
-                        std::max(ranges[i].begin, index_mark * skip_index_granularity),
-                        std::min(ranges[i].end, (index_mark + 1) * skip_index_granularity));
-
-                    if (res.empty() || data_range.begin - res.back().end > min_marks_for_seek)
-                        res.push_back(data_range);
-                    else
-                        res.back().end = data_range.end;
-
-                    ++it;
-                    if (it == filtered_granules.end())
-                        break;
-                }
-
-                ++current_granule_num;
-            }
-
-            if (it == filtered_granules.end())
-                break;
-        }
+        if (num_granules_in_batch)
+            filter_batch();
     }
     else
     {
         /// Some granules can cover two or more ranges,
         /// this variable is stored to avoid reading the same granule twice.
-        MergeTreeIndexGranulePtr granule = nullptr;
+        /// A kept reader lends its granule object, so that each call does not create one. A vector similarity granule
+        /// can be owned by its cache, so it is never reused.
+        MergeTreeIndexGranulePtr own_granule;
+        MergeTreeIndexGranulePtr & granule = kept_reader && !index_helper->isVectorSimilarityIndex()
+            ? reader.getReusableGranule() : own_granule;
+        bool granule_read = false;
         size_t last_index_mark = 0;
         const bool is_vector_similarity_index = index_helper->isVectorSimilarityIndex();
 
@@ -3848,9 +4050,10 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (query_status)
                     query_status->throwIfKilled();
 
-                if (index_mark != index_range.begin || !granule || last_index_mark != index_range.begin)
+                if (index_mark != index_range.begin || !granule_read || last_index_mark != index_range.begin)
                 {
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+                    granule_read = true;
                 }
 
                 if (is_vector_similarity_index)
@@ -4094,15 +4297,14 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
     const MarkRanges & ranges,
     const KeyCondition & rpn_template_for_eval_result,
     const PartialDisjunctionResult & partial_eval_results,
-    MergeTreeReaderSettings reader_settings,
+    const MergeTreeReaderSettings & reader_settings,
     LoggerPtr log)
 {
     MarkRanges res;
 
-    auto rpn_template_for_eval_result_string = rpn_template_for_eval_result.toString();
-
-    LOG_DEBUG(log, "Entered mergePartialResultsForDisjunctions for part {}, rpn = {}",
-              part_info.getPartName(), rpn_template_for_eval_result_string);
+    /// A task that evaluates the indexes itself merges its results too, so this runs once per task.
+    LOG_TEST(log, "Entered mergePartialResultsForDisjunctions for part {}, rpn = {}",
+              part_info.getPartName(), rpn_template_for_eval_result.toString());
 
     const auto & index_granularity_info = part_info.getIndexGranularityInfo();
     const size_t min_marks_for_seek = roundRowsOrBytesToMarks(
@@ -4112,14 +4314,19 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                 index_granularity_info.index_granularity_bytes);
 
     /// Evaluate the RPN over all the ranges.
-    auto rpn = rpn_template_for_eval_result.getRPN();
+    const auto & rpn = rpn_template_for_eval_result.getRPN();
 
     /// One bit per element of the RPN template per mark, see `filterPartsByPrimaryKeyAndSkipIndexes`.
-    const size_t marks_count = part_info.getIndexGranularity().getMarksCountWithoutFinal();
-    if (partial_eval_results.size() != marks_count * rpn.size())
+    if (partial_eval_results.bits.size() != partial_eval_results.marks_count * rpn.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Partial disjunction results have {} bits, expected {} marks * {} RPN elements, RPN = {}",
-            partial_eval_results.size(), marks_count, rpn.size(), rpn_template_for_eval_result_string);
+            partial_eval_results.bits.size(), partial_eval_results.marks_count, rpn.size(), rpn_template_for_eval_result.toString());
+    for (const auto & range : ranges)
+        if (range.begin < partial_eval_results.first_mark || range.end > partial_eval_results.first_mark + partial_eval_results.marks_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Range [{}, {}) is out of the marks [{}, {}) of partial disjunction results, RPN = {}",
+                range.begin, range.end, partial_eval_results.first_mark,
+                partial_eval_results.first_mark + partial_eval_results.marks_count, rpn_template_for_eval_result.toString());
 
     std::vector<bool> rpn_stack;
     for (auto range : ranges)
@@ -4132,7 +4339,7 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
             {
                 if (element.function == KeyCondition::RPNElement::FUNCTION_UNKNOWN)
                 {
-                    rpn_stack.emplace_back(partial_eval_results[(range_begin * rpn.size()) + position]);
+                    rpn_stack.emplace_back(partial_eval_results.bits[partial_eval_results.bitIndex(range_begin, rpn.size(), position)]);
                 }
                 else if (element.function == KeyCondition::RPNElement::FUNCTION_NOT)
                 {
@@ -4165,13 +4372,13 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                     rpn_stack.emplace_back(false);
                 }
                 else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected function type {} in mergePartialResultsForDisjunctions(), RPN = {}", element.function, rpn_template_for_eval_result_string);
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected function type {} in mergePartialResultsForDisjunctions(), RPN = {}", element.function, rpn_template_for_eval_result.toString());
 
                 position++;
             }
 
             if (rpn_stack.size() != 1)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size {} in mergePartialResultsForDisjunctions(), RPN = {}", rpn_stack.size(), rpn_template_for_eval_result_string);
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected stack size {} in mergePartialResultsForDisjunctions(), RPN = {}", rpn_stack.size(), rpn_template_for_eval_result.toString());
 
             if (rpn_stack[0])
             {

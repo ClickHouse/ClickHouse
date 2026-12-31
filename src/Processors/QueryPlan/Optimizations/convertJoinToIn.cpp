@@ -13,7 +13,7 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/MaterializedCTE.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinOperator.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -254,7 +254,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 
     /// Let's support only hash algorithm, because full sorting join may be more memory efficient than IN.
     const auto & join_algorithms = join->getJoinSettings().join_algorithms;
-    if (!TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::HASH))
+    if (!isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH))
         return 0;
 
     const auto & join_operator = join->getJoinOperator();
@@ -386,7 +386,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// An in-place build of the set materializes these CTEs first; a deferred build strips the steps and uses the outer gate.
     for (auto it = right_ctes.ctes.rbegin(); it != right_ctes.ctes.rend(); ++it)
         in_source->addStep(std::make_unique<DelayedMaterializingCTEsStep>(
-            in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}));
+            in_source->getCurrentHeader(), VectorWithMemoryTracking<MaterializedCTEPtr>{*it}, /*is_safety_net_=*/ true));
 
     auto in_conversion = buildInConversion(
         lhs_in_node->step->getOutputHeader(),
