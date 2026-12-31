@@ -8,6 +8,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSObjectStorage.h>
 #include <IO/S3/tests/TestPocoHTTPServer.h>
 #include <Common/tests/gtest_global_context.h>
+#include <Common/tests/gtest_helper_functions.h>
 
 #include <Poco/Util/MapConfiguration.h>
 #include <gtest/gtest.h>
@@ -59,6 +60,12 @@ private:
 
 TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
 {
+    /// `EnvironmentProxyConfigurationResolver` reads the proxy environment variables once per process,
+    /// and this test makes the first HTTP requests of the unit tests. Set the variables the way
+    /// `EnvironmentProxyConfigurationResolver.TestHTTPandHTTPS` expects them: `no_proxy` bypasses the
+    /// proxy for all hosts, so the requests below still go to the mock servers directly.
+    EnvironmentProxySetter proxy_setter;
+
     auto cluster = std::make_shared<ClusterConfiguration>("disk", std::unordered_map<Location, LocationInfo>{
         {"old", {true, true, ""}}, {"new", {true, false, ""}}});
     Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
