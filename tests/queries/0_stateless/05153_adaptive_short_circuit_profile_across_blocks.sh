@@ -92,7 +92,7 @@ ${CLICKHOUSE_CLIENT} --query "
     FROM numbers(1000000) SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_row_group_size = 100000, output_format_parquet_row_group_size_bytes = '512Mi'"
 
 check_profile_is_preserved "parquet_prewhere" "
-    SELECT count() FROM file('${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet', Parquet) WHERE if(b0, and(b1, b2), 0)"
+    SELECT count() FROM file('${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet', Parquet) PREWHERE if(b0, and(b1, b2), 0)"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE probe"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE probe_left"
