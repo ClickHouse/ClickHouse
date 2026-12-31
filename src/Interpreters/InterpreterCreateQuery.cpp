@@ -153,6 +153,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool allow_default_expressions_that_always_fail;
@@ -264,7 +265,7 @@ void evaluateArgumentsOfTableFunction(ASTCreateQuery & create, const ContextPtr 
     if (!table_function)
         return;
 
-    create.set(create.as_table_function, create.as_table_function->clone());
+    create.replace(create.as_table_function, create.as_table_function->clone());
     table_function->evaluateArgumentsOfTableDefinition(create.as_table_function->as<ASTFunction &>(), context);
 }
 
@@ -1968,6 +1969,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             auto view_context = Context::createCopy(select_context);
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             select_context = view_context;
         }
 
@@ -2180,6 +2183,8 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     auto context = Context::createCopy(getContext());
     context->setQueryKindInitial();
     context->setAllowCompoundTableIdentifierQualification(false);
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        context->setSetting("enable_case_insensitive_syntax", false);
 
     /// For refreshable materialized views, use the MV's database as context.
     /// This ensures unqualified references resolve in the MV's database, not session's database.
@@ -2410,6 +2415,16 @@ namespace
             setNullTableEngine(storage);
     }
 
+    /// The same for the table function of `CREATE TABLE ... AS f(...)`, with `restore_replace_external_table_functions_to_null`.
+    bool isExternalTableFunctionReplacedWithNull(const IAST & table_function, const ContextPtr & context)
+    {
+        if (!context->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+            return false;
+
+        auto properties = TableFunctionFactory::instance().tryGetProperties(table_function.as<const ASTFunction &>().name);
+        return !properties || !properties->allow_readonly;
+    }
+
     void setNullDictionarySourceIfExternal(ASTCreateQuery & create_query, const ContextPtr & context)
     {
         /// Nothing to replace: a definition without a source is rejected later by `getDictionaryConfigurationFromAST`.
@@ -2551,13 +2566,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 {
     if (create.as_table_function)
     {
-        if (getContext()->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+        if (isExternalTableFunctionReplacedWithNull(*create.as_table_function, getContext()))
         {
-            const auto & factory = TableFunctionFactory::instance();
-
-            auto properties = factory.tryGetProperties(create.as_table_function->as<ASTFunction>()->name);
-            if (properties && properties->allow_readonly)
-                return;
             if (!create.storage)
             {
                 auto storage_ast = make_intrusive<ASTStorage>();
@@ -4663,7 +4673,11 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             local_context->setSetting("enable_parallel_replicas", Field{0});
             removeSettingsFromQuery(insert->select, settings_sending_population_to_other_servers);
             if (create.is_materialized_view)
+            {
                 local_context->setAllowCompoundTableIdentifierQualification(false);
+                if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                    local_context->setSetting("enable_case_insensitive_syntax", false);
+            }
             insert_context = local_context;
         }
         else if (create.is_materialized_view)
@@ -4671,6 +4685,8 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             /// The `POPULATE` query is the stored definition of the view.
             insert_context = Context::createCopy(getContext());
             insert_context->setAllowCompoundTableIdentifierQualification(false);
+            if (insert_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                insert_context->setSetting("enable_case_insensitive_syntax", false);
         }
 
         InterpreterInsertQuery interpreter(
@@ -5004,6 +5020,8 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     populate_context->setSetting("make_distributed_plan", false);
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
+    if (populate_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        populate_context->setSetting("enable_case_insensitive_syntax", false);
 
     StorageSnapshotPtr snapshot;
     {
@@ -5177,7 +5195,10 @@ BlockIO InterpreterCreateQuery::execute()
     /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
     /// The arguments are checked to be deterministic before they are replaced with their values, which hides the
     /// functions that computed them.
-    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    /// `setEngine` discards the arguments of a function that it replaces with `Null`, before the query is sent to other hosts.
+    /// Such arguments may have no value here, e.g. if they read a dictionary that `RESTORE` does not restore.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())
+        && !isExternalTableFunctionReplacedWithNull(*create.as_table_function, getContext()))
     {
         checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
         evaluateArgumentsOfTableFunction(create, getContext());
