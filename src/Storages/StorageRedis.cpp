@@ -725,6 +725,7 @@ void registerStorageRedis(StorageFactory & factory)
 {
     StorageFactory::StorageFeatures features{
         .supports_sort_order = true,
+        .ignored_clauses = {.partition_by = true, .order_by = true, .sample_by = true},
         .supports_parallel_insert = true,
         .source_access_type = AccessTypeObjects::Source::REDIS,
         .named_collection_argument = true,

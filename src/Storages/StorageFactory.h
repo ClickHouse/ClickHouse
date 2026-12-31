@@ -83,6 +83,14 @@ public:
         [[nodiscard]] StoragePolicyPtr getStoragePolicy(const String & name) const;
     };
 
+    struct IgnoredClauses
+    {
+        bool partition_by = false;
+        bool primary_key = false;
+        bool order_by = false;
+        bool sample_by = false;
+    };
+
     /// Analog of the IStorage::supports*() helpers
     /// (But the former cannot be replaced with StorageFeatures due to nesting)
     struct StorageFeatures
@@ -91,6 +99,8 @@ public:
         bool supports_skipping_indices = false;
         bool supports_projections = false;
         bool supports_sort_order = false;
+        /// Clauses that `supports_sort_order` lets through but the engine ignores. A new table cannot have them.
+        IgnoredClauses ignored_clauses = {};
         /// See also IStorage::supportsTTL()
         bool supports_ttl = false;
         /// See also IStorage::supportsReplication()
@@ -153,11 +163,16 @@ public:
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
         LoadingStrictnessLevel mode,
-        bool is_restore_from_backup = false) const;
+        bool is_restore_from_backup = false,
+        bool is_system_log_table = false) const;
 
     /// Throw if the CREATE query uses a clause that the table engine does not support. `get` runs the same checks.
     void checkEngineFeatures(
-        const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const;
+        const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context,
+        bool is_system_log_table = false) const;
+
+    /// Remove the clauses that the engine of `storage` ignores.
+    void removeIgnoredClauses(ASTStorage & storage) const;
 
     /// Whether the engine stores table data without applying column codecs, so it refuses them.
     [[nodiscard]] bool refusesColumnCodecs(const String & engine_name) const;
@@ -179,6 +194,7 @@ public:
         .supports_skipping_indices = false,
         .supports_projections = false,
         .supports_sort_order = false,
+        .ignored_clauses = {.partition_by = false, .primary_key = false, .order_by = false, .sample_by = false},
         .supports_ttl = false,
         .supports_replication = false,
         .supports_deduplication = false,

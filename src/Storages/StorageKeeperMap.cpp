@@ -2004,6 +2004,7 @@ void registerStorageKeeperMap(StorageFactory & factory)
         SecretArgumentsSpec{},
         {
             .supports_sort_order = true,
+            .ignored_clauses = {.partition_by = true, .order_by = true, .sample_by = true},
         },
         Documentation{
             .description = R"DOCS_MD(

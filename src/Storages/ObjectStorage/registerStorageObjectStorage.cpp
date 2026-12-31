@@ -10,7 +10,6 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Storages/KeyDescription.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
@@ -179,19 +178,6 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         partition_by,
         order_by);
 
-    /// The engine ignores these clauses, so nothing else rejects an invalid expression in a new definition.
-    /// A refreshable view re-creates its target from the stored definition, which is not a new one.
-    if (args.mode == LoadingStrictnessLevel::CREATE && !configuration->is_replayed_definition && !context->getParentTable()
-        && !configuration->isDataLakeConfiguration())
-    {
-        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
-        for (auto * key : {args.storage_def->order_by, args.storage_def->primary_key, args.storage_def->sample_by})
-        {
-            if (key)
-                KeyDescription::getKeyFromAST(key->ptr(), metadata_snapshot->columns, metadata_snapshot->virtuals, context);
-        }
-    }
-
     if (configuration->isDataLakeConfiguration() && args.storage_def->settings)
     {
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
@@ -222,6 +208,7 @@ static void registerStorageAzure(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::AZURE,
         .named_collection_argument = true,
@@ -354,12 +341,6 @@ SETTINGS filesystem_cache_name = 'cache_for_azure', enable_filesystem_cache = 1;
 
 2. reuse cache configuration (and therefore cache storage) from clickhouse `storage_configuration` section, [described here](/concepts/features/configuration/server-config/storing-data#using-local-cache)
 
-### ORDER BY, PRIMARY KEY and SAMPLE BY {#order-by-primary-key-and-sample-by}
-
-`ORDER BY`, `PRIMARY KEY` and `SAMPLE BY` have no effect. The engine does not sort the data, and queries do not use these clauses.
-
-Since version 27.1, `CREATE TABLE` rejects a clause with an invalid expression, for example one that names a column that does not exist.
-
 ### PARTITION BY {#partition-by}
 
 `PARTITION BY` — Optional. In most cases you don't need a partition key, and if it is needed you generally don't need a partition key more granular than by month. Partitioning is primarily a data management technique: each partition is written to separate files. With the `hive` partition strategy, a query that filters on a partition column reads only the files of the matching partitions. You should never use too granular partitioning. Don't partition your data by client identifiers or names.
@@ -489,12 +470,6 @@ There are two ways to define cache in configuration file.
 ```
 
 2. reuse cache configuration (and therefore cache storage) from clickhouse `storage_configuration` section, [described here](/concepts/features/configuration/server-config/storing-data#using-local-cache)
-
-### ORDER BY, PRIMARY KEY and SAMPLE BY {#order-by-primary-key-and-sample-by}
-
-`ORDER BY`, `PRIMARY KEY` and `SAMPLE BY` have no effect. The engine does not sort the data, and queries do not use these clauses.
-
-Since version 27.1, `CREATE TABLE` rejects a clause with an invalid expression, for example one that names a column that does not exist.
 
 ### PARTITION BY {#partition-by}
 
@@ -902,6 +877,7 @@ ENGINE = S3('https://my-bucket.s3.amazonaws.com/data/*.csv', extra_credentials(r
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::S3,
         .named_collection_argument = true,
@@ -948,6 +924,7 @@ static void registerStorageHDFS(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
         .named_collection_argument = true,
@@ -977,12 +954,6 @@ ENGINE = HDFS(URI, format)
 `INSERT` queries – for output. The available formats are listed in the
 [Formats](/reference/formats/index#formats-overview) section.
 - [PARTITION BY expr]
-
-### ORDER BY, PRIMARY KEY and SAMPLE BY {#order-by-primary-key-and-sample-by}
-
-`ORDER BY`, `PRIMARY KEY` and `SAMPLE BY` have no effect. The engine does not sort the data, and queries do not use these clauses.
-
-Since version 27.1, `CREATE TABLE` rejects a clause with an invalid expression, for example one that names a column that does not exist.
 
 ### PARTITION BY {#partition-by}
 
@@ -1234,6 +1205,7 @@ static void registerStorageSFTP(StorageFactory & factory)
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
+        .ignored_clauses = {.primary_key = true, .order_by = true, .sample_by = true},
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::SFTP,
         .named_collection_argument = true,
@@ -1266,10 +1238,6 @@ CREATE TABLE sftp_table (name String, value UInt32)
 The parameters can also be passed using [named collections](/concepts/features/configuration/server-config/named-collections) with the keys `url`, `filename`, `format`, `structure`, `compression_method`, `user`, `password`, `private_key`, `private_key_passphrase` and `host_key`.
 
 If the columns are not specified, the structure of the table is inferred from the data.
-
-`ORDER BY`, `PRIMARY KEY` and `SAMPLE BY` have no effect. The engine does not sort the data, and queries do not use these clauses.
-
-Since version 27.1, `CREATE TABLE` rejects a clause with an invalid expression, for example one that names a column that does not exist.
 
 **Example**
 

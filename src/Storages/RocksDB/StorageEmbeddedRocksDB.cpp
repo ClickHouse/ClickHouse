@@ -1640,6 +1640,7 @@ void registerStorageEmbeddedRocksDB(StorageFactory & factory)
     StorageFactory::StorageFeatures features{
         .supports_settings = true,
         .supports_sort_order = true,
+        .ignored_clauses = {.partition_by = true, .order_by = true, .sample_by = true},
         .supports_ttl = true,
         .supports_parallel_insert = true,
         .has_builtin_setting_fn = RocksDBSettings::hasBuiltin,
