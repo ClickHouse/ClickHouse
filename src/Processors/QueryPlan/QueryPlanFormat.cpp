@@ -188,9 +188,9 @@ namespace QueryPlanFormat
 
         String expression;
         if (!user_parts.empty())
-            expression = fmt::format(" {}", fmt::join(user_parts, " AND "));
+            expression = fmt::format("{}", fmt::join(user_parts, " AND "));
         if (expression.empty() && rf_parts.empty())
-            expression = fmt::format(" {}", trimColumnIdentifier(column_name));
+            expression = trimColumnIdentifier(column_name);
 
         String annotation;
         if (!rf_parts.empty())
@@ -551,9 +551,9 @@ namespace QueryPlanFormat
         return {};
     }
 
-    static void addAggregatesPrettyNames(const Aggregator::Params & params, UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names)
+    static void addAggregatesPrettyNames(const AggregateDescriptions & aggregates, UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names)
     {
-        for (const auto & agg : params.aggregates)
+        for (const auto & agg : aggregates)
         {
             String pretty;
             if (agg.function)
@@ -758,15 +758,15 @@ namespace QueryPlanFormat
         }
         else if (step_name == "Aggregating")
         {
-            addAggregatesPrettyNames(static_cast<const AggregatingStep *>(step.get())->getParams(), pretty_names);
+            addAggregatesPrettyNames(static_cast<const AggregatingStep *>(step.get())->getAggregateDescriptions(), pretty_names);
         }
         else if (step_name == "AggregatingProjection")
         {
-            addAggregatesPrettyNames(static_cast<const AggregatingProjectionStep *>(step.get())->getParams(), pretty_names);
+            addAggregatesPrettyNames(static_cast<const AggregatingProjectionStep *>(step.get())->getAggregateDescriptions(), pretty_names);
         }
         else if (step_name == "MergingAggregated")
         {
-            addAggregatesPrettyNames(static_cast<const MergingAggregatedStep *>(step.get())->getParams(), pretty_names);
+            addAggregatesPrettyNames(static_cast<const MergingAggregatedStep *>(step.get())->getAggregateDescriptions(), pretty_names);
         }
         else if (step_name == "TotalsHaving")
         {
