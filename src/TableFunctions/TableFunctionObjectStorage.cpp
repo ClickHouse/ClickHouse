@@ -320,7 +320,12 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
         }
     }
     parseArgumentsImpl(args, context);
-    if (!has_settings)
+
+    /// `StorageObjectStorage` creates no table of any engine in a session that reads a change data feed.
+    const auto & query_settings = context->getSettingsRef();
+    if (!has_settings
+        && query_settings[Setting::delta_lake_snapshot_start_version] == -1
+        && query_settings[Setting::delta_lake_snapshot_end_version] == -1)
         parsed_arguments = args;
 }
 
