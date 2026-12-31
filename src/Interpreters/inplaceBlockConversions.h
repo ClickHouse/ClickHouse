@@ -62,6 +62,9 @@ NameSet getColumnsReadByDefault(
 NameToNameMap getNestedSizesSources(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
 
+/// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
+
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnsDescription & columns, bool forbid_default_defaults = false);
@@ -78,6 +81,7 @@ NameSet getNonDeterministicDefaults(
     const std::function<bool(const String &)> & is_filled_from_default_in_some_part,
     ContextPtr context);
 
+/// The arrays of `columns_without_sizes` take no sizes from the other arrays of the block.
 void fillMissingColumns(
     Columns & res_columns,
     size_t num_rows,
@@ -87,7 +91,8 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
-    const NameSet & additional_available_columns = {});
+    const NameSet & additional_available_columns = {},
+    const NameSet & columns_without_sizes = {});
 
 /// Whether `fillMissingColumns` may leave `column` unfilled for `evaluateMissingDefaults`.
 bool mayLeaveColumnToMissingDefaults(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column);

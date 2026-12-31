@@ -1,0 +1,4 @@
+LEFT JOIN ... ON b.q = c.q ambiguous identifier 'q'.
+..., ... ambiguous identifier 'q'.
+LEFT JOIN ... USING (q) using identifier 'q' cannot be resolved from right table expression.
+(SELECT 1 AS q FROM system.one) AS b ARRAY JOIN b.q requires expression q AS x with Array or Map type. Actual: UInt8.

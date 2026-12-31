@@ -1,8 +1,9 @@
 -- Tags: shard
 
--- The tables of every IN subquery get their aliases from a new visitor. Each of the 26 nested INs must be revisited
--- once, not once per enclosing IN, which takes over a minute; `max_execution_time` is checked only after the analysis.
-SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1)))))))))))))))))))))))))) SETTINGS max_execution_time = 10;
+-- The tables of every IN subquery get their aliases from a new visitor. Each of the 29 nested INs must be revisited
+-- once, not once per enclosing IN, which takes minutes; `max_execution_time` is checked only after the analysis.
+-- The limit leaves room for a server under emulation, which is about 40 times slower.
+SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1 IN (SELECT 1))))))))))))))))))))))))))))) SETTINGS max_execution_time = 120;
 
 -- An IN inside the left argument of another IN.
 SELECT (1 IN (SELECT 1 IN (SELECT 1))) IN (SELECT 1 IN (SELECT 1));
