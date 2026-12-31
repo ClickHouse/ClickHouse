@@ -364,7 +364,8 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         {
             if (part.null_map)
             {
-                *pos++ = part.null_map[row];
+                *pos = part.null_map[row];
+                ++pos;
                 if (part.null_map[row])
                     continue;
             }

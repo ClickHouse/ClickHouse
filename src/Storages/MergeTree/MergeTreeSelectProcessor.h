@@ -190,6 +190,9 @@ public:
 
     Block getHeader() const { return result_header; }
 
+    /// Whether this is the second pass of lazy materialization over rows that the main read has already counted.
+    bool readsCountedRows() const;
+
     /// Reads a single MergeTreeReadTask in a stateless manner.
     /// Can be called concurrently and is used, for example, by SingleProjectionIndexReader.
     ChunkAndProgress readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const;
@@ -211,6 +214,10 @@ public:
         bool force_short_circuit_execution,
         bool read_ahead_prewhere_columns,
         const ColumnsDescription * columns = nullptr);
+
+    /// The substring search conditions of PREWHERE to push down into the column scan (`MergeTreeReaderSettings::string_value_filters`).
+    static StringValueFiltersPtr getStringValueFilters(
+        const PrewhereInfoPtr & prewhere_info, const FilterDAGInfoPtr & row_level_filter, bool has_patch_parts, const Settings & settings);
 
     void addPartLevelToChunk(bool add_part_level_) { add_part_level = add_part_level_; }
 

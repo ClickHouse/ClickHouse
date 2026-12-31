@@ -263,6 +263,11 @@ namespace
     constexpr const size_t NUM_SPACES_PER_INDENT = 4;
 
     String makeIndent(size_t indent) { return String(indent * NUM_SPACES_PER_INDENT, ' '); }
+
+    String childToString(const PrometheusQueryTree::Node * child, const PrometheusQueryTree & tree, const PrometheusQueryTree::Node::ChildToString * child_to_string)
+    {
+        return child_to_string ? (*child_to_string)(child) : child->toString(tree);
+    }
 }
 
 String PrometheusQueryTree::dumpTree() const
@@ -436,7 +441,7 @@ String PrometheusQueryTree::AggregationOperator::getTypeAndName() const
 }
 
 
-String PrometheusQueryTree::Scalar::toString(const PrometheusQueryTree &) const
+String PrometheusQueryTree::Scalar::toStringImpl(const PrometheusQueryTree &, const ChildToString *) const
 {
     if (std::isfinite(scalar))
     {
@@ -464,12 +469,12 @@ String PrometheusQueryTree::Scalar::toString(const PrometheusQueryTree &) const
     }
 }
 
-String PrometheusQueryTree::StringLiteral::toString(const PrometheusQueryTree &) const
+String PrometheusQueryTree::StringLiteral::toStringImpl(const PrometheusQueryTree &, const ChildToString *) const
 {
     return PrometheusQueryParsingUtil::quoteStringLiteral(string);
 }
 
-String PrometheusQueryTree::InstantSelector::toString(const PrometheusQueryTree &) const
+String PrometheusQueryTree::InstantSelector::toStringImpl(const PrometheusQueryTree &, const ChildToString *) const
 {
     size_t metric_name_matcher_count = 0;
     size_t metric_name_pos = static_cast<size_t>(-1);
@@ -539,16 +544,16 @@ String PrometheusQueryTree::InstantSelector::toString(const PrometheusQueryTree 
     return str;
 }
 
-String PrometheusQueryTree::RangeSelector::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::RangeSelector::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
-    String str = getInstantSelector()->toString(tree);
+    String str = childToString(getInstantSelector(), tree, child_to_string);
     str += "[";
     str += formatDuration(range, tree.time_scale);
     str += "]";
     return str;
 }
 
-String PrometheusQueryTree::Subquery::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::Subquery::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
     checkStackSize();
 
@@ -557,7 +562,7 @@ String PrometheusQueryTree::Subquery::toString(const PrometheusQueryTree & tree)
     String str;
     if (need_parentheses)
         str += "(";
-    str += getExpression()->toString(tree);
+    str += childToString(getExpression(), tree, child_to_string);
     if (need_parentheses)
         str += ")";
 
@@ -571,11 +576,11 @@ String PrometheusQueryTree::Subquery::toString(const PrometheusQueryTree & tree)
     return str;
 }
 
-String PrometheusQueryTree::Offset::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::Offset::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
     checkStackSize();
 
-    String str = getExpression()->toString(tree);
+    String str = childToString(getExpression(), tree, child_to_string);
     switch (at_modifier)
     {
         case AtModifier::None:
@@ -600,7 +605,7 @@ String PrometheusQueryTree::Offset::toString(const PrometheusQueryTree & tree) c
     return str;
 }
 
-String PrometheusQueryTree::Function::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::Function::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
     checkStackSize();
 
@@ -611,14 +616,14 @@ String PrometheusQueryTree::Function::toString(const PrometheusQueryTree & tree)
     {
         if (need_comma)
             str += ", ";
-        str += arg->toString(tree);
+        str += childToString(arg, tree, child_to_string);
         need_comma = true;
     }
     str += ")";
     return str;
 }
 
-String PrometheusQueryTree::UnaryOperator::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::UnaryOperator::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
     checkStackSize();
 
@@ -626,13 +631,13 @@ String PrometheusQueryTree::UnaryOperator::toString(const PrometheusQueryTree & 
     String str = operator_name;
     if (need_parentheses)
         str += "(";
-    str += getArgument()->toString(tree);
+    str += childToString(getArgument(), tree, child_to_string);
     if (need_parentheses)
         str += ")";
     return str;
 }
 
-String PrometheusQueryTree::BinaryOperator::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::BinaryOperator::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
     checkStackSize();
 
@@ -645,7 +650,7 @@ String PrometheusQueryTree::BinaryOperator::toString(const PrometheusQueryTree &
     String str;
     if (need_left_parentheses)
         str += "(";
-    str += getLeftArgument()->toString(tree);
+    str += childToString(getLeftArgument(), tree, child_to_string);
     if (need_left_parentheses)
         str += ")";
 
@@ -695,7 +700,7 @@ String PrometheusQueryTree::BinaryOperator::toString(const PrometheusQueryTree &
 
     if (need_right_parentheses)
         str += "(";
-    str += getRightArgument()->toString(tree);
+    str += childToString(getRightArgument(), tree, child_to_string);
     if (need_right_parentheses)
         str += ")";
 
@@ -743,7 +748,7 @@ bool PrometheusQueryTree::BinaryOperator::isRightAssociative() const
     return (operator_name == "^"); /// 2 ^ 3 ^ 2 is equivalent to 2 ^ (3 ^ 2)
 }
 
-String PrometheusQueryTree::AggregationOperator::toString(const PrometheusQueryTree & tree) const
+String PrometheusQueryTree::AggregationOperator::toStringImpl(const PrometheusQueryTree & tree, const ChildToString * child_to_string) const
 {
     checkStackSize();
 
@@ -773,7 +778,7 @@ String PrometheusQueryTree::AggregationOperator::toString(const PrometheusQueryT
     {
         if (need_comma)
             str += ", ";
-        str += arg->toString(tree);
+        str += childToString(arg, tree, child_to_string);
         need_comma = true;
     }
     str += ")";
