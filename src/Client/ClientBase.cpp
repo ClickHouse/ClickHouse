@@ -595,15 +595,20 @@ static bool fileDescriptorsReferToSameFile(int lhs_fd, int rhs_fd)
     /// `st_ino` is always zero on Windows, so compare the kernel objects behind the handles instead:
     /// a redirection such as `2>&1` duplicates the handle of stdout, and both handles refer to the same object.
     /// `CompareObjectHandles` (Windows 10 and newer) is resolved at runtime, because not every mingw-w64
-    /// import library of `kernel32` has it.
+    /// import library of `kernel32` has it. It is exported by `KernelBase.dll` (which is always loaded
+    /// on Windows 10 and newer); `kernel32.dll` is checked as well in case a future version forwards it there.
     using CompareObjectHandlesFunction = BOOL (WINAPI *)(HANDLE, HANDLE);
     static const auto compare_object_handles = []() -> CompareObjectHandlesFunction
     {
-        HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
-        if (!kernel32)
-            return nullptr;
-        return reinterpret_cast<CompareObjectHandlesFunction>(
-            reinterpret_cast<void *>(GetProcAddress(kernel32, "CompareObjectHandles")));
+        for (const wchar_t * module_name : {L"KernelBase.dll", L"kernel32.dll"})
+        {
+            HMODULE module = GetModuleHandleW(module_name);
+            if (!module)
+                continue;
+            if (auto * function = GetProcAddress(module, "CompareObjectHandles"))
+                return reinterpret_cast<CompareObjectHandlesFunction>(reinterpret_cast<void *>(function));
+        }
+        return nullptr;
     }();
 
     if (!compare_object_handles)
