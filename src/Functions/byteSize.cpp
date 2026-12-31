@@ -27,6 +27,9 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
+    /// The result depends on the representation of the column, e.g. it is other for a sparse column, and for `Nullable`
+    /// and `LowCardinality` arguments with the same values. So it must not be used in a key or an index.
+    [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }

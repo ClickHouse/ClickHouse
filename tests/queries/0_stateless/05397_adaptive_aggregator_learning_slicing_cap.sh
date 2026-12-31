@@ -4,18 +4,17 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A learning table of the adaptive aggregator slices its blocks to freeze exactly at the key-count threshold until it
-# has taken more than 16 times the threshold in rows; later blocks are aggregated whole, and the check between blocks
-# still freezes the table. Each of the two streams holds 10 keys for its first 60 blocks and new keys after them, so
-# the tables pass that cap long before they grow. Each table then takes its whole first block of new keys and freezes
-# at the block boundary, so all the new-key rows but those two blocks are staged; a freeze inside the block would
-# leave part of each of those blocks staged as well. The result matches the same query with the feature off.
-# `max_threads_min_free_memory_per_thread = 0` keeps both threads whatever the free memory, so each stream has a
-# table of its own. The thresholds are pinned because the runner randomizes them, and the query runs in its own
-# clickhouse-local process, so the counters in `system.events` belong to it alone.
+# Each stream sees only ten keys in its first four blocks. By then it has processed more than
+# 16 times the key threshold in rows, so it checks the threshold only between blocks.
+# The next two blocks have distinct new keys. The first must fit entirely in the table before it
+# freezes, so only the second is staged. A longer stream of misses could trigger relearning.
+#
+# Keep both threads even when free memory is low, so each stream has its own table. Pin the
+# thresholds the test runner randomizes and use a separate `clickhouse-local` process so the
+# counters in `system.events` belong to this query alone.
 query="SELECT count(), sum(c) FROM (
-    SELECT if(number < 491520, number % 10, number) AS k, count() AS c
-    FROM (SELECT number FROM numbers(983040) UNION ALL SELECT number FROM numbers(983040))
+    SELECT if(number < 4 * 8192, number % 10, number) AS k, count() AS c
+    FROM (SELECT number FROM numbers(6 * 8192) UNION ALL SELECT number FROM numbers(6 * 8192))
     GROUP BY k SETTINGS __SETTINGS__)"
 off=${query//__SETTINGS__/enable_adaptive_aggregator = 0}
 on=${query//__SETTINGS__/enable_adaptive_aggregator = 1}
@@ -29,5 +28,5 @@ SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_grou
 
 SELECT 'matches the baseline', (${off}) = (${on});
 SELECT 'tables froze at a block boundary',
-    (SELECT sum(value) FROM system.events WHERE event = 'AdaptiveAggregationStagedRecords') = 2 * 491520 - 2 * 8192;
+    (SELECT sum(value) FROM system.events WHERE event = 'AdaptiveAggregationStagedRecords') = 2 * 8192;
 "

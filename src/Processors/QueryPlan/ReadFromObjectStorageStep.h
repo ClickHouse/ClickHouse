@@ -13,6 +13,7 @@ class LazilyReadFromObjectStorage;
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
 struct ObjectStorageTopKQueryConditionCacheKey;
+struct DeferredObjectSplit;
 
 class ReadFromObjectStorageStep : public SourceStepWithFilter
 {
@@ -48,6 +49,13 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
+    /// Removes only the PREWHERE inputs that the steps above do not use, and never for a data lake.
+    /// A file that gets its PREWHERE after the format (a format without PREWHERE) still reads them:
+    /// `StorageObjectStorageSource::createReader` adds the inputs of such a PREWHERE to the header of the format.
+    bool canRemoveUnusedColumns() const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(
+        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
     /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
     /// and only for a sort column it physically reads from the file. Whether a particular file may
     /// apply it is decided per file by `StorageObjectStorageSource` (data lake schema evolution and
@@ -60,6 +68,8 @@ public:
     /// threshold of the TopN filter, so the read must neither consult nor write the TopK cache entries.
     void disableTopKQueryConditionCache() { allow_top_k_query_condition_cache = false; }
 
+    bool supportsMinMaxFromStatistics() const override;
+    void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
     bool canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const override;
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
@@ -137,6 +147,7 @@ private:
     const size_t max_num_streams;
     const bool distributed_processing;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
+    bool read_min_max_from_statistics = false;
     bool allow_top_k_query_condition_cache = true;
     /// The table's answer, from its own format settings: `format_settings` may be changed for the data lake reader.
     bool parallelize_output_after_reading = true;
@@ -157,6 +168,8 @@ private:
 #endif
 
     void createIterator();
+    /// Returns the iterator that splits a single object into buckets for `num_sources` sources on the first read, or nullptr.
+    std::shared_ptr<DeferredObjectSplit> tryDeferSplitSingleObject(const FormatFilterInfoPtr & format_filter_info, size_t num_sources);
 
     std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> makeTopKQueryConditionCacheKey() const;
 

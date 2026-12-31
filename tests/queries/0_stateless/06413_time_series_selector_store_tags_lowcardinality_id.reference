@@ -1,0 +1,10 @@
+-- ts_lc
+Tuple(UInt64, LowCardinality(UUID))	Tuple(UInt64, LowCardinality(UUID))
+1
+1
+1
+-- ts13
+Tuple(UInt64, LowCardinality(UUID))	Tuple(UInt64, LowCardinality(UUID))
+1
+1
+1

@@ -1,0 +1,35 @@
+The internal database is not a source of a database engine
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+0
+The table is not found by its internal name
+DATABASE_ACCESS_DENIED
+0
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+The table is not found by its UUID
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+0
+1
+The internal database is not the current database
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+DATABASE_ACCESS_DENIED
+0
+The owner uses the table by its name
+4111	123
+card_number	String
+cvv	UInt16
+CREATE TEMPORARY TABLE secret
+(
+    `card_number` String,
+    `cvv` UInt16
+)
+ENGINE = Memory
+1
+DATABASE_ACCESS_DENIED
