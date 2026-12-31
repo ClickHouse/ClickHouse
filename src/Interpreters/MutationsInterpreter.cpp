@@ -819,7 +819,8 @@ bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const Projection
         return false;
 
     /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
-    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    /// A mutation of a `Compact` or `Parquet` part rewrites all its columns, so it persists such an input as well.
+    return isCompactPart() || isParquetPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
     {
         return part->tryGetColumnForTable(name, table_columns)
             || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
