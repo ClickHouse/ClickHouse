@@ -1529,7 +1529,7 @@ void MemoryWorker::flushJemallocProfileThread()
 {
     DB::setThreadName(ThreadName::MEMORY_WORKER);
 
-    /// Not `rss_update_period_ms`: with a long period the memory of a short peak would be freed before the profile is written.
+    /// Short, so that the memory of a brief peak is still allocated when the profile is written.
     static constexpr std::chrono::milliseconds check_period{50};
     uint64_t last_flushed_peak = 0;
 
