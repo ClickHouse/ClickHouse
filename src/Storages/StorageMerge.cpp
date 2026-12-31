@@ -2505,7 +2505,8 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
                 continue;
             }
 
-            auto & fake_node = resolved_nodes[next_resolved_node++];
+            auto & fake_node = resolved_nodes[next_resolved_node];
+            ++next_resolved_node;
 
             auto * resolved_column = fake_node->as<ColumnNode>();
             if (!resolved_column)
@@ -3085,7 +3086,11 @@ void ReadFromMerge::addVirtualColumns(
     {
         while (next_input < inputs.size() && producedByMerge(inputs[next_input]->result_name))
             ++next_input;
-        return next_input < inputs.size() ? inputs[next_input++] : nullptr;
+        if (next_input == inputs.size())
+            return nullptr;
+        const auto * input = inputs[next_input];
+        ++next_input;
+        return input;
     };
 
     auto lc_string_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
