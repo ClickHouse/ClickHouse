@@ -739,6 +739,8 @@ VectorWithMemoryTracking<String> DatabaseBackup::authorizeBackup(const Configura
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = query_context;
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    /// Only a new definition is authorized here, so its locator is checked like the one of a `BACKUP` or `RESTORE` query.
+    BackupFactory::instance().checkNewLocator(backup_open_params.backup_info, query_context);
     auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
     auto chain = getBackupChain(*opened_backup);
     if (!config.pinned_backup_chain.empty())

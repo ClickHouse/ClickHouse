@@ -38,7 +38,11 @@
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -88,6 +92,11 @@ namespace Setting
 {
     extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool time_series_prefer_recent_samples_table;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace
@@ -1788,7 +1797,8 @@ void StorageTimeSeriesSelector::readImpl(
 
     auto samples_table = time_series_storage->getTargetTable(samples_table_kind, context);
     auto samples_table_metadata = samples_table->getInMemoryMetadataPtr(context, false);
-    auto tags_table_metadata = time_series_storage->getTargetTable(ViewTarget::Tags, context)->getInMemoryMetadataPtr(context, false);
+    auto tags_table = time_series_storage->getTargetTable(ViewTarget::Tags, context);
+    auto tags_table_metadata = tags_table->getInMemoryMetadataPtr(context, false);
 
     auto modified_context = Context::createCopy(context);
     /// The generated query names resolved tables: they are read as written.
@@ -1837,7 +1847,14 @@ void StorageTimeSeriesSelector::readImpl(
     const bool joins_time_ranges_table = time_ranges_table_id && !time_range_to_filter_ids.containsAllTimestamps();
     if ((needs_samples_table || select_tag_names) && !joins_time_ranges_table
         && !context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
-        tags_table_settings.emplace_back("merge_tree_min_read_task_size", Field{UInt64{1}});
+    {
+        /// Small granules must not give a stream per granule: a task covers at least 8192 rows.
+        UInt64 min_read_task_size = 1;
+        if (const auto merge_tree = castStorage<MergeTreeData>(tags_table, DeferredTable::Load))
+            min_read_task_size = MergeTreeDataSelectExecutor::roundRowsOrBytesToMarks(
+                /* rows_setting = */ 8192, /* bytes_setting = */ 0, (*merge_tree->getSettings())[MergeTreeSetting::index_granularity], /* bytes_granularity = */ 0);
+        tags_table_settings.emplace_back("merge_tree_min_read_task_size", Field{min_read_task_size});
+    }
 
     /// For 'id_tags' the tags are made and registered by the final SELECT, after the rows of a time series are reduced to one
     /// (see convertToReturnColumns).
