@@ -1,7 +1,5 @@
 #pragma once
 
-#if USE_YTSAURUS
-
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <fmt/format.h>
@@ -271,4 +269,3 @@ struct YTsaurusLockQuery : public IYTsaurusQuery
 using YTsaurusQueryPtr = std::shared_ptr<IYTsaurusQuery>;
 
 }
-#endif

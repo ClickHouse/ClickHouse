@@ -54,6 +54,7 @@ protected:
     void resetParser() override;
     bool isGarbageAfterField(size_t index, ReadBuffer::Position pos) override;
     void setReadBuffer(ReadBuffer & in_) override;
+    void switchReadBuffer(ReadBuffer & in_) override;
     void readPrefix() override;
     bool supportsCustomSerializations() const override { return true; }
     void setSerializationHints(const SerializationInfoByName & hints) override;
@@ -70,12 +71,14 @@ private:
 
     size_t countRows(size_t max_block_size) override;
 
-    bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out) override;
+    bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number) override;
     void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) override;
 
     void tryDetectHeader(VectorWithMemoryTracking<String> & column_names, VectorWithMemoryTracking<String> & type_names);
 
 protected:
+    void setReadBufferWithoutBOMWrapping(ReadBuffer & in_);
+
     bool with_names;
     bool with_types;
 

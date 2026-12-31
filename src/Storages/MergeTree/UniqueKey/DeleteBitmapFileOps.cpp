@@ -97,16 +97,14 @@ void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBi
     out->finalize();
 }
 
-/// The file goes straight to its final name: it is written into a part nothing can see before `publish`, and
-/// at most once, so a crash leaves a torn file only in a temporary part.
+/// The file goes straight to its final name: it is written into a part nothing can see before `publish`,
+/// so a crash leaves a torn file only in a temporary part.
 MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync)
 {
     /// A pack hardlinked from another part would be truncated in place, damaging that part too.
     if (holder.existsFile(PACKED_FILE_NAME))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} already has {}", holder.getPartDirectory(), PACKED_FILE_NAME);
 
-    /// Syncs the directory on scope exit, after the file is written and synced.
-    auto sync_guard = sync ? holder.getDirectorySyncGuard() : nullptr;
     WriteSettings write_settings;
     auto buf = holder.writeFile(PACKED_FILE_NAME, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
     HashingWriteBuffer hashing(*buf);

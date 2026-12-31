@@ -1,5 +1,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionAdaptors.h>
 
@@ -65,6 +67,43 @@ bool FunctionToFunctionBaseAdaptor::isInjective(const ColumnsWithTypeAndName & s
     }
 
     return function->isInjective(sample_columns);
+}
+
+bool FunctionToFunctionBaseAdaptor::canBeAppliedTwice(const ColumnsWithTypeAndName & sample_columns) const
+{
+    /// The users of these properties change how many times the function runs, or run it during the query analysis.
+    if (sample_columns.empty() || !isDeterministic() || !isSuitableForConstantFolding() || isStateful() || hasObservableSideEffects())
+        return false;
+
+    for (size_t i = 0; i < sample_columns.size(); ++i)
+    {
+        if (i > 0 && (!sample_columns[i].column || !isColumnConst(*sample_columns[i].column)))
+            return false;
+
+        /// The function is resolved again for the type of every value, so the types of the arguments say nothing about the result.
+        if (hasRuntimeTypedType(sample_columns[i].type))
+            return false;
+    }
+
+    return true;
+}
+
+bool FunctionToFunctionBaseAdaptor::isIdempotent(const ColumnsWithTypeAndName & sample_columns) const
+{
+    return canBeAppliedTwice(sample_columns) && function->isIdempotent(sample_columns);
+}
+
+bool FunctionToFunctionBaseAdaptor::isInvolution(const ColumnsWithTypeAndName & sample_columns) const
+{
+    if (!canBeAppliedTwice(sample_columns) || !isSameTypeWithTimeZones(*result_type, *sample_columns[0].type))
+        return false;
+
+    /// With a NULL constant, the result is NULL for every value of the first argument.
+    for (size_t i = 1; i < sample_columns.size(); ++i)
+        if (sample_columns[i].column->onlyNull())
+            return false;
+
+    return function->isInvolution(sample_columns);
 }
 
 }
