@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# no-replicated-database: such a database creates the table with no user, so the `Remote` engine refuses nothing (as in `04318_remote_storage_engine_access`)
 
 # A query to a table defined by `remote` over a local shard can come back to this server with the credentials of the
 # function, which no row policy of the user filters. So `CREATE TABLE ... AS remote(...)` is refused when a row policy
