@@ -32,6 +32,9 @@ SELECT id, ${FUNCTION}(v), ${FUNCTION}(l), ${FUNCTION}(n) FROM t ORDER BY id;
 
 DROP ROW POLICY p ON t;
 DROP TABLE t;
+
+-- A block with more rows than dictionary entries, where only the default is unused.
+SELECT sum(${FUNCTION}(toLowCardinality(if(number % 3 = 0, NULL, toUInt32(number % 3))))) FROM numbers(90);
 "
 
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION IF EXISTS ${FUNCTION}"

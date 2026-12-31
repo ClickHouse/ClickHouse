@@ -13,3 +13,13 @@ SELECT id, test_function_deterministic(s, 10), test_function_deterministic(n, 10
 
 DROP ROW POLICY p ON t;
 DROP TABLE t;
+
+-- A block with more rows than dictionary entries: all entries are used, then only some of them.
+SET allow_suspicious_low_cardinality_types = 1;
+CREATE TABLE r (v LowCardinality(UInt64), s LowCardinality(String), n LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO r SELECT number % 3 AS x, if(x = 2, 'filtered', toString(x)), if(x = 2, NULL, toString(x)) FROM numbers(90);
+
+SELECT v, count(), sum(test_function_deterministic(v, 10)) FROM r GROUP BY v ORDER BY v;
+SELECT s, n, count(), sum(test_function_deterministic(s, 10)), sum(test_function_deterministic(n, 10)) FROM r WHERE v != 2 GROUP BY s, n ORDER BY s;
+
+DROP TABLE r;

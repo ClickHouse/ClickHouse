@@ -141,7 +141,7 @@ namespace
 
     /// Returns the positions used by `indexes[begin, end)` in the order of their first occurrence, the same list as `mapUniqueIndex`.
     template <typename T>
-    MutableColumnPtr getUsedPositions(
+    ColumnVector<T>::MutablePtr getUsedPositions(
         PaddedSpan<const T> indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
     {
         auto res = ColumnVector<T>::create(dictionary_size);
@@ -234,6 +234,20 @@ namespace
 
         res->getData().resize(num_positions);
         return res;
+    }
+
+    template <typename Func>
+    auto callForIndexes(const ColumnIndex & idx, Func && func)
+    {
+        const IColumn & indexes = *idx.getIndexes();
+        switch (idx.getSizeOfIndexType())
+        {
+            case sizeof(UInt8): return func(assert_cast<const ColumnUInt8 &>(indexes).getData());
+            case sizeof(UInt16): return func(assert_cast<const ColumnUInt16 &>(indexes).getData());
+            case sizeof(UInt32): return func(assert_cast<const ColumnUInt32 &>(indexes).getData());
+            case sizeof(UInt64): return func(assert_cast<const ColumnUInt64 &>(indexes).getData());
+            default: throwUnexpectedLowCardinalityIndexType(idx.getSizeOfIndexType());
+        }
     }
 }
 
@@ -1113,9 +1127,29 @@ void ColumnLowCardinality::compactIfSharedDictionary()
 ColumnLowCardinality::DictionaryEncodedColumn
 ColumnLowCardinality::getMinimalDictionaryEncodedColumn(UInt64 offset, UInt64 limit) const
 {
+    const ColumnPtr & keys = getDictionary().getNestedColumn();
+    const size_t dictionary_size = keys->size();
+    if (offset == 0 && limit == size() && dictionary_size <= limit)
+    {
+        const size_t num_special_positions = getDictionary().getNestedTypeDefaultValueIndex() + 1;
+        return callForIndexes(idx, [&]<typename T>(PaddedSpan<const T> data) -> DictionaryEncodedColumn
+        {
+            auto positions = getUsedPositions(data, 0, limit, dictionary_size, num_special_positions);
+            /// The rows use every key: the dictionary is already minimal.
+            if (positions->size() == dictionary_size)
+                return {keys, getIndexesPtr()};
+
+            auto new_position = ColumnVector<T>::create(dictionary_size, static_cast<T>(0));
+            for (size_t i = 0; i < positions->size(); ++i)
+                new_position->getElement(positions->getElement(i)) = static_cast<T>(i);
+
+            return {keys->index(*positions, 0), new_position->index(getIndexes(), 0)};
+        });
+    }
+
     MutableColumnPtr sub_indexes = IColumn::mutate(idx.getIndexes()->cut(offset, limit));
     auto indexes_map = mapUniqueIndex(*sub_indexes);
-    auto sub_keys = getDictionary().getNestedColumn()->index(*indexes_map, 0);
+    auto sub_keys = keys->index(*indexes_map, 0);
 
     return {std::move(sub_keys), std::move(sub_indexes)};
 }
@@ -1133,24 +1167,10 @@ ColumnPtr ColumnLowCardinality::getMinimalDictionary(UInt64 offset, UInt64 limit
         return getMinimalDictionaryEncodedColumn(offset, limit).dictionary;
 
     const size_t num_special_positions = getDictionary().getNestedTypeDefaultValueIndex() + 1;
-    MutableColumnPtr positions;
-    switch (idx.getSizeOfIndexType())
+    MutableColumnPtr positions = callForIndexes(idx, [&](const auto & data) -> MutableColumnPtr
     {
-        case sizeof(UInt8):
-            positions = getUsedPositions(assert_cast<const ColumnUInt8 &>(indexes).getData(), offset, offset + limit, dictionary_size, num_special_positions);
-            break;
-        case sizeof(UInt16):
-            positions = getUsedPositions(assert_cast<const ColumnUInt16 &>(indexes).getData(), offset, offset + limit, dictionary_size, num_special_positions);
-            break;
-        case sizeof(UInt32):
-            positions = getUsedPositions(assert_cast<const ColumnUInt32 &>(indexes).getData(), offset, offset + limit, dictionary_size, num_special_positions);
-            break;
-        case sizeof(UInt64):
-            positions = getUsedPositions(assert_cast<const ColumnUInt64 &>(indexes).getData(), offset, offset + limit, dictionary_size, num_special_positions);
-            break;
-        default:
-            throwUnexpectedLowCardinalityIndexType(idx.getSizeOfIndexType());
-    }
+        return getUsedPositions(data, offset, offset + limit, dictionary_size, num_special_positions);
+    });
 
     return getDictionary().getNestedColumn()->index(*positions, 0);
 }
