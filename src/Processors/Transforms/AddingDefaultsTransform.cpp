@@ -311,7 +311,8 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         if (reuse_actions)
         {
             chassert(step < cached_actions.size());
-            actions = cached_actions[step++];
+            actions = cached_actions[step];
+            ++step;
         }
         else
         {
