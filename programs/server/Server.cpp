@@ -1579,7 +1579,6 @@ try
             current_thread->resolveMemorySampleConfig();
     }
 
-    total_memory_tracker.setJemallocFlushProfileInterval(server_settings[ServerSetting::jemalloc_flush_profile_interval_bytes]);
     total_memory_tracker.setJemallocFlushProfileOnMemoryExceeded(server_settings[ServerSetting::jemalloc_flush_profile_on_memory_exceeded]);
     total_memory_tracker.setJemallocFlushProfileOnMemoryExceededSeconds(server_settings[ServerSetting::jemalloc_flush_profile_on_memory_exceeded_interval]);
 
@@ -1638,6 +1637,7 @@ try
         .dynamic_hard_limit_ratio = server_settings[ServerSetting::memory_worker_dynamic_hard_limit]
             ? static_cast<double>(server_settings[ServerSetting::max_server_memory_usage_to_ram_ratio])
             : 0.0,
+        .jemalloc_flush_profile_interval_bytes = server_settings[ServerSetting::jemalloc_flush_profile_interval_bytes],
     };
 
     MemoryWorker memory_worker(memory_worker_config, global_context->getPageCache());

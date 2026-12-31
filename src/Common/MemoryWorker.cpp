@@ -12,6 +12,7 @@
 #include <base/getMemoryAmount.h>
 #include <Common/Jemalloc.h>
 #include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/OSThreadNiceValue.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -444,6 +445,7 @@ MemoryWorker::MemoryWorker(
 {
 #if USE_JEMALLOC
     page_size = pagesize_mib.getValue();
+    jemalloc_flush_profile_interval_bytes = config.jemalloc_flush_profile_interval_bytes;
 #endif
 
     /// Captured once for use in `readAvailableForDynamicLimit` to detect the
@@ -698,18 +700,22 @@ void MemoryWorker::start()
 
 #if USE_JEMALLOC
     purge_dirty_pages_thread = ThreadFromGlobalPool([this] { purgeDirtyPagesThread(); });
+
+    if (jemalloc_flush_profile_interval_bytes)
+        flush_jemalloc_profile_thread = ThreadFromGlobalPool([this] { flushJemallocProfileThread(); });
 #endif
 }
 
 MemoryWorker::~MemoryWorker()
 {
     {
-        std::scoped_lock lock(rss_update_mutex, purge_dirty_pages_mutex);
+        std::scoped_lock lock(rss_update_mutex, purge_dirty_pages_mutex, flush_jemalloc_profile_mutex);
         shutdown = true;
     }
 
     rss_update_cv.notify_all();
     purge_dirty_pages_cv.notify_all();
+    flush_jemalloc_profile_cv.notify_all();
 
     if (update_resident_memory_thread.joinable())
         update_resident_memory_thread.join();
@@ -717,6 +723,9 @@ MemoryWorker::~MemoryWorker()
 #if USE_JEMALLOC
     if (purge_dirty_pages_thread.joinable())
         purge_dirty_pages_thread.join();
+
+    if (flush_jemalloc_profile_thread.joinable())
+        flush_jemalloc_profile_thread.join();
 #endif
 }
 
@@ -1512,6 +1521,55 @@ void MemoryWorker::purgeDirtyPagesThread()
         catch (...)
         {
             tryLogCurrentException(log, "Failed to purge dirty pages");
+        }
+    }
+}
+
+void MemoryWorker::flushJemallocProfileThread()
+{
+    DB::setThreadName(ThreadName::MEMORY_WORKER);
+
+    /// Not `rss_update_period_ms`: with a long period the memory of a short peak would be freed before the profile is written.
+    static constexpr std::chrono::milliseconds check_period{50};
+    uint64_t last_flushed_peak = 0;
+
+    std::unique_lock flush_jemalloc_profile_lock(flush_jemalloc_profile_mutex);
+    while (!flush_jemalloc_profile_cv.wait_for(flush_jemalloc_profile_lock, check_period, [this] { return shutdown; }))
+    {
+        try
+        {
+            const auto peak = static_cast<uint64_t>(total_memory_tracker.getPeak());
+            if (peak <= last_flushed_peak + jemalloc_flush_profile_interval_bytes)
+                continue;
+
+            bool prof_active = false;
+            if (!Jemalloc::tryGetValue("prof.active", prof_active) || !prof_active)
+                continue;
+
+            last_flushed_peak = peak;
+
+            /// A server at its memory limit must still be able to write the profile.
+            MemoryTrackerBlockerInThread untrack_lock(VariableContext::Global);
+
+            char * flush_prefix = nullptr;
+            if (!Jemalloc::tryGetValue("opt.prof_prefix", flush_prefix) || !flush_prefix)
+            {
+                LOG_WARNING(log, "Cannot flush memory profile, empty prefix");
+                continue;
+            }
+
+            Stopwatch watch;
+            const auto flushed_profile = Jemalloc::flushProfile(flush_prefix);
+            LOG_INFO(
+                log,
+                "Flushed memory profile to {} in {} ms after updating peak to {}",
+                flushed_profile,
+                watch.elapsedMilliseconds(),
+                formatReadableSizeWithBinarySuffix(peak));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Failed to flush memory profile");
         }
     }
 }

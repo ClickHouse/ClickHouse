@@ -464,7 +464,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
 #if USE_JEMALLOC
         /// Skip jemalloc profile flushing if allocations are denied in the current scope
         /// (e.g. in signal handlers or MergeTreeBackgroundExecutor), because flushProfile allocates.
-        /// Mirrors the same guard in updatePeak; this path is reached via the member
+        /// This path is reached via the member
         /// MemoryTracker::allocImpl (adjustWithUntrackedMemory), which bypasses
         /// CurrentMemoryTracker's own deny check, so the deny flag is still set here.
         if (level == VariableContext::Global && (jemalloc_flush_profile_on_memory_exceeded_interval_s || jemalloc_flush_profile_on_memory_exceeded)
@@ -879,62 +879,20 @@ void MemoryTracker::reparent(MemoryTracker * new_parent)
 bool MemoryTracker::updatePeak(Int64 will_be, bool log_memory_usage) noexcept
 {
     auto peak_old = peak.load(std::memory_order_relaxed);
-    if (will_be <= peak_old)
-        return false;
-
-    peak.store(will_be, std::memory_order_relaxed);
+    do
+    {
+        if (will_be <= peak_old)
+            return false;
+    } while (!peak.compare_exchange_weak(peak_old, will_be, std::memory_order_relaxed));
 
     try
     {
-        /// Prevent recursion. Logging and jemalloc profile flushing may allocate.
+        /// Prevent recursion. Logging may allocate.
         MemoryTrackerBlockerInThread untrack_lock(VariableContext::Global);
 
         if (log_memory_usage && (level == VariableContext::Process || level == VariableContext::Global)
             && will_be / log_peak_memory_usage_every > peak_old / log_peak_memory_usage_every)
             logMemoryUsage(will_be);
-
-#if USE_JEMALLOC
-        /// Skip jemalloc profile flushing if allocations are denied in the current scope
-        /// (e.g., in signal handlers or MergeTreeBackgroundExecutor), because flushProfile allocates.
-        if (level == VariableContext::Global && jemalloc_flush_profile_interval_bytes
-#ifdef MEMORY_TRACKER_DEBUG_CHECKS
-            && !memory_tracker_always_throw_logical_error_on_allocation
-#endif
-            )
-        {
-            bool prof_active = false;
-            if (DB::Jemalloc::tryGetValue("prof.active", prof_active) && prof_active)
-            {
-                static std::atomic<uint64_t> previous_flushed_peak = 0;
-                char * flush_prefix = nullptr;
-                if (!DB::Jemalloc::tryGetValue("opt.prof_prefix", flush_prefix))
-                    flush_prefix = nullptr;
-                if (!flush_prefix)
-                {
-                    if (log_memory_usage)
-                        LOG_WARNING(getLogger("MemoryTracker"), "Cannot flush memory profile, empty prefix");
-                }
-                else
-                {
-                    auto previous_peak = previous_flushed_peak.load(std::memory_order_relaxed);
-                    if (static_cast<uint64_t>(will_be) > (previous_peak + jemalloc_flush_profile_interval_bytes)
-                        && previous_flushed_peak.compare_exchange_strong(previous_peak, will_be, std::memory_order_relaxed))
-                    {
-                        previous_flushed_peak.store(will_be, std::memory_order_relaxed);
-                        auto flushed_profile = DB::Jemalloc::flushProfile(flush_prefix);
-                        if (log_memory_usage)
-                        {
-                            LOG_INFO(
-                                getLogger("MemoryTracker"),
-                                "Flushed memory profile to {} after updating peak to {}",
-                                flushed_profile,
-                                formatReadableSizeWithBinarySuffix(will_be));
-                        }
-                    }
-                }
-            }
-        }
-#endif
     }
     catch (...) // NOLINT(bugprone-empty-catch)
     {

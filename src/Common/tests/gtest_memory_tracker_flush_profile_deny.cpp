@@ -68,7 +68,6 @@ void hitMemoryExceededFlushPath()
 /// heap dump. The path is reachable under DENY_ALLOCATIONS_IN_SCOPE (signal
 /// handler, MergeTreeBackgroundExecutor flushing untracked memory) via the member
 /// MemoryTracker::allocImpl, which bypasses CurrentMemoryTracker's own deny check.
-/// updatePeak() already guards this; we pin the symmetric memory-exceeded path.
 ///
 /// The invariant is asserted independently of PID length: while allocations are
 /// denied, NO heap dump file may be produced. A fixed build skips flushProfile
