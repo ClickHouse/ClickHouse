@@ -97,7 +97,7 @@ struct MergeTreeBlockSizePredictor
         /// and an attempt to convert this value back to size_t will result in undefined behavior.
         /// ATST, if `bytes_quota` is close to `SIZE_MAX`, we can safely ignore it and assume that no limit was set.
         if (static_cast<double>(bytes_quota) >= static_cast<double>(std::numeric_limits<size_t>::max()))
-            return 0;
+            return std::numeric_limits<size_t>::max();
 
         double max_size_per_row
             = std::max<double>({max_size_per_row_fixed, static_cast<double>(static_cast<UInt64>(1)), max_size_per_row_dynamic});
