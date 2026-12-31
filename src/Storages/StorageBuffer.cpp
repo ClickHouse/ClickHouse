@@ -14,6 +14,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/castColumn.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/ExpressionActions.h>
@@ -187,6 +188,23 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
     identity->forwarded_for = client_info.forwarded_for;
     identity->normalized_query_hash = context->getNormalizedQueryHash();
     return identity;
+}
+
+/// Actions that compute `names`, which are columns that `available_columns` lacks or subcolumns of such columns, by the default
+/// expressions of `columns`. The inputs are only the columns that these expressions read, and they stay in the outputs.
+ActionsDAG buildDefaultsActions(
+    const Names & names, const Block & available_columns, const ColumnsDescription & columns, const ContextPtr & context)
+{
+    /// Of all missing columns at once, like on `INSERT`: a default can use an alias that another default declares.
+    auto defaults_dag = addMissingDefaults(available_columns, columns.getAllPhysical(), columns, context);
+    auto inputs_dag = createSubcolumnsExtractionActions(available_columns, defaults_dag.getRequiredColumnsNames(), context, &columns);
+    auto subcolumns_dag = createSubcolumnsExtractionActions(Block(defaults_dag.getResultColumns()), names, context, &columns);
+
+    auto actions = ActionsDAG::merge(ActionsDAG::merge(std::move(inputs_dag), std::move(defaults_dag)), std::move(subcolumns_dag));
+    actions.removeUnusedActions(names);
+    for (const auto * input : actions.getInputs())
+        actions.getOutputs().push_back(input);
+    return actions;
 }
 
 void restoreWriteIdentity(const ContextMutablePtr & insert_context, const BufferWriteIdentity & identity)
@@ -528,20 +546,53 @@ void StorageBuffer::read(
         else
         {
             /// There is a struct mismatch and we need to convert read blocks from the destination table.
-            Block header = metadata_snapshot->getSampleBlock();
+            const auto & our_table_columns = metadata_snapshot->getColumns();
+            const auto & destination_table_columns = destination_metadata_snapshot->getColumns();
 
-            /// Dynamic subcolumns are not present in the sample block of the table - add the requested ones explicitly.
-            for (const String & column_name : column_names)
+            Names needed_columns = column_names;
+            std::optional<ActionsDAG> defaults_actions;
+            /// A remote destination gets the query itself, and returns the columns of the query, not the ones asked for here.
+            if (processed_stage <= QueryProcessingStage::FetchColumns && !destination->isRemote())
             {
-                if (header.has(column_name))
-                    continue;
-                if (auto our_column = get_our_column(column_name))
-                    header.insert(ColumnWithTypeAndName(our_column->type, column_name));
+                Names columns_with_defaults;
+                for (const String & column_name : column_names)
+                {
+                    auto our_column = get_our_column(column_name);
+                    if (our_column && our_table_columns.hasDefault(our_column->getNameInStorage())
+                        && !get_destination_column(column_name) && !get_destination_column(our_column->getNameInStorage()))
+                        columns_with_defaults.push_back(column_name);
+                }
+
+                if (!columns_with_defaults.empty())
+                {
+                    Block available_columns;
+                    for (const auto & column : metadata_snapshot->getSampleBlock())
+                    {
+                        if (destination_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+                            available_columns.insert(column);
+                    }
+
+                    defaults_actions = buildDefaultsActions(columns_with_defaults, available_columns, our_table_columns, local_context);
+
+                    const auto inputs = defaults_actions->getRequiredColumnsNames();
+                    local_context->checkAccess(
+                        AccessType::SELECT,
+                        destination->getStorageID(),
+                        destination_table_columns.getColumnNamesForSelectAccessCheck(inputs, local_context, destination->getStorageID()));
+
+                    for (const auto & input : inputs)
+                    {
+                        if (!std::ranges::contains(column_names, input))
+                            needed_columns.push_back(input);
+                    }
+                }
             }
 
-            Names columns_intersection = column_names;
+            Block header = storage_snapshot->getSampleBlockForColumns(needed_columns);
+
+            Names columns_intersection = needed_columns;
             Block header_after_adding_defaults = header;
-            for (const String & column_name : column_names)
+            for (const String & column_name : needed_columns)
             {
                 auto dest_column = get_destination_column(column_name);
                 if (!dest_column)
@@ -621,6 +672,14 @@ void StorageBuffer::read(
                         remove_filter_column = true;
                     }
 
+                    /// The defaults are computed after the filter, so the columns that they read must outlive it.
+                    if (defaults_actions)
+                    {
+                        for (const auto * input : filter_dag.getInputs())
+                            if (defaults_actions->tryFindInOutputs(input->result_name) && !filter_dag.tryFindInOutputs(input->result_name))
+                                filter_dag.getOutputs().push_back(input);
+                    }
+
                     Names filter_outputs;
                     std::vector<size_t> passthrough_positions;
                     filter_outputs.reserve(filter_dag.getOutputs().size());
@@ -690,10 +749,37 @@ void StorageBuffer::read(
                       * This conversion is not applicable for processed_stage > FetchColumns.
                       * Instead, we rely on the converting actions at the end of this function.
                       */
+                    /// The default expressions are written for the types of the `Buffer`, so the conversion goes first.
+                    auto converted_columns = query_plan.getCurrentHeader()->getColumnsWithTypeAndName();
+                    for (auto & column : converted_columns)
+                    {
+                        if (const auto * our_column = header.findByName(column.name))
+                            column = *our_column;
+                    }
+
+                    auto actions_dag = ActionsDAG::makeConvertingActions(
+                            query_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
+                            converted_columns,
+                            ActionsDAG::MatchColumnsMode::Name,
+                            local_context);
+
+                    auto converting = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(actions_dag));
+
+                    converting->setStepDescription("Convert destination table columns to Buffer table structure");
+                    query_plan.addStep(std::move(converting));
+
+                    if (defaults_actions)
+                    {
+                        auto computing_defaults = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(*defaults_actions));
+
+                        computing_defaults->setStepDescription("Compute default expressions of columns missing in destination table");
+                        query_plan.addStep(std::move(computing_defaults));
+                    }
+
                     auto actions = addMissingDefaults(
                             *query_plan.getCurrentHeader(),
-                            header_after_adding_defaults.getNamesAndTypesList(),
-                            metadata_snapshot->getColumns(),
+                            header.getNamesAndTypesList(),
+                            our_table_columns,
                             local_context);
 
                     auto adding_missed = std::make_unique<ExpressionStep>(
@@ -702,17 +788,6 @@ void StorageBuffer::read(
 
                     adding_missed->setStepDescription("Add columns missing in destination table");
                     query_plan.addStep(std::move(adding_missed));
-
-                    auto actions_dag = ActionsDAG::makeConvertingActions(
-                            query_plan.getCurrentHeader()->getColumnsWithTypeAndName(),
-                            header.getColumnsWithTypeAndName(),
-                            ActionsDAG::MatchColumnsMode::Name,
-                            local_context);
-
-                    auto converting = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(actions_dag));
-
-                    converting->setStepDescription("Convert destination table columns to Buffer table structure");
-                    query_plan.addStep(std::move(converting));
                 }
             }
         }
