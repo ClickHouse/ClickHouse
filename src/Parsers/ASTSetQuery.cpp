@@ -7,11 +7,10 @@
 
 #include <Core/SettingsSecrets.h>
 #include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <Parsers/SecretArguments.h>
 #include <Parsers/formatSettingName.h>
+#include <Parsers/formatSettingValue.h>
 #include <Common/FieldVisitorHash.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 
@@ -41,51 +40,6 @@ std::optional<String> renderSecretChangeValue(const SettingChange & change)
 }
 
 
-class FieldVisitorToSetting : public StaticVisitor<String>
-{
-public:
-    template <class T>
-    String operator() (const T & x) const
-    {
-        FieldVisitorToString visitor;
-        return visitor(x);
-    }
-
-    String operator() (const Map & x) const
-    {
-        WriteBufferFromOwnString wb;
-
-        wb << '{';
-
-        auto it = x.begin();
-        while (it != x.end())
-        {
-            if (it != x.begin())
-                wb << ", ";
-            wb << applyVisitor(*this, *it);
-            ++it;
-        }
-        wb << '}';
-
-        return wb.str();
-    }
-
-    String operator() (const Tuple & x) const
-    {
-        WriteBufferFromOwnString wb;
-
-        for (auto it = x.begin(); it != x.end(); ++it)
-        {
-            if (it != x.begin())
-                wb << ":";
-            wb << applyVisitor(*this, *it);
-        }
-
-        return wb.str();
-    }
-};
-
-
 bool formatHiddenChangeValue(const SettingChange & change, const IAST::FormatSettings & format, WriteBuffer & ostr)
 {
     if (format.show_secrets)
@@ -100,7 +54,7 @@ bool formatHiddenChangeValue(const SettingChange & change, const IAST::FormatSet
         format.hidden_secrets->add(change.value);
     else if (format.hidden_secrets)
     {
-        format.hidden_secrets->add(applyVisitor(FieldVisitorToSetting(), change.value), *masked);
+        format.hidden_secrets->add(formatSettingValue(change.value), *masked);
         format.hidden_secrets->addParameters(change.value);
     }
     return true;
@@ -189,7 +143,7 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
 
         ostr << " = ";
         if (!formatHiddenChangeValue(change, format, ostr))
-            ostr << applyVisitor(FieldVisitorToSetting(), change.value);
+            ostr << formatSettingValue(change.value);
     }
 
     for (const auto & setting_name : default_settings)
