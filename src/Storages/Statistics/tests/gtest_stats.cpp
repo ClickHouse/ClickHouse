@@ -816,7 +816,8 @@ TEST(Statistics, LikeSelectivity)
     add_statistics("h", nullable_type, std::move(h_col));
     pattern_builder.incrementRowCount(10000);
     auto pattern_estimator = pattern_builder.getEstimator();
-    NamesAndTypesList pattern_columns{{"s", data_type}, {"n", nullable_type}, {"f", fixed_type}, {"h", nullable_type}};
+    NamesAndTypesList pattern_columns{
+        {"s", data_type}, {"n", nullable_type}, {"f", fixed_type}, {"h", nullable_type}, {"u", make_intrusive<DataTypeUInt64>()}};
     auto estimate_pattern = [&](const String & expression) { return estimateRowsFor(pattern_estimator, expression, pattern_columns); };
 
     /// A pattern without wildcards is an equality: for `ILIKE` only when empty, for a `FixedString` only at its length
@@ -829,11 +830,13 @@ TEST(Statistics, LikeSelectivity)
     EXPECT_EQ(estimate_pattern("f like '1234'"), estimate_pattern("f = '1234'"));
     EXPECT_EQ(estimate_pattern("f like '12'"), 0u);
     EXPECT_EQ(estimate_pattern("f not like '12'"), 10000u);
+    EXPECT_EQ(estimate_pattern("f ilike ''"), 0u);
 
     /// `%` matches every non-NULL value.
     EXPECT_EQ(estimate_pattern("n like '%'"), estimate_pattern("n is not null"));
     EXPECT_EQ(estimate_pattern("not (n like '%')"), 0u);
     EXPECT_EQ(estimate_pattern("n not ilike '%'"), 0u);
+    EXPECT_EQ(estimate_pattern("u like '%'"), 10000u);
 
     /// Other patterns get the default share of the non-NULL rows.
     EXPECT_EQ(estimate_pattern("n like '%12%'"), 10u);
@@ -850,6 +853,11 @@ TEST(Statistics, LikeSelectivity)
     EXPECT_EQ(estimate_pattern("h not like '%1%' and h not like '%2%' and h not like '%3%'"), 3645u);
     EXPECT_EQ(estimate_pattern("not (h like '%1%') and h is not null"), 4500u);
     EXPECT_EQ(estimate_pattern("h like '%1%' and h is null"), 0u);
+    EXPECT_EQ(estimate_pattern("h like '%1%' or h is null"), 5500u);
+    EXPECT_EQ(estimate_pattern("not (h like '%1%' or h is null)"), 4500u);
+    EXPECT_EQ(estimate_pattern("(h is null or h like '%1%') and s not like '%1%'"), 4950u);
+    EXPECT_EQ(estimate_pattern("h like '%1%' or h like '%2%'"), 950u);
+    EXPECT_EQ(estimate_pattern("not (h like '%1%' or h like '%2%')"), 4050u);
 
     for (const char * name : {"startsWith", "startsWithUTF8", "startsWithCaseInsensitive", "startsWithCaseInsensitiveUTF8",
                               "endsWith", "endsWithUTF8", "endsWithCaseInsensitive", "endsWithCaseInsensitiveUTF8"})

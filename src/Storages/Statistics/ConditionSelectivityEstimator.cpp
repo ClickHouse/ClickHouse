@@ -446,8 +446,6 @@ std::optional<String> tryGetStringPattern(const RPNBuilderFunctionTreeNode & fun
 /// `startsWith(s, '')` holds for every non-NULL `s`.
 std::optional<Range> getStringPatternRange(const StringPatternFunction & fn, const String & pattern, const DataTypePtr & haystack_type)
 {
-    if (!isStringOrFixedString(haystack_type) && !isEnum(haystack_type))
-        return {};
     if (fn.affix)
         return pattern.empty() ? std::optional<Range>(Range::createWholeUniverseWithoutNull()) : std::nullopt;
 
@@ -466,12 +464,14 @@ std::optional<Range> getStringPatternRange(const StringPatternFunction & fn, con
 }
 
 /// `LIKE` compares every byte of a `FixedString(N)`, padding included, so an exact pattern of another length matches none.
+/// Case folding can change the length of a non-empty pattern.
 bool matchesNoFixedString(const StringPatternFunction & fn, const String & pattern, const DataTypePtr & haystack_type)
 {
-    if (fn.affix || fn.case_insensitive || !isFixedString(haystack_type))
+    if (fn.affix || !isFixedString(haystack_type))
         return false;
     const auto fixed_prefix = extractFixedPrefixFromLikePattern(pattern, /*requires_perfect_prefix*/ true);
-    return fixed_prefix.is_exact && fixed_prefix.prefix.size() != assert_cast<const DataTypeFixedString &>(*haystack_type).getN();
+    return fixed_prefix.is_exact && (!fn.case_insensitive || fixed_prefix.prefix.empty())
+        && fixed_prefix.prefix.size() != assert_cast<const DataTypeFixedString &>(*haystack_type).getN();
 }
 
 }
@@ -1211,6 +1211,27 @@ const ConditionSelectivityEstimator::AtomMap ConditionSelectivityEstimator::atom
 /// merge CNF or DNF
 bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & lhs, RPNElement & rhs)
 {
+    /// Conditions on one column are NULL on the same rows, so under `OR` two factors of a column combine into one, and
+    /// `IS NULL` adds exactly the rows on which the factor is NULL. No other disjunction with a factor is merged.
+    if (function == FUNCTION_OR && (lhs.isSingleColumnFactor() || rhs.isSingleColumnFactor()))
+    {
+        const RPNElement & pattern = lhs.isSingleColumnFactor() ? lhs : rhs;
+        const RPNElement & other = lhs.isSingleColumnFactor() ? rhs : lhs;
+        const auto & [column_name, factor] = *pattern.column_factors.begin();
+        if (other.isSingleColumnFactor() && other.column_factors.contains(column_name))
+        {
+            function = FUNCTION_IN_RANGE;
+            column_factors.emplace(column_name, 1.0 - (1.0 - factor) * (1.0 - other.column_factors.at(column_name)));
+            return true;
+        }
+        if (other.function == FUNCTION_IS_NULL && !other.finalized && other.null_check_columns.contains(column_name))
+        {
+            column_factors.emplace(column_name, factor);
+            null_check_columns.insert(column_name);
+            return true;
+        }
+    }
+
     auto can_merge_with = [](const RPNElement & e, Function function_to_merge)
     {
         /// An operand carrying no ranges contributes a bare factor that a merge cannot represent as a
@@ -1226,6 +1247,10 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
         /// times a factor. That composes with another conjunction, but not with a disjunction:
         /// `P((a AND u) OR b)` is not the selectivity of the united ranges times the factor.
         if ((e.hasAbsorbed() || !e.column_factors.empty()) && function_to_merge != FUNCTION_AND)
+            return false;
+
+        /// The factor of a disjunction with `IS NULL` does not apply to that whole clause.
+        if (e.function == FUNCTION_OR && !e.column_factors.empty())
             return false;
 
         return (e.function == FUNCTION_IN_RANGE
