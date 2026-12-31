@@ -4,6 +4,7 @@
 2	1	a
 3	2	b
 [2,3,1]
+0
 -- element of a nested tuple, under a transform
 4	4
 [2,3,1]

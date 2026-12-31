@@ -40,6 +40,9 @@ sort_source_id nested "'schemas', 1, 'fields', 2, 'type', 'fields', 1, 'id'"
 ${CH} -q "INSERT INTO ${PFX}_nested VALUES (1, (3, 'c')), (2, (1, 'a')), (3, (2, 'b'))"
 ${CH} -q "SELECT x, t.a, t.b FROM ${PFX}_nested ORDER BY x"
 data_file_order nested
+# The file is read in order: ClickHouse writes a tuple as a required struct, so `t.a` has a value in every row.
+${CH} -q "SELECT countIf(explain ILIKE '%PartialSortingTransform%') FROM (EXPLAIN PIPELINE SELECT x FROM ${PFX}_nested ORDER BY t.a)
+    SETTINGS max_threads = 1, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0"
 
 echo "-- element of a nested tuple, under a transform"
 ${CH} -q "CREATE TABLE ${PFX}_deep (x Int32, t Tuple(u Tuple(s String))) ENGINE = IcebergLocal('${BASE_DIR}/deep/') ORDER BY icebergTruncate(1, t.u.s)"

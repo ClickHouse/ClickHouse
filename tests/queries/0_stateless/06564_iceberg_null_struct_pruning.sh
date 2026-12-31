@@ -12,6 +12,7 @@
 # `orc_top_k`: not partitioned, one manifest with 8 ORC data files, `s` has the required fields `x string` and `n int`. Six
 # files have `s.n` from 5 to 104. One has rows 1 and 5 with a NULL `s`, and `s.n` = 700 and 1000 in rows 2 and 3. The last one
 # has `s.n` = 800 and 900.
+# `sorted`: not partitioned, one Parquet data file sorted by `s.n ASC NULLS LAST`: `s.n` = -50, -5 and 700, then rows 1 and 5.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -58,6 +59,14 @@ for order in 's.n, id LIMIT 2' 's.n DESC, id LIMIT 1'; do
                 query_plan_max_limit_for_top_k_optimization = 1000, use_query_condition_cache = 0, max_threads = 1,
                 log_comment = 'top k, pruning ${pruning}: ${order}';"
     done
+done
+
+# No `id` in ORDER BY: with a second column every block is sorted again, which hides a wrong order of the file.
+for in_order in 1 0; do
+    SQL+="
+        SELECT 'sorted: ORDER BY s.n', 'read in order ${in_order}', groupArray(n)
+        FROM (SELECT s.n AS n FROM icebergLocal('${LAKE}/sorted', 'Parquet') ORDER BY s.n)
+        SETTINGS optimize_read_in_order = ${in_order}, max_threads = 1;"
 done
 
 SQL+="

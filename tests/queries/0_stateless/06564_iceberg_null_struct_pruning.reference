@@ -22,6 +22,8 @@ orc_top_k: ORDER BY s.n, id LIMIT 2	pruning 1	[1,5]
 orc_top_k: ORDER BY s.n, id LIMIT 2	pruning 0	[1,5]
 orc_top_k: ORDER BY s.n DESC, id LIMIT 1	pruning 1	[3]
 orc_top_k: ORDER BY s.n DESC, id LIMIT 1	pruning 0	[3]
+sorted: ORDER BY s.n	read in order 1	[-50,-5,0,0,700]
+sorted: ORDER BY s.n	read in order 0	[-50,-5,0,0,700]
 files pruned by partition, files pruned by min/max, manifests pruned
 pruning 1, days, first snapshot: s.d < '2000-01-01'	2	0	0
 pruning 1, days: id_mod = 0 AND s.d < '2000-01-01'	4	0	1
