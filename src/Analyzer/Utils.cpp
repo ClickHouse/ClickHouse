@@ -2050,9 +2050,9 @@ ASTPtr makeOffsetCastAST(ASTPtr base, Int64 offset, const String & type_name)
 /// `Object` field cannot represent both a scalar path and its descendants.
 struct JSONLiteralSerializer
 {
-    JSONLiteralSerializer(const DataTypePtr & type, bool date_time_as_numbers)
+    JSONLiteralSerializer(const DataTypePtr & type, bool date_time_as_numbers, FormatSettingsEnums::DateTimeInputFormat input_format)
         : serialization(type->getDefaultSerialization())
-        , settings(getJSONLiteralSettings(/*inferred=*/!date_time_as_numbers))
+        , settings(getJSONLiteralSettings(/*inferred=*/!date_time_as_numbers, input_format))
     {
     }
 
@@ -2070,6 +2070,7 @@ struct JSONLiteralSerializer
 struct ExactLiteralSerializer
 {
     bool escape_dots_in_keys;
+    FormatSettingsEnums::DateTimeInputFormat input_format;
 
     [[nodiscard]] ASTPtr columnConstantToExactLiteralASTImpl(
         const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers) const;
@@ -2176,7 +2177,7 @@ ASTPtr ExactLiteralSerializer::columnConstantToExactLiteralASTImpl(
             if (escape_dots_in_keys && isObject(nested_type))
             {
                 /// Keep `Array(JSON)` as one literal and reuse the serializer across rows.
-                JSONLiteralSerializer serializer(nested_type, date_time_as_numbers);
+                JSONLiteralSerializer serializer(nested_type, date_time_as_numbers, input_format);
                 Array values;
                 values.reserve(end - start);
                 for (size_t i = start; i < end; ++i)
@@ -2291,7 +2292,7 @@ ASTPtr ExactLiteralSerializer::columnConstantToExactLiteralASTImpl(
         case TypeIndex::Object:
         {
             if (escape_dots_in_keys)
-                return make_intrusive<ASTLiteral>(JSONLiteralSerializer(type, date_time_as_numbers).serialize(*column, row));
+                return make_intrusive<ASTLiteral>(JSONLiteralSerializer(type, date_time_as_numbers, input_format).serialize(*column, row));
 
             /// JSON has no per-leaf literal syntax, so it is serialized as a JSON-text String cast to the
             /// object type. Render typed DateTime64/Time64 leaves as bare numbers (datetime64_as_numbers) so
@@ -2328,9 +2329,10 @@ ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, con
 }
 
 ASTPtr columnConstantToExactLiteralAST(
-    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, bool escape_dots_in_keys)
+    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers,
+    bool escape_dots_in_keys, FormatSettingsEnums::DateTimeInputFormat input_format)
 {
-    return ExactLiteralSerializer{escape_dots_in_keys}.columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
+    return ExactLiteralSerializer{escape_dots_in_keys, input_format}.columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
 }
 
 ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type)

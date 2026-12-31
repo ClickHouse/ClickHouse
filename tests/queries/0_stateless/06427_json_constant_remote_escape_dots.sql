@@ -103,6 +103,37 @@ SELECT arrayMap(x -> toUnixTimestamp64Nano(x), j.t) AS ticks
 FROM remote('127.0.0.1', system.one) ORDER BY ticks
 SETTINGS date_time_input_format = 'best_effort';
 
+-- The two 1969 occurrences of 01:30 in New York have different UTC offsets.
+-- Also cover a short whole part, a negative fraction with zero whole seconds and a positive fraction.
+WITH materialize('{"t":[-5768999.875,-5765399.875,-123.125,-0.001,0.125]}'::JSON(t Array(DateTime64(3, 'America/New_York')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Milli(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'basic';
+
+WITH materialize('{"t":[-5768999.875,-5765399.875,-123.125,-0.001,0.125]}'::JSON(t Array(DateTime64(3, 'America/New_York')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Milli(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'best_effort';
+
+WITH materialize('{"t":[-5768999.875,-5765399.875,-123.125,-0.001,0.125]}'::JSON(t Array(DateTime64(3, 'America/New_York')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Milli(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'best_effort_us';
+
+-- A positive local offset puts this pre-epoch instant on January 1.
+WITH materialize('{"t":"1970-01-01 05:29:59.999999999"}'::JSON(t DateTime64(9, 'Asia/Kolkata'))) AS j
+SELECT toUnixTimestamp64Nano(j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'best_effort_us';
+
+-- The pushed filter must retain the later instant on both shards.
+SELECT count()
+FROM (SELECT dummy FROM remote('127.0.0.{1,2}', system.one))
+WHERE toUnixTimestamp64Milli(getSubcolumn(if(dummy = 0,
+    '{"t":-5765399.875}'::JSON(t DateTime64(3, 'America/New_York')),
+    '{}'::JSON(t DateTime64(3, 'America/New_York'))), 't')) = -5765399875
+SETTINGS allow_push_predicate_ast_for_distributed_subqueries = 1, date_time_input_format = 'best_effort';
+
 -- An integral float must not turn into an integer when inferred by the shard.
 WITH materialize('{"v":1.0}'::JSON) AS j
 SELECT dynamicType(j.v) AS t FROM remote('127.0.0.1', system.one) ORDER BY t;

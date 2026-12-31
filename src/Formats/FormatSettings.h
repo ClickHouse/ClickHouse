@@ -721,9 +721,10 @@ struct FormatSettings : FormatSettingsEnums
     [[nodiscard]] const FormatSettings & getInferredJSONSettings() const && = delete;
 };
 
-/// A declared timestamp round-trips as a number even during a DST overlap.
+/// Declared timestamps use Unix seconds or UTC text to disambiguate DST overlaps.
 /// Inferred members need a string so that a number is not mistaken for an integer.
-inline const FormatSettings & getJSONLiteralSettings(bool inferred)
+inline const FormatSettings & getJSONLiteralSettings(
+    bool inferred, FormatSettingsEnums::DateTimeInputFormat input_format = FormatSettingsEnums::DateTimeInputFormat::Basic)
 {
     static const FormatSettings inferred_settings = []
     {
@@ -743,7 +744,17 @@ inline const FormatSettings & getJSONLiteralSettings(bool inferred)
         settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
         return settings;
     }();
-    return inferred ? inferred_settings : typed_settings;
+    if (inferred)
+        return inferred_settings;
+
+    /// Both best-effort readers accept the same UTC timestamps.
+    static const FormatSettings best_effort_settings = []
+    {
+        auto settings = typed_settings;
+        settings.date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+        return settings;
+    }();
+    return input_format == FormatSettings::DateTimeInputFormat::Basic ? typed_settings : best_effort_settings;
 }
 
 inline const FormatSettings & FormatSettings::getInferredJSONSettings() const &

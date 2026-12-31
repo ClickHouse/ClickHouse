@@ -44,6 +44,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_case_insensitive_syntax;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool json_type_escape_dots_in_keys;
 }
 
@@ -547,7 +548,10 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & parent_options) const
 {
     auto options = parent_options;
     if (context)
+    {
         options.json_type_escape_dots_in_keys = context->getSettingsRef()[Setting::json_type_escape_dots_in_keys];
+        options.date_time_input_format = context->getSettingsRef()[Setting::date_time_input_format];
+    }
 
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.

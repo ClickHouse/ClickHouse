@@ -218,18 +218,24 @@ void SerializationDateTime64::serializeTextJSON(const IColumn & column, size_t r
     {
         if (settings.json.preserve_literal_types && scale > 0)
         {
-            /// JSON Float64 would lose fractional digits. Best-effort parsing accepts
-            /// ten-digit Unix seconds. Pad shorter values so that even the
-            /// two sides of an early DST overlap remain distinguishable on the shard.
+            /// Preserve fractional digits without passing through JSON Float64.
+            /// Best-effort readers need a calendar date outside their supported Unix
+            /// range. Use UTC so both occurrences of a local time stay distinct.
             const auto value = assert_cast<const ColumnType &>(column).getData()[row_num];
             const auto seconds = value.value / DecimalUtils::scaleMultiplier<Int64>(scale);
             writeChar('"', ostr);
-            if (value.value < 0 || seconds >= 10'000'000'000LL)
-                writeDateTimeText(value, scale, ostr, time_zone);
+            if ((value.value < 0 || seconds >= 10'000'000'000LL)
+                && settings.date_time_input_format != FormatSettings::DateTimeInputFormat::Basic)
+                writeDateTimeTextISO(value, scale, ostr, utc_time_zone);
             else
             {
-                for (Int64 place = 1'000'000'000; place > 1 && place > seconds; place /= 10)
-                    writeChar('0', ostr);
+                /// The basic reader accepts signed timestamps, including -0.xxx.
+                /// Pad nonnegative seconds to avoid interpreting four digits as a year.
+                if (value.value >= 0)
+                {
+                    for (Int64 place = 1'000'000'000; place > 1 && place > seconds; place /= 10)
+                        writeChar('0', ostr);
+                }
                 writeDateTimeUnixTimestamp(value, scale, ostr);
             }
             writeChar('"', ostr);

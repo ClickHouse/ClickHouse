@@ -739,7 +739,8 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
         }
 
         auto exact_ast = columnConstantToExactLiteralAST(
-            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers, options.json_type_escape_dots_in_keys);
+            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers,
+            options.json_type_escape_dots_in_keys, options.date_time_input_format);
         if (!options.add_cast_for_constants)
             return exact_ast;
         /// columnConstantToExactLiteralAST already casts a scalar Decimal/DateTime64/Time64 value to its

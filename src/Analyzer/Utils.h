@@ -358,7 +358,8 @@ bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataT
 /// below an `Object` whose JSON text carries no discriminator, it is not.
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
 ASTPtr columnConstantToExactLiteralAST(
-    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, bool escape_dots_in_keys);
+    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers,
+    bool escape_dots_in_keys, FormatSettingsEnums::DateTimeInputFormat input_format = FormatSettingsEnums::DateTimeInputFormat::Basic);
 
 /// The same value as `makeCastToTypeNameAST(columnConstantToExactLiteralAST(column, row, type, true), type->getName())`, but
 /// carried as one literal where that is exact: within the range of the types, with decimal-backed leaves other than
