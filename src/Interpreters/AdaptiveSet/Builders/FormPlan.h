@@ -72,6 +72,9 @@ struct FormPlan
 
     /// The filter of hashes in front of the hash table, if any (see `HashFilter::choose`).
     HashFilter::Plan hash_filter;
+
+    /// The most bytes that the build of the form takes.
+    size_t build_bytes = 0;
 };
 
 /// Calls `function.template operator()<Cell>()` with the type of the cells of the hash table.
@@ -111,6 +114,7 @@ FormPlan planForm(const FingerprintStats<Key> & stats)
         if (bitmapPaysFor(stats.min, stats.max, stats.estimated_distinct))
         {
             plan.kind = FormPlan::Kind::Bitmap;
+            plan.build_bytes = BitmapSet<Key>::bytesFor(stats.min, stats.max);
             return plan;
         }
         plan.narrow = sizeof(Key) > sizeof(UInt32)
@@ -120,7 +124,9 @@ FormPlan planForm(const FingerprintStats<Key> & stats)
     {
         using Table = PartitionedHashSet<Key, Cell, Hashes>;
         plan.layout = Table::chooseLayout(stats.estimated_distinct, route_bucket_bits);
+        plan.build_bytes = Table::estimateBuildBytes(plan.layout);
         plan.hash_filter = HashFilter::choose(stats.estimated_distinct, plan.layout.numCells(), plan.layout.bucket_bits);
+        plan.build_bytes += plan.hash_filter.bytes();
     });
     return plan;
 }

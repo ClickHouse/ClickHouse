@@ -9,6 +9,7 @@ namespace DB
 
 class PreparedSetsCache;
 using PreparedSetsCachePtr = std::shared_ptr<PreparedSetsCache>;
+struct SetSpillSettings;
 
 struct QueryPlanOptimizationSettings;
 
@@ -58,7 +59,7 @@ private:
     [[nodiscard]] bool canBuildAdaptiveSet() const;
 
     /// Adds the processors of a parallel build to `pipeline`. The caller guarantees `canBuildAdaptiveSet`.
-    void buildAdaptiveSet(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings);
+    void buildAdaptiveSet(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings, SetSpillSettings spill_settings);
 
     SetAndKeyPtr set_and_key;
     SizeLimits network_transfer_limits;

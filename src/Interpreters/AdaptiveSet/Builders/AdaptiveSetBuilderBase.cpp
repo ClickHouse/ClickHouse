@@ -1,8 +1,11 @@
 #include <Interpreters/AdaptiveSet/Builders/AdaptiveSetBuilderBase.h>
 
 #include <Interpreters/AdaptiveSet/AdaptiveSet.h>
+#include <Interpreters/DiskSet/DiskSet.h>
 #include <Processors/Chunk.h>
 #include <Common/logger_useful.h>
+
+#include <mutex>
 
 
 namespace DB
@@ -40,11 +43,17 @@ void AdaptiveSetBuilderBase::consume(size_t stream, Chunk chunk)
 
 void AdaptiveSetBuilderBase::finishInput()
 {
+    {
+        std::lock_guard lock(memory_report_mutex);
+        input_finished = true;
+    }
     form_build = chooseFormBuild();
 }
 
 void AdaptiveSetBuilderBase::publish()
 {
+    chassert(input_finished);
+
     std::optional<AdaptiveSetKeys> keys = form_build ? form_build->finish() : std::nullopt;
     if (keys)
     {
@@ -59,6 +68,11 @@ void AdaptiveSetBuilderBase::publish()
     }
     form_build.reset();
     releaseStreams();
+}
+
+const TemporaryDataOnDiskScope * AdaptiveSetBuilderBase::getSpillScope() const
+{
+    return set->getSpillScope();
 }
 
 std::optional<NullMapView> AdaptiveSetBuilderBase::prepareChunkKeys(const Columns & columns, SetKeyColumns & holder) const

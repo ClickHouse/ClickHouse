@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/ProcessorMemoryStats.h>
+
 #include <memory>
 
 
@@ -7,6 +9,7 @@ namespace DB
 {
 
 class Chunk;
+class TemporaryDataOnDiskScope;
 
 /// Builds the keys of a `Set` from the chunks of several streams, and gives them to the set as an
 /// `AdaptiveSet` (see `createAdaptiveSetBuilder` for the builders). The calls come in this order, from the
@@ -17,6 +20,7 @@ class Chunk;
 /// - for each of the `numBuildStages` stages in turn: `numBuildWorkers` once the stages before have finished,
 ///   then `buildNext` until it returns false, by that many threads at the same time;
 /// - `publish`, once, after the last stage.
+/// While the streams deliver, the memory scheduler may call `spill` at any time.
 class IAdaptiveSetBuilder
 {
 public:
@@ -40,6 +44,17 @@ public:
 
     /// Gives the keys to the set.
     virtual void publish() = 0;
+
+    /// Returns the memory that `spill` can free while the streams deliver, for the memory scheduler. Nothing
+    /// is spillable once `finishInput` has started. It may run at the same time as `finishInput`, because the
+    /// scheduler asks after every job of a stream, also after the job that ends the stream.
+    [[nodiscard]] virtual ProcessorMemoryStats getMemoryStats() const = 0;
+
+    /// Writes the buffered keys of every stream to disk and returns their bytes. May run alongside `consume`.
+    /// It spills all of them, because spilling moves the whole build to disk. The caller guarantees that no
+    /// `spill` runs during `finishInput` (see `AdaptiveCreatingSetsTransform::finishInput`).
+    virtual size_t spill() = 0;
+    [[nodiscard]] virtual const TemporaryDataOnDiskScope * getSpillScope() const = 0;
 };
 
 using AdaptiveSetBuilderPtr = std::unique_ptr<IAdaptiveSetBuilder>;

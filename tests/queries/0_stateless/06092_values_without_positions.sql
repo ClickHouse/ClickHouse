@@ -3,7 +3,7 @@
 -- `uniqExact`, with and without rows of the nested column that no index references.
 
 SELECT 'constant key', count() FROM numbers(10) WHERE number IN (SELECT 5 FROM numbers_mt(100000))
-SETTINGS enable_adaptive_set = 1, max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0;
+SETTINGS enable_adaptive_set = 1;
 
 SELECT 'replicated', uniqExact(toString(number * 2)) FROM numbers_mt(100000) ARRAY JOIN range(10) AS a
 SETTINGS enable_lazy_columns_replication = 1, optimize_uniq_exact_radix_partitioning = 1, max_threads = 4;

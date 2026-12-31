@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/Set.h>
 #include <Processors/IProcessor.h>
 
 #include <memory>
@@ -42,6 +43,7 @@ public:
     static StatePtr createState(
         SetAndKeyPtr set_and_key,
         PreparedSetsCachePtr prepared_sets_cache,
+        SetSpillSettings spill_settings,
         bool recoverable_build,
         size_t num_streams,
         size_t max_build_workers,
@@ -53,6 +55,8 @@ public:
     ~AdaptiveCreatingSetsTransform() override;
 
     String getName() const override { return "AdaptiveCreatingSetsTransform"; }
+
+    std::span<ISpillable * const> getSpillables() override { return {&builder_spillable, 1}; }
 
     Status prepare() override;
     void work() override;
@@ -83,6 +87,7 @@ private:
     };
 
     StatePtr state;
+    ISpillable * const builder_spillable;
     const size_t stream;
     InputPort & input;
     OutputPort & output;
