@@ -1835,7 +1835,11 @@ void AdaptiveExpressionActions::initActionStates()
 
 ExpressionActionsPtr AdaptiveExpressionActions::clone() const
 {
-    return std::make_shared<AdaptiveExpressionActions>(actions_dag.clone(), settings, project_inputs);
+    /// Copy the already analyzed actions instead of building a new instance from `actions_dag`: the DAG may
+    /// already contain JIT-compiled functions, and the short-circuit analysis of the constructor is meant to run
+    /// only before the compilation (a compiled function cannot describe the arguments of its nested functions).
+    ExpressionActionsPtr plain_copy = ExpressionActions::clone();
+    return std::make_shared<AdaptiveExpressionActions>(std::move(*plain_copy));
 }
 
 bool AdaptiveExpressionActions::shouldExecuteLazily(size_t action_index) const
