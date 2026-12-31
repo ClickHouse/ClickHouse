@@ -333,15 +333,18 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
   * root is asked for `name`, then the niladic-function fallback is tried, and the arguments of the
   * lambdas that are about to be hidden are skipped. If nothing else provides the name, the argument
   * is the only thing it can refer to, so it stays visible.
+  *
+  * `scopes` are the scopes of the walk without the ones that have only arguments to hide.
   */
 bool hasToHideLambdaArgument(
     const std::string & name,
     IdentifierResolveScope & referencing_scope,
+    const VectorWithMemoryTracking<IdentifierResolveScope *> & scopes,
     const std::unordered_set<IdentifierResolveScope *> & lambda_scopes_to_hide,
     bool allow_to_resolve_niladic_functions)
 {
     bool allow_to_check_aliases = true;
-    for (auto * current_scope = &referencing_scope; current_scope != nullptr; current_scope = current_scope->parent_scope)
+    for (auto * current_scope : scopes)
     {
         /** An argument of a lambda that stays visible - the one owning the alias, or one above it. Hiding the
           * inner argument would bind the aliased expression to this one, and the planner cannot tell the two
@@ -418,11 +421,24 @@ void hideLambdaArgumentsShadowingAliasExpression(
             lambda_scopes.insert(current_scope);
     }
 
+    if (lambda_scopes.empty())
+        return;
+
+    /// Nested lambdas usually have only arguments. To ask each of them for the arguments of all the others takes quadratic time.
+    VectorWithMemoryTracking<IdentifierResolveScope *> scopes_to_check;
+    for (auto * current_scope = &referencing_scope; current_scope != nullptr; current_scope = current_scope->parent_scope)
+    {
+        if (!lambda_scopes.contains(current_scope) || !current_scope->aliases.alias_name_to_expression_node.empty()
+            || !current_scope->table_expression_node_to_data.empty() || !current_scope->registered_table_expression_nodes.empty()
+            || !current_scope->join_using_columns.empty())
+            scopes_to_check.push_back(current_scope);
+    }
+
     for (auto * lambda_scope : lambda_scopes)
     {
         for (const auto & [argument_name, _] : lambda_scope->expression_argument_name_to_node)
         {
-            if (hasToHideLambdaArgument(argument_name, referencing_scope, lambda_scopes, allow_to_resolve_niladic_functions))
+            if (hasToHideLambdaArgument(argument_name, referencing_scope, scopes_to_check, lambda_scopes, allow_to_resolve_niladic_functions))
                 hidden_arguments.hide(*lambda_scope, argument_name);
         }
     }
@@ -1851,6 +1867,22 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
 }
 
+/// Whether the scope of a lambda has nothing with the name of the identifier, so the lookup only goes on to its parent scope.
+static bool isLambdaScopeWithoutIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope)
+{
+    if (scope.scope_node->getNodeType() != QueryTreeNodeType::LAMBDA || !scope.parent_scope || scope.table_expression_data_for_alias_resolution
+        || scope.expression_join_tree_node || !scope.cte_name_to_query_node.empty())
+        return false;
+
+    const auto & identifier = identifier_lookup.identifier;
+    const auto & arguments = scope.expression_argument_name_to_node;
+    if (arguments.contains(identifier.front()) || (identifier.isCompound() && arguments.contains(identifier.getFullName())))
+        return false;
+
+    return !scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME)
+        && !(identifier.isCompound() && scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FULL_NAME));
+}
+
 /** Try to resolve identifier recursively in parent scopes.
   *
   * If identifier is resolved to expression it must be resolved in the context of the current scope.
@@ -1898,7 +1930,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
 
     identifier_resolve_context.allow_to_check_database_catalog = false;
 
-    auto resolve_result = tryResolveIdentifier(identifier_lookup, *scope.parent_scope, identifier_resolve_context);
+    /// Lambdas can be nested hundreds of times.
+    auto * parent_scope = scope.parent_scope;
+    while (isLambdaScopeWithoutIdentifier(identifier_lookup, *parent_scope))
+        parent_scope = parent_scope->parent_scope;
+
+    auto resolve_result = tryResolveIdentifier(identifier_lookup, *parent_scope, identifier_resolve_context);
     auto & resolved_identifier = resolve_result.resolved_identifier;
 
     if (!resolved_identifier)
@@ -4339,14 +4376,21 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
       * reuse it for the contains/insert/erase below, instead of letting each operation recompute the
       * lambda body's full getTreeHash (this guard is on the hot path for queries with large lambdas).
       */
-    const QueryTreeNodePtrWithHash lambda_with_hash{lambda_node};
-    if (lambdas_in_resolve_process.contains(lambda_with_hash))
-        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-            "Recursive lambda {}. In scope {}",
-            lambda_node->formatASTForErrorMessage(),
-            scope.scope_node->formatASTForErrorMessage());
-    lambdas_in_resolve_process.insert(lambda_with_hash);
-    SCOPE_EXIT({ lambdas_in_resolve_process.erase(lambda_with_hash); });
+    std::optional<QueryTreeNodePtrWithHash> lambda_with_hash;
+    /// A lambda that is resolved without a copy has no name, so it can be entered again only through a lambda that has one.
+    if (lambda_node != lambda_node_to_resolve)
+    {
+        lambda_with_hash.emplace(lambda_node);
+        if (!lambdas_in_resolve_process.insert(*lambda_with_hash).second)
+            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+                "Recursive lambda {}. In scope {}",
+                lambda_node->formatASTForErrorMessage(),
+                scope.scope_node->formatASTForErrorMessage());
+    }
+    SCOPE_EXIT({
+        if (lambda_with_hash)
+            lambdas_in_resolve_process.erase(*lambda_with_hash);
+    });
 
     size_t arguments_size = lambda_arguments.size();
     if (lambda_arguments_nodes_size != arguments_size)
@@ -4954,7 +4998,10 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
         }
     }
 
-    validateTreeSize(node, scope.context->getSettingsRef()[Setting::max_expanded_ast_elements], node_to_tree_size);
+    /// The caller resolves the lambda, and its nodes are counted then. To count them here as well would visit the body of every nested
+    /// lambda once for each lambda around it.
+    if (node->getNodeType() != QueryTreeNodeType::LAMBDA)
+        validateTreeSize(node, scope.context->getSettingsRef()[Setting::max_expanded_ast_elements], node_to_tree_size);
 
     /// Lambda can be inside the aggregate function, so we should check parent scopes.
     /// Most likely only the root scope can have an aggregate function, but let's check all just in case.

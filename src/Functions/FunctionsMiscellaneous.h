@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
@@ -42,6 +44,7 @@ inline ExpressionActionsPtr createLambdaExpressionActions(
     auto actions = std::make_shared<ExpressionActions>(
         std::move(actions_dag), actions_settings, /*project_inputs=*/false, &uncompiled_actions_dag);
 
+    /// Set only if functions in the body have been replaced.
     if (uncompiled_actions_dag)
     {
         for (const auto & node : actions->getActionsDAG().getNodes())
@@ -260,6 +263,60 @@ inline bool isLambdaBodySuitableForConstantFolding(const ExpressionActions & exp
     return true;
 }
 
+/// The properties of the functions in the body of a lambda. They are remembered, because a lambda asks the lambdas nested in it,
+/// and every lambda around it asks again.
+class LambdaBodyProperties
+{
+public:
+    explicit LambdaBodyProperties(const ExpressionActions & expression_actions_) : expression_actions(expression_actions_) {}
+
+    bool isDeterministic() const { return get(is_deterministic, isLambdaBodyDeterministic); }
+    bool isDeterministicInScopeOfQuery() const { return get(is_deterministic_in_scope_of_query, isLambdaBodyDeterministicInScopeOfQuery); }
+    bool isStateful() const { return get(is_stateful, isLambdaBodyStateful); }
+    bool dependsOnArgumentNames() const { return get(depends_on_argument_names, isLambdaBodyDependentOnArgumentNames); }
+    bool isExpensive() const { return get(is_expensive, isLambdaBodyExpensive); }
+    bool hasObservableSideEffects() const { return get(has_observable_side_effects, isLambdaBodyWithObservableSideEffects); }
+
+    /// Only the positive answer is final: a set of `IN` in the body can be built later.
+    bool isSuitableForConstantFolding() const
+    {
+        if (is_suitable_for_constant_folding.load(std::memory_order_relaxed) == Property::True)
+            return true;
+        if (!isLambdaBodySuitableForConstantFolding(expression_actions))
+            return false;
+        is_suitable_for_constant_folding.store(Property::True, std::memory_order_relaxed);
+        return true;
+    }
+
+private:
+    enum class Property : UInt8
+    {
+        Unknown,
+        False,
+        True,
+    };
+
+    bool get(std::atomic<Property> & property, bool (*calculate)(const ExpressionActions &)) const
+    {
+        auto value = property.load(std::memory_order_relaxed);
+        if (value == Property::Unknown)
+        {
+            value = calculate(expression_actions) ? Property::True : Property::False;
+            property.store(value, std::memory_order_relaxed);
+        }
+        return value == Property::True;
+    }
+
+    const ExpressionActions & expression_actions;
+    mutable std::atomic<Property> is_deterministic = Property::Unknown;
+    mutable std::atomic<Property> is_deterministic_in_scope_of_query = Property::Unknown;
+    mutable std::atomic<Property> is_stateful = Property::Unknown;
+    mutable std::atomic<Property> depends_on_argument_names = Property::Unknown;
+    mutable std::atomic<Property> is_expensive = Property::Unknown;
+    mutable std::atomic<Property> has_observable_side_effects = Property::Unknown;
+    mutable std::atomic<Property> is_suitable_for_constant_folding = Property::Unknown;
+};
+
 /// Executes expression. Uses for lambda functions implementation. Can't be created from factory.
 class FunctionExpression final : public IFunctionBase
 {
@@ -270,6 +327,7 @@ public:
     FunctionExpression(LambdaCapturePtr capture_, ExpressionActionsPtr expression_actions_)
         : expression_actions(std::move(expression_actions_))
         , capture(std::move(capture_))
+        , body_properties(*expression_actions)
     {
         Names names;
         DataTypes types;
@@ -305,13 +363,13 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
-    bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
-    bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
-    bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
-    bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
-    bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
-    bool isSuitableForConstantFolding() const override { return isLambdaBodySuitableForConstantFolding(*expression_actions); }
+    bool isDeterministic() const override { return body_properties.isDeterministic(); }
+    bool isDeterministicInScopeOfQuery() const override { return body_properties.isDeterministicInScopeOfQuery(); }
+    bool isStateful() const override { return body_properties.isStateful(); }
+    bool dependsOnArgumentNames() const override { return body_properties.dependsOnArgumentNames(); }
+    bool isExpensive() const override { return body_properties.isExpensive(); }
+    bool hasObservableSideEffects() const override { return body_properties.hasObservableSideEffects(); }
+    bool isSuitableForConstantFolding() const override { return body_properties.isSuitableForConstantFolding(); }
 
     const DataTypes & getArgumentTypes() const override { return argument_types; }
     const DataTypePtr & getResultType() const override { return capture->return_type; }
@@ -331,6 +389,7 @@ public:
 private:
     ExpressionActionsPtr expression_actions;
     LambdaCapturePtr capture;
+    LambdaBodyProperties body_properties;
 
     /// This is redundant and is built from capture.
     SignaturePtr signature;
@@ -431,6 +490,7 @@ public:
         , capture(std::move(capture_))
         , return_type(std::move(return_type_))
         , name(composeName(*capture))
+        , body_properties(*expression_actions)
     {
     }
 
@@ -457,15 +517,15 @@ public:
     /// Without this, a higher-order function like arrayMap with a constant array and a lambda
     /// whose body contains a non-deterministic call (e.g. a non-deterministic WASM UDF) or an
     /// unbuilt ColumnSet would be folded to a stale value at analysis time.
-    bool isSuitableForConstantFolding() const override { return isLambdaBodySuitableForConstantFolding(*expression_actions); }
+    bool isSuitableForConstantFolding() const override { return body_properties.isSuitableForConstantFolding(); }
 
-    bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
-    bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
-    bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
-    bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
-    bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
+    bool isDeterministic() const override { return body_properties.isDeterministic(); }
+    bool isDeterministicInScopeOfQuery() const override { return body_properties.isDeterministicInScopeOfQuery(); }
+    bool isStateful() const override { return body_properties.isStateful(); }
+    bool dependsOnArgumentNames() const override { return body_properties.dependsOnArgumentNames(); }
+    bool hasObservableSideEffects() const override { return body_properties.hasObservableSideEffects(); }
 
-    bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
+    bool isExpensive() const override { return body_properties.isExpensive(); }
 
     const DataTypes & getArgumentTypes() const override { return capture->captured_types; }
     const DataTypePtr & getResultType() const override { return return_type; }
@@ -487,6 +547,7 @@ private:
     LambdaCapturePtr capture;
     DataTypePtr return_type;
     String name;
+    LambdaBodyProperties body_properties;
 
     static String toString(const DataTypes & data_types)
     {

@@ -1322,7 +1322,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto outer_lambda_node_name = lambda_node_name;
     if (!action_node_name_helper.hasShadowedColumns(node))
     {
-        lambda_node_name = calculateActionNodeName(node, *planner_context);
+        /// The helper remembers the names, so the body of a nested lambda is not named again for each lambda around it.
+        /// Its names of columns are the ones needed here only if they are column identifiers.
+        if (!use_column_identifier_as_action_node_name)
+            lambda_node_name = calculateActionNodeName(node, *planner_context);
         outer_lambda_node_name = lambda_node_name;
     }
     else if (actions_stack.size() > 1)
