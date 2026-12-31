@@ -105,8 +105,10 @@ void testCompressor(const Parameters & parameters, int level, Format format, con
         pos += written;
     }
     /// An empty final block with the static codes.
-    chunks[pos++] = 0x03;
-    chunks[pos++] = 0x00;
+    chunks[pos] = 0x03;
+    ++pos;
+    chunks[pos] = 0x00;
+    ++pos;
     chunks.resize(pos);
     checkDecompressesTo(Format::Raw, chunks, data, size);
 }

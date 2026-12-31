@@ -13,7 +13,6 @@
 namespace DB
 {
 
-class TableJoin;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
 
@@ -60,7 +59,7 @@ struct SortedBlocksWriter
     TemporaryDataOnDiskScopePtr tmp_data;
 
     Block sample_block;
-    const SortDescription & sort_description;
+    const PositionalSortDescription & sort_description;
     Blocks inserted_blocks;
     const size_t rows_in_block;
     const size_t num_files_for_merge;
@@ -71,10 +70,10 @@ struct SortedBlocksWriter
     size_t flush_inflight = 0;
 
     SortedBlocksWriter(const SizeLimits & size_limits_, TemporaryDataOnDiskScopePtr tmp_data_, const Block & sample_block_,
-                       const SortDescription & description, size_t rows_in_block_, size_t num_files_to_merge_)
+                       const PositionalSortDescription & description, size_t rows_in_block_, size_t num_files_to_merge_)
         : size_limits(size_limits_)
         , tmp_data(tmp_data_)
-        , sample_block(sample_block_)
+        , sample_block(materializeBlock(sample_block_))
         , sort_description(description)
         , rows_in_block(rows_in_block_)
         , num_files_for_merge(num_files_to_merge_)
@@ -88,28 +87,6 @@ struct SortedBlocksWriter
     void insert(Block && block);
     [[nodiscard]] TemporaryBlockStreamHolder flush(const BlocksList & blocks) const;
     SortedFiles finishMerge(std::function<void(const Block &)> callback);
-};
-
-
-class SortedBlocksBuffer
-{
-public:
-    SortedBlocksBuffer(const SortDescription & sort_description_, size_t max_bytes_)
-        : max_bytes(max_bytes_)
-        , current_bytes(0)
-        , sort_description(sort_description_)
-    {}
-
-    Block exchange(Block && block);
-
-private:
-    std::mutex mutex;
-    size_t max_bytes;
-    size_t current_bytes;
-    Blocks buffer;
-    const SortDescription & sort_description;
-
-    Block mergeBlocks(Blocks &&) const;
 };
 
 }

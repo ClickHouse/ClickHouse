@@ -45,12 +45,10 @@ protected:
     /// Points to memory, holding compressed block.
     char * compressed_buffer = nullptr;
 
+    /// `LZ4_REFERENCE` for the reference implementation of LZ4 (the lz4 library), anything else for `LZ4::decompress`.
     ssize_t variant;
 
-    /// Variant for reference implementation of LZ4.
     static constexpr ssize_t LZ4_REFERENCE = -3;
-
-    LZ4::PerformanceStatistics perf_stat;
 
     size_t readCompressedData(size_t & size_decompressed, size_t & size_compressed_without_checksum)
     {
@@ -80,9 +78,9 @@ protected:
         if (size_compressed > DBMS_MAX_COMPRESSED_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Too large size_compressed. Most likely corrupted data.");
 
-        /// Is whole compressed block located in 'compressed_in' buffer?
+        /// Is whole compressed block located in 'compressed_in' buffer, together with the padding that the decoder may read past its end?
         if (compressed_in->offset() >= COMPRESSED_BLOCK_HEADER_SIZE &&
-            compressed_in->position() + size_compressed - COMPRESSED_BLOCK_HEADER_SIZE <= compressed_in->buffer().end())
+            compressed_in->position() + size_compressed - COMPRESSED_BLOCK_HEADER_SIZE + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER <= compressed_in->buffer().end())
         {
             compressed_in->position() -= COMPRESSED_BLOCK_HEADER_SIZE;
             compressed_buffer = compressed_in->position();
@@ -117,8 +115,12 @@ protected:
                     throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot LZ4_decompress_fast");
                 }
             }
-            else
-                LZ4::decompress(compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to, size_compressed_without_checksum, size_decompressed, perf_stat);
+            else if (!LZ4::decompress(
+                compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to,
+                size_compressed_without_checksum - COMPRESSED_BLOCK_HEADER_SIZE, size_decompressed))
+            {
+                throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress LZ4-encoded data");
+            }
         }
         else
             throw Exception(ErrorCodes::UNKNOWN_COMPRESSION_METHOD, "Unknown compression method: {}", toString(method));
@@ -129,7 +131,6 @@ public:
     FasterCompressedReadBufferBase(ReadBuffer * in, ssize_t variant_)
         : compressed_in(in), own_compressed_buffer(COMPRESSED_BLOCK_HEADER_SIZE), variant(variant_)
     {
-        perf_stat.choose_method = variant;
     }
 
 };
@@ -186,7 +187,8 @@ try
 
     if (argc < 2 || argc > 4)
     {
-        std::cerr << "Usage: " << argv[0] << " <file> [times] [variant]\n";
+        std::cerr << "Usage: " << argv[0] << " <file> [times] [variant]\n"
+            << "variant: -3 for the lz4 library, anything else (the default) for the decoder of ClickHouse\n";
         return 1;
     }
     size_t times = argc < 3 ? 1 : parse<size_t>(argv[2]);
