@@ -40,6 +40,9 @@
 #if USE_PARQUET
 #    include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #endif
+#if USE_VORTEX
+#    include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
+#endif
 #include <Storages/System/ServerSettingColumnsParams.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #    include <Core/DistributedCacheDefines.h>
@@ -382,7 +385,7 @@ The setting is applied on the fly: it is re-read on every update of the asynchro
     DECLARE(String, default_session_user, "default", R"(
 The user name that is used for authentication when a client connects without specifying a user name: an HTTP request without the `user` parameter and `X-ClickHouse-User` header, a native protocol `Hello` packet with an empty user name, a MySQL or PostgreSQL handshake with an empty user name, a gRPC query without `user_name`, an Arrow Flight call without an `authorization` header (or with Basic credentials with an empty user name), or a [web terminal](/concepts/features/interfaces/web-terminal) WebSocket `auth` message with an omitted or empty `user` field.
 
-The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. While this user (or the `default_session_user` of an endpoint in the `protocols` section) has no password and accepts connections from any host (like `default` in the shipped `users.xml`), anyone who can reach the listening port gets its access without a secret. A server that authenticates users on a non-loopback address (a listener that only exposes Prometheus metrics does not count) reports such users in [`system.warnings`](/reference/system-tables/warnings), as well as the user `default` in the same situation; `TRUNCATE TABLE system.warnings` hides this warning until the listen addresses or the reported users change. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
+The empty user name is resolved to this value before authentication, so the connection is still subject to the substituted user's authentication: the password, network, and other access checks apply as usual. An empty user name is merely an alias for the configured user name, and accepting it grants no access beyond what specifying the same user name explicitly already gives. While this user (or the `default_session_user` of an endpoint in the `protocols` section) has no password and accepts connections from any host (like `default` in the shipped `users.xml`), anyone who can reach the listening port gets its access without a secret. A server that authenticates users on a non-loopback address (a listener that only exposes Prometheus metrics does not count) reports in [`system.warnings`](/reference/system-tables/warnings) all users that can connect without a password (a `bcrypt_password` is not checked, because verifying it is expensive by design), including those restricted to some hosts (a query can make the server connect to itself or to the other servers of its clusters with any user name and password, for example with the `remote` table function, and such a connection comes from an address of the server); `TRUNCATE TABLE system.warnings` hides this warning until the listen addresses or the reported users change. In versions before this setting was introduced, the fallback of an empty user name to `default` existed only for the plain HTTP query-parameter path, gRPC queries, Arrow Flight calls, and the web terminal, while the native, MySQL, and PostgreSQL protocols rejected an empty user name; now all of them accept it. HTTP Basic authentication with an empty user name and requests with `X-ClickHouse-Key` but without `X-ClickHouse-User` also rejected an empty user name before this setting was introduced.
 
 If set to an empty string, connections without a user name are rejected. HTTP handlers with a fixed user (the `user` key inside `handler` of an `http_handlers` rule, or the `user` key inside `handler` of a `prometheus.handlers` rule) authenticate as their configured user and are not affected.
 
@@ -454,6 +457,22 @@ A value of `0` means unlimited.
 See also:
 - [`max_temporary_data_on_disk_size_for_user`](/reference/settings/session-settings/max-temporary#max_temporary_data_on_disk_size_for_user)
 - [`max_temporary_data_on_disk_size_for_query`](/reference/settings/session-settings/max-temporary#max_temporary_data_on_disk_size_for_query)
+)", 0) \
+    DECLARE(UInt64, max_temporary_data_on_disk_size_for_serialization_spills, 0, R"(
+The maximum compressed bytes of serialized data that all part writes together spill to the temporary storage when they buffer more than `serialization_spill_max_bytes_to_buffer` (the regions of the `SHARED` typed paths of JSON columns written with `object_typed_shared_data_serialization_version = 'v2'`). Data that does not fit is spilled to the part's disk instead.
+
+<Note>
+A value of `0` means that `max_temporary_data_on_disk_ratio_for_serialization_spills` defines the limit.
+</Note>
+
+The limit is within `max_temporary_data_on_disk_size`. The MergeTree setting `serialization_spill_max_temporary_data_size` can lower it for the part writes of a table.
+)", 0) \
+    DECLARE(Double, max_temporary_data_on_disk_ratio_for_serialization_spills, 0.3, R"(
+The limit of `max_temporary_data_on_disk_size_for_serialization_spills`, when it is `0`, as a ratio of `max_temporary_data_on_disk_size` when it is set (or of the total size of the temporary storage if that is smaller), otherwise of the total size of the temporary storage: of the disks of `tmp_path` or `tmp_policy` (a local disk counts its whole filesystem), or of the cache of `temporary_data_in_cache`. The size is taken at the server's start.
+
+<Note>
+A value of `0` means no limit of its own; `max_temporary_data_on_disk_size` still applies.
+</Note>
 )", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
@@ -796,6 +815,8 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(UInt64, parquet_metadata_cache_size, DEFAULT_PARQUET_METADATA_CACHE_MAX_SIZE, "Maximum size of parquet metadata cache in bytes. Zero means disabled.", 0) \
     DECLARE(UInt64, parquet_metadata_cache_max_entries, DEFAULT_PARQUET_METADATA_CACHE_MAX_ENTRIES, "Maximum size of parquet metadata files cache in entries. Zero means disabled.", 0) \
     DECLARE(Double, parquet_metadata_cache_size_ratio, DEFAULT_PARQUET_METADATA_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the parquet metadata cache relative to the cache's total size.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_size, DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE, "Maximum size in bytes of the cache of parsed footers of Vortex files, see the setting `use_vortex_metadata_cache`. A footer counts with an estimate of its memory, including the layouts that queries build from it later. Zero means disabled.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_max_entries, DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES, "Maximum number of files in the cache of parsed footers of Vortex files. Zero means no limit.", 0) \
     DECLARE(String, allowed_disks_for_table_engines, "", "List of disks allowed for use with Iceberg", 0) \
     DECLARE(String, vector_similarity_index_cache_policy, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_POLICY, "Vector similarity index cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_size, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_SIZE, R"(Size of cache for vector similarity indexes. Zero means disabled.
@@ -810,6 +831,7 @@ In ClickHouse Cloud, the maximum cache size depends on the pod size. The exact s
 )", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_max_entries, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_ENTRIES, "Size of cache for vector similarity index in entries. Zero means disabled.", 0) \
     DECLARE(Double, vector_similarity_index_cache_size_ratio, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the vector similarity index cache relative to the cache's total size.", 0) \
+    DECLARE(Double, vector_similarity_index_cache_prewarm_ratio, 0.95, "Fraction of the vector similarity index cache to fill during prewarming. Loads already in progress may exceed this threshold.", 0) \
     DECLARE(String, text_index_tokens_cache_policy, DEFAULT_TEXT_INDEX_TOKENS_CACHE_POLICY, "Text index tokens cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, text_index_tokens_cache_size, DEFAULT_TEXT_INDEX_TOKENS_CACHE_MAX_SIZE, R"(Size of cache for text index tokens. Zero means disabled.
 
@@ -1027,6 +1049,15 @@ If the number of attached tables exceeds the specified value, clickhouse server 
 
 ```xml
 <max_table_num_to_warn>400</max_table_num_to_warn>
+```
+)", 0) \
+    DECLARE(UInt64, max_replicated_table_num_to_warn, 3000lu, R"(
+If the number of attached replicated tables exceeds the specified value, ClickHouse server will add warning messages to `system.warnings` table.
+
+**Example**
+
+```xml
+<max_replicated_table_num_to_warn>400</max_replicated_table_num_to_warn>
 ```
 )", 0) \
     DECLARE(UInt64, max_pending_mutations_to_warn, 500lu, R"(
@@ -1320,6 +1351,13 @@ Possible values:
 - `0` — Disabled.
 - `1` — Enabled.
 )", 0) \
+    DECLARE(Seconds, http_shutdown_poll_interval, 1, R"(
+How often, in seconds, an idle HTTP connection checks whether the server is shutting down
+while waiting for the first or next request. Smaller intervals let the server stop sooner
+at the cost of more frequent wakeups. This does not change the request or keep-alive timeout.
+
+Set to `0` to disable periodic checks and wait for socket activity or the full timeout.
+)", 0) \
     DECLARE(Seconds, keep_alive_timeout, DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT, R"(
 The number of seconds that ClickHouse waits for incoming requests for HTTP protocol before closing the connection.
 
@@ -1405,7 +1443,7 @@ Only directly dependent views are considered here, and the creation of one view 
     DECLARE(UInt32, max_database_replicated_create_table_thread_pool_size, 1, R"(The number of threads to create tables during replica recovery in DatabaseReplicated. Zero means number of threads equal number of cores.)", 0) \
     DECLARE(Bool, database_replicated_allow_detach_permanently, true, R"(Allow detaching tables permanently in Replicated databases)", 0) \
     DECLARE(Bool, database_replicated_drop_broken_tables, false, R"(Drop unexpected tables from Replicated databases instead of moving them to a separate local database)", 0) \
-    DECLARE(Bool, distributed_ddl_use_initial_user_and_roles, false, R"(If enabled, ON CLUSTER queries will preserve and use the initiator's user and roles for execution on remote shards. This ensures consistent access control across the cluster but requires that the user and roles exist on all nodes.)", 0) \
+    DECLARE(Bool, distributed_ddl_use_initial_user_and_roles, false, R"(If enabled, ON CLUSTER queries will preserve and use the initiator's user and roles for execution on remote shards. This ensures consistent access control across the cluster but requires that the user and roles exist on all nodes. Since version 27.1, this does not depend on `distributed_ddl_entry_format_version`, and the replicas of a `Replicated` database also execute the queries as the user who submitted them. The user and its roles must exist on every replica. A user whose name contains a tab or a line feed cannot run such queries.)", 0) \
     DECLARE(String, default_replica_path, "/clickhouse/tables/{uuid}/{shard}", R"(
 The path to the table in ZooKeeper.
 
@@ -1489,7 +1527,7 @@ Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
     DECLARE(Bool, workloads_respect_server_cpu_limit, false, R"(
 When enabled, the server-wide CPU concurrency limit is applied through the workload scheduler. A CPU resource `__server_cpu__` (for `MASTER THREAD` and `WORKER THREAD`) is created implicitly if no resource is defined for either role, and the `max_concurrent_threads` of the root workload (the workload with an empty name) is derived from `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`, so every workload shares one CPU-slot budget taken from those settings. CPU scheduling then goes through the workload scheduler instead of the built-in concurrency control.
 
-Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload are limited by this budget. Without a `default` workload, a query using the default `workload` setting value, and the background merges and mutations that use the default workload, are not CPU-limited at all: the built-in concurrency control (`concurrent_threads_soft_limit_num`) no longer applies to them either. With `throw_on_unknown_workload = 1`, such queries fail instead.
+Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload are limited by this budget. Without a `default` workload, a query using the default `workload` setting value is not CPU-limited at all: the built-in concurrency control (`concurrent_threads_soft_limit_num`) no longer applies to it either. With `throw_on_unknown_workload = 1`, such queries fail instead. Merges and mutations do not take CPU slots, so this budget does not limit them.
 
 Changeable at runtime. Disabled by default.
 
@@ -1505,7 +1543,7 @@ Changeable at runtime. Disabled by default.
     DECLARE(Bool, workloads_respect_server_memory_limit, false, R"(
 When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect. The root workload also gets a spill threshold from `workloads_server_memory_to_spill_ratio`.
 
-Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations never reserve memory from workloads, so their memory is not part of this budget in any case.
+Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations, `BACKUP` and `RESTORE` never reserve memory from workloads, so their memory is not part of this budget in any case.
 
 Changeable at runtime. Disabled by default.
 
@@ -1533,7 +1571,7 @@ Changeable at runtime. Default 0.8.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, implicit_default_workload, false, R"(
-When enabled, a `default` workload is created implicitly if one is not defined explicitly, so that queries using the default `workload` setting are scheduled. The implicit `default` workload cannot be a parent of other workloads; create `default` explicitly for that. Enable it together with `workloads_respect_server_cpu_limit` and `workloads_respect_server_memory_limit`: it brings those queries under the server-wide budgets, and the background merges and mutations that use the default workload under the CPU budget. Changeable at runtime. Disabled by default.
+When enabled, a `default` workload is created implicitly if one is not defined explicitly, so that queries using the default `workload` setting are scheduled. The implicit `default` workload cannot be a parent of other workloads; create `default` explicitly for that. Enable it together with `workloads_respect_server_cpu_limit` and `workloads_respect_server_memory_limit`: it brings those queries under the server-wide budgets. Changeable at runtime. Disabled by default.
 
 **Example**
 
@@ -1650,7 +1688,7 @@ The global memory tracker is a counter: allocations add to it and deallocations 
 
 The correction does not hide the drift. `MemoryTrackingUncorrected` keeps the value the tracker would have had with no corrections applied (a snapshot of the plain counter, refreshed on every tick of the worker), so `MemoryTrackingUncorrected - MemoryTracking` is the drift accumulated so far.
 
-Setting this to `0` restores the behavior of previous versions: the tracker is corrected only on the first tick of the worker and whenever it goes negative.
+Setting this to `0` restores the behavior of previous versions: the tracker is corrected only on the first tick of the worker and whenever it goes negative. These one-shot corrections set the tracker to the amount of live allocations (jemalloc's `stats.allocated`, or the sanitizer allocator bytes in sanitizer builds), not to the external measurement. Builds without jemalloc and without a sanitizer (e.g. built with `ENABLE_JEMALLOC=0`, or for LoongArch) have no counter of live allocations, so there the tracker is not corrected on the first tick, and a negative tracker is reset to zero.
 )", 0) \
     DECLARE(Bool, memory_worker_use_cgroup, true, "Use current cgroup memory usage information to correct memory tracking.", 0) \
     DECLARE(Double, memory_worker_rss_speculative_reserve_ratio, getDefaultMemoryWorkerRssSpeculativeReserveRatio(), R"(
@@ -1844,7 +1882,7 @@ Allows clients connected through `tcp_with_proxy_port` to use the native protoco
 )", 0) \
     DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable. Since version 26.12, it also limits how long a gRPC call can wait for its first `QueryInfo`, and how long a gRPC call that fails before authentication waits for the client to receive the error: the call is cancelled when either takes longer.)", 0) \
     DECLARE(Bool, skip_binary_checksum_checks, false, R"(Skips ClickHouse binary checksum integrity checks)", 0) \
-    DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts.)", 0) \
+    DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts. Since version 27.1, a LOGICAL_ERROR that another server sends over the native protocol (for example, to a `remote()` query) does not crash the server.)", 0) \
     DECLARE(UInt64, jemalloc_merge_tree_arenas, 1, R"(Number of dedicated jemalloc arenas for long-lived MergeTree per-part and per-table metadata. `0` disables the dedicated arena (metadata uses the default per-CPU arenas). `1` uses a single shared arena. `N > 1` creates a pool of `N` arenas and routes allocations per CPU; on many-core machines this avoids serializing metadata allocation on a single arena's locks. Capped at the number of CPUs the process may run on (its affinity mask), so a large value (or the core count) yields one arena per allowed CPU. Applied at startup.)", 0) \
     DECLARE(UInt64, jemalloc_flush_profile_interval_bytes, 0, R"(Flushing jemalloc profile will be done after global peak memory usage increased by jemalloc_flush_profile_interval_bytes)", 0) \
     DECLARE(Bool, jemalloc_flush_profile_on_memory_exceeded, 0, R"(Flushing jemalloc profile will be done on total memory exceeded errors)", 0) \
@@ -2349,6 +2387,13 @@ The server will not exit if IPv6 or IPv4 networks are unavailable while trying t
 )", 0) \
     DECLARE(Bool, mysql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [mysql_port](/reference/settings/server-settings/settings/mysql#mysql_port). Connection with option `<--ssl-mode=none>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
     DECLARE(Bool, postgresql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [postgresql_port](/reference/settings/server-settings/settings/postgresql#postgresql_port). Connection with option `<sslmode=disable>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
+    DECLARE(String, sftp_known_hosts_file, "", R"(
+The path to a file with the host keys of the SFTP servers that the [sftp](/reference/functions/table-functions/sftp) table function and the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine can connect to, in the format of the `known_hosts` file of OpenSSH. A server that is not in this file is refused, unless its host key is specified in the `host_key` argument, or, for a table function only, the `sftp_strict_host_key_checking` setting is disabled. A table always verifies the host key.
+
+If it is not specified, the server knows no host keys besides the ones in the `host_key` arguments: the `known_hosts` files of the OS account of the server are never used. Only `clickhouse-local` uses `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` in this case, the same as `ssh` does.
+
+The file is read on every connection, so a change of it does not require a restart of the server.
+)", 0) \
     DECLARE(Bool, skip_check_for_incorrect_settings, false, R"(
 If set to true, server settings will not be checked for correctness.
 
@@ -2932,6 +2977,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "schema_inference_cache_max_elements_for_url",
         "schema_inference_cache_max_elements_for_azure",
         "schema_inference_cache_max_elements_for_hdfs",
+        "schema_inference_cache_max_elements_for_sftp",
         "schema_inference_cache_max_elements_for_local",
 
         /// Config processing
@@ -4119,6 +4165,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"max_table_size_to_drop", {std::to_string(context->getMaxTableSizeToDrop()), ChangeableWithoutRestart::Yes}},
             {"max_named_collection_num_to_warn", {std::to_string(context->getMaxNamedCollectionNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_table_num_to_warn", {std::to_string(context->getMaxTableNumToWarn()), ChangeableWithoutRestart::Yes}},
+            {"max_replicated_table_num_to_warn", {std::to_string(context->getMaxReplicatedTableNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_view_num_to_warn", {std::to_string(context->getMaxViewNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_dictionary_num_to_warn", {std::to_string(context->getMaxDictionaryNumToWarn()), ChangeableWithoutRestart::Yes}},
             {"max_database_num_to_warn", {std::to_string(context->getMaxDatabaseNumToWarn()), ChangeableWithoutRestart::Yes}},
@@ -4367,6 +4414,17 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
         changeable_settings.insert(
             {"parquet_metadata_cache_max_entries",
              {std::to_string(parquet_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
+    }
+#endif
+#if USE_VORTEX
+    if (const auto vortex_metadata_cache = context->tryGetVortexMetadataCache())
+    {
+        changeable_settings.insert(
+            {"vortex_metadata_cache_size",
+             {std::to_string(vortex_metadata_cache->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
+        changeable_settings.insert(
+            {"vortex_metadata_cache_max_entries",
+             {std::to_string(vortex_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
     }
 #endif
 

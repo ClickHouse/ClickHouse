@@ -4,8 +4,10 @@
 #include <IO/Operators.h>
 
 #include <Columns/IColumn.h>
+#include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/verbosePrintString.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/FormatFactory.h>
@@ -18,6 +20,11 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
+
+namespace ProfileEvents
+{
+    extern const Event TextFormatRowsSkippedInBatches;
+}
 
 namespace DB
 {
@@ -54,7 +61,7 @@ CSVRowInputFormat::CSVRowInputFormat(
     bool with_types_,
     const FormatSettings & format_settings_)
     : CSVRowInputFormat(
-        header_, std::make_shared<PeekableReadBuffer>(in_), params_, with_names_, with_types_, format_settings_)
+        std::move(header_), std::make_shared<PeekableReadBuffer>(in_), params_, with_names_, with_types_, format_settings_)
 {
 }
 
@@ -67,7 +74,7 @@ CSVRowInputFormat::CSVRowInputFormat(
     const FormatSettings & format_settings_,
     std::unique_ptr<CSVFormatReader> format_reader_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *in_,
         params_,
         false,
@@ -90,7 +97,7 @@ CSVRowInputFormat::CSVRowInputFormat(
     bool with_types_,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *in_,
         params_,
         false,
@@ -112,8 +119,8 @@ void CSVRowInputFormat::syncAfterError()
 
 void CSVRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(in_);
-    RowInputFormatWithNamesAndTypes::setReadBuffer(*buf);
+    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
 }
 
 void CSVRowInputFormat::resetReadBuffer()
@@ -174,17 +181,30 @@ void CSVFormatReader::skipRow()
             if (*pos == '\r')
             {
                 ++istr.position();
-                /// `\r\n` is a single line ending even if a bare `\r` is allowed, as in `skipEndOfLine`.
-                if (!istr.eof() && *istr.position() == '\n')
+                if (format_settings.csv.allow_cr_end_of_line)
                 {
-                    ++istr.position();
+                    if (!istr.eof() && *istr.position() == '\n')
+                        ++istr.position();
                     return;
                 }
-                if (format_settings.csv.allow_cr_end_of_line)
-                    return;
             }
         }
     }
+}
+
+size_t CSVFormatReader::skipRows(size_t max_rows)
+{
+    /// With `skip_trailing_empty_lines`, the empty lines at the end of the data are not rows, and where the end is
+    /// is known only to `checkForSuffix`. The delimiter must not be a character that has its own meaning for the rows.
+    constexpr std::string_view special_characters = "\"\r\n";
+    const auto & csv = format_settings.csv;
+    if (csv.skip_trailing_empty_lines || special_characters.contains(csv.delimiter))
+        return 0;
+
+    ReadBuffer & istr = *buf;
+    const auto skipped = DelimitedTextFieldIndex::skipRowsCSV(istr.position(), istr.buffer().end(), max_rows, csv.delimiter);
+    istr.position() = const_cast<char *>(skipped.end);
+    return skipped.rows;
 }
 
 static void skipEndOfLine(ReadBuffer & in, bool allow_cr_end_of_line)
@@ -374,7 +394,7 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
         keep_empty_value_for_field[i] = format_settings.csv.missing_nullable_as_empty_string
             && isNullableOrLowCardinalityNullable(types[i]) && isString(removeLowCardinalityAndNullable(types[i]));
 
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i])
+        null_as_default_for_field[i] = format_settings.null_as_default && !canContainNull(*types[i])
             && !isCSVSeparateColumnsTuple(types[i], format_settings);
     }
 }
@@ -674,6 +694,7 @@ void registerInputFormatCSV(FormatFactory & factory)
         {
             return std::make_shared<CSVRowInputFormat>(std::make_shared<const Block>(sample), buf, std::move(params), with_names, with_types, settings);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(format_name);
     };
 
     registerWithNamesAndTypes("CSV", register_func);
@@ -971,8 +992,25 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
+    constexpr std::string_view special_characters = "\"\r\n";
+    const char delimiter = settings.csv.delimiter;
+    const bool can_skip_rows = !special_characters.contains(delimiter);
+    const auto skip_rows = [delimiter](const char * begin, const char * end, size_t rows)
+    {
+        return DelimitedTextFieldIndex::skipRowsCSV(begin, end, rows, delimiter);
+    };
+    RowSkipper row_skipper;
+    bool at_row_start = true;
+
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
+        if (at_row_start && can_skip_rows)
+        {
+            if (const size_t skipped_rows = row_skipper.skip(in, memory, pos, number_of_rows, min_bytes, max_rows, skip_rows))
+                ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped_rows);
+            at_row_start = false;
+        }
+
         if (quotes)
         {
             pos = find_first_symbols<'"'>(pos, in.buffer().end());
@@ -1022,6 +1060,7 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
             }
 
             ++number_of_rows;
+            at_row_start = true;
             if ((number_of_rows >= min_rows)
                 && ((memory.size() + static_cast<size_t>(pos - in.position()) >= min_bytes) || (number_of_rows == max_rows)))
                 need_more_data = false;

@@ -240,6 +240,15 @@ SELECT formatQueryFromJSON(parseQueryToJSON('SELECT x, n FROM unnest([1]) WITH O
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT 1 FROM t'), '"type":"TableExpression"', '"type":"TableExpression","with_ordinality":true')); -- { serverError BAD_ARGUMENTS }
 SELECT unnest([1, 2]) AS y ORDER BY y;
 
+SELECT '-- case-insensitive names';
+SET enable_case_insensitive_syntax = 1;
+SELECT T.Id, U.X FROM t_unnest AS t, unnest(T.Arr) AS u(x) ORDER BY ALL;
+SELECT t.id, u.x, u.n FROM t_unnest AS T LEFT JOIN unnest(t.arr) WITH ORDINALITY AS U(X, N) ON u.x > 10 AND U.n = 2 ORDER BY ALL;
+SELECT id, U.* FROM t_unnest AS t JOIN unnest(t.arr) AS u(X) ON arrayExists(Y -> y + U.x > 25, [10]) ORDER BY ALL;
+SELECT U.E.Abc, u.e.abc FROM numbers(1) AS t JOIN unnest(['{"Abc" : 1}'::JSON, '{"Abc" : 2}'::JSON]) AS u(e) ON U.E.Abc::UInt8 = 2;
+SELECT 1 FROM unnest([1], [2]) AS u(X, x); -- { serverError BAD_ARGUMENTS }
+SET enable_case_insensitive_syntax = 0;
+
 DROP VIEW rmv_unnest;
 DROP VIEW v_unnest_names_dot_star;
 DROP VIEW v_unnest_names_dot;

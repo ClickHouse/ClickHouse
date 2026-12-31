@@ -4,6 +4,7 @@
 
 -- The name of a partition column goes into the Avro schema of the manifest; a NUL byte in it aborted the server.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 
 CREATE TEMPORARY TABLE iceberg_path AS

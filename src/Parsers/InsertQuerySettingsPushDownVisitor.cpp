@@ -37,7 +37,12 @@ void InsertQuerySettingsPushDownMatcher::visit(ASTSelectQuery & select_query, AS
 
     if (!insert_settings_ast)
     {
-        insert_settings_ast = select_settings_ast->clone();
+        /// A `param_x` binding of a `SELECT` binds the parameters of that `SELECT` only, not of the whole `INSERT`.
+        auto settings = select_settings_ast->clone();
+        auto & set_query = settings->as<ASTSetQuery &>();
+        set_query.query_parameters.clear();
+        if (!set_query.changes.empty() || !set_query.default_settings.empty())
+            insert_settings_ast = std::move(settings);
         return;
     }
 

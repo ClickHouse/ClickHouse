@@ -7,6 +7,8 @@
 #include <Storages/MergeTree/MergedPartOffsets.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/SubcolumnCodecs.h>
 
 #include <memory>
 #include <fmt/format.h>
@@ -56,6 +58,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RowsSourcesTemporaryFile.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyMergedIndex.h>
 #include <fmt/ranges.h>
 #include <Common/DimensionalMetrics.h>
@@ -128,6 +131,7 @@ namespace FailPoints
     extern const char merge_checkpoint_pause_after_column[];
     extern const char merge_checkpoint_pause_before_column_commit[];
     extern const char merge_task_projection_stage_pause[];
+    extern const char merge_task_pause_after_temporary_directory_created[];
     extern const char merge_task_pause_after_reserving_tmp_dir[];
     extern const char merge_mutate_task_pause_after_part_handoff[];
     extern const char merge_task_throw_while_preparing_next_column[];
@@ -195,6 +199,61 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
+}
+
+namespace
+{
+
+/** Metadata of a merged patch part: the structure of its sources at their lowest metadata version, with the codecs
+  * of the table columns they store.
+  *
+  * The synthetic metadata of a patch part describes only the patch's own structure and is shared by every
+  * patch of that structure, so it carries no metadata version, and the merged patch would be written at
+  * version 0: behind every metadata mutation there has ever been. `ReplicatedMergeTree` applies a pending
+  * `RENAME COLUMN` on read to every part whose metadata version predates it, so the merged patch would be
+  * looked up under the column's old name and the updates it carries would become invisible again until the
+  * rename materialized, which is the bug `updateLightweightImpl` avoids for a freshly written patch by
+  * stamping it with the table's version.
+  *
+  * The merged patch keeps the structure of its sources: a rename of a column that the patch stores puts
+  * patches written before and after it in different partitions, so all the sources are on the same side of
+  * every such rename, and so is any version between theirs. The lowest one is what the mutations snapshot
+  * of this merge takes for `min_part_metadata_version`, so the result carries exactly what its sources did.
+  *
+  * The exception is a name reused by `RENAME COLUMN a TO b, ADD COLUMN a`: patches of the old and of the new
+  * `a` of the same type share a partition. That case is already wrong for ordinary parts, because a pending
+  * rename does not fence its source name the way `DROP COLUMN` does in `AlterConversions`, and it is no worse
+  * here than with the version 0 the merged patch had before.
+  */
+StorageMetadataPtr getMergedPatchMetadata(
+    const FutureMergedMutatedPart & future_part, const StorageMetadataPtr & table_metadata, const MergeTreeData & data, const ContextPtr & context,
+    size_t total_size_bytes_compressed, time_t time_of_merge)
+{
+    int32_t metadata_version = std::numeric_limits<int32_t>::max();
+    for (const auto & part : future_part.parts)
+        metadata_version = std::min(metadata_version, part->getMetadataVersion());
+
+    auto patch_metadata = std::make_shared<StorageInMemoryMetadata>(*future_part.parts.front()->getMetadataSnapshot());
+    patch_metadata->setMetadataVersion(metadata_version);
+
+    /// The sources keep the names of the table at their metadata version.
+    auto table_mutations_snapshot = data.getMutationsSnapshot(
+        {.metadata_version = table_metadata->getMetadataVersion(), .min_part_metadata_version = metadata_version});
+    AlterConversions renames(
+        table_mutations_snapshot->getOnFlyMutationCommandsForPart(future_part.parts.front()), PatchPartsForReader{}, context);
+    /// A patch part has no TTL, so its default codec depends only on its size and the settings.
+    const auto default_codec = data.getCompressionCodecForPart(patch_metadata, total_size_bytes_compressed, {}, time_of_merge).codec;
+    const auto & table_columns = table_metadata->getColumns();
+    for (const auto & name : patch_metadata->columns.getAll().getNames())
+    {
+        const auto * table_column = table_columns.tryGet(renames.columnHasNewName(name) ? renames.getColumnNewName(name) : name);
+        if (table_column)
+            patch_metadata->columns.modify(name, [&](ColumnDescription & column) { setPartColumnCodecs(column, *table_column, default_codec); });
+    }
+
+    return patch_metadata;
+}
+
 }
 
 /// Transform that builds statistics for columns and doesn't change the chunk.
@@ -622,6 +681,17 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     // E.g. `proj_a.proj` for a normal projection merge and `proj_a.tmp_proj` for a projection materialization merge.
     String local_tmp_prefix = global_ctx->parent_part ? "" : TEMP_DIRECTORY_PREFIX;
 
+    /// Scope the temporary directory name to this server process: under `leader_election`,
+    /// several processes share the data path, and the merged part name is deterministic, so
+    /// after a failover the new leader could otherwise collide with a leftover temporary
+    /// directory of the previous leader's in-flight merge of the same parts. Projection merges
+    /// are exempt: their directories live inside the parent part's (already scoped) directory.
+    /// The token goes after the prefix so that temporary-directory cleanup and the part-loading
+    /// skip of `tmp*` directories keep matching by prefix. See `getPostfixForTempPartName`.
+    if (!global_ctx->parent_part)
+        if (const auto temp_postfix = global_ctx->data->getPostfixForTempPartName(); !temp_postfix.empty())
+            local_tmp_prefix += temp_postfix + "_";
+
     /// Honor an explicitly supplied suffix for top-level merges too, not only projections.
     /// Real top-level merges pass an empty suffix; `OPTIMIZE ... DRY RUN` passes a unique one.
     const String local_tmp_suffix = global_ctx->suffix;
@@ -730,6 +800,11 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     data_part_storage->beginTransaction();
     if (auto max_bytes_to_buffer = (*global_ctx->data_settings)[MergeTreeSetting::max_bytes_to_buffer_for_packed_part])
         data_part_storage->setTemporaryDataForTransaction(global_ctx->context->getTempDataOnDisk(), max_bytes_to_buffer);
+
+    if (global_ctx->future_part->isResultPatch())
+        global_ctx->metadata_snapshot = getMergedPatchMetadata(
+            *global_ctx->future_part, global_ctx->metadata_snapshot, *global_ctx->data, global_ctx->context,
+            global_ctx->merge_list_element_ptr->total_size_bytes_compressed, global_ctx->time_of_merge);
 
     global_ctx->storage_snapshot = std::make_shared<StorageSnapshot>(*global_ctx->data, global_ctx->metadata_snapshot);
     global_ctx->storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical();
@@ -1135,8 +1210,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
             statistics_to_load.insert(column_name);
 
-        for (const auto & part : global_ctx->future_part->parts)
+        for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
+            const auto & part = global_ctx->future_part->parts[part_num];
+
             /// Skip empty parts,
             /// (that can be created in StorageReplicatedMergeTree::createEmptyPartInsteadOfLost())
             /// since they can incorrectly set min,
@@ -1166,13 +1243,19 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 continue;
 
             auto part_statistics = part->loadStatistics(statistics_to_load);
+            /// A pending DROP or RENAME COLUMN can give a name of the part to another column.
+            const auto & part_alter_conversions = global_ctx->alter_conversions[part_num];
+            const auto columns_with_replaced_data = part_alter_conversions->getColumnsInvalidatingIndexes();
+            const bool share_nested = (*merge_tree_settings)[MergeTreeSetting::share_nested_offsets];
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
                 auto it = part_statistics.find(column_name);
 
                 if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
-                    || (column_stats->hasSum() && !it->second->hasSum()))
+                    || (column_stats->hasSum() && !it->second->hasSum())
+                    || columns_with_replaced_data.contains(column_name)
+                    || part_alter_conversions->isColumnDropped(column_name, share_nested))
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
                 else
                     column_stats->merge(it->second);
@@ -1572,6 +1655,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         global_ctx->stream_base_manifest,
         std::move(finished_columns));
 
+    /// Test hook: hold the merge here, when its temporary directory exists on disk but the
+    /// result is not published yet (used to exercise failover with an in-flight merge).
+    FailPointInjection::pauseFailPoint(FailPoints::merge_task_pause_after_temporary_directory_created);
+
     ctx->initial_reservation = global_ctx->space_reservation ? global_ctx->space_reservation->getSize() : 0;
 
     ctx->merge_cancelled = [merges_blocker = global_ctx->merges_blocker,
@@ -1959,7 +2046,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
         /// Merging it directly would bake default values into the merged part, so rebuild from the parent
         /// instead. A parent TABLE column the parent part also lacks is a legitimate late-add and does
         /// not count.
-        const auto projection_columns = projection.metadata->getColumns().getAllPhysical();
         const auto & parent_table_columns = global_ctx->metadata_snapshot->getColumns();
         bool projection_part_misses_column = false;
 
@@ -1970,17 +2056,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             auto it = part->getProjectionParts().find(projection.name);
             if (it != part->getProjectionParts().end() && !it->second->is_broken)
             {
-                for (const auto & column : projection_columns)
-                {
-                    if (!it->second->tryGetColumnForTable(column.name, parent_table_columns)
-                        && (part->tryGetColumnForTable(column.name, parent_table_columns)
-                            || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name)))
-                    {
-                        projection_part_misses_column = true;
-                        break;
-                    }
-                }
-
+                projection_part_misses_column |= part->hasStaleProjection(projection, parent_table_columns);
                 projection_parts.push_back(it->second);
             }
             else if (part->hasUnloadedProjection(projection.name))
@@ -2086,9 +2162,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjections(const Blo
     /// projection. This avoids retaining unrelated wide source columns in the
     /// pre-calculate squash buffer.
     Block slim_block;
+    const auto & storage_columns = global_ctx->metadata_snapshot->getColumns();
     for (const auto & name : ctx->pre_calculate_required_columns)
-        if (block.has(name))
-            slim_block.insert(block.getByName(name));
+        ProjectionDescription::insertRequiredColumn(slim_block, block, name, storage_columns);
 
     auto & pre_squash = *ctx->pre_calculate_squash;
     pre_squash.setHeader(slim_block.cloneEmpty());
@@ -2141,9 +2217,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjectionForBlock(
     if (squashed_chunk)
     {
         auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+        ++ctx->projection_block_num;
         auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
             *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-            global_ctx->compression_codec, ++ctx->projection_block_num,
+            global_ctx->compression_codec, ctx->projection_block_num,
             /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
         tmp_part->finalize();
@@ -2189,9 +2266,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeProjections() const
         if (squashed_chunk)
         {
             auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+            ++ctx->projection_block_num;
             auto temp_part = MergeTreeDataWriter::writeTempProjectionPart(
                 *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-                global_ctx->compression_codec, ++ctx->projection_block_num,
+                global_ctx->compression_codec, ctx->projection_block_num,
                 /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
             temp_part->finalize();
@@ -2370,6 +2448,11 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         size_t starting_offset = global_ctx->rows_written;
         global_ctx->rows_written += block.rows();
         ProfileEvents::increment(ProfileEvents::MergeWrittenRows, block.rows());
+
+        /// All arrays of an aggregate projection are in its sorting key, so its merges cannot change their sizes.
+        if (!global_ctx->parent_part)
+            global_ctx->merging_params.checkNestedArraySizes(block, global_ctx->merging_columns, *global_ctx->data_settings);
+
         const_cast<MergedBlockOutputStream &>(*global_ctx->to).write(block);
 
         if (global_ctx->rows_reduction != RowsReduction::None)
@@ -2501,8 +2584,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalize() const
     if (ctx->need_remove_expired_values && global_ctx->ttl_merges_blocker->isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Cancelled merging parts with expired TTL");
 
+    /// A transactional commit stores the removal of the source parts durably, so the merged part must be durable too.
+    const bool commit_records_removal = global_ctx->txn || global_ctx->data->transactions_enabled.load(std::memory_order_relaxed);
     const size_t sum_compressed_bytes_upper_bound = global_ctx->merge_list_element_ptr->total_size_bytes_compressed;
-    ctx->need_sync = global_ctx->data_settings->needSyncPart(ctx->sum_input_rows_upper_bound, sum_compressed_bytes_upper_bound);
+    ctx->need_sync = commit_records_removal
+        || global_ctx->data_settings->needSyncPart(ctx->sum_input_rows_upper_bound, sum_compressed_bytes_upper_bound);
+    global_ctx->new_data_part->sync_before_commit = commit_records_removal;
 }
 
 namespace
@@ -3305,7 +3392,7 @@ bool MergeTask::MergeTextIndexStage::prepare() const
     if (global_ctx->temporary_text_index_storage)
         global_ctx->temporary_text_index_storage->commitTransaction();
 
-    auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(global_ctx->context->getReadSettings());
+    auto reader_settings = MergeTreeReaderSettings::createForMergeMutation(getMergeReadSettings(global_ctx->context, *global_ctx->data_settings));
 
     /// Whether the index was built for the resulting part: always if the indexes are rebuilt,
     /// and for a gathered column of a vertical merge that dropped most rows (see `createPipelineForReadingOneColumn`).
@@ -3582,8 +3669,8 @@ class MergePartsStep : public ITransformingStep
 public:
     MergePartsStep(
         const SharedHeader & input_header_,
-        const SortDescription & sort_description_,
-        const Names partition_and_sorting_required_columns_,
+        const PositionalSortDescription & sort_description_,
+        const Names & partition_and_sorting_required_columns_,
         const MergeTreeData::MergingParams & merging_params_,
         const String & rows_sources_temporary_file_name_,
         UInt64 merge_block_size_rows_,
@@ -3739,7 +3826,7 @@ private:
         };
     }
 
-    const SortDescription sort_description;
+    const PositionalSortDescription sort_description;
     const Names partition_and_sorting_required_columns;
     const MergeTreeData::MergingParams merging_params{};
     const String rows_sources_temporary_file_name;
@@ -3815,7 +3902,7 @@ class BuildTextIndexStep : public ITransformingStep, private WithContext
 {
 public:
     BuildTextIndexStep(SharedHeader input_header_, SharedHeader output_header_, std::shared_ptr<BuildTextIndexTransform> transform_, ContextPtr context_)
-        : ITransformingStep(input_header_, output_header_, getTraits())
+        : ITransformingStep(std::move(input_header_), output_header_, getTraits())
         , WithContext(context_)
         , transform(std::move(transform_))
         , original_output_header(output_header_)
@@ -4256,7 +4343,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
         auto merge_step = std::make_unique<MergePartsStep>(
             merge_parts_query_plan.getCurrentHeader(),
-            sort_description,
+            bindSortDescription(sort_description, *merge_parts_query_plan.getCurrentHeader()),
             partition_and_sorting_required_columns,
             global_ctx->merging_params,
             (is_vertical_merge ? RowsSourcesTemporaryFile::FILE_ID : ""), /// rows_sources' temporary file is used only for vertical merge
@@ -4338,10 +4425,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         auto pipeline_settings = BuildQueryPipelineSettings(global_ctx->context);
         pipeline_settings.temporary_file_lookup = ctx->merged_rows_sources ? ctx->merged_rows_sources : ctx->rows_sources_temporary_file;
         auto builder = merge_parts_query_plan.buildQueryPipeline(optimization_settings, pipeline_settings);
-
-        // Merges are not using concurrency control now. Queries and merges running together could lead to CPU overcommit.
-        // TODO(serxa): Enable concurrency control for merges. This should be done after CPU scheduler introduction.
-        builder->setConcurrencyControl(false);
 
         global_ctx->merged_pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     }

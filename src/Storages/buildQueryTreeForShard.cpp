@@ -10,12 +10,14 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ListNode.h>
+#include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Core/Block.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <string>
@@ -25,6 +27,7 @@
 #include <vector>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Analyzer/Utils.h>
 #include <Common/StringUtils.h>
 #include <Core/Settings.h>
@@ -645,6 +648,37 @@ void addDistinctRecursively(const QueryTreeNodePtr & node)
     }
 }
 
+/// Returns true if the subquery reads the working table of a recursive CTE that is defined outside of the subquery.
+/// The working table of a recursive CTE defined inside the subquery is read only by that CTE itself, so its contents
+/// do not change between the steps of the enclosing recursion and do not make the subquery depend on them.
+bool readsRecursiveCTETableOutside(const QueryTreeNodePtr & subquery_node)
+{
+    std::vector<const IStorage *> working_tables_inside;
+    traverseQueryTree(subquery_node, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        if (const auto * union_node = node->as<UnionNode>(); union_node && union_node->hasRecursiveCTETable())
+        {
+            const auto & recursive_cte_table = union_node->getRecursiveCTETable();
+            working_tables_inside.push_back(recursive_cte_table->storage.get());
+            if (recursive_cte_table->settled_storage)
+                working_tables_inside.push_back(recursive_cte_table->settled_storage.get());
+        }
+    });
+
+    bool reads_outside = false;
+    traverseQueryTree(subquery_node, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        const auto * table_node = node->as<TableNode>();
+        if (!table_node || !table_node->isRecursiveCTETable())
+            return;
+
+        if (std::find(working_tables_inside.begin(), working_tables_inside.end(), table_node->getStorage().get()) == working_tables_inside.end())
+            reads_outside = true;
+    });
+
+    return reads_outside;
+}
+
 /** Execute subquery node and put result in mutable context temporary table.
   * Returns table node that is initialized with temporary table storage.
   */
@@ -652,12 +686,21 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     ContextMutablePtr & mutable_context,
     size_t subquery_depth)
 {
-    const auto subquery_hash = subquery_node->getTreeHash();
+    /// The subquery of `GLOBAL IN` in a query whose header must not change is left with the unused columns of its subqueries.
+    /// The subquery without them is the one to execute, and it gives the name to the table.
+    auto subquery_to_execute = RemoveUnusedProjectionColumnsPass::removeDeferred(subquery_node, mutable_context);
+
+    const auto subquery_hash = subquery_to_execute->getTreeHash();
     const auto temporary_table_name = fmt::format("_data_{}", toString(subquery_hash));
+
+    /// The result is reused by name, and the name only depends on the subquery. A subquery that
+    /// reads a recursive CTE has the same tree on every step of the recursion, but its result
+    /// changes with each step, so it is executed again instead of reusing an earlier result.
+    const bool reads_recursive_cte_table = readsRecursiveCTETableOutside(subquery_node);
 
     const auto & external_tables = mutable_context->getExternalTables();
     auto external_table_it = external_tables.find(temporary_table_name);
-    if (external_table_it != external_tables.end())
+    if (!reads_recursive_cte_table && external_table_it != external_tables.end())
     {
         auto temporary_table_expression_node = std::make_shared<TableNode>(external_table_it->second, mutable_context);
         temporary_table_expression_node->setTemporaryTableName(temporary_table_name);
@@ -670,7 +713,7 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
     auto context_copy = Context::createCopy(mutable_context);
     updateContextForSubqueryExecution(context_copy);
 
-    InterpreterSelectQueryAnalyzer interpreter(subquery_node, context_copy, subquery_options);
+    InterpreterSelectQueryAnalyzer interpreter(subquery_to_execute, context_copy, subquery_options);
     auto & query_plan = interpreter.getQueryPlan();
 
     auto sample_block_with_unique_names = *query_plan.getCurrentHeader();
@@ -747,7 +790,10 @@ TableNodePtr executeSubqueryNode(const QueryTreeNodePtr & subquery_node,
             executor.setCancelCallback(std::move(cancel_callback), std::max(UInt64(100), mutable_context->getSettingsRef()[Setting::interactive_delay] / 1000));
     }
     executor.execute();
-    mutable_context->addExternalTable(temporary_table_name, std::move(external_storage_holder));
+    if (reads_recursive_cte_table)
+        mutable_context->addOrUpdateExternalTable(temporary_table_name, std::move(external_storage_holder));
+    else
+        mutable_context->addExternalTable(temporary_table_name, std::move(external_storage_holder));
 
     return temporary_table_expression_node;
 }
