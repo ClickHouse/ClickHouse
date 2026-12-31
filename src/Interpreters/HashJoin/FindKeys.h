@@ -2,6 +2,7 @@
 
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+#include <Interpreters/joinDispatch.h>
 
 #include <type_traits>
 #include <utility>

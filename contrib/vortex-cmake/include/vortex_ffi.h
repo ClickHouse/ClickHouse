@@ -226,8 +226,19 @@ struct FFI_VortexScanOptions
     uint64_t num_buckets;
 };
 
-/// The callbacks a scan reports to. Both run on the caller's own threads, possibly several at a
-/// time. The chunk callback can read its column exporters. Neither callback may call scan or
+/// What a scan skipped since the previous report.
+struct FFI_VortexScanUsage
+{
+    /// 1 if the file statistics ruled out all rows, so the scan has no splits.
+    uint64_t pruned_files;
+    /// Splits without rows.
+    uint64_t empty_splits;
+    /// Splits that the zone statistics ruled out. They are also empty splits.
+    uint64_t pruned_splits;
+};
+
+/// The callbacks a scan reports to. They run on the caller's own threads, possibly several at a
+/// time. The chunk callback can read its column exporters. No callback may call scan or
 /// runtime functions. Chunks can arrive before `vortex_ffi_scan_create` returns the scan handle,
 /// so the chunk callback stops the scan by returning nonzero. The finish callback runs
 /// inside the scan's own driver task, which `vortex_ffi_scan_cancel` would drop from under itself.
@@ -242,6 +253,9 @@ struct FFI_VortexScanCallbacks
     /// With `report_empty_splits`, a null pointer reports an empty split so the caller can restore
     /// file order. A nonzero return stops the scan and reports an error through `on_finish`.
     int32_t (*on_chunk)(void *context, FFI_VortexSplit *split, uint64_t split_index, uint64_t row_begin, uint64_t row_end);
+    /// Reports a pruned file inside `vortex_ffi_scan_create` and an empty split when its task ends,
+    /// also without `report_empty_splits`.
+    void (*on_usage)(void *context, FFI_VortexScanUsage usage);
     /// Reports the end of the scan, exactly once: null if every split was delivered, otherwise
     /// a message that is only valid for the duration of the call. Every other outcome - a failed
     /// split, a non-zero return from `on_chunk`, a panic in the driver - is reported here; the one

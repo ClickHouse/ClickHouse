@@ -83,6 +83,9 @@ CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"
 
 EVENT_FEED_S3_PATH = "clickhouse-test-reports-private/slack_feed"
 
+# SSM parameter with the Slack bot token for CI notifications (`Slack` poster).
+SECRET_SLACK_BOT_TOKEN = "praktika_slack_app_token"
+
 # Report viewer page kept outside the vendored ci/praktika so this copy can
 # diverge from praktika's and is not clobbered by framework syncs.
 HTML_PAGE_FILE = "./ci/assets/praktika.html"
