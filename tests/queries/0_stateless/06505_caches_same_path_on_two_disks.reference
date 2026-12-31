@@ -1,0 +1,9 @@
+-- the same part name on two web servers
+1
+2
+-- the same with the uncompressed cache
+1
+2
+-- the same mutation name in two Azure containers
+azure_1	(UPDATE y = 1 WHERE 1)
+azure_2	(UPDATE y = 2 WHERE 1)
