@@ -40,3 +40,11 @@ INTERVAL offsets longer than 400 years on a Date32 column
 An offset that a Decimal column cannot hold is rejected
 A frame bound past the range of a Decimal column is not an error for a function that ignores the frame
 1
+-1004	1	1	2
+-1000	1	1	2
+1000	1	1	2
+1004	1	1	2
+1004	Nullable(BFloat16)	1
+1000	Nullable(BFloat16)	2
+1000	Nullable(BFloat16)	2
+\N	Nullable(BFloat16)	1

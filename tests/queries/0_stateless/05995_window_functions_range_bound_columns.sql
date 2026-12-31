@@ -49,3 +49,17 @@ SELECT 'A frame bound past the range of a Decimal column is not an error for a f
 SELECT row_number() OVER (ORDER BY toDecimal128(number + 9, 37) RANGE BETWEEN CURRENT ROW AND 9 FOLLOWING) FROM numbers(1);
 
 DROP TABLE edges;
+
+-- Bounds between adjacent BFloat16 keys must not be truncated onto the previous or next key.
+SELECT k,
+    count() OVER (ORDER BY k RANGE BETWEEN 1 PRECEDING AND CURRENT ROW),
+    count() OVER (ORDER BY k RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING),
+    count() OVER (ORDER BY k RANGE BETWEEN 4 PRECEDING AND 4 FOLLOWING)
+FROM (SELECT arrayJoin([toBFloat16(-1004), toBFloat16(-1000), toBFloat16(1000), toBFloat16(1004)]) AS k)
+ORDER BY k;
+
+-- Preserve the original nullable key and peers when comparing in descending order.
+SELECT k, toTypeName(k),
+    count() OVER (ORDER BY k DESC NULLS LAST RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM (SELECT arrayJoin([toBFloat16(1004), toBFloat16(1000), toBFloat16(1000), NULL]) AS k)
+ORDER BY k DESC NULLS LAST;

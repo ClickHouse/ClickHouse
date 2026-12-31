@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Utils.h>
@@ -137,14 +138,27 @@ static const ActionsDAG::Node * addRangeBound(
 
 static void addRangeBoundColumns(
     QueryPipelineBuilder & pipeline,
-    const WindowDescription & window_description,
+    WindowDescription & window_description,
     const ExpressionActionsSettings & actions_settings,
     const ContextPtr & context)
 {
     ActionsDAG actions(pipeline.getHeader().getColumnsWithTypeAndName());
     const WindowFrame & frame = window_description.frame;
-    const SortColumnDescription & order = window_description.order_by.front();
+    SortColumnDescription & order = window_description.order_by.front();
     const ActionsDAG::Node * key = &actions.findInOutputs(order.column_name);
+
+    /// The frame compares keys and bounds using compareAt, so both must have the same type.
+    /// Casting a shifted bound back to BFloat16 can move it onto an out-of-frame key.
+    /// Widen only the comparison key, retaining the original column for results and function arguments.
+    if (WhichDataType(removeNullable(key->result_type)).isBFloat16())
+    {
+        String name = "__window_range_key(" + window_description.window_name + ")";
+        while (pipeline.getHeader().has(name))
+            name += '_';
+        key = &actions.addAlias(*castToType(actions, key, make_intrusive<DataTypeFloat64>(), context), name);
+        actions.getOutputs().push_back(key);
+        order.column_name = name;
+    }
 
     if (frame.begin_type == WindowFrame::BoundaryType::Offset)
     {
@@ -236,12 +250,13 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             pipeline, sort_settings, bindSortDescription(window_description.full_sort_description, pipeline.getHeader()), /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
-    if (needsRangeBoundColumns(window_description, window_functions))
-        addRangeBoundColumns(pipeline, window_description, settings.getActionsSettings(), context);
+    auto transform_description = window_description;
+    if (needsRangeBoundColumns(transform_description, window_functions))
+        addRangeBoundColumns(pipeline, transform_description, settings.getActionsSettings(), context);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<WindowTransform>(header, output_header, WindowTransformParams::create(*header, *output_header, window_description, window_functions, function_settings));
+        return std::make_shared<WindowTransform>(header, output_header, WindowTransformParams::create(*header, *output_header, transform_description, window_functions, function_settings));
     });
 
     if (streams_fan_out)
