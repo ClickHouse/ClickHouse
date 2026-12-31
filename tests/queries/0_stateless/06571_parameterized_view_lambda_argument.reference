@@ -11,3 +11,5 @@ aliases
 constant too large for folding
 200000
 not constant
+subquery inside a lambda
+7

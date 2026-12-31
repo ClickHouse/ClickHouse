@@ -31,6 +31,15 @@ SELECT * FROM v_nullable_parameter(n = rand()); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM numbers(3) AS t, v_uint_parameter(x = t.number); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM numbers(3) AS t, v_nullable_parameter(n = t.number); -- { serverError BAD_ARGUMENTS }
 SELECT (SELECT n FROM v_nullable_parameter(n = number)) FROM numbers(3); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM numbers(3) AS t, v_uint_parameter(x = t.number + 1); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM numbers(3) AS t, v_array_parameter(a = arrayFilter(x -> x > t.number, [1, 2, 3])); -- { serverError BAD_ARGUMENTS }
+
+-- The column must not be taken for the function `user`, which can be called without parentheses.
+SELECT * FROM values('user String', 'a', 'bbb'), v_uint_parameter(x = length(user)); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM values('user String', 'a', 'bbb'), v_uint_parameter(x = arraySum(x -> x + length(user), [1, 2])); -- { serverError BAD_ARGUMENTS }
+
+SELECT 'subquery inside a lambda';
+SELECT * FROM v_uint_parameter(x = arraySum(x -> x + assumeNotNull((SELECT max(number) FROM numbers(3))), [1, 2]));
 
 DROP VIEW v_nullable_parameter;
 DROP VIEW v_uint_parameter;

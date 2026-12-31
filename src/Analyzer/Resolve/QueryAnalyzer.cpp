@@ -6613,6 +6613,24 @@ static bool findIdentifier(const FunctionNode & function)
     return false;
 }
 
+/// Whether a resolved expression reads a column of a table outside of it. Arguments of its own lambdas and columns of its own
+/// subqueries do not count.
+static bool dependsOnOuterColumns(const QueryTreeNodePtr & expression)
+{
+    bool depends_on_outer_columns = false;
+    traverseQueryTree(expression, Everything{}, [&](const QueryTreeNodePtr & node)
+    {
+        const auto * column_node = node->as<ColumnNode>();
+        if (!column_node)
+            return;
+
+        auto column_source = column_node->getColumnSourceOrNull();
+        if (!column_source || !isNodePartOfTree(column_source.get(), expression.get()))
+            depends_on_outer_columns = true;
+    });
+    return depends_on_outer_columns;
+}
+
 /// Resolve table function node in scope
 void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     IdentifierResolveScope & scope,
@@ -6743,8 +6761,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     resolveExpressionNode(nodes[1], scope, /* allow_lambda_expression */false, /* allow_table_function */false);
 
                     /// Constant folding skips some constant expressions, e.g. calls with a lambda argument. Evaluate what it
-                    /// left as a function: otherwise the argument is ignored and the parameter is reported as not set.
-                    if (nodes[1]->as<FunctionNode>())
+                    /// left as a function. The evaluation resolves names again, without the tables of the query, so an outer column
+                    /// could become a function called without parentheses, such as `user`: leave it to the check below.
+                    if (nodes[1]->as<FunctionNode>() && !dependsOnOuterColumns(nodes[1]))
                     {
                         auto value = evaluateConstantExpressionAsColumn(nodes[1]->toAST(), scope_context);
                         nodes[1] = std::make_shared<ConstantNode>(std::move(value));
