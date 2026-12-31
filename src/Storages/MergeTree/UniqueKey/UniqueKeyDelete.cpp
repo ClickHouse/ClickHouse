@@ -26,6 +26,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 
@@ -338,6 +339,8 @@ struct DeleteStatement
 /// - Refused before this point: `ON CLUSTER`, a table in a Replicated database.
 void StorageMergeTree::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr query_context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::deleteByUniqueKey");
+
     assertNotReadonly();
 
     if (!hasUniqueKey())
