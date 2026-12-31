@@ -13,5 +13,6 @@ FROM numbers(1000000);
 SELECT 'sparse', count() FROM numbers(1000000) WHERE number IN (SELECT k FROM sparse_keys);
 SELECT 'sparse without defaults', count() FROM numbers(1000000) WHERE number IN (SELECT k FROM sparse_keys WHERE k != 0);
 SELECT 'sparse nullable', count() FROM numbers(1000000) WHERE number IN (SELECT n FROM sparse_keys);
+SELECT 'sparse keys of 1 byte', count() FROM numbers(1000) WHERE toUInt8(number) IN (SELECT toUInt8(k) FROM sparse_keys);
 
 DROP TABLE sparse_keys;

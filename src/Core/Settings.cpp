@@ -4628,8 +4628,9 @@ See [IN in external memory](/reference/statements/in#in-in-external-memory).
         {"26.11", 128_MiB, 128_MiB, "The setting was backported to 26.10."}, \
         {"26.10", 0, 128 * 1024 * 1024, "New setting to limit the memory of the cache of blocks that a set of `IN` on disk keeps, so that its lookups do not read the same blocks from the disk again."}) \
     DECLARE(Bool, enable_adaptive_set, false, R"(
-Builds the set of `IN` with a subquery on the threads that read it. It applies to fixed-size keys packed into 4, 8, 16 or 32 bytes.
+Builds the set of `IN` with a subquery on the threads that read it. It applies to fixed-size keys of up to 32 bytes.
 The threads remove repeated keys and build the hash table in parallel, one partition at a time.
+Short keys use a flag for each possible value. Dense keys can use a bitmap, and small sets fit in one table.
 The parallel build keeps the set in memory and ignores `max_bytes_before_external_set` and `max_bytes_ratio_before_external_set`.
 )", 0, \
         {"27.1", false, false, "New setting to build the set of `IN` with a subquery on all the threads that read the subquery."}) \

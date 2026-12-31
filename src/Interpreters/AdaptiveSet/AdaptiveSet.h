@@ -3,6 +3,9 @@
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintEncoding.h>
 #include <Interpreters/AdaptiveSet/Encoding/FingerprintHashes.h>
 #include <Interpreters/AdaptiveSet/Prefilter/FilteredKeys.h>
+#include <Common/HashTable/BitmapSet.h>
+#include <Common/HashTable/FixedHashSet.h>
+#include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/PartitionedHashSet.h>
 
 #include <memory>
@@ -12,13 +15,30 @@
 namespace DB
 {
 
+/// The two forms of hash tables behind the filters of their keys (see `KeysInMemory`).
+template <typename Key, typename Hashes>
+using SmallSetKeys = FilteredKeys<HashSet<Key, typename Hashes::KeyHash>, Hashes>;
 template <typename Key, typename Cell, typename Hashes>
 using PartitionedSetKeys = FilteredKeys<PartitionedHashSet<Key, Cell, Hashes>, Hashes>;
 
-/// Each partition holds its own part of the table. A narrow cell holds the distance of a key
-/// from the smallest key, so a table of 8-byte keys may use 4-byte cells.
+/// The fingerprints of an adaptive set in memory (see `FingerprintEncoding`), in the form that the
+/// builder chose (see `IAdaptiveSetBuilder`):
+/// - `FixedHashSet`: keys of 1 or 2 bytes, a byte for every possible value;
+/// - `BitmapSet`: a bit for every value between the bounds of dense fingerprints of 4 or 8 bytes;
+/// - `SmallSetKeys`: a small set, in one `HashSet` that the hash of whole fingerprints places (see
+///   `KeyHash`);
+/// - `PartitionedSetKeys`: any other set, in a `PartitionedHashSet`, with cells of 4 bytes when they can hold
+///   the distance from the smallest fingerprint.
 /// The hash tables can use a filter of hashes to settle most misses before reading the table.
 using KeysInMemory = std::variant<
+    std::unique_ptr<FixedHashSet<UInt8>>,
+    std::unique_ptr<FixedHashSet<UInt16>>,
+    std::unique_ptr<BitmapSet<UInt32>>,
+    std::unique_ptr<BitmapSet<UInt64>>,
+    std::unique_ptr<SmallSetKeys<UInt32, FixedSizeFingerprintHashes<UInt32>>>,
+    std::unique_ptr<SmallSetKeys<UInt64, FixedSizeFingerprintHashes<UInt64>>>,
+    std::unique_ptr<SmallSetKeys<UInt128, FixedSizeFingerprintHashes<UInt128>>>,
+    std::unique_ptr<SmallSetKeys<UInt256, FixedSizeFingerprintHashes<UInt256>>>,
     std::unique_ptr<PartitionedSetKeys<UInt32, UInt32, FixedSizeFingerprintHashes<UInt32>>>,
     std::unique_ptr<PartitionedSetKeys<UInt64, UInt32, FixedSizeFingerprintHashes<UInt64>>>,
     std::unique_ptr<PartitionedSetKeys<UInt64, UInt64, FixedSizeFingerprintHashes<UInt64>>>,

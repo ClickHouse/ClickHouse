@@ -12,7 +12,7 @@ bool FingerprintEncoding::supports(const Set & set)
 {
     return set.getTable().callOnMethod([]<typename Method>(const Method &)
     {
-        return set_method_has_fixed_size_keys<Method> && sizeof(DiskSetKey<Method>) >= sizeof(UInt32);
+        return set_method_has_fixed_size_keys<Method>;
     });
 }
 
