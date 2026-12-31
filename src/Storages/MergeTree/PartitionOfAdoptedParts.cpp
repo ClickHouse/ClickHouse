@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/quoteString.h>
 #include <Core/Range.h>
 #include <Core/SettingsEnums.h>
@@ -164,6 +165,9 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
     /// A table without a partition key has one partition, and every part belongs to it.
     if (!dst_metadata->hasPartitionKey())
         return MergeTreePartition{};
+
+    /// The partition and its proof use the time zone of merges, as `MergeTreePartition::create` does.
+    SessionTimezoneBlockerInThread session_timezone_blocker;
 
     /// The partition key the values of a partition are calculated with, see `MergeTreePartition::create`.
     const auto partition_key = MergeTreePartition::adjustPartitionKey(dst_metadata, context);

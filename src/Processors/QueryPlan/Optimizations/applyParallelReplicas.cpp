@@ -16,7 +16,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/StorageID.h>
-#include <Interpreters/TableJoin.h>
 #include <Parsers/IAST.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -641,14 +640,8 @@ public:
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(parent_step);
         if (aggregating_step)
         {
-            /// Params will be used by merge step
-            Aggregator::Params aggregator_params = aggregating_step->getParams();
-            GroupingSetsParamsList grouping_sets_params = aggregating_step->getGroupingSetsParamsList();
-
             const bool should_produce_results_in_order_of_bucket_number = aggregating_step->shouldProduceResultsInBucketOrder();
             const bool memory_bound_merging_of_aggregation_results_enabled = aggregating_step->usingMemoryBoundMerging();
-            const bool original_step_was_final
-                = aggregating_step->getFinal(); /// Save whether the original AggregatingStep was final or partial
 
             /// Merging the results of the replicas is the same as merging the results of the shards of a
             /// `Distributed` table, so it obeys the same setting. Note that this is not only about the memory:
@@ -656,7 +649,7 @@ public:
             /// node above cannot merge memory efficiently.
             /// Grouping sets are not supported by the memory efficient merging, see `MergingAggregatedStep`.
             const bool memory_efficient_aggregation = optimization_settings.distributed_aggregation_memory_efficient
-                && grouping_sets_params.empty() && !aggregating_step->getOutputHeader()->has("__grouping_set");
+                && !aggregating_step->isGroupingSets() && !aggregating_step->getOutputHeader()->has("__grouping_set");
 
             /// The memory-efficient merge consumes each input as a stream of buckets in ascending
             /// order, so the partial aggregation must produce its result in bucket order.
@@ -688,17 +681,11 @@ public:
             new_split_node.children = {&partial_aggregation_node};
 
             /// Replace original aggregation step with MergingAggregated step
-            aggregator_params.only_merge = true; /// Merge partial aggregation results
-            QueryPlanStepPtr final_aggregation_step = std::make_unique<MergingAggregatedStep>(
+            QueryPlanStepPtr final_aggregation_step = MergingAggregatedStep::makeForPartialStates(
+                *aggregating_step,
                 new_split_node.step->getOutputHeader(),
-                aggregator_params,
-                grouping_sets_params,
-                /* final */ original_step_was_final,
                 memory_efficient_aggregation,
-                aggregating_step->getTemporaryDataMergeThreads(),
                 should_produce_results_in_order_of_bucket_number,
-                aggregating_step->getMaxBlockSize(),
-                aggregating_step->getMaxBlockSizeForAggregationInOrder(),
                 memory_bound_merging_of_aggregation_results_enabled);
 
             final_aggregation_step->setStepDescription("merge");
@@ -745,6 +732,12 @@ public:
             auto merging_sorted_step = std::make_unique<SortingStep>(
                 new_split_node.step->getOutputHeader(), sort_description, sorting_step->getSettings(), limit, read_till_end);
             merging_sorted_step->setStepDescription("merge sorted streams from replicas");
+
+            /// Buffering reads all replicas ahead. Their requests for read tasks come with their rows, so they get the next task
+            /// without waiting for the merge. With a limit, the merge needs only a few rows.
+            if (limit == 0)
+                merging_sorted_step->enableBuffering();
+
             parent_node->step = std::move(merging_sorted_step);
             parent_node->children = {&new_split_node};
             return;
