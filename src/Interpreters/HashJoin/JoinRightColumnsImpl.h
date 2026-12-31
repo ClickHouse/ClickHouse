@@ -465,7 +465,7 @@ public:
     }
 
     template <typename Result>
-    ALWAYS_INLINE size_t usedFlagOffset(const Result & result) const
+    [[nodiscard]] ALWAYS_INLINE size_t usedFlagOffset(const Result & result) const
     {
         if (Handling::can_mark_rows && row_offsets)
             return JoinStuff::JoinUsedFlags::offsetOfRow(row_offsets, matchWordOf<typename Handling::Maps>(result));
