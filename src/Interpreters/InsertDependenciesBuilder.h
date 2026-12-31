@@ -128,9 +128,6 @@ public:
     Chain createChainForDeduplicationRetry(const DeduplicationInfo & info, const std::string & partition_id) const;
     bool isViewsInvolved() const;
 
-    /// Throws if the target of a dependent view refuses the write. The views that this insert skips are not asked.
-    void checkDependentTargetsInsertIsAllowed() const;
-
     /// Returns true if no direct dependent view reads `virtual_column` of the source table. Then the views get the block without it.
     /// Call it before the pipeline runs.
     bool trySkipVirtualColumn(const String & virtual_column) const;

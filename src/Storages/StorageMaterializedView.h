@@ -74,7 +74,7 @@ public:
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
     void checkInsertIsAllowed(ContextPtr context) const override;
-    /// The same for the views an insert into `table` also writes, except those `materialized_views_ignore_errors` lets it skip.
+    /// The same for the views an insert into `table` also writes, unless `materialized_views_ignore_errors` lets it skip them.
     static void checkDependentViewsInsertIsAllowed(const StoragePtr & table, ContextPtr query_context);
 
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;

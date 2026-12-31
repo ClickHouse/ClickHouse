@@ -10,8 +10,8 @@ iceberg	1
 -- accepted, the errors of these views are ignored
 dropped, behind an alias	1
 a view behind an alias	1
-no metadata	1
-behind a skipped view	4
+refused	2	2
+behind a skipped view	2
 -- accepted, the definer may write
 iceberg, through a view	2
 iceberg, through a view on the source	3

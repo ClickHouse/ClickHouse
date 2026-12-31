@@ -81,9 +81,9 @@ ${CLICKHOUSE_CLIENT} "${ASYNC_NOWAIT[@]}" --allow_delta_lake_writes=0 --allow_in
     INSERT INTO t_loop VALUES (1); -- { serverError TOO_DEEP_RECURSION }
     INSERT INTO t_ring VALUES (1); -- { serverError TOO_DEEP_RECURSION }
 
-    -- This setting covers neither a target that refuses the write nor a cycle.
+    -- This setting covers neither the view that the insert names nor a cycle.
     SET materialized_views_ignore_errors = 1;
-    INSERT INTO t_src VALUES (1); -- { serverError SUPPORT_IS_DISABLED }
+    INSERT INTO mv_delta VALUES (1); -- { serverError SUPPORT_IS_DISABLED }
     INSERT INTO t_ring VALUES (1); -- { serverError TOO_DEEP_RECURSION }
 
     ${QUEUED};
@@ -96,7 +96,7 @@ ${CLICKHOUSE_CLIENT} --async_insert=0 --allow_delta_lake_writes=0 --allow_experi
     INSERT INTO t_paimon VALUES (1); -- { serverError NOT_IMPLEMENTED }
     INSERT INTO t_ring VALUES (1); -- { serverError TOO_DEEP_RECURSION }
     SET materialized_views_ignore_errors = 1;
-    INSERT INTO t_src VALUES (1); -- { serverError SUPPORT_IS_DISABLED }
+    INSERT INTO mv_delta VALUES (1); -- { serverError SUPPORT_IS_DISABLED }
     INSERT INTO t_ring VALUES (1); -- { serverError TOO_DEEP_RECURSION }
 "
 
@@ -141,21 +141,20 @@ ${CLICKHOUSE_CLIENT} "${ASYNC_WAIT[@]}" --send_logs_level=fatal --materialized_v
     INSERT INTO t_ignore_alias VALUES (1);
     SELECT 'a view behind an alias', count() FROM t_ignore_alias;
 
-    -- The metadata of the target is loaded before the target is asked.
-    CREATE TABLE t_ignore_metadata (id Int32) ENGINE = Memory;
-    CREATE MATERIALIZED VIEW mv_ignore_metadata TO t_delta AS SELECT id FROM t_ignore_metadata;
-    INSERT INTO t_ignore_metadata SETTINGS delta_lake_snapshot_version = 1000 VALUES (1);
-    SELECT 'no metadata', count() FROM t_ignore_metadata;
+    -- A target that refuses the write does not keep the other views from being written.
+    CREATE TABLE t_ignore_refused (id Int32) ENGINE = Memory;
+    CREATE TABLE t_ignore_healthy (id Int32) ENGINE = Memory;
+    CREATE MATERIALIZED VIEW mv_ignore_refused TO t_delta AS SELECT id FROM t_ignore_refused;
+    CREATE MATERIALIZED VIEW mv_ignore_healthy TO t_ignore_healthy AS SELECT id FROM t_ignore_refused;
+    INSERT INTO t_ignore_refused SETTINGS async_insert = 0 VALUES (1);
+    INSERT INTO t_ignore_refused VALUES (1);
+    SELECT 'refused', (SELECT count() FROM t_ignore_refused), (SELECT count() FROM t_ignore_healthy);
 
-    -- A view that is skipped hides the views behind its target, whatever they would do.
+    -- A view whose target has no metadata is skipped together with the cycle behind it.
     SET allow_delta_lake_writes = 1;
     CREATE TABLE t_skip (id Int32) ENGINE = Memory;
     CREATE TABLE t_skip_mid (id Int32) ENGINE = DeltaLakeLocal('${ROOT}/skip', Parquet);
     CREATE MATERIALIZED VIEW mv_skip TO t_skip_mid AS SELECT id FROM t_skip;
-    CREATE MATERIALIZED VIEW mv_skip_behind TO t_iceberg AS SELECT id FROM t_skip_mid;
-    INSERT INTO t_skip SETTINGS delta_lake_snapshot_version = 1000, async_insert = 0 VALUES (1);
-    INSERT INTO t_skip SETTINGS delta_lake_snapshot_version = 1000 VALUES (1);
-    DROP VIEW mv_skip_behind;
     CREATE MATERIALIZED VIEW mv_skip_behind TO t_skip AS SELECT id FROM t_skip_mid;
     INSERT INTO t_skip SETTINGS delta_lake_snapshot_version = 1000, async_insert = 0 VALUES (1);
     INSERT INTO t_skip SETTINGS delta_lake_snapshot_version = 1000 VALUES (1);
@@ -291,9 +290,9 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP VIEW mv_gone_alias SYNC; DROP VIEW mv_fork SYNC; DROP VIEW mv_fork_2 SYNC;
     DROP USER ${DEFINER_USER}, ${DEFINER_USER_2}, ${GONE_USER}, ${UNRESOLVED_USER}, ${RESTRICTED_USER}, ${COLUMN_USER};
     DROP TABLE mv_delta, mv_chain, mv_gone, mv_loop, mv_ring, mv_ring_2, rmv_delta, mv_hop;
-    DROP TABLE mv_ignore_gone, mv_ignore_alias, mv_ignore_alias_src, mv_ignore_metadata, mv_skip, mv_skip_behind;
+    DROP TABLE mv_ignore_gone, mv_ignore_alias, mv_ignore_alias_src, mv_ignore_refused, mv_ignore_healthy, mv_skip, mv_skip_behind;
     DROP TABLE a_src, a_loop, a_delta, a_gone_src, a_hop, a_archive;
     DROP TABLE t_src, t_chain, t_gone_src, t_gone_outer, t_loop, t_ring, t_ring_2, t_refresh_src, t_fork, t_hop;
-    DROP TABLE t_ignore, t_ignore_alias, t_ignore_metadata, t_skip, t_skip_mid, t_unresolved;
+    DROP TABLE t_ignore, t_ignore_alias, t_ignore_refused, t_ignore_healthy, t_skip, t_skip_mid, t_unresolved;
     DROP TABLE t_delta, t_iceberg, t_paimon, t_sftp, t_globs, t_archive, t_plain;
 "
