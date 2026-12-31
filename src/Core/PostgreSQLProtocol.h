@@ -41,8 +41,6 @@
 #include <Access/User.h>
 #include <fmt/core.h>
 
-#include "config.h"
-
 namespace DB
 {
 
@@ -1789,7 +1787,6 @@ class ScrambleSHA256Auth : public AuthenticationMethod
     /// (64 uppercase hex) and stable per name, so that such a name cannot be told from a user that has one.
     [[nodiscard]] String getMockSalt(const String & user_name) const
     {
-#if USE_SSL
         const auto digest = hmacSHA256(
             std::span(reinterpret_cast<const uint8_t *>(mock_salt_secret.data()), mock_salt_secret.size()), user_name);
 
@@ -1802,9 +1799,6 @@ class ScrambleSHA256Auth : public AuthenticationMethod
             pos += 2;
         }
         return salt;
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SCRAM-SHA-256 authentication requires ClickHouse built with SSL support");
-#endif
     }
 
     struct ExchangeResult
@@ -2342,6 +2336,12 @@ public:
         statements.erase(it);
     }
 
+    /// Keeps the unnamed statement, which `DEALLOCATE` does not own.
+    void deleteAllNamedStatements()
+    {
+        std::erase_if(statements, [](const auto & statement) { return !statement.first.empty(); });
+    }
+
     /// `Close` on an unknown statement is a successful no-op.
     void tryDeleteStatement(const String & function_name)
     {
@@ -2771,14 +2771,16 @@ private:
                     {
                         if (pos >= value.size())
                             throwMalformedArrayLiteral(value);
-                        char c = value[pos++];
+                        char c = value[pos];
+                        ++pos;
                         if (c == '"')
                             break;
                         if (c == '\\')
                         {
                             if (pos >= value.size())
                                 throwMalformedArrayLiteral(value);
-                            c = value[pos++];
+                            c = value[pos];
+                            ++pos;
                         }
                         element += c;
                     }
@@ -2792,14 +2794,17 @@ private:
                     bool has_escapes = false;
                     while (pos < value.size() && value[pos] != ',' && value[pos] != '}')
                     {
-                        char c = value[pos++];
+                        char c = value[pos];
+                        ++pos;
                         if (c == '{' || c == '"')
                             throwMalformedArrayLiteral(value);
                         if (c == '\\')
                         {
                             if (pos >= value.size())
                                 throwMalformedArrayLiteral(value);
-                            element += value[pos++];
+                            const char escaped = value[pos];
+                            ++pos;
+                            element += escaped;
                             significant_size = element.size();
                             has_escapes = true;
                             continue;

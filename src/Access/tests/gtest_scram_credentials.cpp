@@ -2,8 +2,6 @@
 
 #include "config.h"
 
-#if USE_SSL
-
 #include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
 #include <Access/Authentication.h>
@@ -205,6 +203,4 @@ TEST(ScramSHA256Credentials, ServerFinalMessageOfPlaintextPasswordNormalizedWith
     EXPECT_NE(expected, expectedServerFinalMessage(password, credentials));
     EXPECT_EQ(Authentication::computeScramServerFinalMessage(credentials, plaintext(password)), expected);
 }
-#endif
-
 #endif

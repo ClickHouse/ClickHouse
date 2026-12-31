@@ -113,10 +113,10 @@ void SortCursorImpl::reset(const Block & block, IColumnPermutation * perm)
 {
     if (block.getColumns().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty column list in block");
-    reset(block.getColumns(), block, block.getColumns()[0]->size(), perm);
+    reset(block.getColumns(), block.getColumns()[0]->size(), perm);
 }
 
-void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 num_rows, IColumnPermutation * perm)
+void SortCursorImpl::reset(const Columns & columns, UInt64 num_rows, IColumnPermutation * perm)
 {
     all_columns.clear();
     sort_columns.clear();
@@ -132,9 +132,7 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
 
     for (size_t j = 0, size = desc.size(); j < size; ++j)
     {
-        auto & column_desc = desc[j];
-        size_t column_number = block.getPositionByName(column_desc.column_name);
-        sort_columns.push_back(columns[column_number].get());
+        sort_columns.push_back(columns.at(desc[j].column_number).get());
 
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(sort_columns.back()))
             sort_value_columns.push_back(makeSortValueColumn(&nullable_column->getNestedColumn(), nullable_column->getNullMapRawDataOrZeros()));
@@ -154,7 +152,7 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
     permutation = perm;
 }
 
-SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description)
+SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const PositionalSortDescription & sort_description)
 {
     bool has_collation = false;
     for (const auto & column_description : sort_description)
@@ -189,7 +187,7 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                         return false;
                     else
                     {
-                        initializeQueues<SpecializedSingleColumnSortCursor<QueueColumnType>>();
+                        initializeQueues<SingleColumnSortCursor<QueueColumnType>>();
                         return true;
                     }
                 });
@@ -225,15 +223,14 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
     }
 }
 
-DataTypes SortQueueVariants::extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description)
+DataTypes SortQueueVariants::extractSortDescriptionTypesFromHeader(const Block & header, const PositionalSortDescription & sort_description)
 {
     size_t sort_description_size = sort_description.size();
     DataTypes data_types(sort_description_size);
 
     for (size_t i = 0; i < sort_description_size; ++i)
     {
-        const auto & column_sort_description = sort_description[i];
-        data_types[i] = header.getByName(column_sort_description.column_name).type;
+        data_types[i] = header.getByPosition(sort_description[i].column_number).type;
     }
 
     return data_types;

@@ -24,11 +24,13 @@ namespace DB
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool share_nested_offsets;
+    extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_max_paths_in_statistics;
 }
 
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -203,7 +205,7 @@ void MergeTreeReaderCompact::findPositionForMissedNested(size_t pos)
     if (is_offsets_subcolumn)
     {
         /// Read offsets from antoher array from the same Nested column.
-        column = {column_for_offsets->column.name, column.getSubcolumnName(), column.getTypeInStorage(), column.type};
+        column = {column_for_offsets->column.name, column.getSubcolumnName(), column_for_offsets->column.type, column.type};
     }
     else
     {
@@ -225,6 +227,26 @@ static ColumnPtr getFullColumnFromCache(std::unordered_map<String, ColumnPtr> * 
         return nullptr;
 
     return it->second;
+}
+
+size_t MergeTreeReaderCompact::getSubstreamPosition(size_t column_idx, const ISerialization::SubstreamPath & substream_path) const
+{
+    const auto & column = columns_to_read[column_idx];
+    const size_t column_position = *column_positions[column_idx];
+    if (auto position = columns_substreams.tryGetSubstreamPosition(column_position, column, substream_path, storage_settings))
+        return *position;
+
+    /// A part has all substreams of the columns and subcolumns it declares. Only the reader can ask for another one.
+    const auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::All, column.getNameInStorage());
+    const bool is_in_part = column_in_part
+        && (!column.isSubcolumn() || hasSubcolumnInPart(column.getNameInStorage(), *column_in_part->type, column.getSubcolumnName()));
+
+    throw Exception(
+        is_in_part ? ErrorCodes::CORRUPTED_DATA : ErrorCodes::LOGICAL_ERROR,
+        "Cannot get position for substream {}: column {} with position {} doesn't have such substream",
+        ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(*storage_settings)),
+        column.name,
+        column_position);
 }
 
 void MergeTreeReaderCompact::readData(
@@ -249,7 +271,7 @@ void MergeTreeReaderCompact::readData(
 
         if (seek_to_substream_mark)
         {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
+            size_t substream_position = getSubstreamPosition(column_idx, substream_path);
             stream.seekToMarkAndColumn(from_mark, substream_position);
         }
 
@@ -295,7 +317,7 @@ void MergeTreeReaderCompact::readData(
 
             deserialize_settings.seek_stream_to_current_mark_callback = [&](const ISerialization::SubstreamPath & substream_path)
             {
-                size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
+                size_t substream_position = getSubstreamPosition(column_idx, substream_path);
                 stream.seekToMarkAndColumn(from_mark, substream_position);
             };
         }
@@ -433,8 +455,9 @@ void MergeTreeReaderCompact::initSubcolumnsDeserializationOrder()
     {
         auto pos = data_part_info_for_read->getColumnPosition(column);
         auto & deserialization_order = subcolumns_deserialization_order[column];
-        /// If there is no such column in the part, the subcolumns order doesn't matter.
-        if (!pos)
+        /// If there is no such column in the part, the subcolumns order doesn't matter. The same goes for a column dropped by a
+        /// pending mutation: it is read as missing (a re-added `Nested` leaf takes only the sizes of a sibling).
+        if (!pos || isColumnDroppedByPendingMutation(column))
         {
             deserialization_order = subcolumns_indexes;
             continue;
@@ -505,7 +528,7 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
 
         if (seek_to_substream_mark)
         {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], column, substream_path, storage_settings);
+            size_t substream_position = getSubstreamPosition(column_idx, substream_path);
             stream.seekToMarkAndColumn(from_mark, substream_position);
         }
 
@@ -571,8 +594,11 @@ void MergeTreeReaderCompact::readPrefix(
     {
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
         deserialize_settings.getter = buffer_getter;
-        /// In Compact parts we must always read internal statistics in prefixes to keep streams positioned.
-        deserialize_settings.read_statistics = true;
+        /// Only merges and mutations use the internal statistics.
+        deserialize_settings.read_statistics = settings.is_merge_or_mutation
+            ? ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::READ
+            : ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::SKIP;
+        deserialize_settings.object_shared_data_max_paths_in_statistics = (*storage_settings)[MergeTreeSetting::object_shared_data_max_paths_in_statistics];
         deserialize_settings.use_specialized_prefixes_and_suffixes_substreams = true;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Compact;
         deserialize_settings.check_stream_exists_callback = std::move(check_stream_exists_callback);
@@ -762,7 +788,10 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     size_t end_mark = from_mark;
     size_t read_rows = 0;
     while (read_rows < max_rows_to_read)
-        read_rows += index_granularity.getMarkRows(end_mark++);
+    {
+        read_rows += index_granularity.getMarkRows(end_mark);
+        ++end_mark;
+    }
 
     next_mark = end_mark;
     if (end_mark == from_mark)

@@ -109,7 +109,7 @@ SQLQueryPiece applyFunctionIntegral(
     res.end_time = node_range.end_time;
     res.step = node_range.step;
 
-    return dropMetricName(std::move(res), context);
+    return dropMetricNameUnlessParentRemovesIt(std::move(res), context);
 }
 
 }

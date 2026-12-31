@@ -14,9 +14,7 @@
 #include <algorithm>
 #include <filesystem>
 
-#if USE_SSL
-#    include <openssl/rand.h>
-#endif
+#include <openssl/rand.h>
 
 namespace fs = std::filesystem;
 
@@ -28,7 +26,6 @@ namespace ErrorCodes
     extern const int CORRUPTED_DATA;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int OPENSSL_ERROR;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -83,7 +80,6 @@ String loadMockSaltSecret(IServer & server)
         return secret;
     }
 
-#if USE_SSL
     uint8_t key[generated_size];
     if (RAND_bytes(key, sizeof(key)) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "RAND_bytes failed: {}", getOpenSSLErrors());
@@ -106,9 +102,6 @@ String loadMockSaltSecret(IServer & server)
     }
     fs::rename(tmp_file, file);
     return secret;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "PostgreSQL protocol requires ClickHouse built with SSL support");
-#endif
 }
 
 }
@@ -116,9 +109,7 @@ String loadMockSaltSecret(IServer & server)
 PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
     IServer & server_,
     bool secure_required_,
-#if USE_SSL
     const std::string & conf_name_,
-#endif
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_,
     std::optional<String> default_session_user_)
@@ -126,9 +117,7 @@ PostgreSQLHandlerFactory::PostgreSQLHandlerFactory(
     , log(getLogger("PostgreSQLHandlerFactory"))
     , read_event(read_event_)
     , write_event(write_event_)
-#if USE_SSL
     , conf_name(conf_name_)
-#endif
     , secure_required(secure_required_)
     , default_session_user(std::move(default_session_user_))
 {
@@ -144,11 +133,7 @@ Poco::Net::TCPServerConnection * PostgreSQLHandlerFactory::createConnectionImpl(
     Int32 connection_id = last_connection_id++;
     LOG_TRACE(log, "PostgreSQL connection. Id: {}. Address: {}", connection_id, socket.peerAddress().toString());
 
-#if USE_SSL
-    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, auth_methods, read_event, write_event);
-#else
-    return new PostgreSQLHandler(socket, server, tcp_server, ssl_enabled, secure_required, connection_id, default_session_user, auth_methods, read_event, write_event);
-#endif
+    return new PostgreSQLHandler(socket, conf_name, server, tcp_server, secure_required, connection_id, default_session_user, auth_methods, read_event, write_event);
 }
 
 }
