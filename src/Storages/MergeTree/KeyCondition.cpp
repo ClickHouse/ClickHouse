@@ -7011,11 +7011,6 @@ void KeyCondition::extractBinaryComparisonAtoms(
     if (nested_null_is_ordinary_value ? hasNaNInside(const_value) : hasNullOrNaNInside(const_value))
         return;
 
-    /// A `NULL` inside an `Array` or a `Map` is an ordinary value for the row-level comparison, but the
-    /// range built from the constant orders it differently from the key: see `hasNullInsideArrayOrMap`.
-    if (hasNullInsideArrayOrMap(const_value))
-        return;
-
     /// Normalize `const <op> key` to `key <op'> const`. Pattern functions cannot swap their operands:
     /// for example, `'p' LIKE key` cannot describe a key range, because the constant is the haystack.
     std::string normalized_func_name = func_name;
@@ -7604,8 +7599,9 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
     }
 
     /// The range endpoint must follow SQL comparison semantics, which do not order NaNs
-    /// after finite values as the `Field` total order does.
-    if (anyFieldSatisfies(const_value, isNaNField))
+    /// after finite values as the `Field` total order does, nor a `NULL` inside an `Array` or a `Map`
+    /// before them. A conversion or a key transform above can put such a `NULL` into the constant.
+    if (anyFieldSatisfies(const_value, isNaNField) || hasNullInsideArrayOrMap(const_value))
         return std::nullopt;
 
     /// A transformed constant must weaken the condition, for example `x > 5` becomes `round(x) >= 5`.

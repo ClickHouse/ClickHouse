@@ -57,7 +57,40 @@ SELECT count() FROM t_map WHERE m < map('a', NULL);
 SELECT count() FROM t_map WHERE m = map('a', NULL) SETTINGS use_skip_indexes = 0;
 SELECT count() FROM t_map WHERE m < map('a', NULL) SETTINGS use_skip_indexes = 0;
 
+-- The NULL can also appear only when a `String` constant is converted to the key type.
+SELECT 'string constant';
+SELECT count() FROM t_skip WHERE a = '[1,NULL]';
+SELECT count() FROM t_skip WHERE a < '[1,NULL]';
+SELECT count() FROM t_pk WHERE a = '[1,NULL]';
+SELECT count() FROM t_partition WHERE a = '[1,NULL]';
+SELECT count() FROM t_map WHERE m = '{\'a\':NULL}';
+SELECT count() FROM t_skip WHERE a = '[1,NULL]' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_skip WHERE a < '[1,NULL]' SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_pk WHERE a = '[1,NULL]' SETTINGS use_primary_key = 0;
+SELECT count() FROM t_partition WHERE a = '[1,NULL]' SETTINGS use_partition_pruning = 0;
+SELECT count() FROM t_map WHERE m = '{\'a\':NULL}' SETTINGS use_skip_indexes = 0;
+
+-- Or when the key expression is applied to the constant.
+DROP TABLE IF EXISTS t_push;
+CREATE TABLE t_push (a Array(Nullable(UInt8)))
+ENGINE = MergeTree ORDER BY arrayPushBack(a, NULL) SETTINGS index_granularity = 3, allow_nullable_key = 1;
+INSERT INTO t_push VALUES ([1, 2]), ([1]), ([2]);
+
+SELECT 'key expression adds a NULL';
+SELECT count() FROM t_push WHERE a = [1];
+SELECT count() FROM t_push WHERE a = [1] SETTINGS use_primary_key = 0;
+
+-- A key expression that leaves no NULL in the constant still gives a usable range.
+DROP TABLE IF EXISTS t_length;
+CREATE TABLE t_length (a Array(Nullable(UInt8))) ENGINE = MergeTree ORDER BY length(a) SETTINGS index_granularity = 1;
+INSERT INTO t_length VALUES ([1]), ([1, NULL]), ([1, 2, 3]);
+
+SELECT 'key expression removes the NULL';
+SELECT count() FROM t_length WHERE a = [1, NULL] SETTINGS force_primary_key = 1;
+
 DROP TABLE t_skip;
 DROP TABLE t_pk;
 DROP TABLE t_partition;
 DROP TABLE t_map;
+DROP TABLE t_push;
+DROP TABLE t_length;
