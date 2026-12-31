@@ -63,9 +63,16 @@ join_chain=$(chain 4 6 r.val '' '(SELECT number AS id, number - 1 AS val FROM nu
 run "SELECT count() FROM $join_chain AS g INNER JOIN (SELECT 0 AS val) AS k ON g.a4_6 = k.val AND g.a4_6 <= k.val"
 
 # Alternating OR / AND under NOT: De Morgan rebuilds the name of every level, which holds all the levels below it.
+# Long names come from many comparisons, not from many levels: a TSan build allows only 1/20 of the stack.
+disjuncts="a2_6 > 0"
+conjuncts="a2_6 > 100"
+for i in $(seq 1 23); do
+    disjuncts="$disjuncts OR a2_6 > $i"
+    conjuncts="$conjuncts AND a2_6 > $((100 + i))"
+done
 nested="a2_6 > 0"
-for i in $(seq 1 60); do
-    nested="a2_6 > $((2 * i - 1)) OR (a2_6 > $((2 * i)) AND ($nested))"
+for _ in $(seq 1 15); do
+    nested="$disjuncts OR ($conjuncts AND ($nested))"
 done
 run "SELECT count() FROM $(chain 2 6 val '' t_final) WHERE NOT ($nested)"
 
