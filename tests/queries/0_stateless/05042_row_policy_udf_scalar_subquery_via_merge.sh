@@ -74,3 +74,20 @@ $CLICKHOUSE_CLIENT -q "
   DROP TABLE protected;
   DROP TABLE deny;
 "
+
+# A SQL UDF can be named `lambda`, as the function of `x -> ...` is. In `clickhouse-local`, because a function is global.
+$CLICKHOUSE_LOCAL -q "
+  CREATE TABLE deny (v UInt64) ENGINE = Memory;
+  INSERT INTO deny VALUES (2);
+  INSERT INTO deny VALUES (3);
+
+  CREATE TABLE protected (id UInt64) ENGINE = MergeTree ORDER BY id;
+  INSERT INTO protected SELECT number + 1 FROM numbers(4);
+
+  CREATE FUNCTION lambda AS (x) -> x NOT IN (SELECT v FROM deny);
+  CREATE ROW POLICY p ON protected USING lambda(id) TO ALL;
+
+  SELECT 'a UDF named lambda and a break limit of the reader';
+  SELECT groupArray(id) FROM (SELECT id FROM protected ORDER BY id);
+  SELECT id FROM protected ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+"

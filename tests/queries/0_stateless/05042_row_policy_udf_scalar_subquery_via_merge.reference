@@ -17,3 +17,5 @@ a UDF with a scalar subquery and a break limit of the reader
 [1,6,7]
 SET_SIZE_LIMIT_EXCEEDED
 SET_SIZE_LIMIT_EXCEEDED
+a UDF named lambda and a break limit of the reader
+[1,4]

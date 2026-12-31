@@ -1492,8 +1492,11 @@ bool expressionMayReadTables(const IAST & ast)
     if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>())
         return true;
 
-    if (const auto * function = ast.as<ASTFunction>(); function && function->name != "lambda")
+    if (const auto * function = ast.as<ASTFunction>())
     {
+        if (UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
+
         if (functionIsInOrGlobalInOperator(function->name))
         {
             const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
@@ -1506,11 +1509,9 @@ bool expressionMayReadTables(const IAST & ast)
                 return true;
         }
 
-        if (UserDefinedSQLFunctionFactory::instance().has(function->name))
-            return true;
-
         const auto & function_factory = FunctionFactory::instance();
-        if (!function_factory.hasNameOrAlias(function->name) && !function_factory.isCaseInsensitive(function->name)
+        if (function->name != "lambda" && !function_factory.hasNameOrAlias(function->name)
+            && !function_factory.isCaseInsensitive(function->name)
             && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
             return true;
     }
