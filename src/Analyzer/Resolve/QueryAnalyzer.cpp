@@ -6613,8 +6613,6 @@ static bool findIdentifier(const FunctionNode & function)
     return false;
 }
 
-/// Whether a resolved expression reads a column of a table outside of it. Arguments of its own lambdas and columns of its own
-/// subqueries do not count.
 static bool dependsOnOuterColumns(const QueryTreeNodePtr & expression)
 {
     bool depends_on_outer_columns = false;
@@ -6625,10 +6623,25 @@ static bool dependsOnOuterColumns(const QueryTreeNodePtr & expression)
             return;
 
         auto column_source = column_node->getColumnSourceOrNull();
-        if (!column_source || !isNodePartOfTree(column_source.get(), expression.get()))
-            depends_on_outer_columns = true;
+        depends_on_outer_columns |= !column_source || !isNodePartOfTree(column_source.get(), expression.get());
     });
     return depends_on_outer_columns;
+}
+
+/// Constant folding skips some constant expressions, e.g. calls with a lambda argument, so they are still functions here.
+static QueryTreeNodePtr evaluateParameterizedViewArgument(
+    const QueryTreeNodePtr & argument, const String & parameter_name, const ContextPtr & context)
+{
+    if (argument->as<ConstantNode>())
+        return argument;
+
+    /// The evaluation resolves names again, without the tables of the query, so an outer column could become a function
+    /// called without parentheses, such as `user`.
+    if (!argument->as<FunctionNode>() || dependsOnOuterColumns(argument))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The value of parameter {} of a parameterized view is not a constant expression", backQuote(parameter_name));
+
+    return std::make_shared<ConstantNode>(evaluateConstantExpressionAsColumn(argument->toAST(), context));
 }
 
 /// Resolve table function node in scope
@@ -6760,27 +6773,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
                     resolveExpressionNode(nodes[1], scope, /* allow_lambda_expression */false, /* allow_table_function */false);
 
-                    /// Constant folding skips some constant expressions, e.g. calls with a lambda argument. Evaluate what it
-                    /// left as a function. The evaluation resolves names again, without the tables of the query, so an outer column
-                    /// could become a function called without parentheses, such as `user`: leave it to the check below.
-                    if (nodes[1]->as<FunctionNode>() && !dependsOnOuterColumns(nodes[1]))
-                    {
-                        auto value = evaluateConstantExpressionAsColumn(nodes[1]->toAST(), scope_context);
-                        nodes[1] = std::make_shared<ConstantNode>(std::move(value));
-                    }
-
                     const auto parameter_name = identifier_node->getIdentifier().getFullName();
-                    const auto * constant = nodes[1]->as<ConstantNode>();
-                    if (!constant)
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "The value of parameter {} of a parameterized view is not a constant expression", backQuote(parameter_name));
+                    const auto parameter_value = evaluateParameterizedViewArgument(nodes[1], parameter_name, scope_context);
+                    const auto & constant = parameter_value->as<ConstantNode &>();
 
                     /// Serialize the constant with its own data type, straight from its column, to match the
                     /// deserialization in `ReplaceQueryParameterVisitor`. Same as `analyzeFunctionParamValues`
                     /// does for the other entrypoints of a parameterized view (`DESCRIBE`, `EXPLAIN SYNTAX`).
                     WriteBufferFromOwnString buf;
-                    constant->getResultType()->getDefaultSerialization()->serializeTextEscaped(
-                        constant->getColumn()->getDataColumn(), 0, buf, {});
+                    constant.getResultType()->getDefaultSerialization()->serializeTextEscaped(
+                        constant.getColumn()->getDataColumn(), 0, buf, {});
                     view_params[parameter_name] = buf.str();
                 }
             }
