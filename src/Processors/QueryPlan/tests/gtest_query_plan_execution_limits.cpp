@@ -32,7 +32,7 @@ QueryPlan makeSourcePlan()
     tryRegisterReadNothingStep();
 
     QueryPlan plan;
-    plan.addStep(std::make_unique<ReadNothingStep>(makeHeader()));
+    plan.addStep(ReadNothingStep::create(makeHeader()));
     return plan;
 }
 

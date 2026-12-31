@@ -82,6 +82,8 @@ String mapTypesToTypesWithLinks(const std::vector<std::string> & types, const Fu
             result += "`](/reference/data-types/map)";
         else if (type.starts_with("Variant")) /// "Variant(T1, T2, ...)", "Variant(UInt8, String)", ...
             result += "`](/reference/data-types/variant)";
+        else if (type == "GeometryCollection")
+            result += "`](/reference/data-types/geo#geometrycollection)";
         else if (type.starts_with("Geometry"))
             result += "`](/reference/data-types/geo)";
         else if (type.starts_with("LowCardinality")) /// "LowCardinality(T)", "LowCardinality(UInt8)", "LowCardinality(String)", ...

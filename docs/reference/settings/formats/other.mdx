@@ -92,7 +92,7 @@ Automatically create parent directories when using INTO OUTFILE if they do not a
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-When enabled, dots in JSON keys will be escaped during parsing.
+When enabled, dots in JSON keys will be escaped during parsing: a dot is escaped as `%2E`, and a `%` followed by `2E` or `25` as `%25`. Both are unescaped when the JSON is formatted.
 
 ## max_dynamic_subcolumns_in_json_type_parsing {#max_dynamic_subcolumns_in_json_type_parsing}
 

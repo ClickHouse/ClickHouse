@@ -239,6 +239,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
     new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
+    if (context->isExplainWhatIf())
+        new_context->setExplainWhatIf();
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());
@@ -902,8 +904,8 @@ Field StorageInMemoryMetadata::getSettingChange(const String & setting_name) con
 
     const auto settings_changes_ast = getSettingsChanges();
     const auto & changes = settings_changes_ast->as<const ASTSetQuery &>().changes;
-    auto it = std::ranges::find_if(changes, [&setting_name](const SettingChange & change) { return change.name == setting_name; });
-    return it != changes.end() ? it->value : Field();
+    auto it = std::ranges::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == setting_name; });
+    return it != changes.rend() ? it->value : Field();
 }
 
 const SelectQueryDescription & StorageInMemoryMetadata::getSelectQuery() const

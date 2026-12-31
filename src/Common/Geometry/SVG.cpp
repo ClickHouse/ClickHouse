@@ -57,7 +57,10 @@ void writeNumber(Float64 value, String & out)
     UInt32 limbs[88];
     size_t size = 0;
     for (; mantissa; mantissa /= BASE)
-        limbs[size++] = static_cast<UInt32>(mantissa % BASE);
+    {
+        limbs[size] = static_cast<UInt32>(mantissa % BASE);
+        ++size;
+    }
 
     auto multiply = [&](UInt64 factor)
     {
@@ -69,7 +72,10 @@ void writeNumber(Float64 value, String & out)
             carry = product / BASE;
         }
         for (; carry; carry /= BASE)
-            limbs[size++] = static_cast<UInt32>(carry % BASE);
+        {
+            limbs[size] = static_cast<UInt32>(carry % BASE);
+            ++size;
+        }
     };
 
     Int32 decimal_exponent = 0;
@@ -97,7 +103,10 @@ void writeNumber(Float64 value, String & out)
     /// The mantissa is not zero (a zero has returned above, and without its trailing zeros it is odd), so there is a limb.
     /// The analyzer does not know that the shift by `std::countr_zero` leaves a non-zero number.
     for (UInt32 limb = limbs[size - 1]; limb; limb /= 10) /// NOLINT(clang-analyzer-core.uninitialized.Assign): see above.
-        digits[digits_size++] = static_cast<char>('0' + limb % 10);
+    {
+        digits[digits_size] = static_cast<char>('0' + limb % 10);
+        ++digits_size;
+    }
     std::reverse(digits, digits + digits_size);
 
     /// The decimal exponent of the first digit.
@@ -132,7 +141,10 @@ void writeNumber(Float64 value, String & out)
         {
             size_t i = PRECISION;
             while (i > 0 && result[i - 1] == '9')
-                result[--i] = '0';
+            {
+                --i;
+                result[i] = '0';
+            }
             if (i > 0)
                 ++result[i - 1];
             else

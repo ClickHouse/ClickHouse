@@ -19,6 +19,13 @@ These settings are available in [system.merge_tree_settings](/reference/system-t
 Allow to use adaptive writer buffers during writing dynamic subcolumns to
 reduce memory usage
 
+## use_adaptive_write_buffer_for_skip_indexes {#use_adaptive_write_buffer_for_skip_indexes}
+<SettingsInfoBlock type="Bool" default_value="1" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting. Adaptive write buffers for skip index streams"}]}]}/>
+
+Allow to use adaptive write buffers when writing skip index streams to
+reduce memory usage
+
 ## use_async_block_ids_cache {#use_async_block_ids_cache}
 <SettingsInfoBlock type="Bool" default_value="1" />
 Obsolete setting, does nothing.

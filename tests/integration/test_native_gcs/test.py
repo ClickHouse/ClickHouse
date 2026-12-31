@@ -55,6 +55,8 @@ def started_cluster():
             "node",
             main_configs=[
                 "configs/forbid_headers.xml",
+                "configs/dynamic_gcs_disk_include.xml",
+                "configs/dynamic_gcs_disk_include_source.xml",
                 "configs/filesystem_caches.xml",
                 "configs/custom_local_disks.xml",
                 "configs/allowed_disks_for_table_engines.xml",
@@ -270,6 +272,64 @@ def test_dynamic_gcs_disk_allows_literal_headers(started_cluster):
         settings={"use_native_gcs": 1},
     )
     node.query("DROP TABLE gcs_literal_header SYNC")
+
+
+def test_dynamic_gcs_disk_with_include(started_cluster):
+    """A dynamic disk with an `include` takes a part of its configuration from the substitutions file of the
+    server, which the query does not show. For a native GCS backend, what the included section may add is limited.
+    """
+    node = started_cluster.instances["node"]
+    include = {"dynamic_disk_allow_include": 1, "use_native_gcs": 1}
+
+    def create_query(table, disk_arguments):
+        return (
+            f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+            f"SETTINGS disk = disk(name = '{table}_disk', type = object_storage, object_storage_type = gcs, "
+            f"metadata_type = local, {disk_arguments})"
+        )
+
+    # An included request header has no durable opt-in marker in table metadata. It is rejected even when the
+    # session permits server credentials; otherwise the table could be created but would become unloadable
+    # after a restart under the default restricted profile.
+    node.query("DROP TABLE IF EXISTS gcs_include_header SYNC")
+    error = node.query_and_get_error(
+        create_query(
+            "gcs_include_header",
+            f"endpoint = '{gcs_url('include-header/')}', access_token = 'user-token', include = 'gcs_included_header'",
+        ),
+        settings={**include, "s3_allow_server_credentials_in_user_queries": 1},
+    )
+    assert "ACCESS_DENIED" in error and "header" in error, error
+
+    # An `include` written before a credential of the definition shadows it: `ConfigProcessor` inserts the
+    # included children before the `<include>` node and duplicate siblings resolve to the first one, so the disk
+    # would authenticate with the *included* (server-managed) `service_account_key` while the SQL definition
+    # only ever vouched for its own value.
+    node.query("DROP TABLE IF EXISTS gcs_include_shadowed_key SYNC")
+    error = node.query_and_get_error(
+        create_query(
+            "gcs_include_shadowed_key",
+            f"endpoint = '{gcs_url('include-shadowed-key/')}', include = 'gcs_included_service_account_key', "
+            "service_account_key = 'user-supplied-key'",
+        ),
+        settings=include,
+    )
+    assert "ACCESS_DENIED" in error and "service_account_key" in error, error
+
+    # The headers of the definition remain valid when `include` contributes unrelated disk settings. The header
+    # is repeated: `Poco::Util::XMLConfiguration` exposes the second one as `header[1]`, which must still be
+    # recognized as one of the SQL definition.
+    node.query("DROP TABLE IF EXISTS gcs_include_literal_header SYNC")
+    node.query(
+        create_query(
+            "gcs_include_literal_header",
+            f"endpoint = '{gcs_url('include-literal-header/')}', no_sign_request = true, "
+            "header = 'X-ClickHouse-Native-GCS-Literal: 1', header = 'X-ClickHouse-Native-GCS-Literal-Second: 2', "
+            "include = 'gcs_included_without_headers'",
+        ),
+        settings=include,
+    )
+    node.query("DROP TABLE gcs_include_literal_header SYNC")
 
 
 def test_url_only_named_collection_reads_anonymously(started_cluster):
@@ -567,6 +627,42 @@ def test_dynamic_disk_credential_grant_is_scoped_to_the_resolved_backend(
         node.query("SHOW CREATE TABLE gcs_marker_legacy_type")
     )
     node.query("DROP TABLE gcs_marker_legacy_type SYNC")
+
+    # The same for an `include`, which is conservatively treated as potentially S3/GCS: one that resolves to a
+    # local backend never relied on server credentials. Were the grant persisted, retargeting that server-side
+    # section at `s3` or `gcs` later would inherit an authorization the new backend never earned.
+    opt_in_with_include = {**opt_in, "dynamic_disk_allow_include": 1}
+    node.query("DROP TABLE IF EXISTS gcs_marker_local_include SYNC")
+    node.query(
+        "CREATE TABLE gcs_marker_local_include (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS disk = disk("
+        "  name = 'gcs_marker_local_include_disk',"
+        "  include = 'gcs_included_local_backend'"
+        ")",
+        settings=opt_in_with_include,
+    )
+    assert not has_server_credentials_marker(
+        node.query("SHOW CREATE TABLE gcs_marker_local_include")
+    )
+    node.query("DROP TABLE gcs_marker_local_include SYNC")
+
+    # Nor does a legacy `type = gcs` next to an `include` whose `object_storage_type` selects a local backend.
+    node.query("DROP TABLE IF EXISTS gcs_marker_legacy_type_include SYNC")
+    node.query(
+        "CREATE TABLE gcs_marker_legacy_type_include (x UInt64) ENGINE = MergeTree ORDER BY tuple() "
+        "SETTINGS disk = disk("
+        "  name = 'gcs_marker_legacy_type_include_disk',"
+        "  type = gcs,"
+        "  include = 'gcs_included_local_object_storage'"
+        ")",
+        settings=opt_in_with_include,
+    )
+    node.query("INSERT INTO gcs_marker_legacy_type_include VALUES (1)")
+    assert node.query("SELECT x FROM gcs_marker_legacy_type_include") == "1\n"
+    assert not has_server_credentials_marker(
+        node.query("SHOW CREATE TABLE gcs_marker_legacy_type_include")
+    )
+    node.query("DROP TABLE gcs_marker_legacy_type_include SYNC")
 
 
 def test_iceberg_on_a_native_gcs_disk(started_cluster):

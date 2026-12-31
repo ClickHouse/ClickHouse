@@ -37,6 +37,9 @@ public:
 
     bool hasInnerTable() const { return has_inner_table; }
 
+    /// The name of the table that a refresh without `APPEND` fills and then exchanges with the target table.
+    std::optional<StorageID> getRefreshScratchTableID() const;
+
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override;
@@ -85,6 +88,7 @@ public:
     void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
+    StoragePtr getStorageForMutations(const ContextPtr & context) const override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
@@ -154,6 +158,9 @@ public:
     void finalizeRestoreFromBackup() override;
     bool supportsBackupPartition() const override;
 
+    /// Whether BACKUP and RESTORE process the data of the target table: only if it is inner and is not replaced on each refresh.
+    bool isInnerTableDataInBackup() const { return has_inner_table && fixed_uuid; }
+
     static String generateInnerTableName(const StorageID & view_id);
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
@@ -197,7 +204,7 @@ private:
     prepareRefresh(RefreshMode mode, ContextMutablePtr refresh_context, std::optional<StorageID> & out_temp_table_id,
         const CursorTreeNodePtr & stream_cursor) const;
     std::optional<StorageID> exchangeTargetTable(StorageID fresh_table, ContextPtr refresh_context) const;
-    void dropTempTable(StorageID table, ContextMutablePtr refresh_context, String & out_exception);
+    void dropTempTable(const StorageID & table, ContextMutablePtr refresh_context, String & out_exception);
 
     void updateTargetTableId(std::optional<String> database_name, std::optional<String> table_name);
 };
