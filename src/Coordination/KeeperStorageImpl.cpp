@@ -5,6 +5,8 @@
 #include <Coordination/KeeperStorage_fwd.h>
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <limits>
 #include <ranges>
 #include <shared_mutex>
@@ -38,6 +40,7 @@ namespace ProfileEvents
     extern const Event KeeperCreateRequest;
     extern const Event KeeperRemoveRequest;
     extern const Event KeeperSetRequest;
+    extern const Event KeeperIncrementRequest;
     extern const Event KeeperCheckRequest;
     extern const Event KeeperMultiRequest;
     extern const Event KeeperMultiReadRequest;
@@ -166,6 +169,8 @@ auto callOnConcreteRequestType(Coordination::ZooKeeperRequest & zk_request, F fu
             return function(static_cast<Coordination::ZooKeeperExistsRequest &>(zk_request));
         case Coordination::OpNum::Set:
             return function(static_cast<Coordination::ZooKeeperSetRequest &>(zk_request));
+        case Coordination::OpNum::Increment:
+            return function(static_cast<Coordination::ZooKeeperIncrementRequest &>(zk_request));
         case Coordination::OpNum::List:
         case Coordination::OpNum::FilteredList:
         case Coordination::OpNum::FilteredListWithStatsAndData:
@@ -240,6 +245,174 @@ bool takeNodeStatsFromUpdateDelta(std::string_view path, const KeeperStorage::De
     }
     return false;
 }
+
+/// The new value of the node of an `Increment` request, if the request was preprocessed successfully.
+std::optional<Int64> getIncrementedValue(const KeeperStorage::DeltaRange & deltas)
+{
+    for (const auto & delta : deltas)
+    {
+        if (const auto * incremented_value = std::get_if<IncrementedValueDelta>(&delta.operation))
+            return incremented_value->value;
+    }
+    return std::nullopt;
+}
+
+/// The value of the node of an `Increment` request is a decimal number, and there is nothing else in the data of the node.
+/// All replicas must parse it in the same way, whatever their versions are, so it is `std::from_chars`, which is not going to become more permissive.
+bool tryParseValueToIncrement(std::string_view data, Int64 & value)
+{
+    const auto [parsed_end, error] = std::from_chars(data.data(), data.data() + data.size(), value);
+    return error == std::errc() && parsed_end == data.data() + data.size();
+}
+
+/// The requests of a multi request that follow an `Increment` request with a placeholder get the new value instead of the placeholder,
+/// see `Coordination::IncrementRequest`.
+///
+/// A multi request is walked three times: when it is preprocessed, when it is processed, and when its watches are processed.
+/// The requests must be the same every time, so the value is always taken from the deltas of the `Increment` request,
+/// and the requests of the multi request itself are not changed: a request with a placeholder is copied.
+class IncrementedValueSubstitution
+{
+public:
+    /// Remembers the placeholder and the value of the request, if it is an `Increment` request with a placeholder.
+    /// `deltas` are the deltas of the request.
+    void update(const Coordination::ZooKeeperRequest & request, const KeeperStorage::DeltaRange & deltas)
+    {
+        if (request.getOpNum() != Coordination::OpNum::Increment)
+            return;
+
+        const auto & increment_request = static_cast<const Coordination::ZooKeeperIncrementRequest &>(request);
+        if (increment_request.placeholder.empty())
+            return;
+
+        const auto incremented_value = getIncrementedValue(deltas);
+        if (!incremented_value)
+            onStorageInconsistency("Missing value of an Increment request in its deltas");
+
+        placeholder = increment_request.placeholder;
+        value = std::to_string(*incremented_value);
+
+        /// For every prefix of the placeholder, the length of its longest proper prefix that is also its suffix.
+        /// The length of the placeholder is checked when the request is preprocessed.
+        chassert(placeholder.size() <= placeholder_borders.size());
+        placeholder_borders[0] = 0;
+        for (size_t i = 1, border = 0; i < placeholder.size(); ++i)
+        {
+            while (border > 0 && placeholder[i] != placeholder[border])
+                border = placeholder_borders[border - 1];
+            if (placeholder[i] == placeholder[border])
+                ++border;
+            placeholder_borders[i] = static_cast<UInt16>(border);
+        }
+    }
+
+    /// Returns the request itself if there is nothing to replace in it.
+    [[nodiscard]] Coordination::ZooKeeperRequestPtr apply(const Coordination::ZooKeeperRequestPtr & request) const
+    {
+        if (placeholder.empty())
+            return request;
+
+        switch (request->getOpNum())
+        {
+            case Coordination::OpNum::Create:
+            case Coordination::OpNum::Create2:
+            case Coordination::OpNum::CreateContainer:
+            case Coordination::OpNum::CreateIfNotExists:
+            case Coordination::OpNum::CreateTTL:
+            {
+                const auto & original = static_cast<const Coordination::ZooKeeperCreateRequest &>(*request);
+                if (!hasPlaceholder(original.path) && !hasPlaceholder(original.data))
+                    return request;
+                auto result = std::make_shared<Coordination::ZooKeeperCreateRequest>(original);
+                replace(result->path);
+                replace(result->data);
+                return result;
+            }
+            case Coordination::OpNum::Set:
+            {
+                const auto & original = static_cast<const Coordination::ZooKeeperSetRequest &>(*request);
+                if (!hasPlaceholder(original.path) && !hasPlaceholder(original.data))
+                    return request;
+                auto result = std::make_shared<Coordination::ZooKeeperSetRequest>(original);
+                replace(result->path);
+                replace(result->data);
+                return result;
+            }
+            case Coordination::OpNum::Remove:
+            case Coordination::OpNum::TryRemove:
+                return applyToPath<Coordination::ZooKeeperRemoveRequest>(request);
+            case Coordination::OpNum::RemoveRecursive:
+                return applyToPath<Coordination::ZooKeeperRemoveRecursiveRequest>(request);
+            case Coordination::OpNum::Check:
+            case Coordination::OpNum::CheckNotExists:
+            case Coordination::OpNum::CheckStat:
+                return applyToPath<Coordination::ZooKeeperCheckRequest>(request);
+            case Coordination::OpNum::Increment:
+                return applyToPath<Coordination::ZooKeeperIncrementRequest>(request);
+            default:
+                return request;
+        }
+    }
+
+private:
+    template <typename Request>
+    [[nodiscard]] Coordination::ZooKeeperRequestPtr applyToPath(const Coordination::ZooKeeperRequestPtr & request) const
+    {
+        const auto & original = static_cast<const Request &>(*request);
+        if (!hasPlaceholder(original.path))
+            return request;
+        auto result = std::make_shared<Request>(original);
+        replace(result->path);
+        return result;
+    }
+
+    /// The position of the first occurrence of the placeholder in the text at or after `from`, or `npos`.
+    /// It is the search of Knuth, Morris and Pratt: the time is linear in the size of the text, whatever the text and the placeholder are.
+    /// `std::string::find` does not promise that, and the text and the placeholder are chosen by the client.
+    [[nodiscard]] size_t findPlaceholder(std::string_view text, size_t from) const
+    {
+        size_t matched = 0;
+        for (size_t i = from; i < text.size(); ++i)
+        {
+            while (matched > 0 && text[i] != placeholder[matched])
+                matched = placeholder_borders[matched - 1];
+            if (text[i] == placeholder[matched])
+                ++matched;
+            if (matched == placeholder.size())
+                return i + 1 - placeholder.size();
+        }
+        return String::npos;
+    }
+
+    [[nodiscard]] bool hasPlaceholder(const String & text) const { return findPlaceholder(text, 0) != String::npos; }
+
+    /// The occurrences are taken from left to right, and the value is not looked at again.
+    /// The value is not longer than the placeholder, so the text does not become longer.
+    /// The text is written once, so the time is linear in its size, however many occurrences it has.
+    void replace(String & text) const
+    {
+        size_t pos = findPlaceholder(text, 0);
+        if (pos == String::npos)
+            return;
+
+        String result;
+        result.reserve(text.size());
+        size_t copied = 0;
+        while (pos != String::npos)
+        {
+            result.append(text, copied, pos - copied);
+            result += value;
+            copied = pos + placeholder.size();
+            pos = findPlaceholder(text, copied);
+        }
+        result.append(text, copied);
+        text = std::move(result);
+    }
+
+    String placeholder;
+    String value;
+    std::array<UInt16, Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE> placeholder_borders{};
+};
 
 }
 
@@ -989,6 +1162,118 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 }
 /// SET Request ///
 
+/// INCREMENT Request ///
+static std::pair<KeeperResponsesForSessions, Int64> processWatches(
+    const Coordination::ZooKeeperIncrementRequest & zk_request,
+    KeeperStorage::DeltaRange deltas,
+    KeeperStorage & storage,
+    int64_t /*session_id*/)
+{
+    for (const auto & delta : deltas)
+    {
+        if (isCreateNodeDelta(delta))
+            return storage.processWatchesImpl(delta.path, Coordination::Event::CREATED);
+    }
+
+    return storage.processWatchesImpl(zk_request.getPath(), Coordination::Event::CHANGED);
+}
+
+template <typename Storage>
+static Coordination::Error preprocess(
+    const Coordination::ZooKeeperIncrementRequest & zk_request,
+    Storage & storage,
+    int64_t session_id,
+    bool check_acl,
+    int64_t time,
+    const KeeperContext & keeper_context)
+{
+    /// A replacement must not make a request longer, see `IncrementedValueSubstitution`.
+    if (!zk_request.placeholder.empty()
+        && (zk_request.placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE
+            || zk_request.placeholder.size() > Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE))
+        return Coordination::Error::ZBADARGUMENTS;
+
+    if (zk_request.delta < 1)
+        return Coordination::Error::ZBADARGUMENTS;
+
+    if (Coordination::matchPath(zk_request.path, keeper_system_path) != Coordination::PathMatchResult::NOT_MATCH)
+    {
+        LOG_ERROR(getLogger("KeeperStorage"), "Trying to increment an internal Keeper path ({}) which is not allowed", zk_request.path);
+        return Coordination::Error::ZBADARGUMENTS;
+    }
+
+    /// The value of the existing node, if it is a number.
+    bool node_exists = false;
+    std::optional<Int64> old_value;
+    {
+        auto node_ref = storage.nodes.getUncommittedNode(zk_request.path);
+        if (const auto * node = node_ref.get())
+        {
+            node_exists = true;
+
+            /// The check is before the data is looked at, so the error does not tell anything about the data.
+            if (check_acl && !storage.checkACL(node->stats.acl_id, Coordination::ACL::Write, session_id, /*committed=*/ false))
+                return Coordination::Error::ZNOAUTH;
+
+            Int64 parsed_value = 0;
+            if (tryParseValueToIncrement(node->getData(), parsed_value))
+                old_value = parsed_value;
+        }
+    }
+
+    /// The node is changed in the same way as by a `Set` request, or it is created in the same way as by a `Create` request,
+    /// with all the checks of these requests. A new node gets the value as if it was 0 before.
+    Int64 new_value = zk_request.delta;
+    Coordination::Error error = Coordination::Error::ZOK;
+    if (node_exists)
+    {
+        if (!old_value || *old_value > std::numeric_limits<Int64>::max() - zk_request.delta)
+            return Coordination::Error::ZBADARGUMENTS;
+
+        new_value = *old_value + zk_request.delta;
+
+        Coordination::ZooKeeperSetRequest set_request;
+        set_request.path = zk_request.path;
+        set_request.data = std::to_string(new_value);
+        error = preprocess(set_request, storage, session_id, check_acl, time, keeper_context);
+    }
+    else
+    {
+        Coordination::ZooKeeperCreateRequest create_request;
+        create_request.path = zk_request.path;
+        create_request.data = std::to_string(new_value);
+        create_request.acls = zk_request.acls;
+        error = preprocess(create_request, storage, session_id, check_acl, time, keeper_context);
+    }
+
+    if (error != Coordination::Error::ZOK)
+        return error;
+
+    storage.staging.deltas.emplace_back(storage.staging.zxid, IncrementedValueDelta{new_value});
+    return Coordination::Error::ZOK;
+}
+
+static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperIncrementRequest & /*zk_request*/, KeeperStorage & storage, KeeperStorage::DeltaRange deltas, int64_t /*session_id*/)
+{
+    ProfileEvents::increment(ProfileEvents::KeeperIncrementRequest);
+
+    auto response = std::make_shared<Coordination::ZooKeeperIncrementResponse>();
+
+    const auto incremented_value = getIncrementedValue(deltas);
+    if (const auto result = storage.commit(std::move(deltas)); result != Coordination::Error::ZOK)
+    {
+        response->error = result;
+        return response;
+    }
+    if (!incremented_value)
+        onStorageInconsistency("Unexpected deltas for Increment request");
+
+    response->value = *incremented_value;
+    response->error = Coordination::Error::ZOK;
+    return response;
+}
+/// INCREMENT Request ///
+
 /// CHECK WATCHES Request ///
 static Coordination::ZooKeeperResponsePtr
 processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t session_id, bool /*check_acl*/)
@@ -1733,10 +2018,19 @@ static Coordination::Error preprocess(
 {
     const auto & subrequests = zk_request.requests;
 
+    IncrementedValueSubstitution incremented_value_substitution;
+
     for (size_t i = 0; i < subrequests.size(); ++i)
     {
+        const auto subrequest_ptr = incremented_value_substitution.apply(subrequests[i]);
+
+        /// The deltas of the subrequest are appended to the list.
+        auto & staging_deltas = storage.staging.deltas;
+        const bool had_deltas = !staging_deltas.empty();
+        const auto last_delta_before = had_deltas ? std::prev(staging_deltas.end()) : staging_deltas.end();
+
         Coordination::Error error = callOnConcreteRequestType(
-            *subrequests[i],
+            *subrequest_ptr,
             [&](const auto & subrequest)
             { return preprocess(subrequest, storage, session_id, check_acl, time, keeper_context); });
 
@@ -1747,6 +2041,11 @@ static Coordination::Error preprocess(
             storage.staging.deltas.emplace_back(storage.staging.zxid, FailedMultiDelta{ .failed_pos = i, .failed_pos_error = error });
             return error;
         }
+
+        if (error == Coordination::Error::ZOK)
+            incremented_value_substitution.update(
+                *subrequest_ptr,
+                KeeperStorage::DeltaRange{had_deltas ? std::next(last_delta_before) : staging_deltas.begin(), staging_deltas.end()});
 
         storage.staging.deltas.emplace_back(storage.staging.zxid, SubDeltaEnd{});
     }
@@ -1841,11 +2140,15 @@ process(const Coordination::ZooKeeperMultiRequest & zk_request, Storage & storag
         return response;
     }
 
+    IncrementedValueSubstitution incremented_value_substitution;
+
     for (const auto & multi_subrequest : subrequests)
     {
         auto subdeltas = extractSubdeltas(deltas);
+        const auto subrequest_ptr = incremented_value_substitution.apply(multi_subrequest);
+        incremented_value_substitution.update(*subrequest_ptr, subdeltas);
         response->responses.push_back(callOnConcreteRequestType(
-            *multi_subrequest, [&](const auto & subrequest) { return process(subrequest, storage, std::move(subdeltas), session_id); }));
+            *subrequest_ptr, [&](const auto & subrequest) { return process(subrequest, storage, std::move(subdeltas), session_id); }));
     }
 
     /// Every delta of the transaction belongs to one of the subrequests above. Deltas left after the
@@ -1888,11 +2191,14 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
     const auto & subrequests = zk_request.requests;
     Int64 total_removed_watches = 0;
+    IncrementedValueSubstitution incremented_value_substitution;
     for (const auto & generic_request : subrequests)
     {
         auto subdeltas = extractSubdeltas(deltas);
+        const auto subrequest_ptr = incremented_value_substitution.apply(generic_request);
+        incremented_value_substitution.update(*subrequest_ptr, subdeltas);
         auto responses = callOnConcreteRequestType(
-            *generic_request,
+            *subrequest_ptr,
             [&](const auto & subrequest)
             {
                 auto [rsp, removed_watches] = processWatches(subrequest, subdeltas, storage, session_id);
@@ -2502,7 +2808,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
     /// One `keeper.read.process` span and one `keeper_read_process_time_milliseconds` sample per client
     /// request (a `MultiRead` counts once, not once per subrequest). They are recorded on this thread
     /// after the batch is processed or fails, not on the pool threads: there `Metric::observe` would contend on shared
-    /// atomics, and subrequests of one `MultiRead` would race on the `spans` of the parent.
+    /// atomics.
     /// All requests of the batch get the same interval: from the batch start to the end of its processing.
     /// Iterate over `requests` and not over `tasks`: a `MultiRead` without subrequests has no task.
     const auto record_read_process_spans = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
@@ -2511,9 +2817,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         for (const auto & request_for_session : requests)
         {
             const Coordination::ZooKeeperRequestPtr & zk_request = request_for_session.request;
-            zk_request->spans.maybeInitialize(KeeperSpan::ReadProcess, zk_request->tracing_context.get(), start_time_us);
-            zk_request->spans.maybeFinalize(
+            ZooKeeperOpentelemetrySpans::record(
                 KeeperSpan::ReadProcess,
+                zk_request->tracing_context.get(),
+                start_time_us,
                 [&]
                 {
                     return std::vector<OpenTelemetry::SpanAttribute>{

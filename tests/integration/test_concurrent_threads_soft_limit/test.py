@@ -5,6 +5,7 @@ import pytest
 
 from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
@@ -402,3 +403,71 @@ def test_concurrent_threads_soft_limit_upscale_after_release(started_cluster):
             for thread in (background, foreground):
                 if thread.ident is not None:
                     thread.join()
+
+
+# A streaming INSERT that gets only its non-competing slot has a single pipeline thread. This thread has to write
+# the rows already received before it waits for the next rows of the client.
+# `http_receive_timeout` in `users.xml` is longer than the test waits: rows written because the read failed do not count.
+@pytest.mark.parametrize("source", ["plain", "input"])
+def test_concurrent_threads_soft_limit_streaming_insert(started_cluster, source):
+    table = f"streaming_insert_{source}"
+    select = "SELECT x FROM input('x UInt64')" if source == "input" else ""
+    background_id = f"background_query_{table}"
+    acquired_slots = "SELECT value FROM system.metrics WHERE metric = 'ConcurrencyControlAcquired'"
+    send_the_rest = threading.Event()
+    responses = []
+
+    def background_query():
+        try:
+            node4.query("SELECT count(*) FROM numbers_mt(1e13) SETTINGS max_threads=100", query_id=background_id)
+        except QueryRuntimeException:
+            pass
+
+    def rows():
+        yield "".join(f"{x}\n" for x in range(100)).encode()
+        send_the_rest.wait()
+        yield "".join(f"{x}\n" for x in range(100, 104)).encode()
+
+    # The body is a generator, so it is sent with chunked encoding.
+    def streaming_insert():
+        params = {
+            "query": f"INSERT INTO {table} {select} FORMAT TSV",
+            "max_threads": 4,
+            "max_insert_threads": 2,
+            "max_insert_threads_min_free_memory_per_thread": 0,
+            "async_insert": 0,
+            "min_insert_block_size_rows": 0,
+            "min_insert_block_size_bytes": 0,
+            "input_format_connection_handling": 1,
+            "input_format_max_block_wait_ms": 500,
+        }
+        responses.append(node4.http_request("", method="POST", params=params, data=rows()))
+
+    background = threading.Thread(target=background_query)
+    foreground = threading.Thread(target=streaming_insert)
+
+    node4.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node4.query(f"CREATE TABLE {table} (x UInt64) ENGINE = MergeTree ORDER BY x")
+    try:
+        background.start()
+        assert_eq_with_retry(node4, acquired_slots, "10", retry_count=120)
+
+        foreground.start()
+        assert_eq_with_retry(node4, f"SELECT count() FROM {table}", "100", retry_count=120)
+
+        # The INSERT did not get a slot from the background query.
+        assert node4.query(acquired_slots) == "10\n"
+
+        send_the_rest.set()
+        foreground.join()
+        assert [(response.status_code, response.text) for response in responses] == [(200, "")]
+        assert node4.query(f"SELECT count() FROM {table}") == "104\n"
+    finally:
+        send_the_rest.set()
+        try:
+            node4.query(f"KILL QUERY WHERE query_id = '{background_id}' SYNC")
+        finally:
+            for thread in (background, foreground):
+                if thread.ident is not None:
+                    thread.join()
+    node4.query(f"DROP TABLE {table} SYNC")

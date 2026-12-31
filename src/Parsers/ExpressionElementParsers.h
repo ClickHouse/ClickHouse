@@ -13,6 +13,7 @@ namespace DB
 {
 
 class ASTLiteral;
+class ASTWithAlias;
 
 /** The SELECT or EXPLAIN subquery, in parentheses.
   */
@@ -138,9 +139,8 @@ public:
     static constexpr auto AllTransformers
         = ColumnTransformers{ColumnTransformer::APPLY, ColumnTransformer::EXCEPT, ColumnTransformer::REPLACE};
 
-    explicit ParserColumnsTransformers(ColumnTransformers allowed_transformers_ = AllTransformers, bool is_strict_ = false)
+    explicit ParserColumnsTransformers(ColumnTransformers allowed_transformers_ = AllTransformers)
         : allowed_transformers(allowed_transformers_)
-        , is_strict(is_strict_)
     {
     }
 
@@ -150,7 +150,6 @@ protected:
     [[nodiscard]] const char * getName() const override { return "COLUMNS transformers"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     ColumnTransformers allowed_transformers;
-    bool is_strict;
 };
 
 
@@ -456,6 +455,9 @@ private:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
+/// Sets an alias parsed by `ParserAlias` on `node`, replacing a previous alias of either kind.
+void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias);
+
 
 /** Prepared statements.
   * Parse query with parameter expression {name:type}.
@@ -616,6 +618,9 @@ struct LiteralAsText
     bool all_non_negative = true;
     /// It holds a `NULL`, which only a `Nullable` target reads back.
     bool has_null = false;
+    /// It holds a round bracket, which the text keeps as a tuple even where the expression parser reads it as a
+    /// parenthesized expression: `[(1)]` is the array `[1]` in an expression.
+    bool has_round_bracket = false;
 };
 
 /** Reads a literal - a number, or an array or a tuple of numbers, strings and `NULL`s - as text, leaving

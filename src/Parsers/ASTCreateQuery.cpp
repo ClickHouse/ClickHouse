@@ -371,6 +371,15 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
 
     if (columns)
     {
+        if (s.align_column_types && !s.one_line)
+        {
+            for (const auto & column : columns->children)
+            {
+                if (const auto * col = column->as<ASTColumnDeclaration>())
+                    frame.column_name_max_width = std::max(frame.column_name_max_width, col->getFormattedNameWidth(s));
+            }
+        }
+
         for (const auto & column : columns->children)
         {
             auto elem = make_intrusive<ASTColumnsElement>();
