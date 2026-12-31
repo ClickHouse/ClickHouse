@@ -731,7 +731,7 @@ private:
                 "or add aliases to the expressions with subqueries in the view",
                 view_id.getNameForLogs());
 
-        const auto target_columns = inner_metadata->getColumns().getOrdinary();
+        const auto target_columns = inner_metadata->getColumns().getInsertable();
         for (size_t i = 0; i < columns.size(); ++i)
         {
             auto & name = columns[i].name;

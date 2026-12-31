@@ -7,6 +7,7 @@ DROP TABLE IF EXISTS dropped;
 DROP TABLE IF EXISTS src_dropped;
 DROP TABLE IF EXISTS rmv_to_src;
 DROP TABLE IF EXISTS rmv_from_src;
+DROP TABLE IF EXISTS mv_ephemeral;
 DROP TABLE IF EXISTS mv_by_value;
 DROP TABLE IF EXISTS mv_cte;
 DROP TABLE IF EXISTS mv_union;
@@ -93,6 +94,11 @@ CREATE TABLE dst_by_value (a Int32, `1` UInt8 DEFAULT 77, `in(1, _subquery_1)` U
 CREATE MATERIALIZED VIEW mv_by_value TO dst_by_value AS SELECT a, EXISTS (SELECT a FROM t2) FROM src
     SETTINGS allow_materialized_view_with_bad_select = 1;
 
+-- The value is used only by the `DEFAULT` of another column.
+CREATE MATERIALIZED VIEW mv_ephemeral
+    (a Int32, `in(1, _subquery_1)` UInt8 EPHEMERAL, e UInt8 DEFAULT `in(1, _subquery_1)`) ENGINE = MergeTree ORDER BY a AS
+    SELECT a, EXISTS (SELECT a FROM t2) FROM src;
+
 INSERT INTO src SETTINGS execute_exists_as_scalar_subquery = 1 VALUES (1, 2);
 INSERT INTO src SETTINGS execute_exists_as_scalar_subquery = 0 VALUES (2, 3);
 
@@ -108,6 +114,7 @@ SELECT 'mv_folded', * FROM mv_folded ORDER BY a;
 SELECT 'mv_union', * FROM mv_union ORDER BY a;
 SELECT 'mv_cte', * FROM mv_cte ORDER BY a;
 SELECT 'mv_by_value', *, `in(1, _subquery_1)` FROM dst_by_value ORDER BY a;
+SELECT 'mv_ephemeral', * FROM mv_ephemeral ORDER BY a;
 
 SET execute_exists_as_scalar_subquery = 1;
 
@@ -143,6 +150,7 @@ DROP TABLE mv_dropped;
 DROP TABLE src_dropped;
 DROP TABLE rmv_to_src;
 DROP TABLE rmv_from_src;
+DROP TABLE mv_ephemeral;
 DROP TABLE mv_by_value;
 DROP TABLE mv_cte;
 DROP TABLE mv_union;

@@ -24,6 +24,8 @@ mv_cte	1	6
 mv_cte	2	6
 mv_by_value	1	1	5
 mv_by_value	2	77	1
+mv_ephemeral	1	1
+mv_ephemeral	2	1
 mv_to after refresh	3	1	0
 mv_chained after refresh	3	1
 mv_own after refresh	3	1	3
