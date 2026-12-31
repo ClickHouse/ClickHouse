@@ -117,8 +117,9 @@ public:
         IS_NULL,
     };
 
-    PredicateLeaf(Operator op_, PredicateDataType type_, UInt64 column_id_, VectorWithMemoryTracking<Literal> literals_)
-        : op(op_), type(type_), column_id(column_id_), literals(std::move(literals_)) {}
+    PredicateLeaf(
+        Operator op_, PredicateDataType type_, UInt64 column_id_, VectorWithMemoryTracking<Literal> literals_, bool skip_bloom_filter_ = false)
+        : op(op_), type(type_), skip_bloom_filter(skip_bloom_filter_), column_id(column_id_), literals(std::move(literals_)) {}
 
     [[nodiscard]] UInt64 getColumnId() const { return column_id; }
     [[nodiscard]] PredicateDataType getType() const { return type; }
@@ -135,6 +136,7 @@ private:
 
     Operator op;
     PredicateDataType type;
+    bool skip_bloom_filter;
     UInt64 column_id;
     VectorWithMemoryTracking<Literal> literals;
 };
@@ -168,9 +170,10 @@ public:
     SearchArgumentBuilder & literal(TruthValue value);
     SearchArgumentBuilder & lessThan(UInt64 column_id, PredicateDataType type, Literal value);
     SearchArgumentBuilder & lessThanEquals(UInt64 column_id, PredicateDataType type, Literal value);
-    SearchArgumentBuilder & equals(UInt64 column_id, PredicateDataType type, Literal value);
+    SearchArgumentBuilder & equals(UInt64 column_id, PredicateDataType type, Literal value, bool skip_bloom_filter = false);
     SearchArgumentBuilder & nullSafeEquals(UInt64 column_id, PredicateDataType type, Literal value);
-    SearchArgumentBuilder & in(UInt64 column_id, PredicateDataType type, const VectorWithMemoryTracking<Literal> & values);
+    SearchArgumentBuilder & in(
+        UInt64 column_id, PredicateDataType type, const VectorWithMemoryTracking<Literal> & values, bool skip_bloom_filter = false);
     SearchArgumentBuilder & isNull(UInt64 column_id, PredicateDataType type);
     SearchArgumentBuilder & between(UInt64 column_id, PredicateDataType type, Literal lower, Literal upper);
 
