@@ -13,9 +13,12 @@
 #include <IO/WriteBufferFromArena.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
+#include <algorithm>
 #include <base/defines.h>
+#include <base/unit.h>
 #include <Common/AlignedBuffer.h>
 #include <Common/Arena.h>
+#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/SipHash.h>
@@ -543,8 +546,29 @@ size_t ColumnAggregateFunction::serializedSizeEstimate() const
     /// Sum the exact serialized size of every state instead. States are immutable on the write path, so
     /// serializing them here is safe even if they live in shared arenas.
     NullWriteBuffer out;
-    for (size_t i = 0; i < rows; ++i)
-        func->serialize(data[i], out, version);
+
+    /// Many rows may point to one large state, so this loop can take far longer than creating the column did.
+    static constexpr size_t cancellation_check_interval_bytes = 1_MiB;
+    size_t next_cancellation_check = cancellation_check_interval_bytes;
+
+    /// Large states are serialized one by one. For small states even a comparison per state is measurable in a merge.
+    static constexpr size_t max_batch_rows = 16;
+    size_t batch_rows = 1;
+
+    for (size_t row = 0; row < rows;)
+    {
+        const size_t batch_end = std::min(rows, row + batch_rows);
+        func->serializeBatch(data, row, batch_end, out, version);
+        row = batch_end;
+        batch_rows = max_batch_rows;
+
+        if (out.count() >= next_cancellation_check)
+        {
+            CurrentThread::checkIfNotCancelled();
+            next_cancellation_check = out.count() + cancellation_check_interval_bytes;
+            batch_rows = 1;
+        }
+    }
 
     return ptr_bytes + out.count();
 }
