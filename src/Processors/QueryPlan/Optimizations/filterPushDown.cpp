@@ -1232,6 +1232,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         cross_type_equivalent_columns,
         null_rejecting_equivalent_columns,
         equivalent_expression_nodes,
+        left_stream_filter_push_down_input_columns_available,
+        right_stream_filter_push_down_input_columns_available,
         left_stream_only_matched,
         right_stream_only_matched,
         filter_is_always_false);

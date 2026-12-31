@@ -3297,6 +3297,14 @@ void ActionsDAG::mergeInplace(ActionsDAG && second)
     mergeInplace(std::move(second), inputs_map, false);
 }
 
+static auto rebuildIndexHint(const FunctionIndexHint & hint, ActionsDAG && arguments)
+{
+    auto rebuilt = std::make_shared<FunctionIndexHint>();
+    rebuilt->setActions(std::move(arguments));
+    rebuilt->setImplied(hint.isImplied());
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(rebuilt));
+}
+
 /// An implied hint in `second_nodes` reads the outputs of the first DAG by name, like the inputs of the second DAG:
 /// rebind it to what computes them, or drop it if a name has another type there.
 static void rebindImpliedIndexHints(ActionsDAG::Nodes & second_nodes, const ActionsDAG::NodeRawConstPtrs & first_outputs)
@@ -3337,10 +3345,7 @@ static void rebindImpliedIndexHints(ActionsDAG::Nodes & second_nodes, const Acti
                 rebound_actions = ActionsDAG::merge(std::move(prefix), index_hint->getActions().clone());
         }
 
-        auto rebound = std::make_shared<FunctionIndexHint>();
-        rebound->setActions(std::move(rebound_actions));
-        rebound->setImplied(true);
-        node.function_base = FunctionToOverloadResolverAdaptor(std::move(rebound)).build({});
+        node.function_base = rebuildIndexHint(*index_hint, std::move(rebound_actions))->build({});
         node.function = node.function_base->prepare({});
     }
 }
@@ -4464,6 +4469,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const NameSet & cross_type_equivalent_columns,
     const NameSet & null_rejecting_equivalent_columns,
     const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
+    bool left_stream_push_down_enabled,
+    bool right_stream_push_down_enabled,
     bool keep_runtime_filters_out_of_left_stream,
     bool keep_runtime_filters_out_of_right_stream,
     bool filter_is_always_false)
@@ -4612,8 +4619,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     /// getConjunctionNodes() classifies a conjunct as pushable to a side when all of its inputs are
     /// allowed inputs of that side. A conjunct with no inputs (a pure constant such as a literal `1`
     /// or a folded `NULL`) satisfies this trivially, so it is classified as pushable to EVERY side,
-    /// including a side that is disabled for push-down. A side is disabled exactly when its allowed
-    /// input set is empty, which is how the non-preserved side of an OUTER join is modeled. Pushing a
+    /// including a side that is disabled for push-down. Use the join's eligibility flags: even an enabled
+    /// side can have no input nodes when only an indexHint argument DAG reads its columns. Pushing a
     /// constant to a non-preserved side and dropping it from the post-join filter is wrong: a falsy or
     /// NULL constant filters out that side's input, the OUTER join then fabricates non-matched rows
     /// with the side's columns defaulted, and those rows escape the now constant-free post-join filter.
@@ -4633,9 +4640,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         }
         conjunctions.allowed = std::move(kept);
     };
-
-    const bool left_stream_push_down_enabled = !left_stream_allowed_nodes.empty();
-    const bool right_stream_push_down_enabled = !right_stream_allowed_nodes.empty();
 
     /// If no row passes the filter, the join output is already empty once a side that may be filtered
     /// receives it, so a disabled side can receive the no-input conjuncts too and is not read in vain.
@@ -5126,10 +5130,7 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
                                     replacement_lookup,
                                     false /*single_output_condition_node*/);
 
-                            auto index_hint_function_clone = std::make_shared<FunctionIndexHint>();
-                            index_hint_function_clone->setActions(std::move(index_hint_filter_dag));
-                            index_hint_function_clone->setImplied(index_hint->isImplied());
-                            function_overload_resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(index_hint_function_clone));
+                            function_overload_resolver = rebuildIndexHint(*index_hint, std::move(index_hint_filter_dag));
                             /// Keep the unique name like "indexHint(foo)" instead of replacing it
                             /// with "indexHint()". Otherwise index analysis (which does look at
                             /// indexHint arguments that we're hiding here) will get confused by the
@@ -5197,10 +5198,7 @@ void ActionsDAG::remapIndexHintInputs(const UnorderedMapWithMemoryTracking<std::
         if (!arguments)
             continue;
 
-        auto remapped = std::make_shared<FunctionIndexHint>();
-        remapped->setActions(std::move(*arguments));
-        remapped->setImplied(hint->isImplied());
-        node.function_base = FunctionToOverloadResolverAdaptor(std::move(remapped)).build({});
+        node.function_base = rebuildIndexHint(*hint, std::move(*arguments))->build({});
         node.function = node.function_base->prepare({});
     }
 }

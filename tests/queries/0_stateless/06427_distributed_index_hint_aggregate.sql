@@ -30,6 +30,13 @@ SELECT sum(v) FROM t_hint_left WHERE indexHint(a < 50);
 SELECT countIf(indexHint(a < 50)), sum(a) FROM t_hint_left;
 SELECT countIf(endsWith(explain, 'Output: v')) FROM (EXPLAIN actions = 1 SELECT sum(v) FROM t_hint_left WHERE indexHint(a < 50));
 
+-- An eligible side can contribute only hidden hint inputs to the filter DAG.
+SELECT sum(x.v) FROM t_hint_left AS x JOIN t_hint_right AS y ON x.k = y.k WHERE indexHint(y.a < 50);
+SELECT sum(y.v) FROM t_hint_left AS x JOIN t_hint_right AS y ON x.k = y.k WHERE indexHint(x.a < 50);
+-- A hint must not prune the non-preserved side of an outer join.
+SELECT sum(y.v) FROM t_hint_left AS x LEFT JOIN t_hint_right AS y ON x.k = y.k WHERE indexHint(y.a < 50);
+SELECT sum(x.v) FROM t_hint_left AS x RIGHT JOIN t_hint_right AS y ON x.k = y.k WHERE indexHint(x.a < 50);
+
 DROP TABLE t_hint_left;
 DROP TABLE t_hint_right;
 
