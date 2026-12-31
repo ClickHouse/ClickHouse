@@ -422,7 +422,12 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
         const bool result_is_nullable = result_type->isNullable();
 
-        if (!result_is_nullable)
+        /// A function that declines execution on default arguments can throw for the value behind a NULL, so it is not executed
+        /// on the rows with NULL. Their result is NULL, or the default if the result type cannot be `Nullable`.
+        const bool must_filter_null_rows
+            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
+
+        if (!result_is_nullable && !must_filter_null_rows)
         {
             /// The result type cannot be Nullable (e.g. `Array`, `Tuple`, `Map`).
             /// The framework convention here is `f(default(input))` for null rows: the function
@@ -437,18 +442,6 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
             return executeWithoutLowCardinalityColumns(patched_columns, temporary_result_type, input_rows_count, dry_run, profile...);
         }
-
-        /// A function that declines execution on default arguments must not be executed on the rows
-        /// behind a NULL either. `createBlockWithNestedColumns` does not overwrite those rows, so the
-        /// nested column keeps whatever it holds there - for a column that was built as `Nullable`
-        /// from the start that is the type's default value - and a function that throws on it fails
-        /// on entirely valid data, e.g. `parseDateTime` over a `Nullable(String)` containing a NULL.
-        /// The result for those rows is masked out by [[wrapInNullable]] anyway, so filter them out
-        /// before executing instead. This is only needed when the input really contains a NULL: an
-        /// argument that is `Nullable` but has no NULL in it keeps every regular path, including the
-        /// numeric fast path below.
-        const bool must_filter_null_rows
-            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
 
         bool all_columns_constant = true;
         bool all_numeric_types = true;
@@ -563,8 +556,16 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 col.column = col.column->filter(filter_mask, rows_without_nulls);
 
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, rows_without_nulls, dry_run, profile...);
+
+            /// Without a null map the filtered out rows are visible, and `ColumnConst::expand` would repeat the constant in them.
+            if (!result_is_nullable)
+                res = res->convertToFullColumnIfConst();
+
             auto mutable_res = IColumn::mutate(std::move(res));
             mutable_res->expand(filter_mask, false);
+
+            if (!result_is_nullable)
+                return mutable_res;
 
             auto new_res = wrapInNullable(std::move(mutable_res), std::move(result_null_map));
             return new_res;
@@ -1239,10 +1240,8 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         {
             Block nested_columns = createBlockWithNestedColumns(arguments);
             auto return_type = getReturnTypeImpl(ColumnsWithTypeAndName(nested_columns.begin(), nested_columns.end()));
-            /// If the return type cannot be Nullable (e.g. Array, Tuple, Map),
-            /// return it as-is. For null input rows, the function will be evaluated
-            /// over the default values of the nested column and produce the corresponding default result
-            /// (e.g. an empty array), instead of failing the type check.
+            /// If the return type cannot be Nullable (e.g. Array, Map), return it as-is, instead of failing the type check.
+            /// `defaultImplementationForNulls` defines the result for the rows with NULL.
             return makeNullableSafe(return_type);
         }
     }
