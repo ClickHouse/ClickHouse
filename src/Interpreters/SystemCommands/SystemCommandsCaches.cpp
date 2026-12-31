@@ -14,6 +14,7 @@
 #include <Interpreters/JIT/CHJIT.h>
 #include <Interpreters/JIT/CompileRegexp.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/ColumnsDescription.h>
@@ -404,6 +405,11 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryConditionCache();
     });
 
+    factory.registerSimpleCommand(Type::CLEAR_AUTOMATIC_PARALLEL_REPLICAS_CACHES, AccessType::SYSTEM_DROP_AUTOMATIC_PARALLEL_REPLICAS_CACHES, [](ASTSystemQuery &, SystemCommandContext &)
+    {
+        getRuntimeDataflowStatisticsCache().clear();
+    });
+
     factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearAICallResultCache();
@@ -537,9 +543,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
                     size_t i = 0;
                     /// `file_segment.path` already reflects the real on-disk name (including the
                     /// size suffix for downloaded segments); do not recompute it from the offset.
-                    res_columns[i++]->insert(cache_name);
-                    res_columns[i++]->insert(file_segment.path);
-                    res_columns[i++]->insert(file_segment.downloaded_size);
+                    res_columns[i]->insert(cache_name);
+                    ++i;
+                    res_columns[i]->insert(file_segment.path);
+                    ++i;
+                    res_columns[i]->insert(file_segment.downloaded_size);
+                    ++i;
                 }
             };
 

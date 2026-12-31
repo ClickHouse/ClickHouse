@@ -43,7 +43,7 @@ StreamOrderUse getStreamOrderUse(const IQueryPlanStep & step, size_t child)
 
     if (const auto * join = typeid_cast<const JoinStep *>(&step))
     {
-        if (join->swap_streams || join->getJoin()->pipelineType() == JoinPipelineType::YShaped || !join->primary_key_sharding.empty())
+        if (join->getJoin()->pipelineType() == JoinPipelineType::YShaped || !join->primary_key_sharding.empty())
             return StreamOrderUse::Required;
         /// The right input fills the join, the left one is joined block by block.
         return child == 1 ? StreamOrderUse::Ignored : StreamOrderUse::PassedOn;
@@ -53,7 +53,7 @@ StreamOrderUse getStreamOrderUse(const IQueryPlanStep & step, size_t child)
     {
         /// Without keys the result is never two-level, so the memory efficient merge waits for every input.
         if (!merging_aggregated->memoryBoundMergingWillBeUsed()
-            && (!merging_aggregated->isMemoryEfficient() || merging_aggregated->getParams().keys.empty()))
+            && (!merging_aggregated->isMemoryEfficient() || merging_aggregated->getDescription().keys.empty()))
             return StreamOrderUse::Ignored;
         return StreamOrderUse::Required;
     }

@@ -28,10 +28,14 @@ void StorageSystemUserDirectories::fillData(MutableColumns & res_columns, Contex
     auto storages = access_control.getStorages();
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_type = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_params = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_precedence = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_type = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_params = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_precedence = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_row = [&](const IAccessStorage & storage, size_t precedence)
     {

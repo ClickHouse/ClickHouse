@@ -209,7 +209,7 @@ def test_table_of_version_5():
     assert data == {"cpu_usage": ALL_METADATA["cpu_usage"]}
 
 
-# The endpoint reads the metric families through `timeSeriesMetricFamilies` as the user of the request,
+# The endpoint reads the metric families through `timeSeriesFindMetricFamilies` as the user of the request,
 # so it needs `SHOW COLUMNS` on the TimeSeries table, which `SELECT` on the table implies.
 def test_metadata_requires_show_columns():
     node.query("DROP USER IF EXISTS metadata_reader")
