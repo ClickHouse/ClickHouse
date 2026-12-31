@@ -69,12 +69,16 @@ names that only look like a column do not read it
 2	1
 1	6
 2	6
+1	6
+2	6
 1	1
 2	2
 1	20
 2	40
 1	1
 2	1
+1	6
+2	6
 alias over a nondeterministic function is not applied on the fly
 1
 2

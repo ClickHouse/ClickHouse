@@ -5,7 +5,8 @@
 -- A pending command may name things that are not storage columns: an ALIAS column, a lambda
 -- parameter, an alias defined in the expression, a table-qualified name, a flattened Nested group.
 -- On-fly reads must resolve them to the storage columns they read, and close over the earlier
--- commands that write those columns. Each case is read once on the fly and once materialized.
+-- commands that write those columns. Each case is read on the fly and, where a background mutation
+-- can apply it, once materialized.
 
 SET alter_sync = 0, mutations_sync = 0;
 SET apply_mutations_on_fly = 1;
@@ -200,7 +201,7 @@ CREATE TABLE t_shadow
 (
     id UInt8, a Array(UInt32), tup Tuple(x UInt64, y UInt64),
     x UInt64, y UInt64, t_shadow UInt64, b UInt64, d UInt64, e UInt64,
-    `_part` Nested(a UInt64), p UInt8
+    `_part` Nested(a UInt64), p UInt8, `x.y` UInt64, q UInt64
 )
 ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_shadow (id, a, tup) VALUES (1, [1, 2], (10, 20)), (2, [3], (30, 40));
@@ -208,14 +209,18 @@ SYSTEM STOP MERGES t_shadow;
 
 -- Fails when applied, so a read that pulls it in fails too.
 ALTER TABLE t_shadow UPDATE
-    x = x + throwIf(1), y = y + throwIf(1), t_shadow = t_shadow + throwIf(1), `_part.a` = [throwIf(1)]
+    x = x + throwIf(1), y = y + throwIf(1), t_shadow = t_shadow + throwIf(1), `_part.a` = [throwIf(1)],
+    `x.y` = `x.y` + throwIf(1)
 WHERE 1;
-ALTER TABLE t_shadow UPDATE b = arraySum(arrayMap(x -> x * 2, a)), d = t_shadow.id, e = tup.y, p = notEmpty(_part) WHERE 1;
+ALTER TABLE t_shadow UPDATE b = arraySum(arrayMap(x -> x * 2, a)), d = t_shadow.id, e = tup.y, p = notEmpty(_part),
+    q = arraySum(arrayMap(`x.y` -> x.y * 2, a))
+WHERE 1;
 SELECT id, x FROM t_shadow ORDER BY id; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 SELECT id, b FROM t_shadow ORDER BY id;
 SELECT id, d FROM t_shadow ORDER BY id;
 SELECT id, e FROM t_shadow ORDER BY id;
 SELECT id, p FROM t_shadow ORDER BY id;
+SELECT id, q FROM t_shadow ORDER BY id;
 
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_shadow' AND command LIKE '%throwIf%' SYNC FORMAT Null;
 SYSTEM START MERGES t_shadow;
@@ -224,6 +229,7 @@ SELECT id, b FROM t_shadow ORDER BY id;
 SELECT id, d FROM t_shadow ORDER BY id;
 SELECT id, e FROM t_shadow ORDER BY id;
 SELECT id, p FROM t_shadow ORDER BY id;
+SELECT id, q FROM t_shadow ORDER BY id;
 
 DROP TABLE t_shadow;
 
@@ -278,7 +284,8 @@ DROP TABLE IF EXISTS t_prefix;
 CREATE TABLE t_prefix
 (
     id UInt8, zzz UInt64, t_prefix UInt64 ALIAS id * 2, `n.a` Array(UInt8), `n.scalar` UInt64,
-    b UInt64, `n.c` Array(UInt8), `n.x.y` Array(UInt8), c UInt64, `t_prefix.n.x` Array(UInt8), d UInt64
+    b UInt64, `n.c` Array(UInt8), `n.x.y` Array(UInt8), c UInt64, `t_prefix.n.x` Array(UInt8), d UInt64,
+    `n.e` Array(UInt8) EPHEMERAL, `t_prefix.zzz` UInt64 EPHEMERAL
 )
 ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_prefix (id, zzz, `n.a`, `n.c`, `n.x.y`, `t_prefix.n.x`) VALUES (1, 1, [1], [1], [1], [0]), (2, 2, [2], [2], [2], [0]);
@@ -288,7 +295,7 @@ ALTER TABLE t_prefix UPDATE zzz = 10, `n.a` = [1, 2, 3], `n.c` = [1, 2, 3], `n.x
 -- Fails when applied, so a read that pulls it in fails too.
 ALTER TABLE t_prefix UPDATE `n.scalar` = `n.scalar` + throwIf(1), `t_prefix.n.x` = [throwIf(1)] WHERE 1;
 ALTER TABLE t_prefix UPDATE b = t_prefix.zzz, c = length(n), d = length(t_prefix.n) WHERE 1;
--- The ALIAS `t_prefix` has no element `zzz`, so `t_prefix.zzz` is the column `zzz`.
+-- The ALIAS `t_prefix` has no element `zzz` and an EPHEMERAL column cannot be read, so `t_prefix.zzz` is the column `zzz`.
 SELECT id, b FROM t_prefix ORDER BY id;
 -- `n` is the group of the Array columns `n.a`, `n.c` and `n.x.y`, and so is `t_prefix.n`.
 SELECT id, c FROM t_prefix ORDER BY id;

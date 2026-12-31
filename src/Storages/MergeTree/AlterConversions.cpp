@@ -764,7 +764,8 @@ public:
         {
             /// Inside a lambda body a name bound by it is the parameter, or a subcolumn of it, even if a column of that name exists.
             const auto & name_parts = identifier->name_parts;
-            if (name_parts.empty() || std::ranges::find(lambda_parameters, name_parts.front()) != lambda_parameters.end())
+            if (name_parts.empty() || std::ranges::contains(lambda_parameters, identifier->name())
+                || std::ranges::contains(lambda_parameters, name_parts.front()))
                 return;
 
             /// A name reads the columns of the one interpretation the analyzer binds, in its order: the whole name (first the name after
@@ -802,8 +803,7 @@ private:
             name += name_parts[i];
         }
 
-        const auto & columns_desc = metadata.getColumns();
-        if (const auto * column = columns_desc.tryGet(name))
+        if (const auto * column = tryGetReadableColumn(name))
         {
             addColumn(*column, columns);
             return true;
@@ -818,7 +818,7 @@ private:
         /// The shortest prefix that is a column whose type has the rest as a subcolumn, as the analyzer binds it.
         for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
         {
-            const auto * column = columns_desc.tryGet(String(column_name));
+            const auto * column = tryGetReadableColumn(String(column_name));
             if (column && column->type->tryGetSubcolumnType(subcolumn_name))
             {
                 addColumn(*column, columns);
@@ -832,9 +832,10 @@ private:
         /// A flattened Nested group is the Array columns `name.<suffix>` of the table.
         const String member_prefix = name + '.';
         bool found_member = false;
-        for (const auto & column : columns_desc)
+        for (const auto & column : metadata.getColumns())
         {
-            if (!column.name.starts_with(member_prefix) || !typeid_cast<const DataTypeArray *>(column.type.get()))
+            if (column.default_desc.kind == ColumnDefaultKind::Ephemeral || !column.name.starts_with(member_prefix)
+                || !typeid_cast<const DataTypeArray *>(column.type.get()))
                 continue;
             if (!allow_compound_nested_members && column.name.find('.', member_prefix.size()) != String::npos)
                 continue;
@@ -842,6 +843,13 @@ private:
             found_member = true;
         }
         return found_member;
+    }
+
+    /// EPHEMERAL columns exist only in INSERT, so the analyzer does not bind names to them.
+    [[nodiscard]] const ColumnDescription * tryGetReadableColumn(const String & name) const
+    {
+        const auto * column = metadata.getColumns().tryGet(name);
+        return column && column->default_desc.kind != ColumnDefaultKind::Ephemeral ? column : nullptr;
     }
 
     void addColumn(const ColumnDescription & column, NameOrderedSet & columns)
