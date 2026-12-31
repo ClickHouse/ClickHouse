@@ -366,13 +366,18 @@ namespace
 /// estimate of the read bounds these numbers. A read without a row estimate, whose filter is estimated neither by the
 /// index nor by statistics, gets none: nothing bounds a number from before the filter, and the readers of the column
 /// statistics would take it as that of the rows the filter keeps.
+///
+/// Only the columns whose statistics are used, `RelationStatsOptions::required_columns`, get one: the estimate may read
+/// the dictionaries of `LowCardinality` columns, which should not happen for a column that is only read. A request of
+/// `ColumnStats::avg_bytes` only uses no numbers of distinct values at all.
 void addDistinctValuesFromMetadata(
     const ReadFromMergeTree & reading,
     const ReadFromMergeTree::AnalysisResultPtr & analyzed_result,
     const ConditionSelectivityEstimator * estimator,
+    const RelationStatsOptions & options,
     RelationStats & stats)
 {
-    if (!stats.estimated_rows)
+    if (!stats.estimated_rows || options.only_avg_bytes)
         return;
 
     const auto & settings = reading.getContext()->getSettingsRef();
@@ -381,8 +386,12 @@ void addDistinctValuesFromMetadata(
 
     Names column_names;
     for (const auto & column_name : reading.getAllColumnNames())
+    {
+        if (options.required_columns && !options.required_columns->contains(column_name))
+            continue;
         if (!stats.column_stats.contains(column_name) || (estimator && !estimator->hasCardinality(column_name)))
             column_names.push_back(column_name);
+    }
     if (column_names.empty())
         return;
 
@@ -785,7 +794,7 @@ std::optional<RelationStats> estimateDirectRelationStats(
                     .table_name = table_display_name,
                     .rows_exact = !coverage.mayDropRows(relation_profile.rows),
                     .source = RowEstimateSource::Statistics};
-                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), stats);
+                addDistinctValuesFromMetadata(*reading, analyzed_result, estimator.get(), options, stats);
                 coverage.recordIn(stats, relation_profile.rows);
                 LOG_TRACE(getLogger("optimizeJoin"), "estimate statistics {}", dumpRelationStatsForLogs(stats));
                 return stats;
@@ -811,7 +820,7 @@ std::optional<RelationStats> estimateDirectRelationStats(
                 .rows_exact = !coverage.mayDropRows(analyzed_result->selected_rows),
                 .source = RowEstimateSource::PrimaryIndex};
 
-        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, stats);
+        addDistinctValuesFromMetadata(*reading, analyzed_result, nullptr, options, stats);
         coverage.recordIn(stats, analyzed_result ? analyzed_result->selected_rows : 0);
         return stats;
     }
