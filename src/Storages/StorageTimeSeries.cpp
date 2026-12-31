@@ -68,6 +68,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_time_series_table;
 }
 
@@ -1001,6 +1002,20 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
     }
 }
 
+String StorageTimeSeries::getTargetDataPathInBackup(const IBackup & backup, const String & data_path_in_backup, ViewTarget::Kind target_kind)
+{
+    String kind_str{magic_enum::enum_name(target_kind)};
+    boost::algorithm::to_lower(kind_str);
+    String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
+    /// Support legacy backups where the samples folder was named "data" instead of "samples".
+    if (target_kind == ViewTarget::Samples && !backup.hasFiles(target_data_path))
+        target_data_path = joinBackupPath(data_path_in_backup, "data");
+    /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
+    if (target_kind == ViewTarget::MetricFamilies && !backup.hasFiles(target_data_path))
+        target_data_path = joinBackupPath(data_path_in_backup, "metrics");
+    return target_data_path;
+}
+
 void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> &)
 {
     checkTimeSeriesVersionIsSupported(*this);
@@ -1014,16 +1029,7 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
         if (isInnerTable(target_kind))
         {
             auto table = getTargetTable(target_kind, restorer.getContext());
-            String kind_str{magic_enum::enum_name(target_kind)};
-            boost::algorithm::to_lower(kind_str);
-            String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
-            /// Support legacy backups where the samples folder was named "data" instead of "samples".
-            if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = joinBackupPath(data_path_in_backup, "data");
-            /// Support backups where the metric families folder was named "metrics" instead of "metricfamilies".
-            if (target_kind == ViewTarget::MetricFamilies && !restorer.getBackup()->hasFiles(target_data_path))
-                target_data_path = joinBackupPath(data_path_in_backup, "metrics");
-            table->restoreDataFromBackup(restorer, target_data_path, {});
+            table->restoreDataFromBackup(restorer, getTargetDataPathInBackup(*restorer.getBackup(), data_path_in_backup, target_kind), {});
         }
     }
 }
@@ -1053,6 +1059,8 @@ void StorageTimeSeries::readImpl(
     auto read_context = Context::createCopy(local_context);
     /// The generated query names resolved tables: they are read as written.
     read_context->setAllowCompoundTableIdentifierQualification(false);
+    if (read_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        read_context->setSetting("enable_case_insensitive_syntax", false);
     read_context->applySettingsChanges(getSettingsForSelectFromTimeSeries(*getStorageSettings(), query_info.isFinal()));
 
     NameSet requested_columns{column_names.begin(), column_names.end()};

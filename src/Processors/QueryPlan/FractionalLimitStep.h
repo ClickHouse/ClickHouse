@@ -16,7 +16,7 @@ public:
         Float64 offset_fraction_,
         UInt64 offset = 0,
         bool with_ties_ = false, /// Limit with ties.
-        SortDescription description_ = {});
+        const SortDescription & description_ = {});
 
     [[nodiscard]] String getName() const override { return "FractionalLimit"; }
 
@@ -43,7 +43,7 @@ public:
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 
 private:
-    void updateOutputHeader() override { output_header = input_headers.front(); }
+    void updateOutputHeader() override;
 
     Float64 limit_fraction;
     Float64 offset_fraction;
@@ -51,7 +51,8 @@ private:
     UInt64 offset;
 
     bool with_ties;
-    const SortDescription description;
+    /// The columns `WITH TIES` compares rows by, as positions in the input header.
+    PositionalSortDescription description;
 };
 
 }

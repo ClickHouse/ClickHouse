@@ -5,6 +5,7 @@
 #include <optional>
 #include <string_view>
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/Credentials.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
@@ -82,12 +83,10 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
-#if USE_SSL
-#    include <Poco/Net/SecureStreamSocket.h>
-#    include <Poco/Net/SecureStreamSocketImpl.h>
-#    include <Common/Crypto/X509Certificate.h>
-#    include <openssl/rand.h>
-#endif
+#include <Poco/Net/SecureStreamSocket.h>
+#include <Poco/Net/SecureStreamSocketImpl.h>
+#include <Common/Crypto/X509Certificate.h>
+#include <openssl/rand.h>
 
 #include <Core/Protocol.h>
 #include <Storages/MergeTree/RequestResponse.h>
@@ -1896,7 +1895,6 @@ void TCPHandler::processTablesStatusRequest()
     ContextPtr context_to_resolve_table_names;
     if (is_interserver_mode)
     {
-#if USE_SSL
         if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_TABLES_STATUS)
         {
             std::string received_hash;
@@ -1951,12 +1949,6 @@ void TCPHandler::processTablesStatusRequest()
             /// no hash to bind the body to, so just read it.
             request.read(*in, client_tcp_protocol_version);
         }
-#else
-        if (!is_interserver_authenticated)
-            throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
-                "TablesStatusRequest requires interserver authentication");
-        request.read(*in, client_tcp_protocol_version);
-#endif
 
         /// In the interserver mode session context does not exist, because authentication is done for each query.
         /// We also cannot create query context earlier, because it cannot be created before authentication,
@@ -1977,6 +1969,14 @@ void TCPHandler::processTablesStatusRequest()
     for (const QualifiedTableName & table_name: request.tables)
     {
         auto resolved_id = context_to_resolve_table_names->tryResolveStorageID({table_name.database, table_name.table});
+        /// `ContextAccess::isGranted` would add every requested name to the session's `QueryPrivilegesInfo`,
+        /// which is shared between all sessions and queries, so check the access rights directly.
+        if (!is_interserver_mode
+            && (!resolved_id || !resolved_id.hasDatabase()
+                || !context_to_resolve_table_names->getAccess()->getAccessRightsWithImplicit()->isGranted(
+                AccessType::SHOW_TABLES, resolved_id.getDatabaseName(), resolved_id.getTableName())))
+            continue;
+
         StoragePtr table = DatabaseCatalog::instance().tryGetTable(resolved_id, context_to_resolve_table_names);
         if (!table)
             continue;
@@ -2299,14 +2299,12 @@ std::unique_ptr<Session> TCPHandler::makeSession()
     res->setConnectionClientVersion(client_version_major, client_version_minor, client_version_patch, client_tcp_protocol_version);
     res->setClientInterface(interface);
 
-#if USE_SSL
     /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
     if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
     {
         res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
         res->setTLSConnectionParameters(getTLSConnectionParameters(secure_socket->ssl()));
     }
-#endif
 
     return res;
 }
@@ -2322,10 +2320,9 @@ static constexpr size_t MAX_HELLO_STRING_SIZE = NativeProtocolHandshake::MAX_STR
   * secret hash of the query is checked, so bound them.
   */
 static constexpr size_t MAX_EXTRA_ROLES_SIZE = 1024 * 1024;
-/// Only read on the interserver path, which is compiled out without SSL.
-[[maybe_unused]] static constexpr size_t MAX_EXTRA_ROLES = 65536;
+static constexpr size_t MAX_EXTRA_ROLES = 65536;
 /// A role name is an identifier, and it is resized to its declared size before its value arrives.
-[[maybe_unused]] static constexpr size_t MAX_EXTRA_ROLE_NAME_SIZE = 64 * 1024;
+static constexpr size_t MAX_EXTRA_ROLE_NAME_SIZE = 64 * 1024;
 
 void TCPHandler::receiveHello()
 {
@@ -2462,7 +2459,6 @@ void TCPHandler::receiveHello()
     session = makeSession();
     const auto & client_info = session->getClientInfo();
 
-#if USE_SSL
     /// Authentication with SSL user certificate
     if (dynamic_cast<Poco::Net::SecureStreamSocketImpl*>(socket().impl()))
     {
@@ -2490,7 +2486,6 @@ void TCPHandler::receiveHello()
             }
         }
     }
-#endif
 
 #if USE_SSH
     /// Perform handshake for SSH authentication
@@ -2890,7 +2885,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     if (is_interserver_mode)
     {
         client_info.interface = ClientInfo::Interface::TCP_INTERSERVER;
-#if USE_SSL
 
         SecretString cluster_secret;
         try
@@ -2961,12 +2955,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         }
 
         is_interserver_authenticated = true;
-#else
-        auto exception = Exception(ErrorCodes::AUTHENTICATION_FAILED,
-            "Inter-server secret support is disabled, because ClickHouse was built without SSL library");
-        session->onAuthenticationFailure(/* user_name */ std::nullopt, getClientAddressNoThrow(), exception);
-        throw exception; /// NOLINT
-#endif
     }
     /// `TCP_INTERSERVER` passed with `ClientInfo` in a `Query` packet is not trusted:
     /// only a connection that uses the cluster secret is interserver.
