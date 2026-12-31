@@ -103,8 +103,8 @@ bool isThresholdTopKValueType(MergedValueBound bound, const DataTypePtr & type)
 
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & /*settings*/)
 {
-    /// A limit over a sort by one aggregate, with only pass-through expressions and an optional
-    /// range on that aggregate between the sort and the final aggregation.
+    /// A limit over a sort whose first key is an aggregate. Expressions must pass that key
+    /// through unchanged. A filter may restrict it to a leading range of the sort order.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
     if (!limit || parent_node->children.size() != 1)
         return 0;
@@ -126,11 +126,16 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         return 0;
 
     const auto & description = sorting->getSortDescription();
-    if (description.size() != 1 || description.front().with_fill)
+    if (description.empty() || std::ranges::any_of(description, &SortColumnDescription::with_fill))
         return 0;
 
     const bool ascending = description.front().direction > 0;
-    auto traced = description;
+
+    /// Only the leading aggregate sets the cutoff. The final sort resolves ties using all
+    /// remaining expressions, including those that depend on other aggregate results.
+    const auto ties = description.size() == 1 ? BucketTopK::Ties::KeepAny : BucketTopK::Ties::KeepAll;
+    SortDescription traced;
+    traced.push_back(description.front());
     constexpr size_t unlimited = std::numeric_limits<size_t>::max();
     QueryPlan::Node * node = sorting_node->children.front();
     if (!peelPassThroughExpressions(node, traced, unlimited))
@@ -159,14 +164,10 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     if (!aggregating)
         return 0;
 
-    const auto & params = aggregating->getParams();
+    const auto & aggregation = aggregating->getDescription();
     /// An in-order aggregation has no two-level conversion to run the selection in.
-    if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || params.overflow_row
-        || params.keys_size == 0)
-        return 0;
-
-    /// A group limit must see all groups, including those rejected by `HAVING`.
-    if (having && params.max_rows_to_group_by)
+    if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || aggregation.overflow_row
+        || aggregation.keys.empty())
         return 0;
 
     /// `Nullable` keys take both optimizations. A method of several keys stores the NULL flags in its keys.
@@ -176,13 +177,14 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// selection only: the threshold merge below does not serve them.
     const auto & header = node->step->getOutputHeader();
     bool has_low_cardinality_key = false;
-    for (const auto & key : params.keys)
+    for (const auto & key : aggregation.getKeyNames())
         if (typeid_cast<const DataTypeLowCardinality *>(header->getByName(key).type.get()))
             has_low_cardinality_key = true;
 
-    for (size_t i = 0; i < params.aggregates.size(); ++i)
+    const AggregateDescriptions aggregates = aggregation.getAggregateDescriptions();
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        const auto & aggregate = params.aggregates[i];
+        const auto & aggregate = aggregates[i];
         if (aggregate.column_name != traced.front().column_name)
             continue;
 
@@ -205,8 +207,8 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             /// never rises above the candidates, so the merge would degenerate into visiting
             /// every group. The extremum bounds are exact, but they converge only in the direction
             /// of the extremum itself: `max` descending and `min` ascending, where the merged value
-            /// of a group equals its best partial value, so the walk stops right after the
-            /// candidate heap fills. In the opposite direction (`max` ascending, `min` descending)
+            /// of a group equals its best partial value, so the walk stops once it has the
+            /// best groups and any required ties. In the opposite direction (`max` ascending, `min` descending)
             /// the merged value of a group is its worst partial value, which can sit far behind
             /// the partial values the walk pops, so the threshold stays open across several tables
             /// and the walk degenerates into visiting most of the groups.
@@ -227,7 +229,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         ///
         /// `AggregatingStep::serialize` does not write the selection. A distributed task, shard or
         /// replica optimizes the plan it receives and derives the selection itself.
-        aggregating->enableBucketTopK(BucketTopK::forAggregate(n, i, aggregate, description.front(), std::move(having)));
+        aggregating->enableBucketTopK(BucketTopK::forAggregate(n, i, aggregate, description.front(), std::move(having), ties));
         return 0;
     }
 
