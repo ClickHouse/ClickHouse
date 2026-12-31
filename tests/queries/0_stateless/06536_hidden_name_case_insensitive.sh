@@ -68,9 +68,10 @@ ${CLICKHOUSE_CLIENT} -mq "
 
 function run()
 {
-    local user=$1 name=$2 query=$3
+    # A message has the typed name or its lower case. The name of the hidden table in its own case must stay visible.
+    local user=$1 name=$2 query=$3 lower=${2,,}
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=$user&enable_case_insensitive_syntax=1" -d "${query//NAME/$name}" \
-        | sed -E "s/ \(version .*//; s/DB::Exception: //; s/$user/{user}/; s/Maybe you meant.*//; s/\b$db\.${name#*.}\b/{db}.{name}/Ig; s/\b${name#*.}\b/{name}/Ig; s/\b${name%.*}\b/{db}/Ig"
+        | sed -E "s/ \(version .*//; s/DB::Exception: //; s/$user/{user}/; s/Maybe you meant.*//; s/\b$db\.(${name#*.}|${lower#*.})\b/{db}.{name}/g; s/\b(${name#*.}|${lower#*.})\b/{name}/g; s/\b(${name%.*}|${lower%.*})\b/{db}/g"
 }
 
 function compare()

@@ -161,7 +161,7 @@ extern const int UNSUPPORTED_METHOD;
 extern const int INCOMPATIBLE_COLUMNS;
 extern const int ILLEGAL_PREWHERE;
 extern const int TOO_DEEP_RECURSION;
-extern const int NO_REMOTE_SHARD_AVAILABLE;
+extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -427,18 +427,20 @@ StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 
     return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
     {
-        const auto * view = table->as<StorageMaterializedView>();
-        if (!view)
-            return predicate(table);
-
         try
         {
-            return view->tryGetVisibleTargetTable() && predicate(table);
+            const auto * view = table->as<StorageMaterializedView>();
+            return (!view || view->tryGetVisibleTargetTable()) && predicate(table);
         }
-        catch (const Exception & e)
+        catch (...)
         {
-            if (e.code() != ErrorCodes::NO_REMOTE_SHARD_AVAILABLE)
+            /// Any error, because a `Buffer`, an `Alias` or a view asks the table behind it, which can be missing or in an external database.
+            const int code = getCurrentExceptionCode();
+            if (code == ErrorCodes::TOO_DEEP_RECURSION)
                 throw;
+            /// The table can still be read, so it cannot be left out. The original message can have the address of a server.
+            if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+                throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Memory limit exceeded while checking the tables of {}", getStorageID().getNameForLogs());
             return false;
         }
     });

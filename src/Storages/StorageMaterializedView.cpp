@@ -1491,8 +1491,8 @@ StoragePtr StorageMaterializedView::getTargetTable() const
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
-    if (isTargetInExternalDatabase())
-        return tryGetVisibleTargetTable();
+    if (isTargetInExternalDatabase() && isTargetHidden(getQueryContextOr(getContext())))
+        return nullptr;
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
 
@@ -1501,7 +1501,20 @@ StoragePtr StorageMaterializedView::tryGetVisibleTargetTable(ContextPtr local_co
     checkStackSize();
     if (isTargetHidden(local_context ? local_context : getQueryContextOr(getContext())))
         return nullptr;
-    return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+    const bool is_external = isTargetInExternalDatabase();
+    try
+    {
+        return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+    }
+    catch (...)
+    {
+        /// Any error of an external database can tell the address of its server to a user who only sees the view:
+        /// `Connection` adds the address also to the memory limit of this query.
+        /// The database can be dropped or replaced during the lookup.
+        if (!is_external && !isTargetInExternalDatabase())
+            throw;
+        return nullptr;
+    }
 }
 
 bool StorageMaterializedView::isTargetInExternalDatabase() const
@@ -1565,8 +1578,16 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
         access = std::make_shared<const ContextAccessWrapper>(access_control.getContextAccess(params), local_context);
     }
 
+    const auto rights = access->getAccessRightsWithImplicit();
+    const auto target_id = getTargetTableId();
     /// A read and a write use the columns of the target by the names of the columns of this view.
-    return !isAnyColumnVisible(*access->getAccessRightsWithImplicit(), getTargetTableId());
+    if (!isAnyColumnVisible(*rights, target_id))
+        return true;
+    if (isTargetInExternalDatabase())
+        return false;
+    /// The target can be another view, with other columns than this one.
+    const auto target = DatabaseCatalog::instance().tryGetTable(target_id, getContext());
+    return target && !target->isAnyColumnVisible(*rights, target_id);
 }
 
 bool StorageMaterializedView::isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const
@@ -1592,6 +1613,9 @@ void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_co
 void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
 {
     checkTargetIsNotHidden(local_context, AccessType::INSERT);
+    /// A lookup that fails is reported here, because the write of an asynchronous insert can come after the query has returned.
+    if (isTargetInExternalDatabase())
+        tryGetTargetTable();
 }
 
 void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_context) const

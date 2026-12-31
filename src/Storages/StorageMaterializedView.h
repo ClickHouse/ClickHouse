@@ -120,7 +120,8 @@ public:
     /// of which the definer can see no column, it is not done: `getTargetTable` throws, `tryGetTargetTable` returns null.
     StoragePtr getTargetTable() const;
     StoragePtr tryGetTargetTable() const;
-    /// For a question that does not read the view: a target of which the definer can see no column is the same as a missing one.
+    /// For a question that does not read the view: a target of which the definer can see no column, or whose external database
+    /// does not answer, is the same as a missing one.
     /// Without `local_context` it is the context of the current query, if any.
     StoragePtr tryGetVisibleTargetTable(ContextPtr local_context = nullptr) const;
     bool isTargetInExternalDatabase() const;
