@@ -112,6 +112,7 @@ NameSet getNonDeterministicDefaults(
     const std::function<bool(const String &)> & is_filled_from_default_in_some_part,
     ContextPtr context);
 
+/// The arrays of `columns_without_sizes` take no sizes from the other arrays of the block.
 void fillMissingColumns(
     Columns & res_columns,
     size_t num_rows,
@@ -122,6 +123,7 @@ void fillMissingColumns(
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
     const NameSet & additional_available_columns = {},
+    const NameSet & columns_without_sizes = {},
     const NameSet & columns_extracted_from_source = {});
 
 /// Whether `fillMissingColumns` may leave `column` unfilled for `evaluateMissingDefaults`.

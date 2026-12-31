@@ -1834,7 +1834,8 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             NameSet index_hint_inputs;
             auto identifiers_in_predicate = findIdentifiersOfNode(&filter_node, index_hint_inputs);
 
-            const auto & grouping_sets = aggregating ? aggregating->getGroupingSetsParamsList() : merging_aggregated->getGroupingSetsParamsList();
+            const GroupingSetsParamsList grouping_sets
+                = aggregating ? aggregating->getGroupingSetsParamsList() : merging_aggregated->getGroupingSetsParamsList();
             /// A grouping set without keys returns a row for an empty input, like an aggregation without keys.
             if (std::ranges::any_of(grouping_sets, [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }))
                 return 0;
@@ -1846,8 +1847,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 index_hints = ActionsDAG::PushDownIndexHints::None;
         }
 
-        const auto & params = aggregating ? aggregating->getParams() : merging_aggregated->getParams();
-        const auto & keys = params.keys;
+        const Names keys = aggregating ? aggregating->getKeyNames() : merging_aggregated->getKeyNames();
         /** The filter is applied either to aggregation keys or aggregation result
           * (columns under aggregation is not available in outer scope, so we can't have a filter for them).
           * The filter for the aggregation result is not pushed down, so the only valid case is filtering aggregation keys.

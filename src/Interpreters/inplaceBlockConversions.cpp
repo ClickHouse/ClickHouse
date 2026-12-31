@@ -52,7 +52,6 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
-#include <Common/re2.h>
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 
@@ -70,6 +69,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -705,6 +705,8 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
@@ -942,33 +944,6 @@ bool keepsNullsOfParent(const DataTypePtr & type)
     return canContainNull(*makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(type));
 }
 
-/// Whether a `SKIP REGEXP` of `type` removes `path` under any match mode: `CAST` tests the root path and every ancestor of the path.
-bool canBeSkippedByRegexp(const DataTypeObject & type, std::string_view path)
-{
-    for (const auto & regexp_string : type.getPathRegexpsToSkip())
-    {
-        re2::RE2 regexp(regexp_string);
-        if (!regexp.ok())
-            return true;
-
-        /// A full match is a partial match as well.
-        auto matches = [&](std::string_view prefix) { return RE2::PartialMatch(re2::StringPiece(prefix.data(), prefix.size()), regexp); };
-        if (matches({}))
-            return true;
-
-        for (size_t pos = 0;;)
-        {
-            size_t dot = path.find('.', pos);
-            if (matches(path.substr(0, dot)))
-                return true;
-            if (dot == std::string_view::npos)
-                break;
-            pos = dot + 1;
-        }
-    }
-    return false;
-}
-
 }
 
 ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
@@ -1148,8 +1123,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             if (!table_object || part_object->getSchemaFormat() != table_object->getSchemaFormat()
                 || part_object->getMaxDynamicPaths() != table_object->getMaxDynamicPaths()
                 || part_object->getMaxDynamicTypes() != table_object->getMaxDynamicTypes()
-                || part_object->getPathsToSkip() != table_object->getPathsToSkip()
-                || part_object->getPathRegexpsToSkip() != table_object->getPathRegexpsToSkip())
+                || *part_object->getPathsToSkip() != *table_object->getPathsToSkip())
                 break;
 
             if (rest == DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION)
@@ -1162,17 +1136,17 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             const bool prefixed = sub_object || combined;
             if (prefixed && !path.is_typed)
             {
-                if (!part_object->getSubcolumnPath(rest, object_array_level).is_typed && table_object->getPathRegexpsToSkip().empty()
+                if (!part_object->getSubcolumnPath(rest, object_array_level).is_typed && table_object->getPathsToSkip()->getRegexps().empty()
                     && haveSameTypedPathsUnder(*part_object, *table_object, sub_object ? *sub_object : *combined, combined.has_value()))
                     accepted = current;
                 break;
             }
 
-            if (canBeSkippedByRegexp(*table_object, path.path))
-                break;
-
             if (!path.is_typed)
             {
+                /// A partial match covers both match modes of `SKIP REGEXP`.
+                if (table_object->getPathsToSkip()->shouldSkip(path.path, /*partial_match_regexps=*/ true))
+                    break;
                 /// A dynamic path of the table is read as the same dynamic path of the part, unless one of the types has a typed path there.
                 if (!hasTypedPathOverlapping(*table_object, path.path) && !hasTypedPathOverlapping(*part_object, path.path))
                     accepted = current;
@@ -1747,6 +1721,7 @@ void fillMissingColumns(
     const NameSet & missing_columns,
     bool share_nested_offsets,
     const NameSet & additional_available_columns,
+    const NameSet & columns_without_sizes,
     const NameSet & columns_extracted_from_source)
 {
     size_t num_columns = requested_columns.size();
@@ -1789,7 +1764,7 @@ void fillMissingColumns(
         size_t num_dimensions = 0;
 
         const auto * array_type = typeid_cast<const DataTypeArray *>(requested_column->type.get());
-        if (array_type && !offsets_columns.empty())
+        if (array_type && !offsets_columns.empty() && !columns_without_sizes.contains(requested_column->name))
         {
             num_dimensions = array_type->getNumberOfDimensions();
             current_offsets.resize(num_dimensions);

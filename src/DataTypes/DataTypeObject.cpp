@@ -98,46 +98,21 @@ bool DataTypeObject::canParseObjectValue(const DataTypePtr & type)
 DataTypeObject::DataTypeObject(
     const SchemaFormat & schema_format_,
     TypedPathsMap typed_paths_,
-    std::unordered_set<String> paths_to_skip_,
-    std::vector<String> path_regexps_to_skip_,
+    PathsToSkipPtr paths_to_skip_,
     size_t max_dynamic_paths_,
     size_t max_dynamic_types_,
     std::unordered_set<String> shared_typed_paths_)
     : schema_format(schema_format_)
     , typed_paths(std::move(typed_paths_))
     , shared_typed_paths(std::move(shared_typed_paths_))
-    , paths_to_skip(std::move(paths_to_skip_))
-    , path_regexps_to_skip(std::move(path_regexps_to_skip_))
+    , paths_to_skip(paths_to_skip_ ? std::move(paths_to_skip_) : std::make_shared<const PathsToSkip>(PathsToSkip::Paths{}, std::vector<String>{}))
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
 {
-    /// Check if regular expressions are valid.
-    std::vector<std::unique_ptr<re2::RE2>> compiled_regexps_to_skip;
-    compiled_regexps_to_skip.reserve(path_regexps_to_skip.size());
-    for (const auto & regexp_str : path_regexps_to_skip)
-    {
-        re2::RE2::Options options;
-        /// Don't log errors to stderr.
-        options.set_log_errors(false);
-        auto regexp = std::make_unique<re2::RE2>(regexp_str, options);
-        if (!regexp->ok())
-            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Invalid regexp '{}': {}", regexp_str, regexp->error());
-        compiled_regexps_to_skip.push_back(std::move(regexp));
-    }
-
     for (const auto & [typed_path, type] : typed_paths)
     {
-        for (const auto & path_to_skip : paths_to_skip)
-        {
-            if (typed_path.starts_with(path_to_skip))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and matches the SKIP path prefix '{}'", typed_path, type->getName(), path_to_skip);
-        }
-
-        for (size_t i = 0; i != compiled_regexps_to_skip.size(); ++i)
-        {
-            if (re2::RE2::FullMatch(typed_path, *compiled_regexps_to_skip[i]))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and matches the SKIP REGEXP '{}'", typed_path, type->getName(), path_regexps_to_skip[i]);
-        }
+        if (paths_to_skip->conflictsWithTypedPath(typed_path))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' is specified with the data type ('{}') and is skipped by the SKIP or SKIP REGEXP clauses", typed_path, type->getName());
     }
 
     /// The parser marks a typed path as SHARED, so only a programmatic construction can break this.
@@ -155,9 +130,85 @@ DataTypeObject::DataTypeObject(
 
 DataTypeObject::DataTypeObject(const DB::DataTypeObject::SchemaFormat & schema_format_, size_t max_dynamic_paths_, size_t max_dynamic_types_)
     : schema_format(schema_format_)
+    , paths_to_skip(std::make_shared<const PathsToSkip>(PathsToSkip::Paths{}, std::vector<String>{}))
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_types(max_dynamic_types_)
 {
+}
+
+DataTypeObject::PathsToSkip::PathsToSkip(Paths paths_, std::vector<String> regexps_)
+    : paths(std::move(paths_))
+    , regexps(std::move(regexps_))
+{
+    compiled_regexps.reserve(regexps.size());
+    for (const auto & regexp_str : regexps)
+    {
+        re2::RE2::Options options;
+        /// Don't log errors to stderr.
+        options.set_log_errors(false);
+        auto regexp = std::make_unique<re2::RE2>(regexp_str, options);
+        if (!regexp->ok())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Invalid regexp '{}': {}", regexp_str, regexp->error());
+        compiled_regexps.push_back(std::move(regexp));
+    }
+}
+
+DataTypeObject::PathsToSkip::~PathsToSkip() = default;
+
+bool DataTypeObject::PathsToSkip::matchesRegexp(std::string_view path, bool partial_match_regexps) const
+{
+    for (const auto & regexp : compiled_regexps)
+    {
+        if (partial_match_regexps ? re2::RE2::PartialMatch(path, *regexp) : re2::RE2::FullMatch(path, *regexp))
+            return true;
+    }
+    return false;
+}
+
+bool DataTypeObject::PathsToSkip::shouldSkip(std::string_view path, bool partial_match_regexps) const
+{
+    if (paths.empty() && compiled_regexps.empty())
+        return false;
+
+    return matchesRegexp({}, partial_match_regexps) || shouldSkipKey(path, 0, partial_match_regexps);
+}
+
+bool DataTypeObject::PathsToSkip::shouldSkipKey(std::string_view path, size_t key_start, bool partial_match_regexps) const
+{
+    if (paths.empty() && compiled_regexps.empty())
+        return false;
+
+    /// Descending readers already checked the parents. A key can itself contain
+    /// dots, so check each new prefix, including the complete path.
+    size_t end = path.find('.', key_start);
+    while (true)
+    {
+        auto prefix = path.substr(0, end);
+        if (paths.contains(prefix) || matchesRegexp(prefix, partial_match_regexps))
+            return true;
+        if (end == std::string_view::npos)
+            return false;
+        end = path.find('.', end + 1);
+    }
+}
+
+bool DataTypeObject::PathsToSkip::conflictsWithTypedPath(std::string_view path) const
+{
+    /// A typed path may be inside an object skipped by a regexp, but an explicit
+    /// `SKIP` on any of its ancestors is a conflicting declaration.
+    if (matchesRegexp(path, /*partial_match_regexps=*/ false))
+        return true;
+    if (paths.empty())
+        return false;
+    while (true)
+    {
+        if (paths.contains(path))
+            return true;
+        const size_t dot = path.rfind('.');
+        if (dot == std::string_view::npos)
+            return false;
+        path = path.substr(0, dot);
+    }
 }
 
 void DataTypeObject::insertDefaultInto(IColumn & column) const
@@ -241,7 +292,7 @@ bool DataTypeObject::equalsIgnoringSharedTypedPaths(const DataTypeObject & rhs) 
             return false;
     }
 
-    return schema_format == rhs.schema_format && paths_to_skip == rhs.paths_to_skip && path_regexps_to_skip == rhs.path_regexps_to_skip
+    return schema_format == rhs.schema_format && *paths_to_skip == *rhs.paths_to_skip
         && max_dynamic_types == rhs.max_dynamic_types && max_dynamic_paths == rhs.max_dynamic_paths;
 }
 
@@ -269,7 +320,6 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                     typed_paths_serializations,
                     shared_typed_paths,
                     paths_to_skip,
-                    path_regexps_to_skip,
                     getDynamicType(),
                     dynamic_serialization,
                     buildJSONExtractTree<SimdJSONParser>(getPtr(), "JSON serialization"));
@@ -281,7 +331,6 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                 typed_paths_serializations,
                 shared_typed_paths,
                 paths_to_skip,
-                path_regexps_to_skip,
                 getDynamicType(),
                 dynamic_serialization,
                 buildJSONExtractTree<RapidJSONParser>(getPtr(), "JSON serialization"));
@@ -291,7 +340,6 @@ SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSetti
                 typed_paths_serializations,
                 shared_typed_paths,
                 paths_to_skip,
-                path_regexps_to_skip,
                 getDynamicType(),
                 dynamic_serialization,
                 buildJSONExtractTree<DummyJSONParser>(getPtr(), "JSON serialization"));
@@ -347,10 +395,7 @@ String DataTypeObject::doGetName() const
             out << backQuoteIfNeed(path) << " " << type->getName();
     }
 
-    std::vector<String> sorted_skip_paths;
-    sorted_skip_paths.reserve(paths_to_skip.size());
-    for (const auto & skip_path : paths_to_skip)
-        sorted_skip_paths.push_back(skip_path);
+    std::vector<String> sorted_skip_paths(paths_to_skip->getPaths().begin(), paths_to_skip->getPaths().end());
     std::sort(sorted_skip_paths.begin(), sorted_skip_paths.end());
     for (const auto & skip_path : sorted_skip_paths)
     {
@@ -358,7 +403,7 @@ String DataTypeObject::doGetName() const
         out << "SKIP " << backQuoteIfNeed(skip_path);
     }
 
-    for (const auto & skip_regexp : path_regexps_to_skip)
+    for (const auto & skip_regexp : paths_to_skip->getRegexps())
     {
         write_separator();
         out << "SKIP REGEXP " << quoteString(skip_regexp);
@@ -388,7 +433,7 @@ DataTypePtr DataTypeObject::doCloneWithChildren(const DataTypes & new_children) 
         new_typed_paths.emplace(sorted_typed_paths[i].first, new_children[i]);
 
     return make_intrusive<DataTypeObject>(
-        schema_format, std::move(new_typed_paths), paths_to_skip, path_regexps_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
+        schema_format, std::move(new_typed_paths), paths_to_skip, max_dynamic_paths, max_dynamic_types, shared_typed_paths);
 }
 
 namespace
@@ -672,7 +717,7 @@ DataTypePtr createSubObjectType(
         typed_sub_paths.emplace(std::move(sub_path), type);
     }
     return make_intrusive<DataTypeObject>(
-        schema_format, std::move(typed_sub_paths), std::unordered_set<String>{}, std::vector<String>{},
+        schema_format, std::move(typed_sub_paths), /*paths_to_skip_=*/ nullptr,
         max_dynamic_paths, max_dynamic_types, std::move(shared_typed_sub_paths));
 }
 
@@ -1088,7 +1133,7 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
 
     DataTypeObject::TypedPathsMap typed_paths;
     std::unordered_set<String> shared_typed_paths;
-    std::unordered_set<String> paths_to_skip;
+    DataTypeObject::PathsToSkip::Paths paths_to_skip;
     std::vector<String> path_regexps_to_skip;
 
     size_t max_dynamic_types = DataTypeDynamic::DEFAULT_MAX_DYNAMIC_TYPES;
@@ -1165,7 +1210,8 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
     }
 
     std::sort(path_regexps_to_skip.begin(), path_regexps_to_skip.end());
-    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(paths_to_skip), std::move(path_regexps_to_skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
+    auto skip = std::make_shared<const DataTypeObject::PathsToSkip>(std::move(paths_to_skip), std::move(path_regexps_to_skip));
+    return make_intrusive<DataTypeObject>(schema_format, std::move(typed_paths), std::move(skip), max_dynamic_paths, max_dynamic_types, std::move(shared_typed_paths));
 }
 
 const DataTypePtr & DataTypeObject::getTypeOfSharedData()
@@ -1196,13 +1242,13 @@ void DataTypeObject::updateHashImpl(SipHash & hash) const
     }
 
     // Include paths to skip in the hash
-    hash.update(paths_to_skip.size());
-    for (const auto & path : paths_to_skip)
+    hash.update(paths_to_skip->getPaths().size());
+    for (const auto & path : paths_to_skip->getPaths())
         hash.update(path);
 
     // Include path regexps to skip in the hash
-    hash.update(path_regexps_to_skip.size());
-    for (const auto & regexp : path_regexps_to_skip)
+    hash.update(paths_to_skip->getRegexps().size());
+    for (const auto & regexp : paths_to_skip->getRegexps())
         hash.update(regexp);
 }
 
