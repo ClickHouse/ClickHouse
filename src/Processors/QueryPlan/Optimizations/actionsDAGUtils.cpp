@@ -237,7 +237,9 @@ static bool constantsMatch(
     if (typeid_cast<const ColumnFunction *>(&inner) || typeid_cast<const ColumnFunction *>(&outer))
         return foldedLambdasMatch(inner, outer, max_set_size);
 
-    return inner[0] == outer[0];
+    /// Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, e.g. `toUInt8(1)` and
+    /// `toUInt64(1)`. A function can give other results for them, e.g. `cityHash64`.
+    return isSameValue(inner, inner_type, 0, outer, outer_type, 0);
 }
 
 MatchedTrees::Matches matchTrees(

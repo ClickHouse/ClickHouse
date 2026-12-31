@@ -73,6 +73,11 @@ struct AggregatingTransformParams
     [[nodiscard]] Block getHeader() const { return params.getHeader(header, final); }
 
     [[nodiscard]] Block getCustomHeader(bool final_) const { return params.getHeader(header, final_); }
+
+    /// Only a merge of aggregation states needs `AggregatedChunkInfo`, so the chunks that leave a final aggregation do
+    /// not have it, and later steps can combine them like any other rows. With an overflow row every chunk keeps the
+    /// info, because `TotalsHavingTransform` requires it.
+    [[nodiscard]] bool resultNeedsAggregatedChunkInfo() const { return !final || params.overflow_row; }
 };
 
 struct ManyAggregatedData
