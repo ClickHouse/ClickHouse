@@ -19,7 +19,7 @@ CircleCI can export a trace for every pipeline, with spans for its workflows, jo
 ## Prerequisites {#prerequisites}
 
 - **Plan:** CircleCI cloud, on the Free, Performance, or Scale plan.
-- Organization admin access in CircleCI.
+- Organization admin access in CircleCI. For GitHub and Bitbucket organizations, that's an organization owner or a workspace admin.
 
 ## Connection details {#connection-details}
 
@@ -40,6 +40,9 @@ Use your collector's public HTTPS endpoint, for example `https://YOUR_COLLECTOR_
 
 ## Add the exporter {#add-exporter}
 
+<Tabs>
+<Tab title="Web app">
+
 1. In CircleCI, select your organization, click **Org** in the sidebar, then click **OpenTelemetry Configuration**.
 2. Click **Add exporter** and enter these values:
 
@@ -51,7 +54,27 @@ Additional Headers:  Authorization: Bearer YOUR_API_KEY
 
 3. Leave **Use insecure connection** off, then click **Add exporter**.
 
-Enter the header value as plain text, with a space after `Bearer`. CircleCI doesn't expect it to be URL-encoded.
+</Tab>
+<Tab title="API">
+
+Set `CIRCLE_TOKEN` to a personal API token of an organization admin, and replace `YOUR_ORG_ID` with your CircleCI organization ID:
+
+```shell
+curl -X POST https://circleci.com/api/v2/otel/exporters \
+  -H "Circle-Token: $CIRCLE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "org_id": "YOUR_ORG_ID",
+    "endpoint": "https://YOUR_OTEL_ENDPOINT:4318/v1/traces",
+    "protocol": "http",
+    "headers": {"Authorization": "Bearer YOUR_API_KEY"}
+  }'
+```
+
+</Tab>
+</Tabs>
+
+The exporter covers every project in the organization. Enter the header value as plain text, with a space after `Bearer`. CircleCI doesn't expect it to be URL-encoded.
 
 ## Verify {#verify}
 
@@ -62,4 +85,4 @@ Run a pipeline. When it finishes, open **Search** in ClickHouse Observability, s
 - **Nothing arrives.** Check that the protocol is `http` and that the endpoint ends in `/v1/traces`, then run a new pipeline.
 - **The header looks right, but nothing arrives.** Check that the value is `Bearer`, a space, and your API key, not `Bearer%20`.
 
-This guide covers traces, the only signal CircleCI exports. To add the exporter through the API, or to see how pipelines map to spans, see [OpenTelemetry for CI/CD](https://circleci.com/docs/guides/integration/open-telemetry-integration/) in the CircleCI docs.
+This guide covers pipeline traces. To see how pipelines map to spans, see [OpenTelemetry for CI/CD](https://circleci.com/docs/guides/integration/open-telemetry-integration/) in the CircleCI docs. If you host your own machine runners, they can also [send metrics about themselves](https://circleci.com/docs/runner/send-machine-runner-3-metrics/) to an OpenTelemetry collector.

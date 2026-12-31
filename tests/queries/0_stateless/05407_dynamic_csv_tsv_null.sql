@@ -77,7 +77,7 @@ ORDER BY id;
 SET format_csv_null_representation = '\\N';
 SET format_tsv_null_representation = '\\N';
 
--- Preserve the missing-value marker used to evaluate a column DEFAULT.
+-- An explicit NULL marker stays NULL in a column with a DEFAULT.
 SELECT 'CSV: DEFAULT 99, null_as_default=0';
 SELECT id, isNull(d), dynamicType(d) = 'None' AS has_null_type, dynamicType(d) = 'String' AS is_string,
     concat('0x', hex(ifNull(d::Nullable(String), '<NULL>'))) AS value_hex
@@ -163,7 +163,7 @@ ORDER BY id;
 SET format_csv_null_representation = '\\N';
 SET format_tsv_null_representation = '\\N';
 
--- Preserve the missing-value marker used to evaluate a column DEFAULT.
+-- An explicit NULL marker stays NULL in a column with a DEFAULT.
 SELECT 'CSV: DEFAULT 99, null_as_default=1';
 SELECT id, isNull(d), dynamicType(d) = 'None' AS has_null_type, dynamicType(d) = 'String' AS is_string,
     concat('0x', hex(ifNull(d::Nullable(String), '<NULL>'))) AS value_hex
