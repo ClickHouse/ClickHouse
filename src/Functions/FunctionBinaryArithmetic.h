@@ -40,6 +40,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
 #include <DataTypes/NumberTraits.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Utils.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
@@ -2888,13 +2889,15 @@ public:
                 return true;
         }
 
-        /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
-        /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
+        /// `divide` throws for a zero divisor if either argument is a `Decimal` or a tuple with a `Decimal`.
+        const auto has_decimal = [](const auto & argument)
+        {
+            return anyInTypeTree(*argument.type, [](const IDataType & type) { return isDecimal(type); });
+        };
+
         return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
                     || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
-            || (IsOperation<Op>::div_floating
-                && (isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[0].type))
-                    || isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[1].type))));
+            || (IsOperation<Op>::div_floating && std::ranges::any_of(arguments, has_decimal));
     }
 
     /// Only the operations on native numbers that are known not to throw are described, everything else
