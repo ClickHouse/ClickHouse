@@ -136,16 +136,12 @@ public:
         bool with_structure) override;
 
     void setInitializationAsOneLake(
-        const String & client_id_,
-        std::string_view client_secret_,
-        const String & tenant_id_,
+        std::shared_ptr<Azure::Identity::ClientSecretCredential> client_secret_credential_,
         std::string_view access_token_,
         AzureBlobStorage::TokenProviderCredential::TokenProvider access_token_provider_,
         bool use_blob_endpoint_)
     {
-        onelake_client_id = client_id_;
-        onelake_client_secret = client_secret_;
-        onelake_tenant_id = tenant_id_;
+        onelake_client_secret_credential = std::move(client_secret_credential_);
         onelake_access_token = access_token_;
         onelake_access_token_provider = std::move(access_token_provider_);
         onelake_use_blob_endpoint = use_blob_endpoint_;
@@ -168,9 +164,7 @@ private:
     String blob_version_id;
     DiskPtr disk;
 
-    String onelake_client_id;
-    SecretString onelake_client_secret;
-    String onelake_tenant_id;
+    std::shared_ptr<Azure::Identity::ClientSecretCredential> onelake_client_secret_credential;
     SecretString onelake_access_token;
     /// Set in refresh-token mode: yields a currently valid access token (renewed by the
     /// catalog client with the Entra ID refresh token) for every storage request.
