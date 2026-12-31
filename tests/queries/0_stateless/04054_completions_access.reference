@@ -43,3 +43,11 @@ ACCESS_DENIED
 ACCESS_DENIED
 === Grants on other columns only: no cluster or storage policy names ===
 0	0	0	0
+=== No grant: only public macro names ===
+0	1	1
+=== SELECT ON system.macros: all macro names ===
+1	1	1
+=== SELECT(macro) ON system.macros: all macro names ===
+1	1	1
+=== SELECT(substitution) ON system.macros: only public macro names ===
+0	1	1

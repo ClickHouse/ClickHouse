@@ -149,3 +149,28 @@ echo "=== Grants on other columns only: no cluster or storage policy names ==="
 $CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_othercol_user" --query "$COMPLETIONS_QUERY"
 
 $CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS ${CLICKHOUSE_DATABASE}_nogrant_user, ${CLICKHOUSE_DATABASE}_clusters_user, ${CLICKHOUSE_DATABASE}_policies_user, ${CLICKHOUSE_DATABASE}_clustercol_user, ${CLICKHOUSE_DATABASE}_policycol_user, ${CLICKHOUSE_DATABASE}_othercol_user;"
+
+# Case G: a user who cannot read `system.macros` in full sees only the names of the public macros, as in `system.macros`
+$CLICKHOUSE_CLIENT --query "
+DROP USER IF EXISTS ${CLICKHOUSE_DATABASE}_nomacros_user, ${CLICKHOUSE_DATABASE}_macros_user, ${CLICKHOUSE_DATABASE}_macrocol_user, ${CLICKHOUSE_DATABASE}_substitution_user;
+CREATE USER ${CLICKHOUSE_DATABASE}_nomacros_user, ${CLICKHOUSE_DATABASE}_macros_user, ${CLICKHOUSE_DATABASE}_macrocol_user, ${CLICKHOUSE_DATABASE}_substitution_user IDENTIFIED WITH no_password;
+GRANT SELECT ON system.macros TO ${CLICKHOUSE_DATABASE}_macros_user;
+GRANT SELECT(macro) ON system.macros TO ${CLICKHOUSE_DATABASE}_macrocol_user;
+GRANT SELECT(substitution) ON system.macros TO ${CLICKHOUSE_DATABASE}_substitution_user;"
+
+# In the test config `test` is a private macro and `shard` is a public one
+MACROS_QUERY="SELECT countIf(word = 'test'), countIf(word = 'shard'), arraySort(groupArray(word)) = (SELECT arraySort(groupArray(macro)) FROM system.macros) FROM system.completions WHERE context = 'macro'"
+
+echo "=== No grant: only public macro names ==="
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${CLICKHOUSE_DATABASE}_nomacros_user" -d "$MACROS_QUERY"
+
+echo "=== SELECT ON system.macros: all macro names ==="
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${CLICKHOUSE_DATABASE}_macros_user" -d "$MACROS_QUERY"
+
+echo "=== SELECT(macro) ON system.macros: all macro names ==="
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${CLICKHOUSE_DATABASE}_macrocol_user" -d "$MACROS_QUERY"
+
+echo "=== SELECT(substitution) ON system.macros: only public macro names ==="
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${CLICKHOUSE_DATABASE}_substitution_user" -d "$MACROS_QUERY"
+
+$CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS ${CLICKHOUSE_DATABASE}_nomacros_user, ${CLICKHOUSE_DATABASE}_macros_user, ${CLICKHOUSE_DATABASE}_macrocol_user, ${CLICKHOUSE_DATABASE}_substitution_user;"
