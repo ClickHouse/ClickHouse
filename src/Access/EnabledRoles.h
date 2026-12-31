@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Access/EffectiveAccessRightsCache.h>
 #include <Core/UUID.h>
 #include <base/scope_guard.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -8,6 +9,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 
@@ -39,8 +41,14 @@ public:
 
     using OnChangeHandler = std::function<void(const std::shared_ptr<const EnabledRolesInfo> & info)>;
 
-    /// Called when either the specified roles or the roles granted to the specified roles are changed.
-    scope_guard subscribeForChanges(const OnChangeHandler & handler) const;
+    struct [[nodiscard]] Subscription
+    {
+        scope_guard unsubscribe;
+        EffectiveAccessRightsCache::Handle access_cache;
+    };
+
+    /// Subscribe to role changes. Only unrestricted contexts register for reuse of the user's rights.
+    Subscription subscribeForChanges(const OnChangeHandler & handler, const std::optional<UUID> & cache_user_id) const;
 
     /// Calls to the subscribed handlers, collected by `RoleCache` and made after its mutex is unlocked.
     using Notifications = VectorWithMemoryTracking<std::function<void()>>;
@@ -61,6 +69,7 @@ private:
     {
         std::list<OnChangeHandler> list;
         std::mutex mutex;
+        EffectiveAccessRightsCache access_cache{mutex};
     };
 
     /// shared_ptr is here for safety because EnabledRoles can be destroyed before all subscriptions are removed.
