@@ -6,20 +6,21 @@
 
     <!--
         Benchmarks the `timeSeries*ToGrid` aggregate functions, focusing on the grid-filling stage
-        (`doInsertResultInto`). Of the functions benchmarked here, only the linear-regression functions
-        (`timeSeriesDerivToGrid` / `timeSeriesPredictLinearToGrid`) and `timeSeriesStddevToGrid` choose there
-        between recomputing each window and the sliding two-stack queue, governed by
-        `AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS` / `BPW_TO_FORCE_TWO_STACKS`; the other functions here do not use the two-stack queue.
+        (`doInsertResultInto`). Of the functions benchmarked here, the linear-regression functions
+        (`timeSeriesDerivToGrid` / `timeSeriesPredictLinearToGrid`), `timeSeriesStddevToGrid`, `timeSeriesSumToGrid`
+        and `timeSeriesIntegralToGrid` have summaries that cannot be subtracted:
+        `AggregateFunctionTimeseriesSlidingSum` adds up a window of a few buckets again when it changes and keeps
+        a larger window in two stacks. `timeSeriesMinToGrid` and `timeSeriesMaxToGrid` keep a queue of the buckets
+        which can still hold the result. The other functions here keep a running value of the window.
 
         The grid is long (10001 points) and there is roughly one sample per grid step, so the number of populated
         buckets in a window is about `window / step` and the same buckets are re-visited at every grid point. This
         makes the per-grid-point work in `doInsertResultInto` dominate over the one-off bucketing/aggregation of the
         samples (which would instead dominate if many samples fell into each bucket).
 
-        `window` is swept across the two-stack thresholds (with ~1 populated bucket per step, the average populated
-        buckets per window ~= window/step): 30/step=3 (below AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS=4 -> recompute),
-        80/step=8 (between the thresholds -> two-stacks via the average path), and 1000/step=100
-        (>= BPW_TO_FORCE_TWO_STACKS=12 -> two-stacks via the hard cap). The data is dense (~1 sample per bucket), so
+        `window` is swept from a small to a large number of buckets per window (with ~1 populated bucket per step,
+        the populated buckets per window ~= window/step): 30/step=3, 80/step=8 and 1000/step=100.
+        The data is dense (~1 sample per bucket), so
         every query uses the range-scan bucket iteration; the sparse scenario below covers the collect-and-sort path.
         Functions are ordered from the cheapest per-bucket merge (resample, instant, changes) to the most expensive
         (linear regression).
@@ -101,9 +102,8 @@
     <query>SELECT id, timeSeriesDerivToGrid(0, 100000, 10, {window})(timestamp, value) FROM ts_grid GROUP BY id FORMAT Null</query>
     <query>SELECT id, timeSeriesPredictLinearToGrid(0, 100000, 10, {window}, 60)(timestamp, value) FROM ts_grid GROUP BY id FORMAT Null</query>
 
-    <!-- Sort-path coverage on the sparse table, at a single fixed window=1000 (buckets_per_window=100 >=
-         BPW_TO_FORCE_TWO_STACKS=12, so the regression functions force two-stacks): the cheapest function (resample)
-         plus the two regression functions. The literal window (no {window}) means each runs once, not per sweep. -->
+    <!-- Sort-path coverage on the sparse table, at a single fixed window=1000 (buckets_per_window=100):
+         the cheapest function (resample) plus the two regression functions. The literal window (no {window}) means each runs once, not per sweep. -->
     <query>SELECT id, timeSeriesLastToGrid(0, 100000, 10, 1000)(timestamp, value) FROM ts_grid_sparse GROUP BY id FORMAT Null</query>
     <query>SELECT id, timeSeriesDerivToGrid(0, 100000, 10, 1000)(timestamp, value) FROM ts_grid_sparse GROUP BY id FORMAT Null</query>
     <query>SELECT id, timeSeriesPredictLinearToGrid(0, 100000, 10, 1000, 60)(timestamp, value) FROM ts_grid_sparse GROUP BY id FORMAT Null</query>
@@ -112,12 +112,16 @@
     <query>SELECT id, timeSeriesRateToGrid(0, 75000, 60, 300)(timestamp, value) FROM ts_grid_ingest GROUP BY id FORMAT Null</query>
     <query>SELECT id, timeSeriesDerivToGrid(0, 75000, 60, 300)(timestamp, value) FROM ts_grid_ingest GROUP BY id FORMAT Null</query>
 
-    <!-- Variance on the dense table: like the regression functions, it recomputes at window 30 and uses the two-stack queue at 80 and 1000. -->
+    <!-- Variance on the dense table, with the same windows as the regression functions. -->
     <query>SELECT id, timeSeriesStddevToGrid(0, 100000, 10, {window})(timestamp, value) FROM ts_grid GROUP BY id FORMAT Null</query>
 
     <!-- Minimum and maximum on the dense table: at any window they keep a queue of the buckets which can still hold the result. -->
     <query>SELECT id, timeSeriesMaxToGrid(0, 100000, 10, {window})(timestamp, value) FROM ts_grid GROUP BY id FORMAT Null</query>
     <query>SELECT id, timeSeriesMinToGrid(0, 100000, 10, {window})(timestamp, value) FROM ts_grid GROUP BY id FORMAT Null</query>
+
+    <!-- The other kinds of summaries that cannot be subtracted, on the dense table with the same windows. -->
+    <query>SELECT id, timeSeriesSumToGrid(0, 100000, 10, {window})(timestamp, value) FROM ts_grid GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesIntegralToGrid(0, 100000, 10, {window})(timestamp, value, 2) FROM ts_grid GROUP BY id FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS ts_grid</drop_query>
     <drop_query>DROP TABLE IF EXISTS ts_grid_sparse</drop_query>
