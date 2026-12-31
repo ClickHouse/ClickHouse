@@ -23,6 +23,8 @@ class ReadBuffer;
 /// State of query processing.
 struct LocalQueryState
 {
+    ~LocalQueryState();
+
     /// Identifier of the query.
     String query_id;
     QueryProcessingStage::Enum stage = QueryProcessingStage::Complete;
