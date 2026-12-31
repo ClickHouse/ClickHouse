@@ -585,6 +585,11 @@ private:
     /// parts of this follower is and which parts its queries still hold. See `MergeTreeLeaderElection`.
     void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point view_time, Names parts_to_keep) override;
 
+    /// Under `leader_election`, on a server that is not the leader: forgets the mutations whose files the leader has
+    /// removed (killed, or finished and cleaned up), so that the queries with `apply_mutations_on_fly` do not apply
+    /// them anymore. A follower does not write to the storage, so it does not learn about it otherwise.
+    void onRefreshedFromSharedStorage() override;
+
     // Partition helpers
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;

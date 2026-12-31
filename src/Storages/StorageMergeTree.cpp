@@ -2520,6 +2520,9 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
     /// commit-time epoch check covers the whole window from admission (including the block number
     /// allocated below) to publish.
     const UInt64 admission_epoch = currentLeadershipEpoch();
+    /// The patch part of a table with `leader_election` is created without a transaction id (its disk does not
+    /// support transactions), so it cannot be committed by the transaction of the query.
+    throwIfTransactionalPartitionOpUnderLeaderElection(query_context->getCurrentTransaction(), "A lightweight update");
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
     auto context_copy = Context::createCopy(query_context);
@@ -4593,6 +4596,11 @@ size_t StorageMergeTree::clearOldMutations(bool truncate, UInt64 cleanup_epoch)
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
 
+        /// Again under the mutex: a takeover could have reloaded the entries between the check above and here, and
+        /// then the reloaded entries belong to the takeover, not to this cleanup.
+        if (!may_remove_mutation_files())
+            return 0;
+
         size_t done_count = markFinishedMutations();
 
         if (done_count <= finished_mutations_to_keep)
@@ -6104,6 +6112,10 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
         /// rename (see `Transaction::renameParts`).
         if (leader_election_ptr)
             transaction.setPublishFenceEpoch(admission_epoch);
+        else
+            /// The failure handler below takes the parts out of the working set, so the parts that `renameParts`
+            /// has published before a failure have to be renamed back into `detached/` by the rollback.
+            transaction.setJournalPublishedRenames();
 
         auto lock = lockParts();
 
@@ -6472,6 +6484,11 @@ void StorageMergeTree::replacePartitionFrom(const StoragePtr & source_table, con
             /// `Transaction::renameParts`).
             if (leader_election_ptr)
                 transaction.setPublishFenceEpoch(admission_epoch);
+            else
+                /// The failure handler below takes the parts out of the working set, so the parts that `renameParts`
+                /// has published before a failure have to be renamed back to their temporary directories by the
+                /// rollback, which the destructors of the parts then remove.
+                transaction.setJournalPublishedRenames();
 
             auto data_parts_lock = lockParts();
             std::vector<std::unique_ptr<PlainCommittingBlockHolder>> block_holders;
@@ -7509,6 +7526,37 @@ void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clo
 {
     if (leader_election_ptr)
         leader_election_ptr->publishReaderView(view_time, std::move(parts_to_keep));
+}
+
+void StorageMergeTree::onRefreshedFromSharedStorage()
+{
+    if (!leader_election_ptr)
+        return;
+
+    std::lock_guard lock(currently_processing_in_background_mutex);
+
+    /// The leader removes an entry before its file, and its takeover reload reconciles the entries with the files
+    /// under this mutex. On a follower an entry was loaded from its file, so a missing file means that the leader
+    /// has removed the mutation. The file is looked up under the mutex, not taken from a listing made before: a
+    /// mutation that this node creates after it has become the leader has its file before it has its entry.
+    if (mayMutateSharedStorage() || leader_election_ptr->isLeader())
+        return;
+
+    for (auto it = current_mutations_by_version.begin(); it != current_mutations_by_version.end();)
+    {
+        const auto & entry = it->second;
+        if (entry.disk->existsFile(entry.path_prefix + entry.file_name))
+        {
+            ++it;
+            continue;
+        }
+
+        LOG_INFO(log, "Mutation {} is no longer present on shared storage (killed or cleaned up by the leader); "
+            "removing its in-memory entry", it->second.file_name);
+        if (!it->second.is_done)
+            decrementMutationsCounters(mutation_counters, *it->second.commands);
+        it = current_mutations_by_version.erase(it);
+    }
 }
 
 bool StorageMergeTree::isWritableLeaderAtEpoch(UInt64 epoch) const
