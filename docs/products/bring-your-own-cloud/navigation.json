@@ -49,7 +49,8 @@
           "root": "products/bring-your-own-cloud/reference/privilege",
           "pages": [
             "products/bring-your-own-cloud/reference/privilege-aws",
-            "products/bring-your-own-cloud/reference/privilege-gcp"
+            "products/bring-your-own-cloud/reference/privilege-gcp",
+            "products/bring-your-own-cloud/reference/privilege-azure"
           ]
         },
         "products/bring-your-own-cloud/reference/clickhouse-data-access",

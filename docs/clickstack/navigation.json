@@ -200,6 +200,8 @@
                     "clickstack/observability/integration-examples/postgres-metrics",
                     "clickstack/observability/integration-examples/systemd",
                     "clickstack/observability/integration-examples/temporal",
+                    "clickstack/observability/integration-examples/apollo-router",
+                    "clickstack/observability/integration-examples/kong",
                     "clickstack/observability/integration-examples/jenkins",
                     "clickstack/observability/integration-examples/buildkite",
                     "clickstack/observability/integration-examples/keycloak",
@@ -207,6 +209,7 @@
                     "clickstack/observability/integration-examples/traefik",
                     "clickstack/observability/integration-examples/istio",
                     "clickstack/observability/integration-examples/argo-workflows",
+                    "clickstack/observability/integration-examples/tyk",
                     "clickstack/observability/integration-examples/circleci",
                     "clickstack/observability/integration-examples/cloudflare",
                     "clickstack/observability/integration-examples/vercel",
@@ -253,7 +256,8 @@
                   ]
                 },
                 "clickstack/observability/migration/datadog/index",
-                "clickstack/observability/migration/jaeger/index"
+                "clickstack/observability/migration/jaeger/index",
+                "clickstack/observability/migration/new-relic/index"
               ]
             }
           ]
