@@ -1,3 +1,5 @@
+-- Tags: distributed
+
 SET prefer_localhost_replica = 0, serialize_query_plan = 0;
 SET json_type_escape_dots_in_keys = 1;
 
@@ -60,11 +62,18 @@ SELECT toUnixTimestamp(tupleElement(j.x, 1)) AS v FROM remote('127.0.0.1', syste
 WITH materialize('{"t":"2024-01-15 12:30:45.123456789","d":"123456789012345678.123456789"}'::JSON(t DateTime64(9, 'UTC'), d Decimal(36, 9))) AS j
 SELECT toString(j.t) AS ts, toString(j.d) FROM remote('127.0.0.1', system.one) ORDER BY ts;
 
--- RapidJSON rounds bare wide integers. Inferred integers must remain numeric.
-WITH materialize('{"n":"18446744073709551617","xs":[["-18446744073709551617"]],"i":-7}'::JSON(n UInt128, xs Array(Array(Int256)))) AS j
-SELECT j.n AS v, j.xs[1][1], dynamicType(j.i), j.i
+-- A declared JSON alternative must restore the default descendant without duplicate keys.
+WITH
+    materialize('{"x":{"a":7}}'::JSON(x Variant(JSON(a UInt32, `a.b` UInt32), Array(UInt8)))) AS j,
+    variantElement(j.x, 'JSON(a UInt32, `a.b` UInt32)') AS obj
+SELECT getSubcolumn(obj, 'a') AS v, getSubcolumn(obj, 'a.b')
 FROM remote('127.0.0.1', system.one) ORDER BY v
-SETTINGS allow_simdjson = 0, input_format_json_try_infer_numbers_from_strings = 0;
+SETTINGS type_json_allow_duplicated_key_with_literal_and_nested_object = 0;
+
+-- Unix seconds would select the UInt64 alternative before DateTime.
+WITH materialize('{"t":"2024-01-15 12:30:45"}'::JSON(t Variant(DateTime('UTC'), UInt64))) AS j
+SELECT toString(j.t) AS v, startsWith(toString(variantType(j.t)), 'DateTime')
+FROM remote('127.0.0.1', system.one) ORDER BY v;
 
 -- Four-digit Unix seconds must not be parsed as a year.
 WITH materialize('{"t":1234.125}'::JSON(t DateTime64(3, 'UTC'))) AS j
