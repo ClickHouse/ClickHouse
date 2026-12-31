@@ -3,6 +3,8 @@
 
 SET optimize_uniq_exact_radix_partitioning_with_keys = 1, max_threads = 4, max_block_size = 65409;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+-- The test configuration limits it, and then the ordinary aggregation is used.
+SET max_rows_to_group_by = 0;
 
 SELECT 'used for fixed-size types only, except floating-point keys';
 SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT number % 3 AS k, uniqExact(number) FROM numbers_mt(1000) GROUP BY k) WHERE explain LIKE '%RadixUniqExactGroupRoute%';
