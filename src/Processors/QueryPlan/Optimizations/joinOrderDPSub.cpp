@@ -294,6 +294,7 @@ private:
 
         /// Only with `use_interesting_orders`, which needs the classes to fit into a 64-bit mask.
         bool interesting_orders = false;
+        VectorWithMemoryTracking<UInt64> set_classes;        /// per set of relations: the classes with columns in it
         UInt64 single_type_classes = 0;                      /// the classes of one type up to `Nullable` and `LowCardinality`
         /// The classes a merge join on keeps the order of its inputs: of one type, or whose equalities in the query convert
         /// both columns monotonically (see `castsKeepOrder`).
@@ -486,6 +487,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
 
     const size_t num_classes = dpsub_data.class_members.size();
     dpsub_data.interesting_orders = query_graph.use_interesting_orders && num_classes <= std::numeric_limits<UInt64>::digits;
+    dpsub_data.set_classes.clear();
     dpsub_data.single_type_classes = 0;
     dpsub_data.ordered_classes = 0;
     dpsub_data.rel_prefix_classes.assign(num_relations, {});
@@ -580,6 +582,17 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
 
         /// Without an input sorted by a join key no merge join beats a hash join, so costs stay as they are.
         dpsub_data.interesting_orders = std::ranges::any_of(dpsub_data.rel_prefix_classes, [](const auto & prefix) { return !prefix.empty(); });
+    }
+    if (dpsub_data.interesting_orders)
+    {
+        auto & set_classes = dpsub_data.set_classes;
+        set_classes.assign(static_cast<size_t>(1) << num_relations, 0);
+        for (size_t c = 0; c < num_classes; ++c)
+            for (size_t relation = 0; relation < num_relations; ++relation)
+                if ((dpsub_data.class_relations[c] >> relation) & 1)
+                    set_classes[static_cast<size_t>(1) << relation] |= static_cast<UInt64>(1) << c;
+        for (UInt32 set = 1; set < set_classes.size(); ++set)
+            set_classes[set] = set_classes[set & (set - 1)] | set_classes[set & (~set + 1)];
     }
 
     /// Connectivity: every predicate over two or more relations, every cross product (it links its two
@@ -944,14 +957,7 @@ bool DPSubJoinOrderOptimizer::hasConstantShardKey(UInt32 relation_mask, UInt64 k
 
 UInt64 DPSubJoinOrderOptimizer::spanningClasses(UInt32 left_mask, UInt32 right_mask) const
 {
-    UInt64 classes = 0;
-    for (size_t c = 0; c < dpsub_data.class_relations.size(); ++c)
-    {
-        const UInt32 relations = dpsub_data.class_relations[c];
-        if ((relations & left_mask) && (relations & right_mask))
-            classes |= static_cast<UInt64>(1) << c;
-    }
-    return classes & dpsub_data.single_type_classes;
+    return dpsub_data.set_classes[left_mask] & dpsub_data.set_classes[right_mask] & dpsub_data.single_type_classes;
 }
 
 VectorWithMemoryTracking<Int32> DPSubJoinOrderOptimizer::keyOrder(UInt32 relation_mask, UInt64 key_classes, Int32 order_class) const
