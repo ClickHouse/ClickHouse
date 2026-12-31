@@ -2,7 +2,6 @@
 
 #if USE_SUBSTRAIT
 
-#include <array>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
@@ -14,7 +13,7 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -376,7 +375,8 @@ std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::
     {
         if (auto & top = stack.back(); top.next_child < top.node->children.size())
         {
-            const auto * child = top.node->children[top.next_child++];
+            const auto * child = top.node->children[top.next_child];
+            ++top.next_child;
             stack.push_back({.node = child});
             continue;
         }
@@ -592,7 +592,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
 {
     ConvertedRelation out;
 
-    const auto & params = aggregating.getParams();
+    const Aggregator::Params params = aggregating.makeAggregatorParams();
     const auto & input_header = *aggregating.getInputHeaders().front();
 
     if (!aggregating.isFinal())
@@ -787,10 +787,8 @@ SubstraitPlanSerializer::convertDistinct(const DistinctStep & distinct, Converte
     /// DISTINCT over a subset of columns keeps arbitrary values of the others, which has no Substrait equivalent.
     /// TODO: come up with semantically honest translation.
     VectorWithMemoryTracking<bool> is_covered(child.schema.size(), false);
-    const auto & input_header = *distinct.getInputHeaders().front();
-    for (const auto & name : distinct.getColumnNames())
-        if (const auto position = input_header.findPositionByName(name))
-            is_covered[*position] = true;
+    for (const auto position : distinct.getColumnPositions())
+        is_covered.at(position) = true;
     for (size_t i = 0; i < child.schema.size(); ++i)
         if (!is_covered[i])
             return blocked(fmt::format("DISTINCT does not cover column {}", child.schema[i].name));
@@ -875,17 +873,11 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
     if (dag.hasArrayJoin())
         return blocked("ARRAY JOIN has no Substrait representation");
 
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (const auto & input : join.getInputActions())
-    {
-        if (!input.fromLeft() && !input.fromRight())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Join input {} belongs to no side", input.getNode()->result_name);
-        side_inputs[input.fromLeft() ? 0 : 1].push_back(input.getNode());
-    }
+    const auto side_inputs = join.getExpressionActions().inputsByRelation(join.getInputHeaders());
 
     SubstraitExpressionConverter converter(combined, extensions, expression_nodes_left);
-    converter.bindInputs(side_inputs[0], *join.getInputHeaders().at(0));
-    converter.bindInputs(side_inputs[1], *join.getInputHeaders().at(1), left.schema.size());
+    converter.bindInputsByPosition(side_inputs.at(0));
+    converter.bindInputsByPosition(side_inputs.at(1), left.schema.size());
 
     substrait::Rel join_rel;
     if (!join_type)
@@ -931,7 +923,7 @@ SubstraitPlanSerializer::convertJoin(const JoinStepLogical & join, ConvertedRela
     {
         const size_t kept_side = post_join_schema == &left.schema ? 0 : 1;
         side_converter.emplace(*post_join_schema, extensions, expression_nodes_left);
-        side_converter->bindInputs(side_inputs[kept_side], *join.getInputHeaders().at(kept_side));
+        side_converter->bindInputsByPosition(side_inputs.at(kept_side));
     }
     auto & output_converter = side_converter ? *side_converter : converter;
 
@@ -999,6 +991,7 @@ void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context)
     context->setSetting("correlated_subqueries_use_in_memory_buffer", false); /// No Substrait form for this.
     context->setSetting("optimize_trivial_group_by_limit_query", false); /// Should be possible in future.
     context->setSetting("enable_parallel_replicas", Field(0)); /// A read split among replicas has no Substrait form.
+    context->setSetting("make_distributed_plan", false); /// The exchange steps of a distributed plan have no Substrait form.
 }
 
 QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context)

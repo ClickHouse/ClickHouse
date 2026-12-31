@@ -21,4 +21,3 @@ stacked_aggregates	1	1
 stacked_filters	1	1
 stacked_order_by	1	1
 truncate_order_by	1	1
-uniq_to_count	1	1

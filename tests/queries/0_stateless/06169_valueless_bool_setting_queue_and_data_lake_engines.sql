@@ -40,8 +40,7 @@ ENGINE = S3Queue(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169/*.c
 SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_c', parallel_inserts, input_format_csv_skip_first_lines = 1;
 SELECT s FROM queue_c ORDER BY s SETTINGS stream_like_engine_allow_direct_select = 1;
 
--- A valueless format setting reaches the parser too: the quotes are removed. By its legacy `s3queue_` name it is
--- still rejected, as `Settings` does not have that name.
+-- A valueless format setting reaches the parser too: the quotes are removed. Also by its legacy `s3queue_` name.
 INSERT INTO FUNCTION s3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169_quotes/data.csv', format = TSVRaw, structure = 's String')
 VALUES ('''alpha'''), ('''beta''');
 CREATE TABLE queue_g (s String)
@@ -50,7 +49,8 @@ SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_g', for
 SELECT s FROM queue_g ORDER BY s SETTINGS stream_like_engine_allow_direct_select = 1;
 CREATE TABLE queue_h (s String)
 ENGINE = S3Queue(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/06169_quotes/*.csv', format = CSV)
-SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_h', s3queue_format_csv_allow_single_quotes; -- { serverError UNKNOWN_SETTING }
+SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/06169_h', s3queue_format_csv_allow_single_quotes;
+SELECT s FROM queue_h ORDER BY s SETTINGS stream_like_engine_allow_direct_select = 1;
 
 -- A valueless queue setting that is not a Bool is still rejected.
 CREATE TABLE queue_d (x UInt64)
@@ -77,6 +77,7 @@ DROP TABLE queue_az SYNC;
 DROP TABLE queue_b SYNC;
 DROP TABLE queue_c SYNC;
 DROP TABLE queue_g SYNC;
+DROP TABLE queue_h SYNC;
 DROP TABLE iceberg_e SYNC;
 DROP TABLE delta_lake_e SYNC;
 DROP TABLE iceberg_f SYNC;

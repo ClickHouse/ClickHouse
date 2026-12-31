@@ -55,6 +55,7 @@ static const auto bucketsRangeNonZeroSetting = CHSetting(
 static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"adaptive_codec_selection_period", bucketsRangeNonZeroSetting},
     {"adaptive_write_buffer_initial_size", bytesRangeNonZeroSetting},
+    {"add_implicit_is_deleted_column_constraint_for_replacing_engine", trueOrFalseSetting},
     {"add_implicit_sign_column_constraint_for_collapsing_engine", trueOrFalseSetting},
     {"add_minmax_index_for_block_number_column", trueOrFalseSetting},
     {"add_minmax_index_for_block_offset_column", trueOrFalseSetting},
@@ -198,6 +199,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {},
          false)},
+    {"exclude_materialize_statistics_on_merge",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return settingCombinations(rg, {"c0", "c1", "c2", "c3", "c4"}); }, {}, false)},
     {"execute_merges_on_single_replica_time_threshold", highRangeSetting},
     {"finished_mutations_to_keep", rowsRangeSetting},
     {"force_read_through_cache_for_merges", trueOrFalseSetting},
@@ -785,6 +788,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          {},
          false)},
     {"use_adaptive_write_buffer_for_dynamic_subcolumns", trueOrFalseSetting},
+    {"use_adaptive_write_buffer_for_skip_indexes", trueOrFalseSetting},
     {"use_compact_variant_discriminators_serialization", trueOrFalseSetting},
     {"use_const_adaptive_granularity", trueOrFalseSetting},
     {"use_object_shared_data_serialization_version_for_small_parts_on_insert", trueOrFalseSetting},
@@ -950,7 +954,7 @@ static const auto icebergSecondsSetting = CHSetting(
 /// The compaction, snapshot lease and metadata prefetch settings are the ones `ALTER TABLE ... MODIFY SETTING` can change
 static std::unordered_map<String, CHSetting> icebergTableOnlySettings
     = {{"allow_experimental_cleanup_old_data_files_compaction", trueOrFalseSetting},
-       {"allow_experimental_iceberg_compaction", trueOrFalseSetting},
+       {"allow_iceberg_compaction", trueOrFalseSetting},
        {"iceberg_compaction_data_cleanup", icebergSecondsSetting},
        {"iceberg_compaction_delay_bias", icebergSecondsSetting},
        {"iceberg_compaction_lock_lease_seconds", icebergSecondsSetting},

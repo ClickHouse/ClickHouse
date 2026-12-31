@@ -83,8 +83,7 @@ drop layout_src; drop layout_dst
 
 # One writable and one read_only table over one explicit rocksdb_dir.
 # ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which clones a CREATE
-# TABLE under a `__fuzz_N` name and never drops the clone. A read_only clone keeps the rocksdb_dir that
-# this test removes at its end, so the server cannot attach it at the next start.
+# TABLE under a `__fuzz_N` name and never drops the clone.
 ok "CREATE TABLE shared_rw (k UInt64, v String) ENGINE = EmbeddedRocksDB(0, '${DIR}', 0) PRIMARY KEY k" --ast_fuzzer_runs 0
 ok "INSERT INTO shared_rw VALUES (1, 'a'), (2, 'b'), (3, 'c')"
 ok "CREATE TABLE shared_ro (k UInt64, v String) ENGINE = EmbeddedRocksDB(0, '${DIR}', 1) PRIMARY KEY k" --ast_fuzzer_runs 0
@@ -117,8 +116,8 @@ ok "BACKUP TABLE shared_ro TO Disk('backups', '${NAME}_ro') FORMAT Null"
 drop shared_ro
 rejected "RESTORE TABLE shared_ro FROM Disk('backups', '${NAME}_ro') SETTINGS allow_non_empty_tables = 1 FORMAT Null"
 
-# A failed data restore leaves the table it created, so both names are dropped before the directory
-# goes: a read_only definition whose rocksdb_dir is gone cannot be attached any more.
+# A failed data restore leaves the table it created, so both names are dropped. The directory stays: a drop
+# can fail without stopping the script, and a read_only table whose rocksdb_dir is gone cannot be attached
+# at the next server start.
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS shared_ro SYNC SETTINGS ignore_drop_queries_probability = 0"
 drop shared_rw
-rm -rf "${DIR:?}"

@@ -2,9 +2,8 @@
 
 # Editing with the `--vim` keymap of the client. Every query is edited so that its result differs
 # from any text displayed while typing it, so that matching the result checks the edit.
-# Escape is followed by a pause much longer than the escape delay of the vim mode (10 ms), so that it
-# is not read as Meta. The pause is short, and the cases are split between `05394_client_vim_mode_{1,2,3,4,5}.expect`,
-# so that each test fits into the time limit of the fast test (60 seconds), also on macOS.
+# The cases are split between `05394_client_vim_mode_{1,2,3,4,5}.expect`, so that each test fits into the time limit
+# of the fast test (60 seconds), also on macOS.
 
 set basedir [file dirname $argv0]
 set basename [file tail $argv0]
@@ -27,9 +26,16 @@ expect_after {
     -i $any_spawn_id timeout { exit 1 }
 }
 
+# Escape followed by a key within the escape delay of the vim mode (10 ms) is read as Meta with that key, and a pause
+# is not enough: on a busy machine the client may read Escape much later than it is sent. So Ctrl-L, which clears the
+# screen and draws the line again, is sent first, and its redraw shows that every earlier key is handled. The next key
+# is sent only after the redraw made by Escape. Both keys are bound only in the insert mode.
 proc escape {} {
+    send -- "\014"
+    expect -ex "\033\[2J"
+    expect -re "\x1b\\\[\\?25h"
     send -- "\033"
-    sleep 0.1
+    expect -re "\x1b\\\[\\?25h"
 }
 
 # Ctrl-J submits the query: Enter inserts a new line in the vim mode.
@@ -166,7 +172,6 @@ expect ":) "
 send -- "SELECT 41300\r+ 34"
 escape
 send -- "2cc9"
-escape
 submit
 expect "41334"
 expect ":) "
@@ -174,7 +179,6 @@ expect ":) "
 send -- "SELECT 41400\r+ 34"
 escape
 send -- "2S9"
-escape
 submit
 expect "41434"
 expect ":) "
@@ -183,7 +187,6 @@ expect ":) "
 send -- "SELECT 42000 + 123\r"
 escape
 send -- "k\$c2aw9"
-escape
 submit
 expect "42123"
 expect ":) "
@@ -199,7 +202,6 @@ expect ":) "
 send -- "SELECT 42200 + 123  "
 escape
 send -- "caw9"
-escape
 submit
 expect "42323"
 expect ":) "

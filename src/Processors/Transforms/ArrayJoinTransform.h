@@ -22,7 +22,7 @@ public:
 
     String getName() const override { return "ArrayJoinTransform"; }
 
-    static Block transformHeader(const Block & header, const Names & array_join_columns);
+    static Block transformHeader(const Block & header, const Names & array_join_columns, const NameSet & only_sizes_columns = {});
 
 protected:
     void consume(Chunk chunk) override;

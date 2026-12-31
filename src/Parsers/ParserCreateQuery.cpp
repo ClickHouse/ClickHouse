@@ -1252,6 +1252,9 @@ bool ParserTableOverrideDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
     ASTPtr sample_by;
     ASTPtr ttl_table;
 
+    /// A key with a top-level alias would be formatted as `(expr) AS alias`, which cannot be parsed back.
+    auto parse_key = [&](ASTPtr & key) { return expression_p.parse(pos, key, expected) && !key->hasAlias(); };
+
     if (is_standalone)
     {
         if (!s_table_override.ignore(pos, expected))
@@ -1277,28 +1280,28 @@ bool ParserTableOverrideDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
 
         if (!partition_by && s_partition_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, partition_by, expected))
+            if (parse_key(partition_by))
                 continue;
             return false;
         }
 
         if (!primary_key && s_primary_key.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, primary_key, expected))
+            if (parse_key(primary_key))
                 continue;
             return false;
         }
 
         if (!order_by && s_order_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, order_by, expected))
+            if (parse_key(order_by))
                 continue;
             return false;
         }
 
         if (!sample_by && s_sample_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, sample_by, expected))
+            if (parse_key(sample_by))
                 continue;
             return false;
         }
@@ -1540,6 +1543,8 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             return false;
     }
 
+    const auto pos_after_name = pos;
+
     if (ParserKeyword{Keyword::REFRESH}.ignore(pos, expected))
     {
         // REFRESH only with materialized views
@@ -1668,9 +1673,43 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             "When creating a refreshable materialized view you can't declare 'POPULATE': "
             "the first refresh fills the view (declare 'EMPTY' to skip it)");
 
+    auto make_view_query = [&]
+    {
+        auto * table_id = table->as<ASTTableIdentifier>();
+        rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
+
+        auto query = make_intrusive<ASTCreateQuery>();
+        query->attach = attach;
+        query->if_not_exists = if_not_exists;
+        query->is_ordinary_view = is_ordinary_view;
+        query->is_materialized_view = is_materialized_view;
+        query->setIsTemporary(is_temporary);
+        query->database = table_id->getDatabase();
+        query->table = table_id->getTable();
+        query->uuid = table_id->uuid;
+        query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
+        query->has_uuid_clause = table_id->has_uuid;
+        query->cluster = cluster_str;
+
+        if (query->database)
+            query->children.push_back(query->database);
+        if (query->table)
+            query->children.push_back(query->table);
+
+        return query;
+    };
+
     /// AS SELECT ...
     if (!s_as.ignore(pos, expected))
-        return false;
+    {
+        if (!attach || replace_view || sql_security)
+            return false;
+
+        /// ATTACH of a previously detached view: the stored metadata owns its definition, the caller parses the trailing clauses.
+        pos = pos_after_name;
+        node = make_view_query();
+        return true;
+    }
 
     if (!select_p.parse(pos, select, expected))
         return false;
@@ -1683,31 +1722,12 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     if (!comment)
         comment = select_comment;
 
-    auto query = make_intrusive<ASTCreateQuery>();
+    auto query = make_view_query();
     node = query;
 
-    query->attach = attach;
-    query->if_not_exists = if_not_exists;
-    query->is_ordinary_view = is_ordinary_view;
-    query->is_materialized_view = is_materialized_view;
     query->is_populate = is_populate;
     query->is_create_empty = is_create_empty;
     query->replace_view = replace_view;
-    query->setIsTemporary(is_temporary);
-
-    auto * table_id = table->as<ASTTableIdentifier>();
-    rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
-    query->database = table_id->getDatabase();
-    query->table = table_id->getTable();
-    query->uuid = table_id->uuid;
-    query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
-    query->has_uuid_clause = table_id->has_uuid;
-    query->cluster = cluster_str;
-
-    if (query->database)
-        query->children.push_back(query->database);
-    if (query->table)
-        query->children.push_back(query->table);
 
     query->set(query->columns_list, columns_list);
     query->set(query->aliases_list, aliases_list);
@@ -2204,7 +2224,7 @@ ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db
 For both features, you can specify a different engine for the table.
 If the engine is not specified, the same engine will be used as for the original table (`db.table`).
 
-A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials. Since version 26.12, such a copy is also refused when a row policy applies to the user on `db.table`. The new table would read the rows that the policy hides. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned on, such a copy needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table` instead of `SELECT` and the absence of row policies.
+A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table`, because the new table can read the data with those credentials. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned off (it is turned on by default since version 27.1), such a copy needs the `SELECT` privilege on `db.table` instead, and it is refused when a row policy applies to the user on `db.table`, because the new table would read the rows that the policy hides.
 
 ### Create a table with a table function {#from-a-table-function}
 
@@ -2213,6 +2233,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 ```
 
 Creates a table with the same result as that of the [table function](/reference/functions/table-functions/index) specified. The created table will also work in the same way as the corresponding table function that was specified.
+
+Since version 27.1, a table created `AS merge(...)` is stored as a table of the `Merge` engine. `SHOW CREATE TABLE` shows the `ENGINE` form. The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}
 
@@ -2870,7 +2892,10 @@ ENGINE = <Engine>
 
 The `Default` codec can be specified to reference default compression which may depend on different settings (and properties of data) in runtime.
 Example: `value UInt64 CODEC(Default)` — the same as lack of codec specification.
-See also [Adaptive Codec Selection](#adaptive-codec-selection).
+
+<Note>
+For columns without an explicit codec, ClickHouse chooses a codec for each block by itself. See [Adaptive Codec Selection](#adaptive-codec-selection) below and the [guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection).
+</Note>
 
 Also you can remove current CODEC from the column and use default compression from config.xml:
 
@@ -2889,11 +2914,56 @@ You can't decompress ClickHouse database files with external utilities like `lz4
 Compression is supported for the following table engines:
 
 - [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family. Supports column compression codecs and selecting the default compression method by [compression](/reference/settings/server-settings/settings/other#compression) settings.
-- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default and supports column compression codecs.
+- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default. `Log` and `TinyLog` support column compression codecs, `StripeLog` supports only the default compression.
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
 
+Since version 27.1, table engines that don't apply column codecs refuse them, for example `StripeLog`, `File`, `S3` or `SQLite`.
+So does `INSERT INTO FUNCTION` for a codec in the structure of such a table function, for example `file`.
+`CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
+Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
+Tables created by earlier versions still load. `RESTORE` accepts them too, except a table with an encryption codec or the `Quantized` codec.
+
 ClickHouse supports general purpose codecs and specialized codecs.
+
+## Adaptive Codec Selection {#adaptive-codec-selection}
+
+The specialized codecs below can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
+
+<Note>
+Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
+</Note>
+
+A block on which the choice is made is never larger than the default codec would make it, and incompressible data is stored raw (compressing it would produce a slightly larger file that is slower to read). The work happens in the background, on merges and mutations, where the data is recompressed anyway. Insert speed is unaffected. Queries often get faster, as a smaller block is less to fetch and less to decompress. Each block records the codec it was written with, so reading requires no setting, and the feature can be switched off at any time with all data remaining readable.
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+OPTIMIZE TABLE adaptive FINAL;
+```
+
+You can observe how it works with the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function. It returns no counts for `Compact` parts, so the table sets `min_bytes_for_wide_part = 0` to write even a small part in the `Wide` format. Here `time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default for a part this small) squeezing the regular pattern those bits form, beat the default alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks were stored raw:
+
+```sql
+SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':62}    │
+2. │ user_id │ {'NONE':123}       │
+   └─────────┴────────────────────┘
+```
+
+The [adaptive codec selection guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) has a worked example on a real dataset and answers common questions.
 
 ## General Purpose Codecs {#general-purpose-codecs}
 
@@ -3313,7 +3383,7 @@ Encryption codecs:
 These codecs use a fixed nonce and encryption is therefore deterministic. This makes it compatible with deduplicating engines such as [ReplicatedMergeTree](/reference/engines/table-engines/mergetree-family/replication) but has a weakness: when the same data block is encrypted twice, the resulting ciphertext will be exactly the same so an adversary who can read the disk can see this equivalence (although only the equivalence, without getting its content).
 
 <Note>
-Most engines including the "\*MergeTree" family create index files on disk without applying codecs. This means plaintext will appear on disk if an encrypted column is indexed.
+Most engines including the "\*MergeTree" family create index files on disk without applying codecs. This means plaintext will appear on disk if an encrypted column is indexed. The same holds for the columns of a projection that are computed from an encrypted column, such as an aggregate function state.
 </Note>
 
 <Note>
@@ -3384,41 +3454,13 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
 
-## Adaptive Codec Selection {#adaptive-codec-selection}
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is rejected where the data type is not known:
 
-The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
+- in `default_compression_codec`;
+- in `TTL ... RECOMPRESS CODEC(...)`;
+- for a `Dynamic` or `JSON` column, whose values get their data types at insert, also when `ALTER TABLE ... MODIFY COLUMN` changes a column to such a type and keeps its codec.
 
-<Note>
-Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
-</Note>
-
-A block on which the choice is made is never larger than the default codec would make it, and incompressible data is stored raw (compressing it would produce a slightly larger file that is slower to read). The work happens in the background, on merges and mutations, where the data is recompressed anyway. Insert speed is unaffected. Queries often get faster, as a smaller block is less to fetch and less to decompress. Each block records the codec it was written with, so reading requires no setting, and the feature can be switched off at any time with all data remaining readable.
-
-```sql
-CREATE TABLE adaptive
-(
-    time DateTime,
-    user_id UInt64
-)
-ENGINE = MergeTree
-ORDER BY time;
-
-INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
-OPTIMIZE TABLE adaptive FINAL;
-```
-
-You can observe how it works with the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function. Here `time` grows steadily, so `T64`, which stores only the bits that vary within a block, followed by `LZ4` (the default for a part this small) squeezing the regular pattern those bits form, beat the default alone on every block. `user_id` holds hashes that no codec can shrink, so its blocks were stored raw:
-
-```sql
-SELECT column, codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
-```
-
-```text
-   ┌─column──┬─codec_block_counts─┐
-1. │ time    │ {'T64, LZ4':62}    │
-2. │ user_id │ {'NONE':123}       │
-   └─────────┴────────────────────┘
-```
+Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check. For `TTL ... RECOMPRESS`, enabling `allow_suspicious_ttl_expressions` also skips it, together with the other checks of the TTL expression.
 
 ## Related content {#related-content}
 
@@ -4183,15 +4225,16 @@ AS key_name1 = 'some value' [[NOT] OVERRIDABLE], key_name2 = 'some value' [[NOT]
     documentation["ATTACH"] =
     {
         .description = R"DOCS_MD(
-Attaches a table or a dictionary, for example, when moving a database to another server.
+Attaches a table, a view or a dictionary, for example, when moving a database to another server.
 
 **Syntax**
 
 ```sql
 ATTACH TABLE|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ```
 
-The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, dictionary or database.
+The query does not create data on disk, but assumes that data is already in the appropriate places, and just adds information about the specified table, view, dictionary or database to the server. After executing the `ATTACH` query, the server will know about the existence of the table, view, dictionary or database.
 
 If a table was previously detached ([DETACH](/reference/statements/detach) query), meaning that its structure is known, you can use shorthand without defining the structure.
 
@@ -4201,7 +4244,10 @@ If a table was previously detached ([DETACH](/reference/statements/detach) query
 
 ```sql
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ```
+
+Since version 27.1, `ATTACH VIEW name` and `ATTACH MATERIALIZED VIEW name` re-attach a detached view the same way. Like `ATTACH TABLE name`, they need the `CREATE TABLE` grant.
 
 This query is used when starting the server. The server stores table metadata as files with `ATTACH` queries, which it simply runs at launch (with the exception of some system tables, which are explicitly created on the server).
 
@@ -4312,6 +4358,7 @@ ATTACH DATABASE [IF NOT EXISTS] name [ENGINE=<database engine>] [ON CLUSTER clus
         .syntax = R"(
 ATTACH TABLE|VIEW|DICTIONARY|DATABASE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster] ...
 ATTACH TABLE [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
+ATTACH [MATERIALIZED] VIEW [IF NOT EXISTS] [db.]name [ON CLUSTER cluster]
 ATTACH TABLE name FROM 'path/to/data/' (col1 Type1, ...)
 ATTACH TABLE name UUID '<uuid>' (col1 Type1, ...)
 ATTACH TABLE [db.]name AS [NOT] REPLICATED

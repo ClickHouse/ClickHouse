@@ -4,6 +4,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Databases/DatabaseBackup.h>
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
 
@@ -147,8 +148,6 @@ const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_HAS_SHARDING_KEY = 1;
 const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_ALWAYS           = 2;
 
 const UInt64 DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION = 2;
-
-const UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
 }
 
 namespace ProfileEvents
@@ -170,12 +169,14 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_archive_path_syntax;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool allow_nondeterministic_optimize_skip_unused_shards;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsBool distributed_background_insert_batch;
     extern const SettingsUInt64 distributed_background_insert_timeout;
+    extern const SettingsUInt64 distributed_background_insert_max_retries;
     extern const SettingsMilliseconds distributed_background_insert_sleep_time_ms;
     extern const SettingsMilliseconds distributed_background_insert_max_sleep_time_ms;
     extern const SettingsBool distributed_background_insert_split_batch_on_failure;
@@ -205,6 +206,7 @@ namespace DistributedSetting
 {
     extern const DistributedSettingsUInt64 background_insert_batch;
     extern const DistributedSettingsMilliseconds background_insert_max_sleep_time_ms;
+    extern const DistributedSettingsUInt64 background_insert_max_retries;
     extern const DistributedSettingsMilliseconds background_insert_sleep_time_ms;
     extern const DistributedSettingsUInt64 background_insert_split_batch_on_failure;
     extern const DistributedSettingsUInt64 bytes_to_delay_insert;
@@ -572,6 +574,45 @@ size_t getClusterQueriedNodes(const ContextPtr & context, const ClusterPtr & clu
     return (num_remote_shards + num_local_shards) * max_parallel_replicas;
 }
 
+/// True if `target` sits, within the join tree `node`, on a side that an outer join fills with
+/// defaults for unmatched rows. `padded_by_ancestor` carries that state down from enclosing joins.
+bool isTableExpressionOnOuterJoinNullSide(const QueryTreeNodePtr & node, const QueryTreeNodePtr & target, bool padded_by_ancestor)
+{
+    if (node == target)
+        return padded_by_ancestor;
+
+    if (const auto * join_node = node->as<JoinNode>())
+    {
+        const auto kind = join_node->getKind();
+        /// `SEMI JOIN` keeps only rows that have a match, so it never emits default-padded rows on the
+        /// kept side and does not break the shard-local invariant. Every other strictness that keeps
+        /// unmatched rows (including `ANTI`, which keeps the non-matching rows of the kept side and thus
+        /// defaults the other side's columns) is treated as padding per the join kind.
+        const bool pads = join_node->getStrictness() != JoinStrictness::Semi;
+        /// A `RIGHT`/`FULL` join pads the left side; a `LEFT`/`FULL` join pads the right side.
+        const bool left_padded = padded_by_ancestor || (pads && isRightOrFull(kind));
+        const bool right_padded = padded_by_ancestor || (pads && isLeftOrFull(kind));
+        return isTableExpressionOnOuterJoinNullSide(join_node->getLeftTableExpressionNode(), target, left_padded)
+            || isTableExpressionOnOuterJoinNullSide(join_node->getRightTableExpressionNode(), target, right_padded);
+    }
+
+    if (const auto * array_join_node = node->as<ArrayJoinNode>())
+        return isTableExpressionOnOuterJoinNullSide(array_join_node->getTableExpressionNode(), target, padded_by_ancestor);
+
+    /// A cross/comma join never pads its own operands, but it does not shield them from padding by an
+    /// enclosing outer join: `t CROSS JOIN u RIGHT JOIN v` builds `JoinNode(RIGHT){CrossJoinNode[t, u], v}`,
+    /// so `t` and `u` are on the padded left side.
+    if (const auto * cross_join_node = node->as<CrossJoinNode>())
+    {
+        for (const auto & table_expression : cross_join_node->getTableExpressions())
+            if (isTableExpressionOnOuterJoinNullSide(table_expression, target, padded_by_ancestor))
+                return true;
+        return false;
+    }
+
+    return false;
+}
+
 }
 
 /// For destruction of std::unique_ptr of type that is incomplete in class definition.
@@ -693,6 +734,7 @@ StorageDistributed::StorageDistributed(
     if (!relative_data_path.empty())
     {
         storage_policy = getContext()->getStoragePolicy(storage_policy_name_);
+        DatabaseBackup::checkStoragePolicyOwner(*storage_policy, id_);
         data_volume = storage_policy->getVolume(0);
         if (storage_policy->getVolumes().size() > 1)
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "
@@ -733,7 +775,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
         {
             /// Always calculate optimized cluster here, to avoid conditions during read()
             /// (Anyway it will be calculated in the read())
-            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, storage_snapshot, query_info);
+            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, query_info);
             if (optimized_cluster)
             {
                 LOG_DEBUG(log, "Skipping irrelevant shards - the query will be sent to the following shards of the cluster (shard numbers): {}",
@@ -919,6 +961,22 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     /// The set registry of a planner context derived per child table is empty, and
     /// `PlannerActionsVisitor` resolves `IN` through it.
     collectSets(expr, *query_info.planner_context);
+
+    /// A group lives on one shard only if the expression is over this table's own columns: another
+    /// table's column may share the sharding key's name yet span shards.
+    if (query_info.table_expression && hasUnknownColumn(expr, query_info.table_expression))
+        return false;
+
+    /// On an outer-join padded side even this table's own sharding-key column takes the same default
+    /// on every shard for unmatched rows, so that group spans shards.
+    if (query_info.query_tree && query_info.table_expression)
+    {
+        if (const auto * query_node = query_info.query_tree->as<QueryNode>())
+        {
+            if (isTableExpressionOnOuterJoinNullSide(query_node->getJoinTreeNode(), query_info.table_expression, /*padded_by_ancestor=*/ false))
+                return false;
+        }
+    }
 
     // When comparing sharding key expressions, we need to ignore table qualifiers in column names
     // because the sharding key is defined without table qualifiers, but the query expression
@@ -1132,7 +1190,15 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
 
     if (remote_table_function)
     {
-        auto remote_table_function_query_tree = buildQueryTree(remote_table_function, query_context);
+        /// The `remote(...)` AST is generated by the server and read as written.
+        ContextPtr remote_build_context = query_context;
+        if (query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        {
+            auto context_copy = Context::createCopy(query_context);
+            context_copy->setSetting("enable_case_insensitive_syntax", false);
+            remote_build_context = std::move(context_copy);
+        }
+        auto remote_table_function_query_tree = buildQueryTree(remote_table_function, remote_build_context);
         auto & remote_table_function_node = remote_table_function_query_tree->as<FunctionNode &>();
 
         auto table_function_node = std::make_shared<TableFunctionNode>(remote_table_function_node.getFunctionName());
@@ -1268,7 +1334,7 @@ void StorageDistributed::read(
             /// At `FetchColumns` the planner builds the empty source from the table columns itself.
             if (processed_stage != QueryProcessingStage::FetchColumns)
             {
-                auto read_nothing = std::make_unique<ReadNothingStep>(header);
+                auto read_nothing = ReadNothingStep::create(header);
                 read_nothing->setStepDescription("Read from NullSource (Distributed)");
                 query_plan.addStep(std::move(read_nothing));
             }
@@ -1309,7 +1375,7 @@ void StorageDistributed::read(
 }
 
 
-SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
+SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool async_insert)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
 
@@ -1356,8 +1422,17 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     else
         columns_to_send = metadata_snapshot->getSampleBlockNonMaterialized().getNames();
 
+    ContextPtr sink_context = local_context;
+    /// Shards must not queue a synchronous send from a flush: flushes of different servers can wait for each other.
+    if (insert_sync && async_insert)
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("async_insert", false);
+        sink_context = std::move(context_copy);
+    }
+
     /// DistributedSink will not own cluster, but will own ConnectionPools of the cluster
-    return std::make_shared<DistributedSink>(local_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
+    return std::make_shared<DistributedSink>(sink_context, *this, metadata_snapshot, cluster, insert_sync, timeout, columns_to_send);
 }
 
 
@@ -1494,6 +1569,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
     /// Read the generated name as written, not also as a table path of the current database.
+    /// The setting stays on here: these settings are sent to the shards, which apply it to the user's SELECT.
     if (source_table_name_is_generated)
         query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->setSetting("enable_parallel_replicas", Field{0}); // TODO: allow parallel inserts with PR for distributed tables
@@ -1700,6 +1776,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 
     /// Here we take addresses from destination cluster and assume source table exists on these nodes
     size_t replica_index = 0;
+    UInt64 min_worker_protocol_version = std::numeric_limits<UInt64>::max();
     for (const auto & replicas : cluster->getShardsInfo())
     {
         /// Skip unavailable hosts if necessary
@@ -1709,7 +1786,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
         {
-            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
+            min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
+            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index };
+            ++replica_index;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 std::vector<IConnectionPool::Entry>{try_result},
@@ -1736,6 +1815,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
             pipeline.addCompletedPipeline(std::move(remote_pipeline));
         }
     }
+
+    if (extension.min_worker_cluster_function_protocol_version && replica_index > 0)
+        extension.min_worker_cluster_function_protocol_version->store(min_worker_protocol_version);
 
     return pipeline;
 }
@@ -1775,6 +1857,11 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     }
 
     if (!src_storage)
+        return {};
+
+    /// The shards insert into the underlying table, which does not push to the views of this table.
+    if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
         return {};
 
     /// This is the only place source SELECT access is enforced in this case
@@ -2223,10 +2310,7 @@ ClusterPtr StorageDistributed::tryGetCluster() const
     return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
 }
 
-ClusterPtr StorageDistributed::getOptimizedCluster(
-    ContextPtr local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const SelectQueryInfo & query_info) const
+ClusterPtr StorageDistributed::getOptimizedCluster(ContextPtr local_context, const SelectQueryInfo & query_info) const
 {
     ClusterPtr cluster = getCluster();
     const Settings & settings = local_context->getSettingsRef();
@@ -2236,7 +2320,7 @@ ClusterPtr StorageDistributed::getOptimizedCluster(
 
     if (hasShardingKeyForReads() && sharding_key_is_usable)
     {
-        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, storage_snapshot, local_context);
+        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, local_context);
         if (optimized)
             return optimized;
     }
@@ -2262,7 +2346,7 @@ void StorageDistributed::checkShardingKeySetsAreBuilt() const
             "Sharding expression cannot contain IN with a subquery or a non-Set table, because its set is never built");
 }
 
-IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, const ColumnWithTypeAndName & result)
+IColumn::Selector StorageDistributed::createSelector(const ClusterPtr & cluster, const ColumnWithTypeAndName & result)
 {
     const auto & slot_to_shard = cluster->getSlotToShard();
     const IColumn * column = result.column.get();
@@ -2294,7 +2378,6 @@ IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, c
 ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
     ClusterPtr cluster,
     const SelectQueryInfo & query_info,
-    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
     ContextPtr local_context) const
 {
     if (!query_info.filter_actions_dag)
@@ -2538,6 +2621,9 @@ static void finalizeDistributedSettings(DistributedSettings & distributed_settin
     if (!distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms].changed)
         distributed_settings[DistributedSetting::background_insert_max_sleep_time_ms]
             = context->getSettingsRef()[Setting::distributed_background_insert_max_sleep_time_ms];
+    if (!distributed_settings[DistributedSetting::background_insert_max_retries].changed)
+        distributed_settings[DistributedSetting::background_insert_max_retries]
+            = context->getSettingsRef()[Setting::distributed_background_insert_max_retries];
 }
 
 namespace
@@ -2708,8 +2794,7 @@ void registerStorageDistributed(StorageFactory & factory)
                 *structure_context->getCluster(expanded_cluster_name),
                 StorageID{remote_database, remote_table},
                 structure_context,
-                /* table_func_ptr = */ nullptr);
-            columns.clearColumnTTLs();
+                /* table_func_ptr = */ nullptr).cloneNamesTypesAndDefaults();
         }
 
         return std::make_shared<StorageDistributed>(
@@ -2736,7 +2821,10 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
+        /// The sharding key.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -2800,6 +2888,7 @@ The `Remote` and `RemoteSecure` table engines are the persistent, configuration-
 | `background_insert_split_batch_on_failure` | The same as [`distributed_background_insert_split_batch_on_failure`](/reference/settings/session-settings/distributed-background#distributed_background_insert_split_batch_on_failure)                                                                   | `0`           |
 | `background_insert_sleep_time_ms`          | The same as [`distributed_background_insert_sleep_time_ms`](/reference/settings/session-settings/distributed-background#distributed_background_insert_sleep_time_ms)                                                                                     | `0`           |
 | `background_insert_max_sleep_time_ms`      | The same as [`distributed_background_insert_max_sleep_time_ms`](/reference/settings/session-settings/distributed-background#distributed_background_insert_max_sleep_time_ms)                                                                             | `0`           |
+| `background_insert_max_retries`            | The same as [`distributed_background_insert_max_retries`](/reference/settings/session-settings/distributed-background#distributed_background_insert_max_retries): after this many failed attempts to send a file, it is moved to the `broken` subdirectory. `0` means unlimited.            | `0`           |
 | `flush_on_detach`                          | Flush data to remote nodes on `DETACH`/`DROP`/server shutdown.                                                                                                                                                                        | `true`        |
 
 <Note>
@@ -2851,6 +2940,11 @@ Clusters are configured in the [server configuration file](/concepts/features/co
 
              And also (and which is more important), the initial_user will
              be used as current user for the query.
+
+             The secret authenticates the queries, but it does not encrypt them
+             and does not protect them from changes on the network. If the
+             network between the servers is not trusted, also set
+             <secure>1</secure> for the replicas.
         -->
         <!-- <secret></secret> -->
 
@@ -2905,7 +2999,7 @@ The parameters `host`, `port`, and optionally `user`, `password`, `secure`, `com
 | `port`        | The TCP port for messenger activity (`tcp_port` in the config, usually set to 9000). Not to be confused with `http_port`.                                                                                                                                                                                                                | -            |
 | `user`        | Name of the user for connecting to a remote server. This user must have access to connect to the specified server. Access is configured in the `users.xml` file. For more information, see the section [Access rights](/concepts/features/security/access-rights).                                                                    | `default`    |
 | `password`    | The password for connecting to a remote server (not masked).                                                                                                                                                                                                                                                                             | ''           |
-| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates.                                                                                            | `false`      |
+| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates. A cluster `<secret>` does not encrypt the queries and does not protect them from changes on the network, so enable `secure` if the network between the servers is not trusted. | `false`      |
 | `compression` | Use data compression.                                                                                                                                                                                                                                                                                                                    | `true`       |
 | `bind_host`   | The source address to use when connecting to the remote server from this node. IPv4 address only supported. Intended for advanced deployment use cases where setting the source IP address used by ClickHouse distributed queries is needed.                                                                                             | -            |
 
@@ -3107,10 +3201,7 @@ void registerStorageRemote(StorageFactory & factory)
                     args.getLocalContext(),
                     parsed.remote_table_function_ptr);
                 if (columns.empty())
-                {
-                    columns = std::move(inferred);
-                    columns.clearColumnTTLs();
-                }
+                    columns = inferred.cloneNamesTypesAndDefaults();
             }
             catch (const Exception & e)
             {
@@ -3174,7 +3265,9 @@ void registerStorageRemote(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
+        .is_expression_argument_fn = isRemoteExpressionArgument,
     };
 
     const String common_description = R"DOCS_MD(

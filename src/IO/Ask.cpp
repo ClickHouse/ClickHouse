@@ -3,15 +3,17 @@
 #include <IO/Ask.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
 
-bool ask(std::string question, ReadBuffer & in, WriteBuffer & out, bool default_yes)
+std::optional<std::string> askOneOf(
+    const std::string & question, std::initializer_list<std::string_view> answers, ReadBuffer & in, WriteBuffer & out)
 {
-    /// A failed read cancels `in`, and nothing can be read from it after that: assume the default answer.
+    /// A failed read cancels `in`, and nothing can be read from it after that.
     if (in.isCanceled())
-        return false;
+        return {};
 
     while (true)
     {
@@ -19,27 +21,35 @@ bool ask(std::string question, ReadBuffer & in, WriteBuffer & out, bool default_
         writeText(question, out);
         out.next();
         readStringUntilNewlineInto(answer, in);
-        /// Checked before the newline itself is consumed below, so pressing Enter (an empty
-        /// answer, but a completed line) is distinguishable from terminating the input.
-        const bool input_ended = in.eof();
-        skipToNextLineOrEOF(in);
+        /// Not `in.eof()`: a terminal can be read again after Ctrl+D, and the next line would be taken for the end of this one.
+        const bool input_ended = !in.hasPendingData();
 
         /// EOF (e.g. Ctrl+D) means the input was aborted, not answered: fail closed instead of
         /// acting on the default, like the `std::getline` overload below. Otherwise a prompt
         /// with `default_yes` would treat aborted input as an approval.
-        if (answer.empty() && input_ended)
-            return false;
+        if (input_ended)
+            return {};
+        skipToNextLineOrEOF(in);
 
         if (answer.empty())
-            return default_yes;
-        if (answer == "n" || answer == "N")
-            return false;
-        if (answer == "y" || answer == "Y")
-            return true;
+            return answer;
+        for (const auto & expected : answers)
+            if (equalsCaseInsensitive(answer, expected))
+                return std::string(expected);
     }
 }
 
-bool ask(std::string question, bool default_yes)
+bool ask(const std::string & question, ReadBuffer & in, WriteBuffer & out, bool default_yes)
+{
+    const auto answer = askOneOf(question, {"y", "n"}, in, out);
+    if (!answer)
+        return false;
+    if (answer->empty())
+        return default_yes;
+    return *answer == "y";
+}
+
+bool ask(const std::string & question, bool default_yes)
 {
     while (true)
     {
