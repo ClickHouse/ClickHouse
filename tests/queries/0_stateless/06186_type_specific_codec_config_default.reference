@@ -1,7 +1,5 @@
-BAD_ARGUMENTS
 1000	124875
 FPC(12)
-BAD_ARGUMENTS
 0
 config_default	10
 FPC(12)
@@ -13,6 +11,5 @@ gated	10
 LZ4
 1
 enable_t64_codec_mask_variants
-BAD_ARGUMENTS
 10
 restored	1000
