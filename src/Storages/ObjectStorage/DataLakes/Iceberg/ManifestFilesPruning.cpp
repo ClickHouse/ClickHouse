@@ -178,6 +178,13 @@ ManifestFilesPruner::ManifestFilesPruner(
             require_ready_sets);
 
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
+
+        for (const auto & field : partition_specification)
+        {
+            const auto source = schema_processor.tryGetFieldCharacteristics(initial_schema_id, field.source_id);
+            if (source && !canContainNull(*source->type) && field.tuple_index >= 0)
+                non_nullable_partition_positions.push_back(field.tuple_index);
+        }
     }
 
     UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
@@ -198,6 +205,8 @@ ManifestFilesPruner::ManifestFilesPruner(
                 continue;
 
             min_max_column_types.emplace(used_column_id, name_and_type->type);
+            if (const auto path = schema_processor.tryGetFieldPath(initial_schema_id, used_column_id); path && path->size() > 1)
+                columns_in_struct.insert(used_column_id);
             name_and_type->name = DB::backQuote(DB::toString(used_column_id));
 
             /// The manifest metadata of a data file without field ids may describe a column the mapping does not bind to this id.
@@ -535,9 +544,12 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                 }
             }
 
-            bool can_be_true = ambiguous_key
-                || key_condition.mayBeTrueInRange(
-                    partition_value.size(), index_value.data(), index_value.data(), key.data_types);
+            Hyperrectangle hyperrectangle(index_value.begin(), index_value.end());
+            for (size_t i : non_nullable_partition_positions)
+                if (i < partition_value.size() && partition_value[i].isNull())
+                    hyperrectangle[i] = Range::createWholeUniverse();
+
+            bool can_be_true = ambiguous_key || key_condition.checkInHyperrectangle(hyperrectangle, key.data_types).can_be_true;
 
             if (!can_be_true)
             {
@@ -568,7 +580,9 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
 
             auto info_it = entry->parsed_entry->columns_infos.find(column_id);
             has_no_nulls = info_it != entry->parsed_entry->columns_infos.end() && info_it->second.nulls_count.has_value()
-                && *info_it->second.nulls_count == 0;
+                && *info_it->second.nulls_count == 0
+                /// Iceberg's ORC writer counts nothing for a field in the rows where the struct is NULL.
+                && (!columns_in_struct.contains(column_id) || info_it->second.rows_count == entry->parsed_entry->record_count);
             has_no_nans = info_it != entry->parsed_entry->columns_infos.end() && info_it->second.nans_count.has_value()
                 && *info_it->second.nans_count == 0;
         }

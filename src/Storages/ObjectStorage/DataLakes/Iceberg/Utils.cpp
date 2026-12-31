@@ -3120,6 +3120,10 @@ PartitionColumnValues getIdentityPartitionColumnValues(
         if (!name_and_type.has_value())
             continue;
 
+        /// NULL for a field that cannot hold it comes from a NULL struct: the file has what a read returns.
+        if (partition_key_value[partition_field.tuple_index].isNull() && !canContainNull(*name_and_type->type))
+            continue;
+
         Field value = convertFieldToTypeOrThrow(
             normalizePartitionValue(partition_key_value[partition_field.tuple_index], name_and_type->type), *name_and_type->type);
 
