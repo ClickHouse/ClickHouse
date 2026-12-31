@@ -2514,7 +2514,14 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         /// The same applies to a TopK-salted PREWHERE: `buildTopKDynamicFilterPrewhere` rewrites an explicit
         /// user PREWHERE to `and(__topKFilter(...), <user predicate>)`, while a plain read of the same
         /// PREWHERE records its entries under `<user predicate>` alone.
-        if (apply_top_k_salt && top_k_filter_info && (prewhere_top_k_salt || top_k_filter_info->where_clause))
+        if (condition_cache_hint && prewhere_top_k_salt)
+        {
+            /// Probe the stable predicate together with the plan-specific TopK verdict.
+            /// Both entries describe one lookup for this part.
+            topk_reuse_predicate_only_hash = queryConditionCacheHash(condition_cache_hint->getHash(), settings_salt);
+            has_topk_reuse_predicate_only_hash = true;
+        }
+        else if (apply_top_k_salt && top_k_filter_info && (prewhere_top_k_salt || top_k_filter_info->where_clause))
         {
             /// Only reuse when stripping actually recovered a predicate-only hash. Otherwise the hash
             /// would still carry `__topKFilter` (matching neither a plain `WHERE` entry nor the salted
@@ -2555,8 +2562,7 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             ? getSkipIndexProfiledConditionHash(
                 topk_reuse_predicate_only_hash, indexes, settings[Setting::distributed_index_analysis])
             : 0;
-        const bool probe_topk_reuse_predicate_only_profiled_hash
-            = also_probe_topk_reuse_predicate_only_hash
+        const bool probe_topk_reuse_predicate_only_profiled_hash = !condition_cache_hint && also_probe_topk_reuse_predicate_only_hash
             && topk_reuse_predicate_only_profiled_hash != topk_reuse_predicate_only_hash;
 
         Stats stats;
@@ -2618,6 +2624,8 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             if (!row_level_marks_opt && !skip_index_marks_opt
                 && !topk_reuse_predicate_only_row_level_marks_opt && !topk_reuse_predicate_only_skip_index_marks_opt)
             {
+                if (condition_cache_hint && prewhere_top_k_salt)
+                    part_with_ranges.read_hints.condition_cache_hint_miss = true;
                 ProfileEvents::increment(ProfileEvents::QueryConditionCacheMisses);
                 ++it;
                 continue;
@@ -2702,19 +2710,6 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         return stats;
     };
 
-    if (condition_cache_hint)
-    {
-        /// Neither the full `PREWHERE` nor the `WHERE` is part of the requested key.
-        auto stats = drop_mark_ranges(condition_cache_hint, /*apply_top_k_salt=*/false, /*prewhere_top_k_salt=*/false);
-        LOG_DEBUG(
-            log,
-            "Query condition cache has dropped {}/{} granules for {}.",
-            stats.granules_dropped,
-            stats.total_granules,
-            condition_cache_hint->result_name);
-        return;
-    }
-
     if (const auto & prewhere_info = prewhere_info_for_cache)
     {
         for (const auto * outputs : prewhere_info->prewhere_actions.getOutputs())
@@ -2749,7 +2744,9 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
                 /// TopK read, also when the TopK-salted entries above cannot be consulted.
                 const ActionsDAG::Node * prewhere_node = outputs;
                 ActionsDAG scratch;
-                if (apply_top_k_salt && !consult_salted)
+                if (condition_cache_hint && !consult_salted)
+                    prewhere_node = condition_cache_hint;
+                else if (apply_top_k_salt && !consult_salted)
                 {
                     prewhere_node = getTopKReusePredicateOnlyNode(outputs, scratch);
                     if (!prewhere_node)
@@ -2765,6 +2762,10 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             }
         }
     }
+
+    /// A changing WHERE or cursor must not produce a new entry for every page.
+    if (condition_cache_hint)
+        return;
 
     /// A row policy needs no extra guard here: `optimizePrimaryKeyConditionAndLimit` ANDs it into
     /// `filter_actions_dag`, so a restricted read keys on a different condition than an unrestricted one.

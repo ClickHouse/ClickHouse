@@ -16,7 +16,6 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
-#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
@@ -508,7 +507,8 @@ PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_
         if (hasResultNameClash(combined, filter_node))
             return nullptr;
 
-        /// The children of the root `and` become the PREWHERE read steps, in order.
+        /// Flat, with the threshold filter first: the children of the root `and` become the PREWHERE read
+        /// steps, in order, and the threshold filter reads only the sort column.
         ActionsDAG::NodeRawConstPtrs conditions;
         conditions.push_back(filter_node);
         const bool existing_is_conjunction = existing_filter_node->type == ActionsDAG::ActionType::FUNCTION
@@ -517,11 +517,6 @@ PrewhereInfoPtr buildTopKDynamicFilterPrewhere(const PrewhereInfoPtr & existing_
             conditions.insert(conditions.end(), existing_filter_node->children.begin(), existing_filter_node->children.end());
         else
             conditions.push_back(existing_filter_node);
-
-        /// Normally the threshold reads just the sort column first. Keep an explicitly marked
-        /// prefix ahead of it so the threshold cannot influence the reusable granule decisions.
-        if (getLeadingConditionCacheHint(*existing_prewhere_info))
-            std::swap(conditions[0], conditions[1]);
 
         FunctionOverloadResolverPtr func_builder_and
             = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());

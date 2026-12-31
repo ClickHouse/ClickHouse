@@ -740,13 +740,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     if (prewhere_info || row_level_filter || !index_read_tasks.empty())
     {
         auto prewhere_actions = MergeTreeSelectProcessor::getPrewhereActions(
-            row_level_filter,
-            prewhere_info,
-            index_read_tasks,
-            actions_settings,
-            reader_settings.enable_multiple_prewhere_read_steps,
-            reader_settings.force_short_circuit_execution,
-            reader_settings.read_ahead_prewhere_columns);
+            row_level_filter, prewhere_info, index_read_tasks, actions_settings, reader_settings);
 
         for (const auto & step : prewhere_actions.steps)
             add_step(*step);

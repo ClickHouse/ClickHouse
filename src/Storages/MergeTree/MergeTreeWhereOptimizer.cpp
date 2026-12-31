@@ -238,13 +238,15 @@ static std::unordered_set<const ActionsDAG::Node *> findSharedNodes(const Action
     return shared;
 }
 
-MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::optimize(const ActionsDAG & filter_dag,
+MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::optimize(
+    const ActionsDAG & filter_dag,
     const std::string & filter_column_name,
     const ContextPtr & context,
     bool is_final,
     const NameSet & columns_read_before_filter,
     const String & top_k_filter_column,
-    const ActionsDAG * existing_prewhere_actions)
+    const ActionsDAG * existing_prewhere_actions,
+    const ActionsDAG::Node * cache_condition)
 {
     const auto & settings = context->getSettingsRef();
     WhereOptimizerContext where_optimizer_context;
@@ -260,6 +262,7 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
         ? settings[Setting::short_circuit_function_evaluation].value
         : ShortCircuitFunctionEvaluation::DISABLE;
     where_optimizer_context.has_existing_prewhere = existing_prewhere_actions != nullptr;
+    where_optimizer_context.cache_condition = cache_condition;
     /// The decision does not depend on the columns cache: whether a column is served from the cache, written to it
     /// or read as usual is known only to the reader. The reader does not apply the string filter to a column it writes
     /// to the cache (the cache must not keep the substituted values), but the condition is still worth moving to PREWHERE:
@@ -675,8 +678,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
         }
 
         /// Is it possible to use primary index for this condition? For conditions like `lower(country) = 'xx'`, may_use_primary_index will be false.
-        info.viable =
-            !info.has_invalid_column
+        info.viable = !info.has_invalid_column
             /// Condition depends on some column. Constant expressions are not moved.
             && !info.columns.empty()
             && !cannotBeMoved(conjunct, where_optimizer_context)
@@ -685,13 +687,12 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
             /// Some identifiers can unable to support PREWHERE (usually because of different types in Merge engine)
             && columnsSupportPrewhere(info.columns)
-            /// Do not move conditions involving all queried columns,
-            /// unless the condition can be used as a string filter during the scan:
-            /// then it is beneficial on its own, because the reader skips copying the non-matching values,
-            /// or `__topKFilter` reads its only column in PREWHERE anyway, where the query condition cache records each emptied granule.
-            && (info.columns.size() < queried_columns.size()
+            /// A predicate reading every queried column can still save work when it populates the query
+            /// condition cache, reuses the column of `__topKFilter`, or avoids copying strings during the scan.
+            && (info.columns.size() < queried_columns.size() || where_optimizer_context.isMarkedCondition(conjunct)
                 || isReadByTopKFilterOnly(conjunct, info.columns, where_optimizer_context.top_k_filter_column)
-                || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
+                || (where_optimizer_context.apply_string_filters_during_scan
+                    && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
 
         info.expensive = isExpensiveExpression(conjunct);
         info.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
@@ -704,7 +705,6 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
     /// Group viable conjuncts by their required column set so same-column conditions
     /// are treated as a single unit and their combined selectivity can be estimated.
     /// Non-viable conjuncts stay as individual Conditions.
-    /// 'expensive' conjuncts each get their own group.
     ///
     /// A condition that may throw is guarded by the conditions written before it (`and` evaluates it only on
     /// the rows they pass), but separate groups are reordered by cost. So when such a condition reads the same
@@ -758,10 +758,15 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
     };
     std::vector<Group> groups;
 
+    /// Expensive predicates run last. The marked predicate must run first even if an earlier
+    /// conjunct reads the same columns. Keep both out of the ordinary column groups.
+    auto needs_own_group
+        = [&](const ConjunctInfo & info) { return info.expensive || where_optimizer_context.isMarkedCondition(info.node); };
+
     auto find_group_idx = [&](const NameSet & cols, bool uses_pk) -> std::optional<size_t>
     {
         for (size_t g = 0; g < groups.size(); ++g)
-            if (groups[g].columns == cols && groups[g].uses_primary_key == uses_pk && !infos[groups[g].indices.front()].expensive)
+            if (groups[g].columns == cols && groups[g].uses_primary_key == uses_pk && !needs_own_group(infos[groups[g].indices.front()]))
                 return g;
         return std::nullopt;
     };
@@ -775,7 +780,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             continue;
         const auto & key = group_key(infos[i]);
         const bool uses_pk = uses_primary_key(infos[i]);
-        auto g = infos[i].expensive ? std::nullopt : find_group_idx(key, uses_pk);
+        auto g = needs_own_group(infos[i]) ? std::nullopt : find_group_idx(key, uses_pk);
         /// The group is emitted at its first conjunct, so do not join it across conjuncts that are not in it.
         if (g.has_value() && infos[i].must_follow_preceding_conditions)
         {
@@ -917,15 +922,13 @@ MergeTreeWhereOptimizer::Conditions MergeTreeWhereOptimizer::analyze(const RPNBu
             cond.must_follow_preceding_conditions = mustFollowPrecedingConditions(conjunct, where_optimizer_context.short_circuit_function_evaluation);
             cond.must_be_first_in_prewhere
                 = cond.must_follow_preceding_conditions && computesSharedNode(conjunct, where_optimizer_context.shared_nodes);
-            cond.viable =
-                !has_invalid_column
-                && !columns.empty()
-                && !cannotBeMoved(conjunct, where_optimizer_context)
+            cond.viable = !has_invalid_column && !columns.empty() && !cannotBeMoved(conjunct, where_optimizer_context)
                 && (!where_optimizer_context.is_final || isDeterministicExpressionOverSortingKey(conjunct, where_optimizer_context.context))
                 && columnsSupportPrewhere(columns)
-                && (columns.size() < queried_columns.size()
+                && (columns.size() < queried_columns.size() || where_optimizer_context.isMarkedCondition(conjunct)
                     || isReadByTopKFilterOnly(conjunct, columns, where_optimizer_context.top_k_filter_column)
-                    || (where_optimizer_context.apply_string_filters_during_scan && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
+                    || (where_optimizer_context.apply_string_filters_during_scan
+                        && isConditionSuitableForStringValueFilter(conjunct, where_optimizer_context)));
             res.emplace_back(std::move(cond));
         }
         return res;
@@ -1046,6 +1049,11 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
                 && (!candidate->must_follow_preceding_conditions
                     || (preceding_can_move && (candidate->expensive || !preceding_has_expensive)))
                 && (!candidate->must_be_first_in_prewhere || (prewhere_is_empty && candidate == where_conditions.begin()));
+            if (can_move && !candidate->expensive && where_optimizer_context.isMarkedCondition(candidate->nodes.front()))
+            {
+                it = candidate;
+                break;
+            }
             if (can_move && (it == where_conditions.end() || *candidate < *it))
                 it = candidate;
             preceding_can_move = preceding_can_move && can_move;

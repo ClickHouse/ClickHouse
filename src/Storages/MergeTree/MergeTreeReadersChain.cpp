@@ -77,6 +77,15 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
     if (!range_readers.empty() && std::ranges::any_of(patch_readers, [](const auto & patch_reader) { return patch_reader->getPatchPart().mode == PatchMode::Merge; }))
         range_readers.front().setNeedPartOffsetsForPatches();
 
+    if (!range_readers.empty())
+    {
+        const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
+        collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
+            && (reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere || reader_settings.condition_cache_hint_hash);
+        collect_top_k_dropped_marks = collect_prewhere_dropped_marks && reader_settings.condition_cache_hint_hash
+            && reader_settings.query_condition_cache_top_k_salt;
+    }
+
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or
     /// an on-fly mutation filter, none of which is PREWHERE; `is_query_prewhere` marks the real one. A chain
@@ -91,15 +100,10 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
                 prewhere_granule_stats_enabled = true;
                 first_query_prewhere_reader_index = i;
             }
-            last_query_prewhere_reader_index = i;
+            last_tracked_prewhere_reader_index = i;
         }
-    }
-
-    if (!range_readers.empty())
-    {
-        const auto & reader_settings = range_readers.front().getReader()->getMergeTreeReaderSettings();
-        collect_prewhere_dropped_marks = reader_settings.use_query_condition_cache
-            && (reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere || reader_settings.condition_cache_hint_hash);
+        else if (collect_top_k_dropped_marks && step && step->is_synthesized_dynamic_filter)
+            last_tracked_prewhere_reader_index = i;
     }
 }
 
@@ -401,11 +405,11 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     bool prewhere_tracking_started = false;
 
     /// Fold one chain step into the per-granule attribution above. Called for every reader up to the last
-    /// query-PREWHERE reader; later readers cannot change PREWHERE's verdict. Tracking starts at the first
+    /// tracked PREWHERE reader, including a trailing threshold when collecting TopK drops. Start at the first
     /// reader so a dynamic filter preceding the first user step (a leading top-K) is caught.
     auto track_prewhere_granules = [&](size_t step_index)
     {
-        if (!prewhere_granule_stats_enabled || step_index > last_query_prewhere_reader_index)
+        if (!prewhere_granule_stats_enabled || step_index > last_tracked_prewhere_reader_index)
             return;
 
         auto surviving = read_result.survivingRowsPerGranule();
@@ -429,7 +433,7 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
 
         /// A later conjunct may empty a granule that matched the hint. If an earlier step
         /// emptied the block, or the hint is the last step, the final verdict already suffices.
-        if (collect_prewhere_dropped_marks && step && step->ends_condition_cache_hint && step_index < last_query_prewhere_reader_index)
+        if (collect_prewhere_dropped_marks && step && step->ends_condition_cache_hint && step_index < last_tracked_prewhere_reader_index)
             for (size_t granule = 0; granule < surviving.size(); ++granule)
                 prewhere_flags[granule].survived_hint = surviving[granule] > 0;
 
@@ -493,7 +497,7 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
     /// -- the survivors reaching the first query-PREWHERE reader, or the raw rows read when PREWHERE is first --
     /// so marks pruned before PREWHERE and granules emptied by an earlier mutation/row-policy filter are not
     /// read. A granule is counted as dropped only when it was read, nothing survived the last user step
-    /// (`prewhere_prev_surviving == 0`, measured before any later dynamic filter), and no dynamic filter
+    /// (`prewhere_prev_surviving == 0`), and no dynamic filter
     /// contaminated it. We also feed granules that a dynamic filter emptied before the user step (`read` false
     /// but `contaminated` true): they carry the contamination to the mark without being counted as read, which
     /// matters when another fragment of the same granule was cleanly emptied by the user predicate. Feeding is
@@ -582,17 +586,26 @@ void MergeTreeReadersChain::finalizeCompletedPrewhereGranule()
     /// The pending granule has been read in full. It was dropped by PREWHERE only if the user predicate read
     /// it, rejected every surviving row, and no synthesized dynamic filter contaminated it (which would mean
     /// the user predicate alone cannot be shown to empty the granule).
+    auto append_mark = [mark = *prewhere_pending_mark](MarkRanges & ranges)
+    {
+        if (!ranges.empty() && ranges.back().end == mark)
+            ++ranges.back().end;
+        else
+            ranges.emplace_back(mark, mark + 1);
+    };
+
     if (prewhere_pending_read && !prewhere_pending_survived && !prewhere_pending_contaminated)
     {
         ProfileEvents::increment(ProfileEvents::GranulesSkippedByPrewhereReaders);
         if (collect_prewhere_dropped_marks && !prewhere_pending_survived_hint)
-        {
-            const size_t mark = *prewhere_pending_mark;
-            if (!prewhere_dropped_marks.empty() && prewhere_dropped_marks.back().end == mark)
-                ++prewhere_dropped_marks.back().end;
-            else
-                prewhere_dropped_marks.emplace_back(mark, mark + 1);
-        }
+            append_mark(prewhere_dropped_marks);
+    }
+    else if (collect_top_k_dropped_marks && prewhere_pending_contaminated && !prewhere_pending_survived)
+    {
+        /// The threshold removed some or all rows before the marked predicate ran.
+        /// Reuse this verdict only under the full TopK key. A page that gained no
+        /// exclusions from the threshold needs no additional entry.
+        append_mark(top_k_dropped_marks);
     }
 
     prewhere_pending_mark.reset();

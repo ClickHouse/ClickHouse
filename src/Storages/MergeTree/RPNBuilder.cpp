@@ -913,7 +913,7 @@ void RPNBuilder<RPNElement>::traverseTree(const RPNBuilderTreeNode & node)
 template <typename RPNElement>
 bool RPNBuilder<RPNElement>::extractLogicalOperatorFromTree(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out)
 {
-    /// For index analysis, both `indexHint` and `conditionCacheHint` act like parentheses
+    /// For index analysis, both `indexHint` and `cacheCondition` act like parentheses
     /// around their argument (an `and` with one argument).
 
     auto function_name = function_node.getFunctionName();
@@ -926,7 +926,7 @@ bool RPNBuilder<RPNElement>::extractLogicalOperatorFromTree(const RPNBuilderFunc
     }
     else
     {
-        if (function_name == "and" || function_name == "indexHint" || function_name == "conditionCacheHint")
+        if (function_name == "and" || function_name == "indexHint" || function_name == "cacheCondition")
             out.function = RPNElement::FUNCTION_AND;
         else if (function_name == "or")
             out.function = RPNElement::FUNCTION_OR;

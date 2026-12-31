@@ -18,9 +18,10 @@ namespace DB
 struct IndexReadTask;
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
-/// Any hint opts the scan out of automatic cache keys. Only a single leading hint can supply its own key.
-bool hasConditionCacheHint(const SelectQueryInfo & query_info);
-const ActionsDAG::Node * getLeadingConditionCacheHint(const PrewhereInfo & prewhere, const ActionsDAG * full_filter = nullptr);
+bool isCacheCondition(const ActionsDAG::Node & node);
+bool hasCacheCondition(const SelectQueryInfo & query_info);
+/// Return the unique marked leading user conjunct, ignoring injected runtime filters.
+const ActionsDAG::Node * getLeadingCacheCondition(const PrewhereInfo & prewhere, const ActionsDAG * full_filter = nullptr);
 
 /// `step_conditions`, if set, receives for each step the conditions it runs: conditions of the flattened conjunction, or conjuncts
 /// of an alias of an `and` that the split expanded. A condition in `step_starts` always starts a new step. Both hold nodes of the
@@ -33,7 +34,8 @@ bool tryBuildPrewhereSteps(
     bool read_ahead_columns = false,
     const IndexReadTasks * index_read_tasks = nullptr,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions = nullptr,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr);
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr,
+    bool populate_condition_cache_hint = false);
 
 /// A PREWHERE condition an optimizer synthesizes as a dynamic/runtime filter, as opposed to a part of the
 /// user's query predicate: the `__topKFilter` of `ORDER BY ... LIMIT` dynamic filtering, and the

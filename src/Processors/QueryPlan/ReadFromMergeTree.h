@@ -215,7 +215,8 @@ public:
         /// Set only with parallel replicas: the ranges this replica's query condition cache narrowed. The coordinator
         /// assigns ranges from another replica's analysis, so the read pool drops the granules outside of them.
         QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
-        /// A hint selects just one cache key. An ineligible hint suppresses automatic keys too.
+        /// Stable predicate key, or a scan-level reason to disable caching. With neither,
+        /// the ordinary cache rules apply, even if a marker could not be pushed down.
         std::optional<UInt64> condition_cache_hint_hash;
         const char * condition_cache_hint_rejection = nullptr;
         /// The filter constrains the primary key of the analyzed parts (the same criterion the

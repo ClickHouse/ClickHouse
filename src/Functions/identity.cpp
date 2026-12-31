@@ -24,14 +24,15 @@ This function returns the argument you pass to it, which is useful for debugging
     factory.registerFunction("identity", [](ContextPtr){ return FunctionIdentityBase::create({}, "identity", true); }, documentation);
 }
 
-REGISTER_FUNCTION(ConditionCacheHint)
+REGISTER_FUNCTION(CacheCondition)
 {
     FunctionDocumentation::Description description = R"(
-Marks the first condition of a `MergeTree` `PREWHERE` for reuse in the [query condition cache](/concepts/features/performance/caches/query-condition-cache#condition-cache-hint).
-The argument still filters rows. Later conditions can change between queries without creating new cache entries.
-Use a single hint around a deterministic condition or conjunction with `use_query_condition_cache` and `enable_multiple_prewhere_read_steps` enabled.
+Marks a stable predicate for reuse in the [query condition cache](/concepts/features/performance/caches/query-condition-cache#condition-cache-hint) as other conditions change.
+The argument still filters rows. Wrap one deterministic predicate or conjunction at the start of a `MergeTree` `PREWHERE`.
+In `WHERE`, the optimizer gives the marked condition priority when it can safely move to the start of `PREWHERE`.
+Enable `use_query_condition_cache` and `enable_multiple_prewhere_read_steps` to cache the marked predicate separately.
 )";
-    FunctionDocumentation::Syntax syntax = "conditionCacheHint(predicate)";
+    FunctionDocumentation::Syntax syntax = "cacheCondition(predicate)";
     FunctionDocumentation::Arguments arguments = {{"predicate", "The condition to reuse.", {"Any"}}};
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the argument unchanged.", {"Any"}};
     FunctionDocumentation::Examples examples
@@ -39,14 +40,14 @@ Use a single hint around a deterministic condition or conjunction with `use_quer
             R"(
 CREATE TABLE events (id UInt64, service String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO events VALUES (1, 'api'), (2, 'web'), (3, 'api');
-SELECT id FROM events PREWHERE conditionCacheHint(service = 'api') AND id < 3 ORDER BY id DESC LIMIT 1;
+SELECT id FROM events PREWHERE cacheCondition(service = 'api') AND id < 3 ORDER BY id DESC LIMIT 1;
 )",
             "1"}};
     FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
     factory.registerFunction(
-        "conditionCacheHint", [](ContextPtr) { return FunctionIdentityBase::create({}, "conditionCacheHint", false); }, documentation);
+        "cacheCondition", [](ContextPtr) { return FunctionIdentityBase::create({}, "cacheCondition", false); }, documentation);
 }
 
 REGISTER_FUNCTION(ScalarSubqueryResult)

@@ -105,6 +105,7 @@ struct RangesInDataPartReadHints
     bool use_vector_search_result_filter = false;
     /// A hinted predicate can read and write the query condition cache only for parts storing all of its inputs.
     bool can_use_condition_cache_hint = false;
+    bool condition_cache_hint_miss = false;
     /// Pre-computed index granules for indexes that are
     /// created for the whole part. For example, text indexes.
     IndexGranulesMap index_granules;

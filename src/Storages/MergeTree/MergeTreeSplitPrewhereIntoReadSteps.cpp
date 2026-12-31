@@ -19,13 +19,13 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+bool isCacheCondition(const ActionsDAG::Node & node)
+{
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "cacheCondition";
+}
+
 namespace
 {
-
-bool isConditionCacheHint(const ActionsDAG::Node & node)
-{
-    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "conditionCacheHint";
-}
 
 /// Stores the list of columns required to compute a node in the DAG.
 struct NodeInfo
@@ -489,20 +489,24 @@ const ActionsDAG::Node & addFunction(
 
 }
 
-bool hasConditionCacheHint(const SelectQueryInfo & query_info)
+bool hasCacheCondition(const SelectQueryInfo & query_info)
 {
-    return (query_info.prewhere_info && std::ranges::any_of(query_info.prewhere_info->prewhere_actions.getNodes(), isConditionCacheHint))
-        || (query_info.filter_actions_dag && std::ranges::any_of(query_info.filter_actions_dag->getNodes(), isConditionCacheHint));
+    return (query_info.prewhere_info && std::ranges::any_of(query_info.prewhere_info->prewhere_actions.getNodes(), isCacheCondition))
+        || (query_info.filter_actions_dag && std::ranges::any_of(query_info.filter_actions_dag->getNodes(), isCacheCondition));
 }
 
-const ActionsDAG::Node * getLeadingConditionCacheHint(const PrewhereInfo & prewhere, const ActionsDAG * full_filter)
+const ActionsDAG::Node * getLeadingCacheCondition(const PrewhereInfo & prewhere, const ActionsDAG * full_filter)
 {
-    const auto & root = prewhere.prewhere_actions.findInOutputs(prewhere.prewhere_column_name);
-    const auto * first = root.function_base && root.function_base->getName() == "and" ? root.children.front() : &root;
-    if (!isConditionCacheHint(*first) || std::ranges::count_if(prewhere.prewhere_actions.getNodes(), isConditionCacheHint) != 1
-        || (full_filter && std::ranges::count_if(full_filter->getNodes(), isConditionCacheHint) > 1))
+    if (std::ranges::count_if(prewhere.prewhere_actions.getNodes(), isCacheCondition) != 1
+        || (full_filter && std::ranges::count_if(full_filter->getNodes(), isCacheCondition) > 1))
         return nullptr;
-    return first;
+
+    /// Later pushdown can nest the original PREWHERE inside another conjunction.
+    /// A dynamic threshold can run first without becoming part of the cache key.
+    ActionsDAG::NodeRawConstPtrs atoms;
+    flattenConjunction(&prewhere.prewhere_actions.findInOutputs(prewhere.prewhere_column_name), atoms);
+    auto first = std::ranges::find_if_not(atoms, isDynamicRuntimePrewhereFilter);
+    return first != atoms.end() && isCacheCondition(**first) ? *first : nullptr;
 }
 
 bool isDynamicRuntimePrewhereFilter(const ActionsDAG::Node * node)
@@ -574,7 +578,8 @@ bool tryBuildPrewhereSteps(
     bool read_ahead_columns,
     const IndexReadTasks * index_read_tasks,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts,
+    bool populate_condition_cache_hint)
 {
     if (!prewhere_info)
         return true;
@@ -588,27 +593,33 @@ bool tryBuildPrewhereSteps(
     const auto & condition_root = prewhere_info->prewhere_actions.findInOutputs(prewhere_info->prewhere_column_name);
     ConjunctionSplitter splitter(*prewhere_info, actions_settings);
     const auto * conjunction = splitter.getConjunction(&condition_root, true);
-    const auto * hint = getLeadingConditionCacheHint(*prewhere_info);
+    const auto * hint = getLeadingCacheCondition(*prewhere_info);
     if (!conjunction && !hint)
         return false;
 
     ActionsDAG::NodeRawConstPtrs condition_nodes;
+    splitter.flatten(&condition_root, condition_nodes, false);
+    size_t hinted_atoms = 0;
     if (hint)
     {
-        /// Keep the original wrapper for hashing. Split a marked conjunction into the same
-        /// steps as an unwrapped one and keep the boundary when refining aliases below.
-        if (splitter.getConjunction(hint->children.front(), false))
-            splitter.flatten(hint->children.front(), condition_nodes, false);
-        else
-            condition_nodes.push_back(hint);
-    }
-    const size_t hinted_atoms = condition_nodes.size();
-    if (conjunction && conjunction != &condition_root)
-        condition_nodes.push_back(&condition_root);
-    else if (conjunction)
-    {
-        for (size_t i = hint ? 1 : 0; i < conjunction->children.size(); ++i)
-            splitter.flatten(conjunction->children[i], condition_nodes, false);
+        /// Only change the read schedule. The original DAG supplies both cache keys.
+        auto position = std::ranges::find(condition_nodes, hint);
+        ActionsDAG::NodeRawConstPtrs marked;
+        splitter.flatten(hint->children.front(), marked, false);
+
+        /// On a miss, evaluating a cheap predicate first gives it every row to build
+        /// a reusable entry. Leave lazy or potentially throwing functions behind
+        /// the threshold even then. Never reorder the user's own conditions.
+        if (populate_condition_cache_hint && position == std::next(condition_nodes.begin())
+            && condition_nodes.front()->function_base->getName() == "__topKFilter"
+            && std::ranges::all_of(marked, canBeMovedToTheFrontOfAndChain))
+        {
+            std::iter_swap(condition_nodes.begin(), position);
+            position = condition_nodes.begin();
+        }
+        hinted_atoms = static_cast<size_t>(position - condition_nodes.begin()) + marked.size();
+        position = condition_nodes.erase(position);
+        condition_nodes.insert(position, marked.begin(), marked.end());
     }
 
     /// 2. Collect the set of columns that are used in the condition

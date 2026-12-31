@@ -56,6 +56,9 @@ public:
     /// Whether a PREWHERE step threw while evaluating its actions, rather than while reading or filtering.
     [[nodiscard]] bool prewhereEvaluationFailed() const { return prewhere_evaluation_failed; }
 
+    /// Additional granules rejected by the dynamic threshold can only be reused by the same TopK plan.
+    [[nodiscard]] const MarkRanges & getTopKDroppedMarks() const { return top_k_dropped_marks; }
+
     /// Granules dropped by the cacheable part of `PREWHERE` since the previous call.
     [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
 
@@ -152,11 +155,9 @@ private:
     /// as entering PREWHERE from the survivors at this reader's input, so filtering done by earlier readers
     /// (on-fly mutations, row-level policies) is not attributed to PREWHERE. Valid only when stats enabled.
     size_t first_query_prewhere_reader_index = 0;
-    /// Index in `range_readers` of the last reader whose step is the query `PREWHERE`. Per-granule drop
-    /// attribution walks every reader up to this one and stops here: a granule still non-empty at this point is
-    /// never dropped by PREWHERE, whatever a later synthesized dynamic filter (a join runtime filter
-    /// `optimizePrewhere` appends after the user predicate) does to it. Valid only when stats enabled.
-    size_t last_query_prewhere_reader_index = 0;
+    /// Usually the last user step. Include a trailing dynamic threshold when collecting TopK exclusions.
+    /// Any row it rejects prevents attributing the granule to the user predicate.
+    size_t last_tracked_prewhere_reader_index = 0;
     std::optional<size_t> prewhere_pending_mark;
     bool prewhere_pending_read = false;
     bool prewhere_pending_survived = false;
@@ -165,6 +166,8 @@ private:
     bool prewhere_pending_survived_hint = false;
     bool collect_prewhere_dropped_marks = false;
     MarkRanges prewhere_dropped_marks;
+    bool collect_top_k_dropped_marks = false;
+    MarkRanges top_k_dropped_marks;
 
     bool is_initialized = false;
     bool prewhere_evaluation_failed = false;
