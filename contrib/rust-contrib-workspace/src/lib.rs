@@ -10,6 +10,8 @@ pub use _ch_rust_dwarf;
 pub use _ch_rust_pco;
 #[cfg(feature = "polyglot")]
 pub use _ch_rust_polyglot;
+#[cfg(feature = "tensor_engine")]
+pub use _ch_rust_tensor_engine;
 #[cfg(feature = "vortex")]
 pub use _ch_rust_vortex;
 #[cfg(feature = "wasmtime")]

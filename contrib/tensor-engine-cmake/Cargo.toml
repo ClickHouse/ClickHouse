@@ -1,0 +1,12 @@
+[package]
+workspace = ".."
+edition = "2021"
+name = "_ch_rust_tensor_engine"
+version = "0.1.0"
+
+[dependencies]
+# The crate exports the C functions of `tensor_engine.h` itself, so this member only pulls it into the workspace.
+tensor-engine = { path = "../tensor-engine/tensor-engine" }
+
+[features]
+cuda = ["tensor-engine/cuda"]

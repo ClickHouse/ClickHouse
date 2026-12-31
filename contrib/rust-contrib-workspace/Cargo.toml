@@ -17,6 +17,8 @@ wasmtime = ["dep:_ch_rust_wasmtime"]
 delta_kernel = ["dep:_ch_rust_delta_kernel"]
 chdig = ["dep:_ch_rust_chdig"]
 dwarf = ["dep:_ch_rust_dwarf"]
+tensor_engine = ["dep:_ch_rust_tensor_engine"]
+tensor_engine_cuda = ["tensor_engine", "_ch_rust_tensor_engine/cuda"]
 
 [dependencies]
 _ch_rust_polyglot = { path = "../polyglot-cmake", optional = true }
@@ -26,3 +28,4 @@ _ch_rust_wasmtime = { path = "../wasmtime-cmake", optional = true }
 _ch_rust_delta_kernel = { path = "../delta-kernel-rs-cmake", optional = true }
 _ch_rust_chdig = { path = "../chdig-cmake", optional = true }
 _ch_rust_dwarf = { path = "../dwarf-cmake", optional = true }
+_ch_rust_tensor_engine = { path = "../tensor-engine-cmake", optional = true }
