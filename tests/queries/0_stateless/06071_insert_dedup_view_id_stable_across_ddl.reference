@@ -1,0 +1,6 @@
+after CREATE	13	13
+after ALTER MODIFY COMMENT	13	13
+new data after ALTER	26	26
+after RENAME there and back	26	26
+after ALTER MODIFY QUERY	26	26
+new data at the end	36	36

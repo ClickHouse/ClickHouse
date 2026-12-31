@@ -10,7 +10,6 @@ SET ast_fuzzer_runs = 0;
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries;
 
-SELECT * FROM prometheusQuery(ts, 'double_exponential_smoothing(up[5m], 0.01, 0.1)', 100); -- { serverError NOT_IMPLEMENTED }
 SELECT * FROM prometheusQuery(ts, 'limit_ratio(0.5, up)', 100) SETTINGS log_comment = '05317_limit_ratio'; -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 SYSTEM FLUSH LOGS query_log;

@@ -16,7 +16,10 @@ BackupCoordinationLocal::BackupCoordinationLocal(
           BackupCoordinationFileInfos::Config{
               !backup_settings_.deduplicate_files,
               backup_settings_.data_file_name_generator,
-              *backup_settings_.data_file_name_prefix_length})
+              *backup_settings_.data_file_name_prefix_length,
+              backup_settings_.backup_use_packed_format,
+              backup_settings_.backup_pack_size,
+              backup_settings_.backup_pack_min_size})
 {
 }
 
@@ -113,6 +116,18 @@ Strings BackupCoordinationLocal::getReplicatedNamedCollectionsDirs(const String 
 {
     std::lock_guard lock{replicated_named_collections_mutex};
     return replicated_named_collections.getDirectories(replication_id, "");
+}
+
+void BackupCoordinationLocal::addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path)
+{
+    std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+    replicated_sql_defined_handlers.addDirectory({replication_id, "", dir_path});
+}
+
+Strings BackupCoordinationLocal::getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const
+{
+    std::lock_guard lock{replicated_sql_defined_handlers_mutex};
+    return replicated_sql_defined_handlers.getDirectories(replication_id, "");
 }
 
 void BackupCoordinationLocal::addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup)

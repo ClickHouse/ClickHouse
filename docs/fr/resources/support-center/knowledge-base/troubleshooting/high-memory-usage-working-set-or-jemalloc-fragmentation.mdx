@@ -1,0 +1,148 @@
+---
+title: "Dépannage d'une utilisation élevée de la mémoire : ensemble de travail croissant ou fragmentation de l'allocateur ?"
+sidebarTitle: 'Mémoire élevée : ensemble de travail ou fragmentation ?'
+slug: /resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation
+description: "Comment déterminer, à partir de jemalloc.allocated, jemalloc.active et jemalloc.resident, si une utilisation élevée de la mémoire correspond à des données actives ou à de la fragmentation de l'allocateur, et ce qu'une purge peut restituer."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'System Tables', 'Server Admin']
+keywords: ['utilisation de la mémoire', 'jemalloc', 'fragmentation', 'MemoryTracking', 'jemalloc_bins', 'SYSTEM JEMALLOC PURGE', 'MEMORY_LIMIT_EXCEEDED']
+---
+
+Lorsque l&#39;utilisation de la mémoire d&#39;un serveur est élevée sans qu&#39;aucune requête, aucune fusion, aucun dictionnaire ni aucun cache ne l&#39;explique, comparez trois compteurs de l&#39;allocateur de mémoire : `jemalloc.allocated`, `jemalloc.active` et `jemalloc.resident`. Si `allocated` est élevé, le serveur détient réellement cette quantité de données, et vous devez identifier le composant auquel elle appartient. Si `allocated` est faible alors que `active` est élevé, la mémoire est perdue à cause de la fragmentation interne de l&#39;allocateur : elle n&#39;appartient à aucun composant, et `SYSTEM JEMALLOC PURGE` ne peut pas la restituer.
+
+## Avant de commencer {#before-you-start}
+
+Écartez d’abord les consommateurs de mémoire habituels : requêtes en cours d’exécution, fusions, dictionnaires, clés primaires, caches et tables in-memory. L’article [Débogage des problèmes de mémoire](/fr/concepts/features/performance/troubleshoot/debugging-memory-issues) fournit une requête pour chacun d’eux.
+
+Cet article traite du cas où tous ces éléments restent modestes, mais où la métrique `MemoryTracking` demeure élevée, ou bien où les requêtes échouent avec `(total) memory limit exceeded` alors que l’allocation en échec est petite et que la valeur `current RSS` indiquée dans le message est proche de `maximum`. ClickHouse corrige `MemoryTracking` à partir de l’utilisation de la mémoire mesurée pour le processus, et la limite du serveur est elle aussi vérifiée par rapport à la mémoire résidente. La mémoire que l’allocateur conserve sans l’utiliser est donc comptabilisée dans [`max_server_memory_usage`](/fr/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage) au même titre que les données actives.
+
+## Interpréter les trois valeurs {#read-the-three-numbers}
+
+```sql
+SELECT
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM system.asynchronous_metrics
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident');
+```
+
+| Valeur               | Signification                                                                                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `allocated`          | Octets occupés par les allocations actives. Il s&#39;agit de l&#39;ensemble de travail : ce que le serveur et ses requêtes détiennent à cet instant.                                                         |
+| `active`             | Octets des pages mémoire que l&#39;allocateur a assignées aux allocations actives, y compris l&#39;espace inutilisé qu&#39;elles contiennent. Cette valeur n&#39;est jamais inférieure à `allocated`.        |
+| `resident`           | Octets que l&#39;allocateur conserve en mémoire physique : les pages actives, ses propres métadonnées et les pages modifiées inutilisées qui n&#39;ont pas encore été rendues au système d&#39;exploitation. |
+| `active - allocated` | Espace des pages actives qu&#39;aucune allocation active n&#39;utilise, autrement dit la fragmentation. La métrique `jemalloc.fragmentation` contient cette différence.                                      |
+| `resident - active`  | Borne supérieure de ce qu&#39;une purge peut rendre au système d&#39;exploitation.                                                                                                                           |
+
+Chaque serveur possède son propre allocateur : sur un cluster, lisez donc séparément les valeurs de chaque réplique. Interrogez toutes les répliques avec la fonction de table [`clusterAllReplicas`](/fr/reference/functions/table-functions/cluster) et regroupez les résultats par serveur. Sans le `GROUP BY`, l&#39;ensemble de résultats se réduit à une seule ligne qui mélange les valeurs de différents serveurs :
+
+```sql
+SELECT
+    hostName() AS host,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM clusterAllReplicas('my_cluster', system.asynchronous_metrics)
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY host
+ORDER BY host;
+```
+
+Dans ClickHouse Cloud, le cluster s&#39;appelle `default` : `FROM clusterAllReplicas(default, system.asynchronous_metrics)`.
+
+## Observez la tendance, pas une mesure isolée {#look-at-the-trend}
+
+Une mesure isolée ne prouve pas grand-chose : après une rafale de requêtes, l&#39;écart entre `active` et `allocated` reste important pendant un certain temps, même sur un serveur sain. [`system.asynchronous_metric_log`](/fr/reference/system-tables/asynchronous_metric_log) en conserve l&#39;historique. Un quantile bas calculé par jour donne une approximation du niveau au repos entre les rafales :
+
+```sql
+SELECT
+    event_date,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.resident')) AS resident
+FROM system.asynchronous_metric_log
+WHERE event_date >= today() - 14
+    AND metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY event_date
+ORDER BY event_date;
+```
+
+* `allocated` augmente en même temps que `active` : l&#39;ensemble de travail grandit. Reprenez les vérifications composant par composant, ou [profilez les allocations](/fr/concepts/features/performance/allocation-profiling).
+* `allocated` reste stable tandis que `active` grimpe jour après jour : la fragmentation s&#39;accumule.
+* `resident` est nettement supérieur à `active` : des pages libérées attendent d&#39;être restituées. Ce phénomène est normalement temporaire.
+
+## Exemple {#example}
+
+Lors d&#39;un test, 3000 tables vides utilisant le moteur `Memory` et comportant chacune 31 colonnes ont été créées, puis 2700 d&#39;entre elles ont été supprimées avec `DROP TABLE ... SYNC`. Les métadonnées d&#39;une table se composent de nombreuses petites allocations, et les objets des tables restantes sont répartis sur les mêmes slabs que ceux des tables supprimées.
+
+| Moment                        | `allocated` | `active`   | `resident` |
+| ----------------------------- | ----------- | ---------- | ---------- |
+| Début                         | 53.11 Mio   | 75.63 Mio  | 84.81 Mio  |
+| 3000 tables créées            | 119.09 Mio  | 187.94 Mio | 199.81 Mio |
+| 2700 tables supprimées        | 58.51 Mio   | 198.06 Mio | 219.81 Mio |
+| Après `SYSTEM JEMALLOC PURGE` | 58.30 Mio   | 198.81 Mio | 210.19 Mio |
+
+La suppression des tables a ramené `allocated` à une valeur proche de sa valeur initiale, mais `active` n&#39;a pas diminué, et la purge n&#39;a libéré que les quelques pages modifiées.
+
+## Vérifier ce qu&#39;une purge peut libérer {#check-what-a-purge-can-return}
+
+[`SYSTEM JEMALLOC PURGE`](/fr/reference/statements/system#jemalloc-purge) restitue au système d&#39;exploitation les pages modifiées inutilisées. Elle ne peut pas restituer une page qui contient encore une allocation active. Avant de l&#39;exécuter ou de la planifier, vérifiez combien de pages modifiées sont présentes :
+
+```sql
+SELECT
+    anyIf(value, metric = 'jemalloc.arenas.all.pactive') AS pactive,
+    anyIf(value, metric = 'jemalloc.arenas.all.pdirty') AS pdirty,
+    anyIf(value, metric = 'jemalloc.arenas.all.pmuzzy') AS pmuzzy,
+    round(pdirty / pactive, 4) AS dirty_to_active,
+    anyIf(value, metric = 'jemalloc.arenas.dirty_decay_ms') AS dirty_decay_ms,
+    anyIf(value, metric = 'jemalloc.background_thread.num_threads') AS background_threads
+FROM system.asynchronous_metrics
+WHERE metric LIKE 'jemalloc.%';
+```
+
+`pactive`, `pdirty` et `pmuzzy` sont des nombres de pages, et non d’octets : comparez-les donc sous forme de ratio. Si `pdirty` ne représente qu’une petite fraction de `pactive`, une purge ne libère quasiment rien.
+
+Le serveur effectue déjà des purges de lui-même. Les threads d’arrière-plan de l’allocateur restituent les pages modifiées dans un délai de `dirty_decay_ms` millisecondes (5000 par défaut), et le processus de travail mémoire force une purge lorsque l’utilisation de la mémoire ou la quantité de pages modifiées est élevée (voir [`memory_worker_purge_total_memory_threshold_ratio`](/fr/reference/settings/server-settings/settings/memory-worker#memory_worker_purge_total_memory_threshold_ratio) et les paramètres associés). En cas de pression mémoire prolongée, ainsi que sur les machines disposant de moins de 4 Gio de mémoire, le processus de travail mémoire définit `dirty_decay_ms` sur `0` afin que les pages soient restituées dès leur libération. La requête ci-dessus affiche la valeur actuelle.
+
+## Identifier les classes de taille qui gaspillent de la mémoire {#find-the-size-classes}
+
+[`system.jemalloc_bins`](/fr/reference/system-tables/jemalloc_bins) indique la fragmentation par size class. Sa lecture nécessite le privilège `SYSTEM JEMALLOC`.
+
+```sql
+SELECT
+    size,
+    curslabs,
+    curregs,
+    round(util, 3) AS utilization,
+    formatReadableSize(waste) AS wasted
+FROM system.jemalloc_bins
+WHERE large = 0
+ORDER BY waste DESC
+LIMIT 5;
+```
+
+À la fin de l&#39;exemple ci-dessus, la requête a renvoyé :
+
+```text
+   ┌─size─┬─curslabs─┬─curregs─┬─utilization─┬─wasted────┐
+1. │   80 │       83 │   28880 │       0.085 │ 23.73 MiB │
+2. │  224 │       61 │   14588 │       0.117 │ 23.57 MiB │
+3. │  112 │       46 │   12651 │       0.067 │ 18.77 MiB │
+4. │  640 │       30 │     866 │       0.056 │ 8.85 MiB  │
+5. │ 3072 │       54 │     665 │       0.192 │ 8.18 MiB  │
+   └──────┴──────────┴─────────┴─────────────┴───────────┘
+```
+
+`size` est la taille d’une allocation dans la classe, `curslabs` le nombre de slabs que détient la classe, et `curregs` le nombre d’allocations actives. La colonne `util` correspond à la proportion de régions utilisées dans ces slabs, et `waste` au nombre d’octets de ces slabs qu’aucune allocation active n’utilise. Un slab n’est libéré que lorsque toutes ses régions sont libres ; quelques objets à longue durée de vie peuvent donc retenir de nombreux slabs presque vides. Les statistiques sont approximatives en raison des caches que l’allocateur conserve pour chaque fil d’exécution : servez-vous-en pour classer les classes de taille, et non comme des totaux exacts.
+
+Un gaspillage concentré dans les petites classes de taille révèle une charge de travail qui crée un très grand nombre de petits objets, dont certains vivent longtemps. Pour identifier le code qui les alloue, consultez [Analyser la fragmentation depuis SQL](/fr/concepts/features/performance/allocation-profiling#analyzing-fragmentation-from-sql) (version 26.9 et ultérieures). Un profil du tas classique classe les piles d’appels selon les octets actifs : il explique `allocated`, mais pas l’écart entre `allocated` et `active`.
+
+## Que faire contre la fragmentation {#what-you-can-do-about-fragmentation}
+
+* **Redémarrez le serveur** pour libérer immédiatement la mémoire. Le tas repart vide, puis la fragmentation se reconstitue au rythme auquel la charge de travail la produit : il s&#39;agit donc d&#39;une mesure d&#39;atténuation, et non d&#39;une solution définitive.
+* **Modifiez la charge de travail qui en est à l&#39;origine**, une fois que l&#39;analyse de la fragmentation a mis en évidence les allocations qui restent actives.
+* **Prévoyez une marge de capacité.** Dimensionnez la mémoire du serveur en fonction du niveau `resident` que vous observez, et non de `allocated`.
+* **Effectuez une mise à niveau.** Les versions plus récentes modifient la manière dont la mémoire est allouée ; par exemple, la version 26.9 a modifié une option de l&#39;allocateur afin de réduire la fragmentation.
+* Si la croissance persiste, signalez-la en joignant les sorties des requêtes de cet article, relevées à plusieurs moments.

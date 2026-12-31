@@ -5,7 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # `http_zlib_compression_level` applies only to the zlib-based methods (`gzip`, `deflate`).
-# Other methods use `output_format_compression_level`.
+# Other methods use a fixed level: `output_format_compression_level` is the level of a result written
+# as a compressed file, and it does not apply to the transport-level compression (`Content-Encoding`) either.
 
 QUERY="SELECT+number+FROM+numbers(100000)"
 FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_response"
@@ -31,8 +32,8 @@ fetch xz "http_zlib_compression_level=12" xz
 fetch zstd "http_zlib_compression_level=12" zst
 fetch lz4 "http_zlib_compression_level=12" lz4
 
-# `output_format_compression_level` controls the level of `zstd`, and `http_zlib_compression_level` does not.
+# Neither `http_zlib_compression_level` nor `output_format_compression_level` controls the level of `zstd`.
 [[ $(size zstd "http_zlib_compression_level=1") -eq $(size zstd "http_zlib_compression_level=9") ]] && echo "zstd ignores http_zlib_compression_level"
-[[ $(size zstd "output_format_compression_level=1") -gt $(size zstd "output_format_compression_level=19") ]] && echo "zstd uses output_format_compression_level"
+[[ $(size zstd "output_format_compression_level=1") -eq $(size zstd "output_format_compression_level=19") ]] && echo "zstd ignores output_format_compression_level"
 
 rm -f "${FILE}".*

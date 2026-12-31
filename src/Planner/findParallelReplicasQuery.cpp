@@ -13,6 +13,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Planner/PlannerJoinTree.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -223,6 +224,11 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return {};
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 res.push_back(&query_node_to_process);
@@ -312,8 +318,8 @@ public:
                 storage.supportsReplication());
 
             auto dummy_table_node = std::make_shared<TableNode>(std::move(storage_dummy), getContext());
-            if (table_node && table_node->hasTableExpressionModifiers())
-                dummy_table_node->getTableExpressionModifiers() = table_node->getTableExpressionModifiers();
+            dummy_table_node->getTableExpressionModifiers()
+                = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
             dummy_table_node->setAlias(node->getAlias());
             replacement_map.emplace(static_cast<const ITableExpressionNode *>(node.get()), std::move(dummy_table_node));
@@ -581,6 +587,9 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
     if (!context->canUseParallelReplicasOnInitiator())
         return nullptr;
 
+    if (ClusterProxy::queryUsesTimeSeriesTags(context))
+        return nullptr;
+
     /// Plan-based chooses what to read with replicas while optimizing the plan, so the costly analysis
     /// below (cloning the tree and building a throwaway plan) is not needed.
     if (context->getSettingsRef()[Setting::parallel_replicas_plan_based])
@@ -608,6 +617,8 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
     auto updated_query_tree = replaceTablesWithDummyTables(query_tree_node, mutable_context);
 
     SelectQueryOptions options;
+    options.is_subquery = select_query_options.is_subquery;
+    options.subquery_depth = select_query_options.subquery_depth;
     Planner planner(updated_query_tree, options, std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
     planner.buildQueryPlanIfNeeded();
 
@@ -688,6 +699,11 @@ static const ITableExpressionNode * findTableForParallelReplicas(const IQueryTre
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return nullptr;
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 break;

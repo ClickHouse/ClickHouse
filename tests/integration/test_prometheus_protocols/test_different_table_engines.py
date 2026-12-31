@@ -105,8 +105,10 @@ def check_queries_in_prometheus_reader(eps=0):
 # Executes the test queries in ClickHouse and test the results.
 def check_queries_in_clickhouse(eps=0):
     for query, _, chresult in test_queries:
+        # The data has no native histograms, so the `histogram` column of a vector is always NULL and the `histograms` column of a
+        # matrix always empty; `EXCEPT` without `STRICT` also accepts the results without such a column, e.g. over a table of version 9.
         assert tsv_close_to(
-            node.query(f"SELECT * FROM prometheusQuery(prometheus, '{query}', {timestamp})"),
+            node.query(f"SELECT * EXCEPT (histogram, histograms) FROM prometheusQuery(prometheus, '{query}', {timestamp})"),
             chresult,
             eps=eps,
         )
@@ -314,7 +316,7 @@ def test_inner_engines():
     node.query(
         "CREATE TABLE prometheus ENGINE=TimeSeries "
         "SAMPLES ENGINE=AggregatingMergeTree ORDER BY (id, bucket) "
-        "TAGS ENGINE=AggregatingMergeTree ORDER BY (metric_name, id) "
+        "TAGS ENGINE=AggregatingMergeTree ORDER BY (bucket, metric_name, id) "
         "METRICS ENGINE=ReplacingMergeTree ORDER BY metric_family"
     )
     check()
@@ -323,8 +325,8 @@ def test_inner_engines():
 # Checks that the `samples_index_granularity` and `tags_index_granularity` settings
 # set `index_granularity` of the samples and tags inner tables.
 def test_index_granularity():
-    # The default value of `samples_index_granularity` is 256, the default value of `samples_index_granularity_bytes` is 262144,
-    # the default value of `tags_index_granularity` is 8192.
+    # The default value of `samples_index_granularity` is 720 (256 for tables of version 16 or earlier), the default value of
+    # `samples_index_granularity_bytes` is 262144, the default value of `tags_index_granularity` is 1024 (8192 for tables of version 16 or earlier).
     node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
     check()
 
@@ -332,8 +334,23 @@ def test_index_granularity():
         "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
         "AND name = (SELECT _table FROM timeSeriesSamples(prometheus) LIMIT 1)"
     )
-    assert "index_granularity = 256" in samples_engine
+    assert "index_granularity = 720" in samples_engine
     assert "index_granularity_bytes = 262144" in samples_engine
+    assert "index_granularity = 1024" in node.query(
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
+        "AND name = (SELECT _table FROM timeSeriesTags(prometheus) LIMIT 1)"
+    )
+
+    drop_prometheus_table()
+
+    # A table of version 16 keeps the earlier defaults of `samples_index_granularity` and `tags_index_granularity`.
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries SETTINGS version = 16")
+    check()
+
+    assert "index_granularity = 256" in node.query(
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
+        "AND name = (SELECT _table FROM timeSeriesSamples(prometheus) LIMIT 1)"
+    )
     assert "index_granularity = 8192" in node.query(
         "SELECT engine_full FROM system.tables WHERE database = currentDatabase() "
         "AND name = (SELECT _table FROM timeSeriesTags(prometheus) LIMIT 1)"
@@ -392,7 +409,7 @@ def test_data_keyword():
     node.query(
         "CREATE TABLE prometheus ENGINE=TimeSeries "
         "DATA ENGINE=AggregatingMergeTree ORDER BY (id, bucket) "
-        "TAGS ENGINE=AggregatingMergeTree ORDER BY (metric_name, id) "
+        "TAGS ENGINE=AggregatingMergeTree ORDER BY (bucket, metric_name, id) "
         "METRICS ENGINE=ReplacingMergeTree ORDER BY metric_family"
     )
     check()

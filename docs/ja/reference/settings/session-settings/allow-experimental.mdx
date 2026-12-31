@@ -32,7 +32,7 @@ v26.9 以降、この設定は廃止されています。アナライザは無�
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-実験的なハッシュ関数を有効にする
+効果はありません。現在、この設定を必要とするハッシュ関数はありません。この設定を指定しているクエリや SETTINGS PROFILE が引き続き動作するように残されています。
 
 ## allow_experimental_iceberg_compaction {#allow_experimental_iceberg_compaction}
 
@@ -61,6 +61,8 @@ Iceberg テーブルで &#39;OPTIMIZE&#39; を明示的に使用できるよう�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "読み取りタスクを用いる並列レプリカがベータ段階の機能になりました。この設定は別名 `enable_parallel_replicas` でも利用できます。"}]}]} />
 
 SELECT クエリ実行では、各分片から最大 `max_parallel_replicas` 個のレプリカを使用します。読み取りは並列化され、動的に調整されます。0 - 無効、1 - 有効 (障害時は自動的に無効化) 、2 - 有効 (障害時に例外をスロー)
+
+[parallel&#95;replicas&#95;plan&#95;based](/ja/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based) を使用する場合、レプリカがイニシエーターの実行計画フラグメントを受け入れるのは、[cluster&#95;for&#95;parallel&#95;replicas](/ja/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) で指定されたクラスターに全サーバー共通の `secret` が設定されている場合、またはレプリカでサーバー設定 `process_query_plan_packet` が有効になっている場合に限られます。いずれにも該当しない場合、並列レプリカを使用するクエリは失敗します。`Distributed`テーブル、または名前付きクラスターを対象とする `cluster` および `remote` テーブル関数では、そのクラスターのレプリカが使用されるため、`secret` もそのクラスターに設定する必要があります。
 
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 

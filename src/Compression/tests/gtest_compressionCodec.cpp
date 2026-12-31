@@ -2,11 +2,19 @@
 
 #include <base/arithmeticOverflow.h>
 #include <base/defines.h>
+#include <base/scope_guard.h>
 
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/MemoryTracker.h>
+#include <Common/TargetSpecific.h>
+#include <Common/ThreadStatus.h>
+#include <Common/scope_guard_safe.h>
 #include <Compression/CompressionCodecMultiple.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/FFOR.h>
+#include <Compression/MinLZ.h>
 
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
@@ -25,6 +33,7 @@
 #include <Compression/CompressionCodecT64Transpose.h>
 #include <IO/BufferWithOwnMemory.h>
 
+#include <array>
 #include <bit>
 #include <bitset>
 #include <cmath>
@@ -41,6 +50,9 @@
 
 #include <cstring>
 
+#include <fmt/format.h>
+#include <pcg_random.hpp>
+
 /// For the expansion of gtest macros.
 #include <gtest/gtest.h>
 
@@ -55,6 +67,7 @@ using namespace DB;
 namespace DB::ErrorCodes
 {
 extern const int CORRUPTED_DATA;
+extern const int MEMORY_LIMIT_EXCEEDED;
 extern const int TOO_LARGE_SIZE_COMPRESSED;
 }
 
@@ -125,7 +138,7 @@ template <typename T>
 DataTypePtr makeDataType()
 {
 #define MAKE_DATA_TYPE(TYPE) \
-    if constexpr (std::is_same_v<T, TYPE>) return std::make_shared<DataType ## TYPE>()
+    if constexpr (std::is_same_v<T, TYPE>) return make_intrusive<DataType ## TYPE>()
 
     MAKE_DATA_TYPE(UInt8);
     MAKE_DATA_TYPE(UInt16);
@@ -249,7 +262,8 @@ template <typename T, typename ContainerLeft, typename ContainerRight>
                 result = ::testing::AssertionFailure();
             }
 
-            if (++mismatching_items <= MAX_MISMATCHING_ITEMS)
+            ++mismatching_items;
+            if (mismatching_items <= MAX_MISMATCHING_ITEMS)
             {
                 result << "\nmismatching " << sizeof(T) << "-byte item #" << i
                    << "\nexpected: " << bin(left_value) << " (0x" << std::hex << size_t(left_value) << ")"
@@ -311,8 +325,8 @@ struct CodecTestSequence
     DataTypePtr data_type;
 
     CodecTestSequence(std::string name_, std::vector<char> serialized_data_, DataTypePtr data_type_)
-        : name(name_),
-          serialized_data(serialized_data_),
+        : name(std::move(name_)),
+          serialized_data(std::move(serialized_data_)),
           data_type(data_type_)
     {}
 
@@ -464,7 +478,7 @@ private:
     std::vector<std::tuple<const char*, UInt64>> results;
 };
 
-CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr data_type)
+CompressionCodecPtr makeCodec(const std::string & codec_string, const DataTypePtr & data_type)
 {
     const std::string codec_statement = "(" + codec_string + ")";
     Tokens tokens(codec_statement.data(), codec_statement.data() + codec_statement.size());
@@ -776,7 +790,9 @@ auto MinMaxGenerator = []()
 {
     return [step = 0](auto i) mutable
     {
-        if (step++ % 2 == 0)
+        const int old_step = step;
+        ++step;
+        if (old_step % 2 == 0)
         {
             return std::numeric_limits<decltype(i)>::min();
         }
@@ -1368,16 +1384,16 @@ TEST(LZ4Test, DecompressMalformedInput)
 TEST(DoubleDeltaTest, TranscodeRawInput)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeFloat32>(),
-        std::make_shared<DataTypeFloat64>(),
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeFloat32>(),
+        make_intrusive<DataTypeFloat64>(),
     };
 
     for (const auto & type : types)
@@ -1411,14 +1427,14 @@ TEST(DoubleDeltaTest, TranscodeRawInput)
 TEST(T64Test, TranscodeRawInput)
 {
     DataTypes types = {
-        std::make_shared<DataTypeInt8>(),
-        std::make_shared<DataTypeInt16>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt16>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
+        make_intrusive<DataTypeInt8>(),
+        make_intrusive<DataTypeInt16>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt16>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
     };
 
     for (const auto & type : types)
@@ -1451,10 +1467,6 @@ TEST(T64Test, TranscodeRawInput)
 
 TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
 {
-    /// The payloads below are little-endian, and so are the transposes they pin.
-    if constexpr (std::endian::native == std::endian::big)
-        return;
-
     /// These payloads are the `T64` on-disk format, produced by the scalar transposes. Every
     /// implementation of either transpose has to keep reproducing them byte for byte, including
     /// one that changes encode and decode together.
@@ -1607,21 +1619,22 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
         ASSERT_EQ(memcmp(decoded.data(), values, values_size), 0) << label;
     };
 
-    std::vector<UInt64> u64_nb16;
-    std::vector<UInt64> u64_nb20;
-    std::vector<UInt64> u64_nb64;
-    std::vector<Int64> i64_sign;
-    std::vector<UInt32> u32_nb16;
+    /// The input to the codec is the serialized little-endian stream on all hosts.
+    std::array<UInt64, 64> u64_nb16{};
+    std::array<UInt64, 64> u64_nb20{};
+    std::array<UInt64, 64> u64_nb64{};
+    std::array<Int64, 64> i64_sign{};
+    std::array<UInt32, 64> u32_nb16{};
     for (size_t i = 0; i < 64; ++i)
     {
-        u64_nb16.push_back(i * 613 + 7);
-        u64_nb20.push_back(i * 16000 + 5);
-        u64_nb64.push_back(i * 0x0123456789ABCDEFULL);
-        i64_sign.push_back(static_cast<Int64>(i) * 613 - 19000);
-        u32_nb16.push_back(static_cast<UInt32>(i * 613 + 7));
+        unalignedStoreLittleEndian<UInt64>(&u64_nb16[i], i * 613 + 7);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb20[i], i * 16000 + 5);
+        unalignedStoreLittleEndian<UInt64>(&u64_nb64[i], i * 0x0123456789ABCDEFULL);
+        unalignedStoreLittleEndian<Int64>(&i64_sign[i], static_cast<Int64>(i) * 613 - 19000);
+        unalignedStoreLittleEndian<UInt32>(&u32_nb16[i], static_cast<UInt32>(i * 613 + 7));
     }
 
-    const auto u64 = std::make_shared<DataTypeUInt64>();
+    const auto u64 = make_intrusive<DataTypeUInt64>();
 
     /// `num_bits` = 16: two whole-byte bit-transpose passes, no partial byte.
     check("bit_u64_nb16", "T64('bit')", u64, reinterpret_cast<const char *>(u64_nb16.data()),
@@ -1636,10 +1649,10 @@ TEST(T64Test, CompressedBytesMatchPreTransposeRewrite)
     check("byte_u64_nb16", "T64", u64, reinterpret_cast<const char *>(u64_nb16.data()),
           u64_nb16.size() * sizeof(UInt64), byte_u64_nb16, std::size(byte_u64_nb16));
     /// Signed values crossing zero take the `sign_bit` path.
-    check("bit_i64_sign", "T64('bit')", std::make_shared<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
+    check("bit_i64_sign", "T64('bit')", make_intrusive<DataTypeInt64>(), reinterpret_cast<const char *>(i64_sign.data()),
           i64_sign.size() * sizeof(Int64), bit_i64_sign, std::size(bit_i64_sign));
     /// A width narrower than 64 bits keeps the scalar matrix helpers.
-    check("bit_u32_nb16", "T64('bit')", std::make_shared<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
+    check("bit_u32_nb16", "T64('bit')", make_intrusive<DataTypeUInt32>(), reinterpret_cast<const char *>(u32_nb16.data()),
           u32_nb16.size() * sizeof(UInt32), bit_u32_nb16, std::size(bit_u32_nb16));
 }
 
@@ -1661,7 +1674,7 @@ TEST(T64Test, DecompressMalformedInputBytesToSkip)
     DB::Memory<> dest;
     dest.resize(26757);
 
-    auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
+    auto codec = makeCodec("T64", make_intrusive<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
@@ -1683,7 +1696,7 @@ TEST(T64Test, DecompressMalformedInputShortHeader)
     DB::Memory<> dest;
     dest.resize(8);
 
-    auto codec = makeCodec("T64", std::make_shared<DataTypeUInt64>());
+    auto codec = makeCodec("T64", make_intrusive<DataTypeUInt64>());
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
@@ -1834,6 +1847,405 @@ TEST(CompressionCodecMultipleTest, DecompressMalformedInputShortBlockHeader)
     ASSERT_THROW(codec->decompress(source, source_size, dest.data()), Exception);
 }
 
+/// A level of the `compression` section of the server configuration is an integer, and not a literal made by the
+/// parser, and the fastest level of `MinLZ` is negative.
+TEST(MinLZTest, LevelGivenAsInteger)
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    for (const int level : {-1, 1, 2, 4, 5, 6, 7})
+    {
+        const auto codec = factory.get("MinLZ", level);
+        EXPECT_EQ(codec->getCodecDescription()->formatForErrorMessage(), "MinLZ(" + std::to_string(level) + ")");
+
+        EXPECT_NO_THROW(factory.validateCodec("MinLZ", level, CodecValidationSettings::trusted()));
+    }
+
+    for (const int level : {-2, 0, 3, 8, 260})
+        EXPECT_THROW((void)factory.get("MinLZ", level), Exception) << level;
+}
+
+namespace
+{
+
+/// Data of several kinds, so that every stream of a block with entropy coding gets something to do: text of
+/// skewed words, numbers that grow by small steps, a few distinct wide values, runs of one byte, noise, and
+/// a mix of pieces of all of them.
+PaddedPODArray<UInt8> generateDataForMinLZ(size_t kind, size_t size, UInt64 seed)
+{
+    pcg64 rng(seed);
+    PaddedPODArray<UInt8> data;
+    data.reserve(size + 4096);
+
+    std::vector<std::string> words;
+    for (size_t i = 0; i < 300; ++i)
+    {
+        std::string word(1 + rng() % 9, ' ');
+        for (auto & c : word)
+            c = "etaoinshrdlucmfwypvbgkqjxz"[std::min<UInt64>(rng() % 26, rng() % 26)];
+        words.push_back(std::move(word));
+    }
+
+    auto append = [&](const void * bytes, size_t length)
+    {
+        const auto * begin = static_cast<const UInt8 *>(bytes);
+        data.insert(begin, begin + length);
+    };
+
+    auto piece = [&](size_t piece_kind, size_t piece_size)
+    {
+        const size_t end = data.size() + piece_size;
+        UInt32 counter = static_cast<UInt32>(rng());
+        while (data.size() < end)
+        {
+            switch (piece_kind)
+            {
+                case 0:
+                {
+                    const auto & word = words[std::min<UInt64>(rng() % words.size(), rng() % words.size())];
+                    append(word.data(), word.size());
+                    append(rng() % 8 ? " " : ", ", 1);
+                    break;
+                }
+                case 1:
+                {
+                    counter += rng() % 5;
+                    append(&counter, sizeof(counter));
+                    break;
+                }
+                case 2:
+                {
+                    const UInt64 value = 0x0123456789ABCDEFULL * (1 + std::min<UInt64>(rng() % 12, rng() % 12));
+                    append(&value, sizeof(value));
+                    break;
+                }
+                case 3:
+                {
+                    const size_t length = 1 + rng() % 700;
+                    const std::string run(length, static_cast<char>(rng() % 7));
+                    append(run.data(), run.size());
+                    break;
+                }
+                default:
+                {
+                    const UInt64 noise = rng();
+                    append(&noise, sizeof(noise));
+                    break;
+                }
+            }
+        }
+    };
+
+    if (kind < 5)
+    {
+        piece(kind, size);
+    }
+    else
+    {
+        while (data.size() < size)
+            piece(rng() % 5, 16 + rng() % 3000);
+    }
+
+    data.resize(size);
+    return data;
+}
+
+}
+
+/// The working memory of `MinLZ` is kept between the blocks, and is not a state: a block does not depend on what
+/// the memory was used for before, whatever the order of the levels and of the sizes (a part of the memory grows
+/// for a larger block and is used as it is for a smaller one).
+TEST(MinLZTest, ScratchIsNotAState)
+{
+    MinLZ::Scratch used;
+    size_t largest = 0;
+    size_t blocks_with_entropy_coding = 0;
+    size_t compressed_without_scratch = 0;
+
+    for (const size_t kind : std::initializer_list<size_t>{5, 0, 3, 4, 1, 2})
+    {
+        for (const size_t size : std::initializer_list<size_t>{300000, 17, 65537, 1, 1048576, 4096, 255, 2500000})
+        {
+            const auto data = generateDataForMinLZ(kind, size, kind * 1000003 + size);
+
+            for (const int level : {6, -1, 7, 4, 2, 5, 1})
+            {
+                SCOPED_TRACE(fmt::format("kind {}, size {}, level {}", kind, size, level));
+
+                PaddedPODArray<UInt8> expected(MinLZ::maxCompressedSize(size));
+                {
+                    MinLZ::Scratch fresh;
+                    expected.resize(MinLZ::compress(data.data(), size, expected.data(), level, fresh));
+                }
+
+                PaddedPODArray<UInt8> block(MinLZ::maxCompressedSize(size));
+                block.resize(MinLZ::compress(data.data(), size, block.data(), level, used));
+                ASSERT_EQ(expected.size(), block.size());
+                ASSERT_EQ(0, memcmp(expected.data(), block.data(), block.size()));
+
+                /// Small data of the levels -1 and 1 is compressed without the working memory, and the data
+                /// of a few bytes is stored as is at every level.
+                if (!MinLZ::needsScratchToCompress(size, level))
+                {
+                    ASSERT_TRUE(level < 2 || size < 16);
+                    ASSERT_LE(size, 65536);
+                    MinLZ::Scratch unused;
+                    PaddedPODArray<UInt8> again(MinLZ::maxCompressedSize(size));
+                    again.resize(MinLZ::compress(data.data(), size, again.data(), level, unused));
+                    ASSERT_EQ(expected.size(), again.size());
+                    ASSERT_EQ(0, memcmp(expected.data(), again.data(), again.size()));
+                    ASSERT_EQ(unused.allocatedBytes(), 0);
+                    ++compressed_without_scratch;
+                }
+
+                PaddedPODArray<UInt8> decoded(size);
+                ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, used));
+                ASSERT_EQ(0, memcmp(decoded.data(), data.data(), size));
+
+                /// A block that is cut short is rejected, and the memory is as good as before.
+                ASSERT_FALSE(MinLZ::decompress(block.data(), block.size() / 2, decoded.data(), size, used));
+
+                /// Only a block with entropy coding is decompressed with the working memory, and only the levels
+                /// from 4 write such blocks.
+                if (MinLZ::needsScratchToDecompress(block.data(), block.size()))
+                {
+                    ASSERT_GE(level, 4);
+                    ++blocks_with_entropy_coding;
+                }
+                else
+                {
+                    MinLZ::Scratch unused;
+                    memset(decoded.data(), 0, size);
+                    ASSERT_TRUE(MinLZ::decompress(block.data(), block.size(), decoded.data(), size, unused));
+                    ASSERT_EQ(0, memcmp(decoded.data(), data.data(), size));
+                    ASSERT_EQ(unused.allocatedBytes(), 0);
+                }
+
+                /// The memory does not become smaller by itself.
+                ASSERT_GE(used.allocatedBytes(), largest);
+                largest = used.allocatedBytes();
+            }
+
+            /// A caller may free the largest parts of the memory at any time: they are allocated again.
+            if (size == 65537)
+            {
+                used.shrinkTo(largest / 2);
+                ASSERT_LE(used.allocatedBytes(), largest / 2);
+                largest = used.allocatedBytes();
+            }
+        }
+    }
+
+    EXPECT_GT(largest, 0);
+    used.shrinkTo(0);
+    EXPECT_EQ(used.allocatedBytes(), 0);
+    EXPECT_GT(blocks_with_entropy_coding, 0);
+    EXPECT_GT(compressed_without_scratch, 0);
+}
+
+/// The working memory is under the memory limit, as the other buffers are: a part that cannot become larger
+/// is left empty, and the object is usable afterwards.
+TEST(MinLZTest, ScratchIsUnderMemoryLimit)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    MinLZ::Scratch scratch;
+    memset(scratch.get(MinLZ::Scratch::TABLES, 4096), 1, 4096);
+    memset(scratch.get(MinLZ::Scratch::STREAMS, 4096), 2, 4096);
+    const size_t allocated_bytes = scratch.allocatedBytes();
+    ASSERT_GE(allocated_bytes, 2 * 4096);
+
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    auto lift_limit = [&] { thread_tracker.setHardLimit(saved_hard_limit); };
+    SCOPE_EXIT_SAFE(lift_limit());
+
+    /// The size is far above what a thread may leave untracked, so the allocation reaches the tracker at once.
+    constexpr size_t large_size = 64 << 20;
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        scratch.get(MinLZ::Scratch::TABLES, large_size);
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+
+    /// Lift the limit before anything else: the assertions allocate.
+    lift_limit();
+
+    ASSERT_TRUE(thrown) << "the allocation was expected to fail under the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+
+    /// The part that did not grow is empty, and the other part is as it was.
+    EXPECT_LT(scratch.allocatedBytes(), allocated_bytes);
+    EXPECT_GE(scratch.allocatedBytes(), 4096);
+
+    memset(scratch.get(MinLZ::Scratch::TABLES, 8192), 3, 8192);
+    EXPECT_GE(scratch.allocatedBytes(), 4096 + 8192);
+}
+
+/// The memory limit applies to the working memory of the codec the same way whether a context is new or from a pool:
+/// what happens to a query that has no memory for it does not depend on what other queries left in the pools.
+TEST(MinLZTest, PooledContextIsUnderMemoryLimit)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    const auto codec = CompressionCodecFactory::instance().get("MinLZ", 6);
+    const auto data = generateDataForMinLZ(0, 1 << 20, 1);
+    const char * const source = reinterpret_cast<const char *>(data.data());
+    const UInt32 source_size = static_cast<UInt32>(data.size());
+    PaddedPODArray<char> first(codec->getCompressedReserveSize(source_size));
+    PaddedPODArray<char> second(first.size());
+
+    /// The encoder of the level 6 needs megabytes for this much data: the context of this call goes to a pool.
+    const UInt32 first_size = codec->compress(source, source_size, first.data());
+
+    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = thread_tracker.getHardLimit();
+    auto lift_limit = [&]
+    {
+        thread_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+    };
+    SCOPE_EXIT_SAFE(lift_limit());
+
+    /// Every charge reaches the tracker at once.
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    thread_tracker.resetCounters();
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        codec->compress(source, source_size, second.data());
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+    const Int64 charged_after_refusal = thread_tracker.get();
+
+    /// Lift the limit before anything else: the assertions allocate.
+    lift_limit();
+
+    ASSERT_TRUE(thrown) << "the compression was expected to fail under the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    /// The charge for the context that the call did not get is not left behind.
+    EXPECT_LT(charged_after_refusal, 1 << 20);
+
+    /// The context is where it was, and the codec writes the same data as before.
+    const UInt32 second_size = codec->compress(source, source_size, second.data());
+    ASSERT_EQ(first_size, second_size);
+    EXPECT_EQ(0, memcmp(first.data(), second.data(), first_size));
+}
+
+#if USE_X86_64_MULTITARGET_CODE
+
+/// The kernels with AVX-512 of `MinLZ` are chosen at run time, and the machines of CI have AVX-512, so the kernels
+/// that the build has for its baseline (with AVX2 in the usual build) would never run there. This runs both:
+/// they must write the same block, decode the blocks of each other, and agree about every damaged block.
+TEST(MinLZTest, KernelTiersAgree)
+{
+    const UInt32 icelake = static_cast<UInt32>(TargetArch::x86_64_icelake);
+    const UInt32 detected = supported_archs;
+    if (!(detected & icelake))
+        GTEST_SKIP() << "The CPU does not have AVX-512 of the Ice Lake level";
+
+    /// The test changes what the runtime detection reports: nothing else may compress at the same time.
+    SCOPE_EXIT({ supported_archs = detected; });
+    auto useAVX512 = [&](bool enable) { supported_archs = enable ? detected : (detected & ~icelake); };
+
+    pcg64 rng(137180);
+    size_t accepted = 0;
+    size_t rejected = 0;
+    MinLZ::Scratch scratch;
+
+    for (const size_t kind : std::initializer_list<size_t>{0, 1, 2, 3, 4, 5})
+    {
+        for (const size_t size : std::initializer_list<size_t>{1, 17, 255, 4096, 65537, 300000, 1048576})
+        {
+            const auto data = generateDataForMinLZ(kind, size, kind * 1000003 + size);
+
+            for (const int level : {-1, 1, 2, 4, 5, 6, 7})
+            {
+                SCOPED_TRACE(fmt::format("kind {}, size {}, level {}", kind, size, level));
+
+                PaddedPODArray<UInt8> wide(MinLZ::maxCompressedSize(size));
+                PaddedPODArray<UInt8> narrow(MinLZ::maxCompressedSize(size));
+
+                useAVX512(true);
+                wide.resize(MinLZ::compress(data.data(), size, wide.data(), level, scratch));
+                useAVX512(false);
+                narrow.resize(MinLZ::compress(data.data(), size, narrow.data(), level, scratch));
+
+                ASSERT_EQ(wide.size(), narrow.size());
+                ASSERT_EQ(0, memcmp(wide.data(), narrow.data(), wide.size()));
+
+                PaddedPODArray<UInt8> decoded_wide(size);
+                PaddedPODArray<UInt8> decoded_narrow(size);
+
+                ASSERT_TRUE(MinLZ::decompress(narrow.data(), narrow.size(), decoded_narrow.data(), size, scratch));
+                ASSERT_EQ(0, memcmp(decoded_narrow.data(), data.data(), size));
+                useAVX512(true);
+                ASSERT_TRUE(MinLZ::decompress(wide.data(), wide.size(), decoded_wide.data(), size, scratch));
+                ASSERT_EQ(0, memcmp(decoded_wide.data(), data.data(), size));
+
+                /// Damaged blocks: a block that one tier accepts, the other accepts too, with the same data.
+                if (size < 4096 || size > 65537)
+                    continue;
+
+                for (size_t iteration = 0; iteration < 60; ++iteration)
+                {
+                    PaddedPODArray<UInt8> damaged(wide.begin(), wide.end());
+                    const size_t changes = 1 + rng() % 3;
+                    for (size_t i = 0; i < changes; ++i)
+                    {
+                        /// Half of the changes go to the beginning of the block, where the headers of its streams are.
+                        const size_t range = rng() % 2 ? std::min<size_t>(damaged.size(), 96) : damaged.size();
+                        const size_t position = rng() % range;
+                        if (rng() % 2)
+                            damaged[position] ^= static_cast<UInt8>(1U << (rng() % 8));
+                        else
+                            damaged[position] = static_cast<UInt8>(rng());
+                    }
+                    if (rng() % 8 == 0)
+                        damaged.resize(1 + rng() % damaged.size());
+
+                    useAVX512(true);
+                    const bool ok_wide = MinLZ::decompress(damaged.data(), damaged.size(), decoded_wide.data(), size, scratch);
+                    useAVX512(false);
+                    const bool ok_narrow = MinLZ::decompress(damaged.data(), damaged.size(), decoded_narrow.data(), size, scratch);
+
+                    ASSERT_EQ(ok_wide, ok_narrow) << "iteration " << iteration;
+                    if (ok_wide)
+                    {
+                        ASSERT_EQ(0, memcmp(decoded_wide.data(), decoded_narrow.data(), size)) << "iteration " << iteration;
+                        ++accepted;
+                    }
+                    else
+                        ++rejected;
+                }
+            }
+        }
+    }
+
+    /// Both outcomes must be there, or the damaged blocks test nothing.
+    EXPECT_GT(accepted, 0);
+    EXPECT_GT(rejected, 0);
+}
+
+#endif
+
 #if USE_SZ3
 TEST(SZ3Test, DecompressRejectsOversizedInnerLosslessSize)
 {
@@ -1843,7 +2255,7 @@ TEST(SZ3Test, DecompressRejectsOversizedInnerLosslessSize)
     /// matches the trusted output size could still declare an arbitrary inner-buffer size and force a raw
     /// `malloc` of that size before any validation. The decompressor must reject such a block before it
     /// allocates the declared size.
-    auto codec = makeCodec("SZ3", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3", make_intrusive<DataTypeFloat64>());
 
     /// A smooth, highly compressible sequence so SZ3 keeps the lossy (generic) algorithm rather than falling
     /// back to the bit-exact lossless path; the lossy round-trip below confirms which path was taken.
@@ -1966,7 +2378,7 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
     /// `config.dims`. A crafted block can keep `config.num` equal to the trusted output size while declaring
     /// larger interpolation dimensions, which would make the decompressor iterate past the end of the output
     /// buffer (and past the decoded quantization vector). The decompressor must reject the mismatch first.
-    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
 
     /// A smooth, highly compressible ramp so the forced `ALGO_INTERP` is not downgraded to the plain lossless
     /// fallback (which happens for poorly compressible data); the config check below confirms the algorithm.
@@ -2018,6 +2430,124 @@ TEST(SZ3Test, DecompressRejectsTamperedInterpolationDimensions)
         << "Decompression must reject tampered interpolation dimensions before any out-of-bounds access";
 }
 
+template <typename T>
+void checkSZ3InterpolationHeaderField(
+    size_t field_offset, T invalid_value, const char * field_name, size_t num_values = 8192, size_t vector_dimension = 32)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+    codec->setAndCheckVectorDimension(vector_dimension);
+
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 2u);
+    ASSERT_EQ(config.num, num_values);
+
+    PODArray<char> decoded(source_size);
+    ASSERT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    ASSERT_GE(inner.size(), field_offset + sizeof(T));
+    memcpy(inner.data() + field_offset, &invalid_value, sizeof(T));
+    auto tampered = sz3RebuildBlockWithInner(encoded.data(), encoded_size, inner);
+
+    try
+    {
+        codec->decompress(tampered.data(), static_cast<UInt32>(tampered.size()), decoded.data());
+        FAIL() << "Invalid " << field_name << " was accepted";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find(field_name), std::string::npos) << e.message();
+    }
+}
+
+constexpr size_t sz3BlocksizeOffset = 2 * sizeof(size_t);
+constexpr size_t sz3InterpIdOffset = sz3BlocksizeOffset + sizeof(unsigned int);
+constexpr size_t sz3DirectionIdOffset = sz3InterpIdOffset + sizeof(int);
+constexpr size_t sz3AnchorStrideOffset = sz3DirectionIdOffset + sizeof(int);
+
+TEST(SZ3Test, DecompressRejectsInvalidAnchorStride)
+{
+    checkSZ3InterpolationHeaderField(sz3AnchorStrideOffset, size_t{3}, "anchor_stride");
+}
+
+TEST(SZ3Test, DecompressRejectsZeroBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 0u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsOddBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 3u, "blocksize");
+}
+
+TEST(SZ3Test, DecompressRejectsHugeEvenBlocksize)
+{
+    checkSZ3InterpolationHeaderField(sz3BlocksizeOffset, 1u << 31, "blocksize", 262144, 131072);
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, -1, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighInterpId)
+{
+    checkSZ3InterpolationHeaderField(sz3InterpIdOffset, 2, "interp_id");
+}
+
+TEST(SZ3Test, DecompressRejectsNegativeDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, -1, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressRejectsHighDirectionSequenceId)
+{
+    checkSZ3InterpolationHeaderField(sz3DirectionIdOffset, 2, "direction_sequence_id");
+}
+
+TEST(SZ3Test, DecompressAcceptsZeroAnchorStride)
+{
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
+
+    constexpr size_t num_values = 4096;
+    std::vector<Float64> values(num_values);
+    for (size_t i = 0; i < num_values; ++i)
+        values[i] = static_cast<double>(i) * 0.5;
+
+    const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
+    PODArray<char> encoded(codec->getCompressedReserveSize(source_size));
+    const UInt32 encoded_size = codec->compress(reinterpret_cast<const char *>(values.data()), source_size, encoded.data());
+    encoded.resize(encoded_size);
+
+    SZ3::Config config;
+    SZ_load_config(config, encoded.data() + sz3StreamOffset(), encoded_size - sz3StreamOffset());
+    ASSERT_EQ(config.cmprAlgo, SZ3::ALGO_INTERP);
+    ASSERT_EQ(config.N, 1u);
+    ASSERT_EQ(config.num, num_values);
+
+    auto inner = sz3ExtractInnerBuffer(encoded.data());
+    constexpr size_t anchor_stride_offset = sizeof(size_t) + sizeof(unsigned int) + 2 * sizeof(int);
+    ASSERT_GE(inner.size(), anchor_stride_offset + sizeof(size_t));
+    size_t anchor_stride = 1;
+    memcpy(&anchor_stride, inner.data() + anchor_stride_offset, sizeof(anchor_stride));
+    ASSERT_EQ(anchor_stride, 0u);
+
+    PODArray<char> decoded(source_size);
+    EXPECT_EQ(codec->decompress(encoded.data(), encoded_size, decoded.data()), source_size);
+}
+
 TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
 {
     /// Regression for a memory leak (and a check that no parse step reads out of bounds) in the SZ3 generic
@@ -2026,7 +2556,7 @@ TEST(SZ3Test, DecompressFreesScratchBufferOnTruncatedPayload)
     /// the quantization-index count read/check, `encoder.decode`). The scratch buffer must be freed on every
     /// such path - verified here under ASan/LSan by truncating a valid inner buffer to many lengths and
     /// feeding each back, so the parser fails at different stages without leaking or crashing.
-    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_INTERP', 'ABS', 0.001)", make_intrusive<DataTypeFloat64>());
 
     constexpr size_t num_values = 8192;
     std::vector<Float64> values(num_values);
@@ -2082,7 +2612,7 @@ TEST(SZ3Test, LorenzoRegSerializesAndDecodesRegressionCoefficients)
     /// `decode` consumed, not by the uncompressed index count). A plain round trip could silently pass
     /// through the bit-exact `ALGO_LOSSLESS` fallback, or through a lossy block in which no block selected
     /// the regression predictor, and then a regression in the fixed loaders would go unnoticed.
-    auto codec = makeCodec("SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("SZ3('ALGO_LORENZO_REG', 'ABS', 0.01)", make_intrusive<DataTypeFloat64>());
 
     /// The same data shape as the SQL test: a smooth signal with a linear trend, so the per-block predictor
     /// selection picks the regression predictor for the blocks.
@@ -2558,7 +3088,7 @@ protected:
         try
         {
             std::vector<UInt8> source_with_header = constructSourceWithHeader(source, dest_size);
-            auto codec = makeCodec("ALP(STD)", std::make_shared<T>());
+            auto codec = makeCodec("ALP(STD)", make_intrusive<T>());
             std::vector<char> dest(dest_size);
 
             codec->decompress(reinterpret_cast<const char *>(source_with_header.data()), static_cast<UInt32>(source_with_header.size()), dest.data());
@@ -2575,8 +3105,8 @@ protected:
 TEST_F(ALPTest, SupportedFloatTypes)
 {
     DataTypes supported_types = {
-        std::make_shared<DataTypeFloat32>(),
-        std::make_shared<DataTypeFloat64>()
+        make_intrusive<DataTypeFloat32>(),
+        make_intrusive<DataTypeFloat64>()
     };
 
     for (const auto & type : supported_types)
@@ -2586,11 +3116,11 @@ TEST_F(ALPTest, SupportedFloatTypes)
 TEST_F(ALPTest, UnsupportedFloatTypes)
 {
     DataTypes unsupported_types = {
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeInt64>(),
-        std::make_shared<DataTypeBFloat16>()
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeInt64>(),
+        make_intrusive<DataTypeBFloat16>()
     };
 
     for (const auto & type : unsupported_types)
@@ -2600,10 +3130,10 @@ TEST_F(ALPTest, UnsupportedFloatTypes)
 TEST_F(ALPTest, CompressProducesCorrectHeader)
 {
     const std::vector<std::tuple<std::string, DataTypePtr, UInt8, UInt8>> test_cases = {
-        {"ALP(STD)", std::make_shared<DataTypeFloat64>(), 0x01, 0x08},
-        {"ALP(STD)", std::make_shared<DataTypeFloat32>(), 0x01, 0x04},
-        {"ALP(RD)", std::make_shared<DataTypeFloat64>(), 0x11, 0x08},
-        {"ALP(RD)", std::make_shared<DataTypeFloat32>(), 0x11, 0x04}
+        {"ALP(STD)", make_intrusive<DataTypeFloat64>(), 0x01, 0x08},
+        {"ALP(STD)", make_intrusive<DataTypeFloat32>(), 0x01, 0x04},
+        {"ALP(RD)", make_intrusive<DataTypeFloat64>(), 0x11, 0x08},
+        {"ALP(RD)", make_intrusive<DataTypeFloat32>(), 0x11, 0x04}
     };
 
     for (const auto & [codec_name, data_type, expected_meta_byte, expected_float_width] : test_cases)
@@ -2628,7 +3158,7 @@ TEST_F(ALPTest, CompressProducesCorrectHeader)
 
 UInt8 alpAutoFloat64MetaByte(const std::vector<Float64> & values)
 {
-    auto codec = makeCodec("ALP(AUTO)", std::make_shared<DataTypeFloat64>());
+    auto codec = makeCodec("ALP(AUTO)", make_intrusive<DataTypeFloat64>());
 
     const UInt32 source_size = static_cast<UInt32>(values.size() * sizeof(Float64));
 
@@ -3029,8 +3559,8 @@ protected:
     static CompressionCodecPtr codecFor(size_t float_width)
     {
         if (float_width == sizeof(Float32))
-            return makeCodec("Wallaby", std::make_shared<DataTypeFloat32>());
-        return makeCodec("Wallaby", std::make_shared<DataTypeFloat64>());
+            return makeCodec("Wallaby", make_intrusive<DataTypeFloat32>());
+        return makeCodec("Wallaby", make_intrusive<DataTypeFloat64>());
     }
 
     /// Compresses the values (plus optional trailing bytes that do not form a whole value) with the codec,

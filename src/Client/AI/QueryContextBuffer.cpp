@@ -17,6 +17,7 @@
 #include <fmt/format.h>
 
 #include <exception>
+#include <ranges>
 
 namespace DB
 {
@@ -215,7 +216,8 @@ void QueryContextBuffer::startQuery(const String & query, bool from_ai)
         open->finished = true;
 
     Entry entry;
-    entry.seqno = next_seqno++;
+    entry.seqno = next_seqno;
+    ++next_seqno;
     entry.query = truncateForContext(query, max_query_bytes);
     entry.from_ai = from_ai;
     entries.push_back(std::move(entry));
@@ -304,6 +306,12 @@ void QueryContextBuffer::finishQuery(double elapsed_seconds, bool cancelled)
     }
 }
 
+void QueryContextBuffer::closeEntry()
+{
+    if (Entry * entry = openEntry())
+        entry->finished = true;
+}
+
 UInt64 QueryContextBuffer::latestSeqno() const
 {
     return next_seqno - 1;
@@ -312,6 +320,16 @@ UInt64 QueryContextBuffer::latestSeqno() const
 void QueryContextBuffer::dropEntriesOfPreviousSession(bool keep_open_entry)
 {
     std::erase_if(entries, [&](const Entry & entry) { return entry.finished || !keep_open_entry; });
+}
+
+UInt64 QueryContextBuffer::failedLastUserQuerySeqno() const
+{
+    for (const auto & entry : entries | std::views::reverse)
+    {
+        if (!entry.from_ai)
+            return entry.error.empty() ? 0 : entry.seqno;
+    }
+    return 0;
 }
 
 String QueryContextBuffer::format(UInt64 since_seqno, bool skip_ai_initiated) const

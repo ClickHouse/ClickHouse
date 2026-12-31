@@ -23,7 +23,7 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -55,46 +55,49 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 /// The BASIC vs COMPACT discriminator serialization mode is encoded in the
 /// stream data itself (first byte of the VariantDiscriminators prefix), so
 /// both modes are naturally exercised by the fuzzer corpus.
+namespace
+{
 struct AuxiliaryRandomData
 {
     uint8_t variant_selector;
     uint8_t unused;
     uint64_t rows;
 };
+}
 
 static DataTypePtr makeVariantType(uint8_t selector)
 {
     switch (selector % 4)
     {
         case 0:
-            return std::make_shared<DataTypeVariant>(DataTypes{
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeString>(),
+            return DB::make_intrusive<DataTypeVariant>(DataTypes{
+                DB::make_intrusive<DataTypeUInt64>(),
+                DB::make_intrusive<DataTypeString>(),
             });
         case 1:
-            return std::make_shared<DataTypeVariant>(DataTypes{
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeString>(),
-                std::make_shared<DataTypeInt32>(),
-                std::make_shared<DataTypeFloat64>(),
+            return DB::make_intrusive<DataTypeVariant>(DataTypes{
+                DB::make_intrusive<DataTypeUInt64>(),
+                DB::make_intrusive<DataTypeString>(),
+                DB::make_intrusive<DataTypeInt32>(),
+                DB::make_intrusive<DataTypeFloat64>(),
             });
         case 2:
-            return std::make_shared<DataTypeVariant>(DataTypes{
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeString>(),
-                std::make_shared<DataTypeInt32>(),
-                std::make_shared<DataTypeFloat64>(),
-                std::make_shared<DataTypeDate>(),
-                std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>()),
+            return DB::make_intrusive<DataTypeVariant>(DataTypes{
+                DB::make_intrusive<DataTypeUInt64>(),
+                DB::make_intrusive<DataTypeString>(),
+                DB::make_intrusive<DataTypeInt32>(),
+                DB::make_intrusive<DataTypeFloat64>(),
+                DB::make_intrusive<DataTypeDate>(),
+                DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt32>()),
             });
         case 3:
         default:
-            return std::make_shared<DataTypeVariant>(DataTypes{
-                std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()),
-                std::make_shared<DataTypeString>(),
-                std::make_shared<DataTypeTuple>(DataTypes{
-                    std::make_shared<DataTypeUInt64>(),
-                    std::make_shared<DataTypeString>(),
+            return DB::make_intrusive<DataTypeVariant>(DataTypes{
+                DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>()),
+                DB::make_intrusive<DataTypeString>(),
+                DB::make_intrusive<DataTypeTuple>(DataTypes{
+                    DB::make_intrusive<DataTypeUInt64>(),
+                    DB::make_intrusive<DataTypeString>(),
                 }),
             });
     }

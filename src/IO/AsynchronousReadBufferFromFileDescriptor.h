@@ -101,10 +101,15 @@ private:
                 || bytes_to_ignore >= *file_size - file_offset_of_buffer_end);
     }
 
+    IAsynchronousReader::Request make_read_request(char * data, size_t size, Priority priority);
     std::future<IAsynchronousReader::Result> asyncReadInto(char * data, size_t size, Priority priority);
+    IAsynchronousReader::Result syncReadInto(char * data, size_t size, Priority priority);
 
     /// Accounts a completed read request and returns the number of bytes it read.
     size_t finishRead(const IAsynchronousReader::Result & result);
+
+    /// Reads one internal buffer straight into `to`, bypassing the working buffer. Returns 0 at EOF.
+    size_t readBufferInto(char * to);
 
     const std::string query_id;
     const std::string current_reader_id;

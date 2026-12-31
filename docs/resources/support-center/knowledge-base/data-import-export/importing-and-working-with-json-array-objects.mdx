@@ -18,35 +18,45 @@ Dump this 1 line JSON array to `sample.json`
 {"_id":"1","channel":"help","events":[{"eventType":"open","time":"2021-06-18T09:42:39.527Z"},{"eventType":"close","time":"2021-06-18T09:48:05.646Z"}]},{"_id":"2","channel":"help","events":[{"eventType":"open","time":"2021-06-18T09:42:39.535Z"},{"eventType":"edit","time":"2021-06-18T09:42:41.317Z"}]},{"_id":"3","channel":"questions","events":[{"eventType":"close","time":"2021-06-18T09:42:39.543Z"},{"eventType":"create","time":"2021-06-18T09:52:51.299Z"}]},{"_id":"4","channel":"general","events":[{"eventType":"create","time":"2021-06-18T09:42:39.552Z"},{"eventType":"edit","time":"2021-06-18T09:47:29.109Z"}]},{"_id":"5","channel":"general","events":[{"eventType":"edit","time":"2021-06-18T09:42:39.560Z"},{"eventType":"open","time":"2021-06-18T09:42:39.680Z"},{"eventType":"close","time":"2021-06-18T09:42:41.207Z"},{"eventType":"edit","time":"2021-06-18T09:42:43.372Z"},{"eventType":"edit","time":"2021-06-18T09:42:45.642Z"}]}
 ```
 
-Check the data:
+Check the data. The outputs on this page show times in the `Europe/Rome` time zone:
 
 ```sql
-clickhousebook.local :) SELECT * FROM file('/path/to/sample.json','JSONEachRow');
+clickhousebook.local :) SELECT * FROM file('/path/to/sample.json','JSONEachRow') LIMIT 2;
 
 SELECT *
 FROM file('/path/to/sample.json', 'JSONEachRow')
+LIMIT 2
 
-Query id: 0bbfa09f-ac7f-4a1e-9227-2961b5ffc2d4
+Query id: 37c6ec0b-a53e-4e7b-8c55-0ee122b90f69
 
-┌─_id─┬─channel───┬─events─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│   1 │ help      │ [{'eventType':'open','time':'2021-06-18T09:42:39.527Z'},{'eventType':'close','time':'2021-06-18T09:48:05.646Z'}]                                                                                                                                           │
-│   2 │ help      │ [{'eventType':'open','time':'2021-06-18T09:42:39.535Z'},{'eventType':'edit','time':'2021-06-18T09:42:41.317Z'}]                                                                                                                                            │
-│   3 │ questions │ [{'eventType':'close','time':'2021-06-18T09:42:39.543Z'},{'eventType':'create','time':'2021-06-18T09:52:51.299Z'}]                                                                                                                                         │
-│   4 │ general   │ [{'eventType':'create','time':'2021-06-18T09:42:39.552Z'},{'eventType':'edit','time':'2021-06-18T09:47:29.109Z'}]                                                                                                                                          │
-│   5 │ general   │ [{'eventType':'edit','time':'2021-06-18T09:42:39.560Z'},{'eventType':'open','time':'2021-06-18T09:42:39.680Z'},{'eventType':'close','time':'2021-06-18T09:42:41.207Z'},{'eventType':'edit','time':'2021-06-18T09:42:43.372Z'},{'eventType':'edit','time':'2021-06-18T09:42:45.642Z'}] │
-└─────┴───────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─_id─┬─channel─┬─events────────────────────────────────────┐
+│ 1   │ help    │ [{                                       ↴│
+│     │         │↳  "eventType": "open",                   ↴│
+│     │         │↳  "time": "2021-06-18 11:42:39.527000000"↴│
+│     │         │↳},{                                      ↴│
+│     │         │↳  "eventType": "close",                  ↴│
+│     │         │↳  "time": "2021-06-18 11:48:05.646000000"↴│
+│     │         │↳}]                                        │
+│ 2   │ help    │ [{                                       ↴│
+│     │         │↳  "eventType": "open",                   ↴│
+│     │         │↳  "time": "2021-06-18 11:42:39.535000000"↴│
+│     │         │↳},{                                      ↴│
+│     │         │↳  "eventType": "edit",                   ↴│
+│     │         │↳  "time": "2021-06-18 11:42:41.317000000"↴│
+│     │         │↳}]                                        │
+└─────┴─────────┴───────────────────────────────────────────┘
 
-5 rows in set. Elapsed: 0.001 sec. 
+2 rows in set. Elapsed: 0.003 sec. 
 ```
 
-Create a table to receive the JSON rows:
+Create a table to receive the JSON rows. The [type hint](/reference/data-types/newjson) `JSON(time DateTime64(3))` stores each event's `time` as a `DateTime64(3)` value:
 
 ```sql
 clickhousebook.local :) CREATE TABLE IF NOT EXISTS sample_json_objects_array (
                             `rawJSON` String EPHEMERAL,
                             `_id` String DEFAULT JSONExtractString(rawJSON, '_id'),
                             `channel` String DEFAULT JSONExtractString(rawJSON, 'channel'),
-                            `events` Array(JSON) DEFAULT JSONExtractArrayRaw(rawJSON, 'events')
+                            `events` Array(JSON(time DateTime64(3))) DEFAULT JSONExtractArrayRaw(rawJSON, 'events')
                         ) ENGINE = MergeTree
                         ORDER BY
                             channel
@@ -56,14 +66,16 @@ CREATE TABLE IF NOT EXISTS sample_json_objects_array
     `rawJSON` String EPHEMERAL,
     `_id` String DEFAULT JSONExtractString(rawJSON, '_id'),
     `channel` String DEFAULT JSONExtractString(rawJSON, 'channel'),
-    `events` Array(JSON) DEFAULT JSONExtractArrayRaw(rawJSON, 'events')
+    `events` Array(JSON(time DateTime64(3))) DEFAULT JSONExtractArrayRaw(rawJSON, 'events')
 )
 ENGINE = MergeTree
 ORDER BY channel
 
-Query id: d02696dd-3f9f-4863-be2a-b2c9a1ae922d
+Query id: bf0cdfd1-37a6-4cb0-ab28-9fdc1e059d70
 
-0 rows in set. Elapsed: 0.173 sec. 
+Ok.
+
+0 rows in set. Elapsed: 0.020 sec. 
 ```
 
 Insert the data:
@@ -75,39 +87,44 @@ clickhousebook.local :) INSERT INTO
                             *
                         FROM
                             file(
-                                '/opt/cases/000000/sample_json_objects_arrays.json',
+                                '/path/to/sample.json',
                                 'JSONEachRow'
                             );
 
 INSERT INTO sample_json_objects_array SELECT *
-FROM file('/opt/cases/000000/sample.json', 'JSONEachRow')
+FROM file('/path/to/sample.json', 'JSONEachRow')
 
-Query id: 60c4beab-3c2c-40c1-9c6f-bbbd7118dde3
+Query id: da6b4f1e-e35b-4cdb-b33f-9f809669cbde
 
 Ok.
 
-0 rows in set. Elapsed: 0.002 sec.
+5 rows in set. Elapsed: 0.018 sec. 
 ```
 
-Check how the data inference acted on JSON object type:
+<Note>
+In versions 25.3 to 26.4, or with `compatibility` set to `26.4` or earlier, run `SET date_time_input_format = 'best_effort';` before the `INSERT`: the `basic` mode these use by default can't parse the `Z` at the end of the `time` values. `SELECT getSetting('date_time_input_format')` shows the mode in use.
+</Note>
+
+Check the table structure:
 
 ```sql
-clickhousebook.local :) DESCRIBE TABLE sample_json_objects_array SETTINGS describe_extend_object_types = 1;
+clickhousebook.local :) DESCRIBE TABLE sample_json_objects_array;
 
 DESCRIBE TABLE sample_json_objects_array
-SETTINGS describe_extend_object_types = 1
 
-Query id: 302c0c84-1b63-4f60-ad95-d91c0267b0d4
+Query id: eaee18c8-dfff-4eb6-abbc-29386642400c
 
-┌─name────┬─type────────────────────────────────────────┬─default_type─┬─default_expression─────────────────────┬─comment─┬─codec_expression─┬─ttl_expression─┐
-│ rawJSON │ String                                      │ EPHEMERAL    │ defaultValueOfTypeName('String')       │         │                  │                │
-│ _id     │ String                                      │ DEFAULT      │ JSONExtractString(rawJSON, '_id')      │         │                  │                │
-│ channel │ String                                      │ DEFAULT      │ JSONExtractString(rawJSON, 'channel')  │         │                  │                │
-│ events  │ Array(Tuple(eventType String, time String)) │ DEFAULT      │ JSONExtractArrayRaw(rawJSON, 'events') │         │                  │                │
-└─────────┴─────────────────────────────────────────────┴──────────────┴────────────────────────────────────────┴─────────┴──────────────────┴────────────────┘
+┌─name────┬─type────────────────────────────┬─default_type─┬─default_expression─────────────────────┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ rawJSON │ String                          │ EPHEMERAL    │ defaultValueOfTypeName('String')       │         │                  │                │
+│ _id     │ String                          │ DEFAULT      │ JSONExtractString(rawJSON, '_id')      │         │                  │                │
+│ channel │ String                          │ DEFAULT      │ JSONExtractString(rawJSON, 'channel')  │         │                  │                │
+│ events  │ Array(JSON(time DateTime64(3))) │ DEFAULT      │ JSONExtractArrayRaw(rawJSON, 'events') │         │                  │                │
+└─────────┴─────────────────────────────────┴──────────────┴────────────────────────────────────────┴─────────┴──────────────────┴────────────────┘
+
+4 rows in set. Elapsed: 0.002 sec. 
 ```
 
-`Events` is an _Array_ of `Tuple` each containing a _eventType_ `String` and a _time_ `String` fields. This latter type is suboptimal (we'd want `DateTime` instead).
+`events` is an `Array` of `JSON` objects. The `time` path has the `DateTime64(3)` type from the hint, and the other paths, such as `eventType`, are stored as `Dynamic`.
 
 Let's see the data:
 
@@ -128,15 +145,15 @@ SELECT
 FROM sample_json_objects_array
 WHERE has(events.eventType, 'close')
 
-Query id: 3ddd6843-5206-4f52-971f-1699f0ba1728
+Query id: 92c75c31-b572-4940-bc91-d608013bc0c4
 
-┌─_id─┬─channel───┬─events.eventType──────────────────────┬─events.time──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ 5   │ general   │ ['edit','open','close','edit','edit'] │ ['2021-06-18T09:42:39.560Z','2021-06-18T09:42:39.680Z','2021-06-18T09:42:41.207Z','2021-06-18T09:42:43.372Z','2021-06-18T09:42:45.642Z'] │
-│ 1   │ help      │ ['open','close']                      │ ['2021-06-18T09:42:39.527Z','2021-06-18T09:48:05.646Z']                                                                                  │
-│ 3   │ questions │ ['close','create']                    │ ['2021-06-18T09:42:39.543Z','2021-06-18T09:52:51.299Z']                                                                                  │
-└─────┴───────────┴───────────────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─_id─┬─channel───┬─events.eventType──────────────────────┬─events.time─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ 5   │ general   │ ['edit','open','close','edit','edit'] │ ['2021-06-18 11:42:39.560','2021-06-18 11:42:39.680','2021-06-18 11:42:41.207','2021-06-18 11:42:43.372','2021-06-18 11:42:45.642'] │
+│ 1   │ help      │ ['open','close']                      │ ['2021-06-18 11:42:39.527','2021-06-18 11:48:05.646']                                                                               │
+│ 3   │ questions │ ['close','create']                    │ ['2021-06-18 11:42:39.543','2021-06-18 11:52:51.299']                                                                               │
+└─────┴───────────┴───────────────────────────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 
-3 rows in set. Elapsed: 0.001 sec. 
+3 rows in set. Elapsed: 0.005 sec. 
 ```
 
 Let's run a few queries:
@@ -160,23 +177,18 @@ SELECT
 FROM sample_json_objects_array
 WHERE has(events.eventType, 'close')
 
-Query id: 033a0c56-7bfa-4261-a334-7323bdc40f87
+Query id: b04b49e9-e26b-467d-9d9c-028f17f7be89
 
 ┌─_id─┬─channel───┬─events.eventType──────────────────────┐
 │ 5   │ general   │ ['edit','open','close','edit','edit'] │
 │ 1   │ help      │ ['open','close']                      │
 │ 3   │ questions │ ['close','create']                    │
 └─────┴───────────┴───────────────────────────────────────┘
-┌─_id─┬─channel───┬─events.eventType──────────────────────┐
-│ 5   │ general   │ ['edit','open','close','edit','edit'] │
-│ 1   │ help      │ ['open','close']                      │
-│ 3   │ questions │ ['close','create']                    │
-└─────┴───────────┴───────────────────────────────────────┘
 
-6 rows in set. Elapsed: 0.001 sec. 
+3 rows in set. Elapsed: 0.004 sec. 
 ```
 
-We want to query the `time` , for example all events between a given time range, but we notice it was imported as `String`:
+To query by `time`, for example to find all events in a given time range, check its type first:
 
 ```sql
 clickhousebook.local :) SELECT toTypeName(events.time) FROM sample_json_objects_array;
@@ -184,116 +196,50 @@ clickhousebook.local :) SELECT toTypeName(events.time) FROM sample_json_objects_
 SELECT toTypeName(events.time)
 FROM sample_json_objects_array
 
-Query id: 27f07f02-66cd-420d-8623-eeed7d501014
+Query id: 063d1fbd-f508-4852-8ec6-2e2cf1e5ba46
 
 ┌─toTypeName(events.time)─┐
-│ Array(String)           │
-│ Array(String)           │
-│ Array(String)           │
-│ Array(String)           │
-│ Array(String)           │
+│ Array(DateTime64(3))    │
+│ Array(DateTime64(3))    │
+│ Array(DateTime64(3))    │
+│ Array(DateTime64(3))    │
+│ Array(DateTime64(3))    │
 └─────────────────────────┘
 
-5 rows in set. Elapsed: 0.001 sec. 
+5 rows in set. Elapsed: 0.002 sec. 
 ```
 
-So, in order to handle these as dates, first we want to convert to `DateTime`.
-To convert an array we use a map function:
+The values are already `DateTime64(3)`, so you can compare them with dates directly. Let's get the `_id` of the rows where `time` is between a given interval.
 
-```sql
-clickhousebook.local :) 
-                        SELECT
-                            _id,
-                            channel,
-                            arrayMap(x->parseDateTimeBestEffort(x), events.time)
-                        FROM
-                            sample_json_objects_array
-
-SELECT
-    _id,
-    channel,
-    arrayMap(x -> parseDateTimeBestEffort(x), events.time)
-FROM sample_json_objects_array
-
-Query id: f3c7881e-b41c-4872-9c67-5c25966599a1
-
-┌─_id─┬─channel───┬─arrayMap(lambda(tuple(x), parseDateTimeBestEffort(x)), events.time)─────────────────────────────────────────────┐
-│ 4   │ general   │ ['2021-06-18 11:42:39','2021-06-18 11:47:29']                                                                   │
-│ 5   │ general   │ ['2021-06-18 11:42:39','2021-06-18 11:42:39','2021-06-18 11:42:41','2021-06-18 11:42:43','2021-06-18 11:42:45'] │
-│ 1   │ help      │ ['2021-06-18 11:42:39','2021-06-18 11:48:05']                                                                   │
-│ 2   │ help      │ ['2021-06-18 11:42:39','2021-06-18 11:42:41']                                                                   │
-│ 3   │ questions │ ['2021-06-18 11:42:39','2021-06-18 11:52:51']                                                                   │
-└─────┴───────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-
-5 rows in set. Elapsed: 0.001 sec.
-```
-
-we can appreciate the diffs using `toTypeName` on both the arrays:
+We use `arrayCount` to see if there is a count greater than 0 of items in `events.time` that match the condition `x BETWEEN toDateTime('2021-06-18 11:46:00', 'Europe/Rome') AND toDateTime('2021-06-18 11:50:00', 'Europe/Rome')`:
 
 ```sql
 clickhousebook.local :) SELECT
                             _id,
-                            channel,
-                            toTypeName(events.time) as events_as_strings,
-                            toTypeName(arrayMap(x->parseDateTimeBestEffort(x), events.time)) as events_as_datetime
-                        FROM
-                            sample_json_objects_array
-
-SELECT
-    _id,
-    channel,
-    toTypeName(events.time) AS events_as_strings,
-    toTypeName(arrayMap(x -> parseDateTimeBestEffort(x), events.time)) AS events_as_datetime
-FROM sample_json_objects_array
-
-Query id: 1af54994-b756-472f-88d7-8b5cdca0e54e
-
-┌─_id─┬─channel───┬─events_as_strings─┬─events_as_datetime─┐
-│ 4   │ general   │ Array(String)     │ Array(DateTime)    │
-│ 5   │ general   │ Array(String)     │ Array(DateTime)    │
-│ 1   │ help      │ Array(String)     │ Array(DateTime)    │
-│ 2   │ help      │ Array(String)     │ Array(DateTime)    │
-│ 3   │ questions │ Array(String)     │ Array(DateTime)    │
-└─────┴───────────┴───────────────────┴────────────────────┘
-
-5 rows in set. Elapsed: 0.001 sec. 
-```
-
-now let's get the `id` of the rows where `time` is between a given interval.
-
-we use `arrayCount` to see if there is a count greater than 0 of items in the array returned by the map function that will match the condition `x BETWEEN toDateTime('2021-06-18 11:46:00', 'Europe/Rome') AND toDateTime('2021-06-18 11:50:00', 'Europe/Rome')`
-
-```sql
-clickhousebook.local :) SELECT
-                            _id,
-                            arrayMap(x -> parseDateTimeBestEffort(x), events.time)
+                            events.time
                         FROM
                             sample_json_objects_array
                         WHERE
                             arrayCount(
                                 x -> x BETWEEN toDateTime('2021-06-18 11:46:00', 'Europe/Rome')
                                 AND toDateTime('2021-06-18 11:50:00', 'Europe/Rome'),
-                                arrayMap(x -> parseDateTimeBestEffort(x), events.time)
+                                events.time
                             ) > 0;
 
 SELECT
     _id,
-    arrayMap(x -> parseDateTimeBestEffort(x), events.time)
+    events.time
 FROM sample_json_objects_array
-WHERE arrayCount(x -> ((x >= toDateTime('2021-06-18 11:46:00', 'Europe/Rome')) AND (x <= toDateTime('2021-06-18 11:50:00', 'Europe/Rome'))), arrayMap(x -> parseDateTimeBestEffort(x), events.time)) > 0
+WHERE arrayCount(x -> ((x >= toDateTime('2021-06-18 11:46:00', 'Europe/Rome')) AND (x <= toDateTime('2021-06-18 11:50:00', 'Europe/Rome'))), events.time) > 0
 
-Query id: d4882fc3-9f99-4e87-9f89-47683f10656d
+Query id: 1b771bbc-f8e9-4ded-a920-9c93200d6e00
 
-┌─_id─┬─arrayMap(lambda(tuple(x), parseDateTimeBestEffort(x)), events.time)─┐
-│ 4   │ ['2021-06-18 11:42:39','2021-06-18 11:47:29']                       │
-│ 1   │ ['2021-06-18 11:42:39','2021-06-18 11:48:05']                       │
-└─────┴─────────────────────────────────────────────────────────────────────┘
+┌─_id─┬─events.time───────────────────────────────────────────┐
+│ 4   │ ['2021-06-18 11:42:39.552','2021-06-18 11:47:29.109'] │
+│ 1   │ ['2021-06-18 11:42:39.527','2021-06-18 11:48:05.646'] │
+└─────┴───────────────────────────────────────────────────────┘
 
-2 rows in set. Elapsed: 0.002 sec. 
+2 rows in set. Elapsed: 0.007 sec. 
 ```
 
-⚠️
-
-Please remember, at the time of writing this article the current implementation of JSON is experimental and not suited for production.
-
-This example highlights how to quickly import JSON and start querying it and represents a tradeoff between the ease of use where we import the JSON objects as `JSON` type with no need to specify upfront the schema type. Convenient for a quick test however for long term use of the data we would like to, with regards to this example to store the data using the most appropriate types, so for the `time` field, use `DateTime` instead of `String`, in order to avoid any post-ingestion phase conversion as illustrated above. Please refer to the [documentation](/guides/clickhouse/data-formats/json/intro) for more about handling JSON.
+This example shows how to import JSON arrays and query their inner objects without declaring a full schema up front. A type hint for a path you filter on, such as `time`, stores it with the right type, so its values need no conversion after ingestion. Please refer to the [documentation](/guides/clickhouse/data-formats/json/intro) for more about handling JSON.

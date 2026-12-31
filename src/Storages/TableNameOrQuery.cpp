@@ -134,7 +134,8 @@ String buildQueryForExternalDatabaseSubquery(
             out << quoteExternalIdentifier(column, identifier_quoting_style);
         }
     }
-    out << " FROM (" << query << ") AS __subquery";
+    /// The parenthesis is on a new line, so that a comment at the end of the query does not hide it.
+    out << " FROM (" << query << "\n) AS __subquery";
     return out.str();
 }
 

@@ -4,13 +4,14 @@ SET enable_quantized_codec = 1;
 
 DROP TABLE IF EXISTS quantize_subcolumn_read_bytes;
 
+-- `read_bytes` counts the codebook, one 64 KiB value per part, once per block, so keep the number of granules (and read tasks) small.
 CREATE TABLE quantize_subcolumn_read_bytes
 (
     id UInt32,
     vec Array(Float32) CODEC(Quantized('product', 64, 8, 8))
 )
 ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
 
 -- 8 code bytes per vector against 256 bytes of full-precision data.
 INSERT INTO quantize_subcolumn_read_bytes

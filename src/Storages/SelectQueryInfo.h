@@ -143,6 +143,10 @@ struct SelectQueryInfo
     /// rebuilds from the storage alone. Kept here so that every step rebuilt from this read inherits it.
     bool parallel_replicas_coordinated_under_storage_name = false;
 
+    /// Tells apart the parallel-replicas reads of one table in a plan fragment: each is coordinated as its own stream,
+    /// the name of the table with this suffix. See `ReadFromMergeTree::setParallelReplicasReadSuffix`.
+    String parallel_replicas_read_suffix;
+
     /// Table expression modifiers for storage
     std::optional<TableExpressionModifiers> table_expression_modifiers;
 
@@ -216,6 +220,8 @@ struct SelectQueryInfo
     bool is_secondary_query_root = false;
     bool is_parameterized_view = false;
     bool optimize_trivial_count = false;
+    /// With `optimize_trivial_count`: the aggregate is `count()` without arguments, so the values of the columns the storage returns are not read.
+    bool trivial_count_without_arguments = false;
 
     // If not 0, that means it's a trivial limit query.
     UInt64 trivial_limit = 0;

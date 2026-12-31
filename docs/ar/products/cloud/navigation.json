@@ -49,7 +49,10 @@
           "pages": [
             "ar/products/cloud/features/infrastructure/on-demand-compute",
             "ar/products/cloud/features/large-single-replica-services",
+            "ar/products/cloud/features/compute-generations",
+            "ar/products/cloud/features/infrastructure/cross-region-replication",
             "ar/products/cloud/features/infrastructure/parallel-replicas",
+            "ar/products/cloud/features/infrastructure/automatic-parallel-replicas",
             "ar/products/cloud/features/infrastructure/replica-aware-routing",
             "ar/products/cloud/features/infrastructure/shared-catalog",
             "ar/products/cloud/features/infrastructure/shared-merge-tree",
@@ -222,6 +225,7 @@
           "pages": [
             "ar/products/cloud/features/monitoring/overview",
             "ar/products/cloud/features/monitoring/cloud-console",
+            "ar/products/cloud/features/monitoring/recommendations",
             "ar/products/cloud/features/monitoring/advanced-dashboard",
             "ar/products/cloud/features/monitoring/notifications",
             "ar/products/cloud/features/monitoring/prometheus",
@@ -260,6 +264,7 @@
       "group": "AI tools and agents",
       "pages": [
         "ar/products/cloud/features/ai-ml/index",
+        "ar/products/cloud/features/ai-ml/schema-advisor",
         "ar/products/cloud/features/ai-ml/langfuse",
         {
           "expanded": false,
@@ -306,7 +311,8 @@
             "ar/products/cloud/reference/billing/marketplace/azure-marketplace-payg",
             "ar/products/cloud/reference/billing/marketplace/gcp-marketplace-committed",
             "ar/products/cloud/reference/billing/marketplace/gcp-marketplace-payg",
-            "ar/products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed"
+            "ar/products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed",
+            "ar/products/cloud/reference/billing/marketplace/vercel-marketplace"
           ]
         },
         {

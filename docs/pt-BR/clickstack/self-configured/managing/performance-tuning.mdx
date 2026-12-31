@@ -787,7 +787,7 @@ Esse processo pode ser adaptado caso sejam necessárias novas alterações nas c
 
 ### Aceleração de consultas de linhas com colunas de bloco {#row-lookup-block-columns}
 
-O esquema de logs padrão de observabilidade habilita duas configurações do MergeTree que não
+O schema de logs padrão de observabilidade habilita duas configurações do MergeTree que não
 afetam diretamente o desempenho de consultas, mas aceleram significativamente as consultas de detalhes de linhas
 na UI:
 
@@ -808,15 +808,13 @@ O serviço detecta a configuração a partir da instrução `CREATE` da tabela e
 automaticamente a cláusula WHERE mais enxuta quando ambas as colunas estão habilitadas. Não é
 necessária nenhuma alteração na configuração da aplicação.
 
-Para habilitar essa otimização em uma tabela existente de logs ou de rastros:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-As configurações se aplicam aos dados gravados após o `ALTER`. As partes existentes continuam
-usando a antiga consulta por linha até serem reescritas por uma mesclagem.
+As duas configurações só podem ser definidas no momento da criação da tabela. Não é possível
+alterá-las em uma tabela existente com `ALTER TABLE ... MODIFY SETTING`: as partes
+existentes mantêm as colunas com que foram gravadas, de modo que os pares
+`(_block_number, _block_offset)` nelas não seriam únicos. Para habilitar
+essa otimização em uma tabela existente de logs ou de rastros, crie uma nova tabela com
+ambas as configurações habilitadas e copie os dados para ela com `INSERT ... SELECT`.
+A única alteração permitida em uma tabela existente é desabilitar as duas configurações ao mesmo tempo.
 
 ## Otimização 5. Aproveitando visões materializadas {#exploiting-materialized-views}
 

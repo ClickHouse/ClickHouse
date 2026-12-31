@@ -29,6 +29,7 @@
     "ru/reference/settings/session-settings/azure-sdk",
     "ru/reference/settings/session-settings/azure-upload",
     "ru/reference/settings/session-settings/backup-restore",
+    "ru/reference/settings/session-settings/bigquery",
     "ru/reference/settings/session-settings/cast",
     "ru/reference/settings/session-settings/cast-string",
     "ru/reference/settings/session-settings/check",

@@ -1,4 +1,4 @@
-if (NOT TARGET ch_contrib::hdfs)
+if (NOT ENABLE_HDFS)
     if (ENABLE_HIVE)
         message (${RECONFIGURE_MESSAGE_LEVEL} "Cannot use Hive without HDFS")
     endif()

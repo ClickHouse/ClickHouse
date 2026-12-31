@@ -1,5 +1,6 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/135977
 -- Once `DISTINCT` spills, `max_rows_in_distinct` is held against an estimate of the distinct rows read so far.
+-- `DISTINCT` over an endless input such as `system.numbers` never spills, so it checks the limit in memory.
 SET max_bytes_ratio_before_external_distinct = 0, max_bytes_before_external_distinct = 1, max_untracked_memory = 0;
 SET optimize_distinct_in_order = 0, enable_parallel_replicas = 0, allow_parallel_distinct = 1;
 SET max_block_size = 10, max_rows_in_distinct = 25, distinct_overflow_mode = 'throw';

@@ -21,6 +21,14 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 يكتشف شروط المقارنة المتعارضة أو الزائدة عن الحاجة للتعبير نفسه ضمن سلاسل AND. على سبيل المثال، ستُعاد كتابة `a < 1 AND a > 5` إلى `false`. أما التناقض بين مقارنتَي `equals` على التعبير نفسه (مثل `a = 1 AND a = 2`)، فيُكتشَف بمعزل عن هذا الإعداد.
 
+## optimize_redundant_distinct_in_aggregate_functions {#optimize_redundant_distinct_in_aggregate_functions}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لإزالة DISTINCT من الدوال التجميعية التي تتجاهل القيم المتطابقة، دون بناء مجموعة من القيم المميزة."}]}]} />
+
+يزيل `DISTINCT` من الدوال التجميعية التي لا تتأثر نتيجتها بالقيم المكررة؛ فمثلًا تُعاد كتابة `min(DISTINCT x)` لتصبح `min(x)`. ينطبق ذلك على `min` و`max` و`any` وعائلة `uniq` (باستثناء `uniqUpTo`) و`groupUniqArray` و`groupBitOr` و`groupBitAnd` و`groupBitmap`. ولا يُطبَّق على الوسيطات من النوع `LowCardinality`، ولا على الاستعلامات الثانوية ضمن الاستعلامات الموزّعة.
+
 ## optimize_redundant_functions_in_order_by {#optimize_redundant_functions_in_order_by}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

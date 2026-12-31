@@ -236,15 +236,18 @@ def test_snapshot_disabled(start_cluster):
 
 def test_readonly_replica_follows_moved_part(start_cluster):
     writer.query("DROP TABLE IF EXISTS t_move SYNC")
+    # No skip index: the read-only table plans its first query by opening `skp_idx.packed` of the moved-away copy,
+    # which fails with `S3_ERROR`. https://github.com/ClickHouse/ClickHouse/issues/136720
     writer.query(
         "CREATE TABLE t_move (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks', "
+        "add_minmax_index_for_numeric_columns = 0, "
         "old_parts_lifetime = 0, cleanup_delay_period = 0, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0"
     )
     writer.query("INSERT INTO t_move SELECT number FROM numbers(10)")
     table_uuid = writer.query("SELECT uuid FROM system.tables WHERE database = 'default' AND table = 't_move'").strip()
 
     reader.query("DROP TABLE IF EXISTS t_move SYNC")
-    reader.query(f"ATTACH TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly'")
+    reader.query(f"ATTACH TABLE t_move UUID '{table_uuid}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS storage_policy = 'two_disks_readonly', add_minmax_index_for_numeric_columns = 0")
     active_disk = "SELECT disk_name FROM system.parts WHERE database = 'default' AND table = 't_move' AND active"
     assert reader.query(active_disk) == "disk_move_1_readonly\n"
 

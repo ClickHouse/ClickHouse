@@ -33,7 +33,7 @@ keywords: ['ClickStack', '演示日']
 
 **相关 PR：** [#2836](https://github.com/hyperdxio/hyperdx/pull/2836) 添加筛选条件变量配置，[#2873](https://github.com/hyperdxio/hyperdx/pull/2873) 在原始 SQL 图表中替换变量，[#2874](https://github.com/hyperdxio/hyperdx/pull/2874) 为 SQL 仪表盘变量添加自动补全和校验，[#2901](https://github.com/hyperdxio/hyperdx/pull/2901) 在图表构建器内容块中支持仪表盘变量，[#2910](https://github.com/hyperdxio/hyperdx/pull/2910) 在告警查询中将变量展开为空值，[#2923](https://github.com/hyperdxio/hyperdx/pull/2923) 支持依赖型变量值查询，[#2937](https://github.com/hyperdxio/hyperdx/pull/2937) 支持嵌套宏以及在宏中引用变量，[#2944](https://github.com/hyperdxio/hyperdx/pull/2944) 在外部 API 中添加仪表盘变量
 
-## 带评估历史记录的告警详情页 {#alert-detail-page-with-evaluation-history}
+## 带评估历史的告警详情页 {#alert-detail-page-with-evaluation-history}
 
 *演示者：[@wrn14897](https://github.com/wrn14897)*
 
@@ -51,7 +51,11 @@ keywords: ['ClickStack', '演示日']
 
 该页面目前仍受 `NEXT_PUBLIC_ENABLE_ALERT_DETAILS` 开关控制。
 
-**相关 PR：** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型及 `GET /alerts/:id/evaluations`，[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和数据分析信息，[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 带评估历史记录的告警详情页，[#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 将告警图表标记与被评估桶的起始时间对齐，[#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 支持在告警详情页中编辑和删除告警
+<Note>
+  评估历史可在告警详情页中查看。`GET /alerts/:id/evaluations` 端点仅供 UI 内部使用；它不属于公开的 ClickStack API (`/api/v2`) ，也不会通过 ClickHouse Cloud API 对外提供。您无法使用 API key 通过此端点获取评估历史。
+</Note>
+
+**相关 PRs：** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型及 UI 内部端点，[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和数据分析信息，[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 带评估历史的告警详情页，[#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 将告警图表标记与被评估桶的起始时间对齐，[#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 支持在告警详情页中编辑和删除告警
 
 ## 调查告警与 MCP 工具注解 {#investigating-alerts-and-mcp-tool-annotations}
 

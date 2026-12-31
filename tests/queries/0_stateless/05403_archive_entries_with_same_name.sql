@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- Tag no-fasttest: depends on libarchive, minizip, Parquet and S3
+-- Tag no-fasttest: depends on libarchive, Parquet and S3
 
 -- dup.zip: three entries `a` with 4, 2 and 1 JSON lines.
 -- dup.tar.gz: two entries `a.parquet`, with column `x` (1..4) and with column `y` (5, 6).

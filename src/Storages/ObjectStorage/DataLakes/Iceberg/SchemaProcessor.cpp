@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Poco/String.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <Common/Exception.h>
@@ -57,7 +58,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
@@ -197,19 +197,7 @@ using namespace Iceberg;
 template <typename T>
 bool equals(const T & first, const T & second)
 {
-    std::stringstream first_string_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    std::stringstream second_string_stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    first.stringify(first_string_stream);
-    if (!first_string_stream)
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "JSON Parsing failed");
-    }
-    second.stringify(second_string_stream);
-    if (!second_string_stream)
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "JSON Parsing failed");
-    }
-    return first_string_stream.str() == second_string_stream.str();
+    return first.stringify() == second.stringify();
 }
 
 
@@ -248,17 +236,48 @@ String canonicalizeTypeSpacing(const String & s)
     return result;
 }
 
-/// canonicalizeTypeSpacing, then resolve the names catalogs report instead of the spec ones: AWS Glue
+/// Resolve the names catalogs report instead of the spec ones in a type string with canonical spacing: AWS Glue
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
-String canonicalizeTypeName(const String & s)
+/// Also resolve `bigint` to `long`, write the geography algorithm in lower case and drop it when it is the default `spherical`,
+/// resolve the geo types that spell out the default CRS to the short name, and write the length of `fixed[N]`
+/// as a plain integer (`fixed[04]` is `fixed[4]`).
+String canonicalizeSpacedTypeName(String result)
 {
-    String result = canonicalizeTypeSpacing(s);
     if (result == f_varbyte || (result.starts_with("varbyte(") && result.ends_with(')')))
         return f_binary;
     if (result == f_timestamp_with_local_time_zone)
         return f_timestamptz;
+    if (result == f_bigint)
+        return f_long;
+    if (result.starts_with("fixed[") && result.ends_with(']'))
+    {
+        /// Malformed lengths stay as written and are rejected by `getSimpleType`.
+        ReadBufferFromString buf(std::string_view(result.begin() + 6, result.end() - 1));
+        size_t n = 0;
+        if (tryReadIntText(n, buf) && buf.eof())
+            return fmt::format("fixed[{}]", n);
+    }
+    if (size_t comma = result.find(','); result.starts_with("geography(") && result.ends_with(')') && comma != String::npos)
+    {
+        const String algorithm = Poco::toLower(result.substr(comma + 1, result.size() - comma - 2));
+        result = result.substr(0, comma) + (algorithm == "spherical" ? ")" : "," + algorithm + ")");
+    }
+    if (result == "geometry(OGC:CRS84)" || result == "geography(OGC:CRS84)")
+        return result.substr(0, result.find('('));
     return result;
+}
+
+String canonicalizeTypeName(const String & s)
+{
+    return canonicalizeSpacedTypeName(canonicalizeTypeSpacing(s));
+}
+
+/// Iceberg v3 also allows promoting a date to a timestamp. Such a change is not rejected; the column keeps its old type and is read without a cast.
+bool isDateToTimestampPromotion(const String & old_type, const String & new_type)
+{
+    const String new_type_name = canonicalizeTypeName(new_type);
+    return canonicalizeTypeName(old_type) == f_date && (new_type_name == f_timestamp || new_type_name == f_timestamp_ns);
 }
 
 /// Calls `callback(id, type)` for `field_id` and for the ids of the fields, list elements and map keys/values nested in it.
@@ -444,10 +463,8 @@ std::optional<String> tryGetStringValue(const Poco::JSON::Object::Ptr & object, 
 
 Poco::JSON::Array::Ptr deepCopyArray(const Poco::JSON::Array::Ptr & array)
 {
-    std::stringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    array->stringify(stream);
     Poco::JSON::Parser parser;
-    return parser.parse(stream.str()).extract<Poco::JSON::Array::Ptr>();
+    return parser.parse(array->stringify()).extract<Poco::JSON::Array::Ptr>();
 }
 
 /// The reader identifies a partition field by its field id, source id, transform and name.
@@ -577,7 +594,7 @@ Field parseIcebergDefaultValue(
                 throwInvalidDefault(value, iceberg_type, field_name);
             return Field(value.convert<bool>());
         }
-        if (type_name == f_int || type_name == f_long || type_name == f_bigint)
+        if (type_name == f_int || type_name == f_long)
         {
             if (!is_number || !value.isInteger() || !value.isSigned())
                 throwInvalidDefault(value, iceberg_type, field_name);
@@ -774,7 +791,8 @@ void collectInitialDefaults(
             auto field = fields->getObject(i);
             auto child_path = Nested::concatenateName(path, field->getValue<String>(f_name));
             if (auto value = getIcebergInitialDefault(field, element_types[i]))
-                result.emplace(child_path, ColumnMapper::IcebergInitialDefault{std::move(*value), element_types[i]});
+                result[child_path].push_back(ColumnMapper::IcebergInitialDefault{
+                    std::move(*value), element_types[i], field->getValue<Int64>(f_id), /*is_column=*/ false});
             collectInitialDefaults(field->get(f_type), element_types[i], child_path, result);
         }
     }
@@ -792,8 +810,9 @@ void collectInitialDefaults(
     }
 }
 
-/// `type_name` is canonical. The geo types are `geometry`, `geometry(<crs>)`, `geography`, `geography(<crs>)`
-/// and `geography(<crs>,<algorithm>)`, with a non-empty `<crs>`.
+/// The geo types are `geometry`, `geometry(<crs>)`, `geography`, `geography(<crs>)` and `geography(<crs>,<algorithm>)`,
+/// with a non-empty `<crs>`. `type_name` has canonical spacing but otherwise the metadata's spelling, so a violation
+/// names the type as written: canonicalizeTypeName would turn `geography(,spherical)` into `geography()`.
 std::optional<String> findGeoTypeViolation(const String & type_name)
 {
     const bool is_geometry = type_name.starts_with(f_geometry);
@@ -856,10 +875,10 @@ std::optional<String> findTypeViolation(
     checkStackSize();
     if (type.type() != typeid(Poco::JSON::Object::Ptr))
     {
-        String kind = type.isString() ? canonicalizeTypeName(type.extract<String>()) : type.toString();
-        if (auto violation = findGeoTypeViolation(kind))
+        const String written = type.isString() ? canonicalizeTypeSpacing(type.extract<String>()) : type.toString();
+        if (auto violation = findGeoTypeViolation(written))
             return fmt::format("field '{}': {}", path, *violation);
-        index[id] = {std::move(kind), required, parent, path};
+        index[id] = {type.isString() ? canonicalizeSpacedTypeName(written) : written, required, parent, path};
         return {};
     }
 
@@ -1010,9 +1029,164 @@ std::optional<std::vector<NameMappingTarget>> tryGetNameMappingTargets(const Poc
     return targets;
 }
 
-/// Whether the entries of a name mapping give every field of the type the one name the schema gives it, and give the name
-/// of none of its fields to another field id. `entries` is nullptr if the mapping has no entries at this level.
-bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, const Poco::JSON::Object::Ptr & type)
+/// Parses a list of fields of a name mapping (https://iceberg.apache.org/spec/#name-mapping-serialization) into `mapping`.
+void parseNameMappingFields(const Poco::Dynamic::Var & fields_json, IcebergNameMapping & mapping)
+{
+    checkStackSize();
+    if (fields_json.type() != typeid(Poco::JSON::Array::Ptr))
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Table property `{}` has a list of fields that is not an array: {}",
+            f_name_mapping_default,
+            fields_json.toString());
+
+    for (const auto & field_json : *fields_json.extract<Poco::JSON::Array::Ptr>())
+    {
+        if (field_json.type() != typeid(Poco::JSON::Object::Ptr))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Table property `{}` has a field that is not an object: {}",
+                f_name_mapping_default,
+                field_json.toString());
+        const auto & object = field_json.extract<Poco::JSON::Object::Ptr>();
+
+        IcebergNameMapping::Field field;
+        if (object->has(f_field_id) && !object->isNull(f_field_id))
+        {
+            const auto field_id = object->get(f_field_id);
+            if (!field_id.isInteger())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Table property `{}` has a `{}` that is not an integer: {}",
+                    f_name_mapping_default,
+                    f_field_id,
+                    field_id.toString());
+            field.field_id = field_id.convert<Int64>();
+        }
+
+        if (object->has(f_fields))
+        {
+            auto nested = std::make_shared<IcebergNameMapping>();
+            parseNameMappingFields(object->get(f_fields), *nested);
+            field.nested = std::move(nested);
+        }
+
+        if (!object->has(f_names))
+            continue;
+        const auto names_json = object->get(f_names);
+        if (names_json.type() != typeid(Poco::JSON::Array::Ptr))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Table property `{}` has `{}` that are not an array: {}",
+                f_name_mapping_default,
+                f_names,
+                names_json.toString());
+
+        for (const auto & name : *names_json.extract<Poco::JSON::Array::Ptr>())
+        {
+            if (!name.isString())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Table property `{}` has a name that is not a string: {}",
+                    f_name_mapping_default,
+                    name.toString());
+            if (!mapping.fields.emplace(name.extract<String>(), field).second)
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Table property `{}` has the name `{}` more than once in one list of fields",
+                    f_name_mapping_default,
+                    name.extract<String>());
+        }
+    }
+}
+
+/// Adds the field ids of `fields` (the `fields` of a schema; top level and in structs) to which `fields` gives a
+/// name that `scope` does not map to them. The fields of a struct that `scope` does not map to its field id are all added:
+/// a data file without field ids is read through the entries of a struct only under an entry with the id of the struct.
+/// What is not a valid field is skipped: this is called for a schema that may not be checked yet.
+void collectUnboundFieldIds(
+    const Poco::JSON::Array::Ptr & fields, const IcebergNameMapping * scope, UnorderedSetWithMemoryTracking<Int64> & unbound_field_ids)
+{
+    checkStackSize();
+    for (UInt32 i = 0; fields && i < fields->size(); ++i)
+    {
+        const auto field = fields->getObject(i);
+        const auto field_id = tryGetInt32Value(field, f_id);
+        if (!field_id || !field->has(f_name))
+            continue;
+        const IcebergNameMapping::Field * mapped = nullptr;
+        if (scope)
+        {
+            auto it = scope->fields.find(field->get(f_name).toString());
+            if (it != scope->fields.end() && it->second.field_id == *field_id)
+                mapped = &it->second;
+        }
+        if (!mapped)
+            unbound_field_ids.insert(*field_id);
+        if (field->isObject(f_type))
+        {
+            const auto type = field->getObject(f_type);
+            if (type->has(f_type) && type->get(f_type).toString() == f_struct)
+                collectUnboundFieldIds(type->getArray(f_fields), mapped ? mapped->nested.get() : nullptr, unbound_field_ids);
+        }
+    }
+}
+
+/// The field ids of the entries of a name mapping, each with the field id of the entry that it is in, nullopt at the top level.
+using ParentsOfMappedFieldIds = UnorderedMapWithMemoryTracking<Int64, std::optional<Int64>>;
+
+/// Fills `parents` with the entries of `scope`, which are in the entry with the field id `parent_id`. The entries in an entry
+/// without a field id are skipped: they are not used, because a field of a data file that the mapping gives no field id is
+/// not in the table, with all that is in it. Returns false if the mapping has a field id under two parents.
+/// `walked` is the nested mappings that are already in `parents`.
+bool collectParentsOfMappedFieldIds(
+    const IcebergNameMapping & scope,
+    std::optional<Int64> parent_id,
+    ParentsOfMappedFieldIds & parents,
+    UnorderedSetWithMemoryTracking<const IcebergNameMapping *> & walked)
+{
+    checkStackSize();
+    /// `fields` has an entry per name, so a field with two names is seen twice, with the same parent.
+    for (const auto & [name, field] : scope.fields)
+    {
+        if (!field.field_id)
+            continue;
+        if (auto [it, inserted] = parents.emplace(*field.field_id, parent_id); !inserted && it->second != parent_id)
+            return false;
+        /// The entries of one field share its nested mapping. It is walked once, not once per name: otherwise every level
+        /// of structs whose fields have two names would double the work. Two fields of the mapping that have the same
+        /// field id have different nested mappings, so both are walked.
+        if (field.nested && walked.insert(field.nested.get()).second
+            && !collectParentsOfMappedFieldIds(*field.nested, field.field_id, parents, walked))
+            return false;
+    }
+    return true;
+}
+
+/// Whether the name mapping has a field id of the type (a schema, or a struct, a list or a map in it) under another parent
+/// than the type does. `parent_id` is the field id of the type, nullopt for a schema.
+/// What is not a valid type is skipped: this is called for a schema that may not be checked yet.
+bool nameMappingContradictsType(
+    const ParentsOfMappedFieldIds & mapped_parents, const Poco::JSON::Object::Ptr & type, std::optional<Int64> parent_id)
+{
+    checkStackSize();
+    const auto targets = tryGetNameMappingTargets(type);
+    if (!targets)
+        return false;
+    for (const auto & target : *targets)
+    {
+        if (auto it = mapped_parents.find(target.id); it != mapped_parents.end() && it->second != parent_id)
+            return true;
+        if (target.type.type() == typeid(Poco::JSON::Object::Ptr)
+            && nameMappingContradictsType(mapped_parents, target.type.extract<Poco::JSON::Object::Ptr>(), target.id))
+            return true;
+    }
+    return false;
+}
+
+/// Whether a name mapping gives every field of the type the one name the schema gives it, and gives the name of none
+/// of its fields to another field id. `scope` is the mapping at the level of the type, nullptr if it has no entries there.
+bool nameMappingNamesFieldsAsSchema(const IcebergNameMapping * scope, const Poco::JSON::Object::Ptr & type)
 {
     checkStackSize();
 
@@ -1021,28 +1195,27 @@ bool nameMappingNamesFieldsAsSchema(const Poco::JSON::Array::Ptr & entries, cons
         return false;
     const auto & targets = *maybe_targets;
     std::unordered_set<Int32> mapped_ids;
-    for (UInt32 i = 0; entries && i < entries->size(); ++i)
+    if (scope)
     {
-        const auto entry = entries->getObject(i);
-        if (!entry)
-            return false;
-        const auto names = entry->getArray(f_names);
-        const auto field_id = tryGetInt32Value(entry, f_field_id);
-        const auto target = std::ranges::find_if(targets, [&](const auto & candidate) { return field_id && candidate.id == *field_id; });
-        if (target == targets.end())
+        /// `fields` has an entry per name, so a field with two names has two entries with its id.
+        for (const auto & [name, field] : scope->fields)
         {
-            /// A field that the schema does not have, such as a dropped one. A column with one of its names is not
-            /// the field that the schema has under this name.
-            for (UInt32 j = 0; names && j < names->size(); ++j)
-                if (std::ranges::any_of(targets, [&](const auto & candidate) { return candidate.name == names->get(j).toString(); }))
+            const auto target = std::ranges::find_if(
+                targets, [&](const auto & candidate) { return field.field_id && *field.field_id == candidate.id; });
+            if (target == targets.end())
+            {
+                /// A field that the schema does not have, such as a dropped one. A column with one of its names is not
+                /// the field that the schema has under this name.
+                if (std::ranges::any_of(targets, [&](const auto & candidate) { return candidate.name == name; }))
                     return false;
-            continue;
+                continue;
+            }
+            if (name != target->name || !mapped_ids.insert(target->id).second)
+                return false;
+            if (target->type.type() == typeid(Poco::JSON::Object::Ptr)
+                && !nameMappingNamesFieldsAsSchema(field.nested.get(), target->type.extract<Poco::JSON::Object::Ptr>()))
+                return false;
         }
-        if (!names || names->size() != 1 || names->get(0).toString() != target->name || !mapped_ids.insert(target->id).second)
-            return false;
-        if (target->type.type() == typeid(Poco::JSON::Object::Ptr)
-            && !nameMappingNamesFieldsAsSchema(entry->getArray(f_fields), target->type.extract<Poco::JSON::Object::Ptr>()))
-            return false;
     }
     /// By the mapping, a field without an entry is in no data file without field ids, whatever the names of its columns are.
     return mapped_ids.size() == targets.size();
@@ -1055,26 +1228,13 @@ enum class NameMappingOfSchema
     Other,
 };
 
-/// What `schema.name-mapping.default` of the table says about the names of the fields of `schema`.
-NameMappingOfSchema getNameMappingOfSchema(const Poco::JSON::Object::Ptr & metadata_object, const Poco::JSON::Object::Ptr & schema)
+/// What `schema.name-mapping.default` of the table (`name_mapping`, nullptr if the table has none) says about the names
+/// of the fields of `schema`.
+NameMappingOfSchema getNameMappingOfSchema(const IcebergNameMappingPtr & name_mapping, const Poco::JSON::Object::Ptr & schema)
 {
-    const auto properties = metadata_object->getObject(f_properties);
-    if (!properties || !properties->has(f_name_mapping_default))
+    if (!name_mapping)
         return NameMappingOfSchema::Absent;
-
-    Poco::Dynamic::Var mapping;
-    try
-    {
-        mapping = Poco::JSON::Parser().parse(properties->get(f_name_mapping_default).toString());
-    }
-    catch (const Poco::Exception &)
-    {
-        /// The table is readable with a mapping that is not JSON as long as nothing depends on it, and this answer makes
-        /// the caller refuse what would depend on it.
-        return NameMappingOfSchema::Other;
-    }
-    if (mapping.type() == typeid(Poco::JSON::Array::Ptr)
-        && nameMappingNamesFieldsAsSchema(mapping.extract<Poco::JSON::Array::Ptr>(), schema))
+    if (nameMappingNamesFieldsAsSchema(name_mapping.get(), schema))
         return NameMappingOfSchema::NamesFieldsAsSchema;
     return NameMappingOfSchema::Other;
 }
@@ -1189,6 +1349,7 @@ std::optional<Field> getIcebergInitialDefault(const Poco::JSON::Object::Ptr & fi
 }
 
 [[clang::no_destroy]] std::string IcebergSchemaProcessor::default_link{};
+[[clang::no_destroy]] Names IcebergSchemaProcessor::default_path{};
 
 std::optional<String> IcebergSchemaProcessor::findSchemaViolation(const Poco::JSON::Object & schema, bool is_table_schema)
 {
@@ -1227,11 +1388,14 @@ void IcebergSchemaProcessor::checkTableSchemas(const Poco::JSON::Object & metada
 
 void IcebergSchemaProcessor::dropCachedSchema(Int32 schema_id)
 {
+    processed_metadata_json_cells.clear();
     iceberg_table_schemas_by_ids.erase(schema_id);
     clickhouse_table_schemas_by_ids.erase(schema_id);
     std::erase_if(transform_dags_by_ids, [schema_id](const auto & item) { return item.first.first == schema_id || item.first.second == schema_id; });
     std::erase_if(clickhouse_types_by_source_ids, [schema_id](const auto & item) { return item.first.first == schema_id; });
     std::erase_if(clickhouse_ids_by_source_names, [schema_id](const auto & item) { return item.first.first == schema_id; });
+    std::erase_if(clickhouse_paths_by_source_ids, [schema_id](const auto & item) { return item.first.first == schema_id; });
+    std::erase_if(flat_name_counts, [schema_id](const auto & item) { return item.first.first == schema_id; });
 }
 
 void IcebergSchemaProcessor::addIcebergTableSchema(
@@ -1354,19 +1518,48 @@ void IcebergSchemaProcessor::addIcebergTableSchema(
     current_schema_id = schema_id;
     auto clickhouse_schema = std::make_shared<NamesAndTypesList>();
     String current_full_name{};
+    Names current_path;
     for (size_t i = 0; i != fields->size(); ++i)
     {
         auto field = fields->getObject(static_cast<UInt32>(i));
         auto name = field->getValue<String>(f_name);
         bool required = field->getValue<bool>(f_required);
         current_full_name = name;
-        auto type = getFieldType(field, f_type, required, current_full_name, true);
+        current_path = {name};
+        auto type = getFieldType(field, f_type, required, current_full_name, current_path, true);
         clickhouse_schema->push_back(NameAndTypePair{name, type});
         clickhouse_types_by_source_ids[{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, type};
         clickhouse_ids_by_source_names[{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
+        clickhouse_paths_by_source_ids[{schema_id, field->getValue<Int32>(f_id)}] = current_path;
     }
     clickhouse_table_schemas_by_ids[schema_id] = clickhouse_schema;
     iceberg_table_schemas_by_ids[schema_id] = schema_ptr;
+
+    /// Header names come from ClickHouse subcolumn flattening, so they are counted over the ClickHouse type. Every
+    /// substream that claims a name is counted, not only the one the name resolves to: a name that two fields share
+    /// resolves to one of them, which need not be the field it is looked up for.
+    for (const auto & column : *clickhouse_schema)
+    {
+        Names flat_names{column.name};
+        ISerialization::StreamCallback collect_names = [&](const ISerialization::SubstreamPath & path)
+        {
+            for (size_t i = 0; i < path.size(); ++i)
+            {
+                const size_t prefix_len = i + 1;
+                if (!path[i].visited && ISerialization::hasSubcolumnForPath(path, prefix_len))
+                    flat_names.push_back(Nested::concatenateName(column.name, ISerialization::getSubcolumnNameForStream(path, prefix_len)));
+                path[i].visited = true;
+            }
+        };
+        ISerialization::EnumerateStreamsSettings settings;
+        settings.position_independent_encoding = false;
+        settings.enumerate_dynamic_streams = false;
+        auto serialization = column.type->getDefaultSerialization();
+        serialization->enumerateStreams(settings, collect_names, ISerialization::SubstreamData(serialization).withType(column.type));
+        for (const auto & flat_name : flat_names)
+            ++flat_name_counts[{schema_id, flat_name}];
+    }
+
     if (source == SchemaSource::ManifestFile)
         manifest_sourced_schema_ids.insert(schema_id);
     current_schema_id = std::nullopt;
@@ -1388,9 +1581,8 @@ Int32 IcebergSchemaProcessor::addIcebergTableSchemaWithoutId(Poco::JSON::Object:
         if (!is_schema_0)
         {
             /// A function of the fields, so that every server that reads the manifest gives the schema the same id.
-            std::stringstream fields; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            schema_ptr->getArray(f_fields)->stringify(fields);
-            schema_id = -1 - static_cast<Int32>(sipHash64(fields.str()) % std::numeric_limits<Int32>::max());
+            const String fields = schema_ptr->getArray(f_fields)->stringify();
+            schema_id = -1 - static_cast<Int32>(sipHash64(fields) % std::numeric_limits<Int32>::max());
         }
     }
     schema_ptr->set(f_schema_id, schema_id);
@@ -1416,6 +1608,52 @@ std::optional<NameAndTypePair> IcebergSchemaProcessor::tryGetFieldCharacteristic
     if (it == clickhouse_types_by_source_ids.end())
         return {};
     return it->second;
+}
+
+Names IcebergSchemaProcessor::getFieldPath(Int32 schema_version, Int32 source_id) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = clickhouse_paths_by_source_ids.find({schema_version, source_id});
+    if (it == clickhouse_paths_by_source_ids.end())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Element path of field with source id {} in schema version {} is unknown",
+            source_id,
+            schema_version);
+    return it->second;
+}
+
+std::optional<Names> IcebergSchemaProcessor::tryGetFieldPath(Int32 schema_id, Int32 field_id) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = clickhouse_paths_by_source_ids.find({schema_id, field_id});
+    if (it == clickhouse_paths_by_source_ids.end())
+        return {};
+    return it->second;
+}
+
+std::optional<Int32> IcebergSchemaProcessor::tryGetFieldIdByPath(Int32 schema_id, const Names & path) const
+{
+    SharedLockGuard lock(mutex);
+
+    for (auto it = clickhouse_paths_by_source_ids.lower_bound({schema_id, std::numeric_limits<Int32>::min()});
+         it != clickhouse_paths_by_source_ids.end() && it->first.first == schema_id;
+         ++it)
+    {
+        if (it->second == path)
+            return it->first.second;
+    }
+    return {};
+}
+
+bool IcebergSchemaProcessor::flatNameIdentifiesOneColumn(Int32 schema_id, const String & flat_name) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = flat_name_counts.find({schema_id, flat_name});
+    return it != flat_name_counts.end() && it->second == 1;
 }
 
 std::optional<Int32> IcebergSchemaProcessor::tryGetColumnIDByName(Int32 schema_id, const std::string & name) const
@@ -1452,42 +1690,42 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     if (type_name == f_boolean)
         return DataTypeFactory::instance().get("Bool");
     if (type_name == f_int)
-        return std::make_shared<DataTypeInt32>();
-    if (type_name == f_long || type_name == f_bigint)
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt32>();
+    if (type_name == f_long)
+        return make_intrusive<DataTypeInt64>();
     if (type_name == f_float)
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     if (type_name == f_double)
-        return std::make_shared<DataTypeFloat64>();
+        return make_intrusive<DataTypeFloat64>();
     if (type_name == f_date)
-        return std::make_shared<DataTypeDate32>();
+        return make_intrusive<DataTypeDate32>();
     if (type_name == f_time)
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     if (type_name == f_timestamp)
-        return std::make_shared<DataTypeDateTime64>(6);
+        return make_intrusive<DataTypeDateTime64>(6);
     if (type_name == f_timestamptz)
-        return std::make_shared<DataTypeDateTime64>(6, timezone_for_timestamptz);
+        return make_intrusive<DataTypeDateTime64>(6, timezone_for_timestamptz);
     if (type_name == f_timestamp_ns)
-        return std::make_shared<DataTypeDateTime64>(9);
+        return make_intrusive<DataTypeDateTime64>(9);
     if (type_name == f_timestamptz_ns)
-        return std::make_shared<DataTypeDateTime64>(9, timezone_for_timestamptz);
+        return make_intrusive<DataTypeDateTime64>(9, timezone_for_timestamptz);
     if (type_name == f_string || type_name == f_binary)
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     if (type_name == f_variant)
-        return std::make_shared<DataTypeDynamic>();
+        return make_intrusive<DataTypeDynamic>();
     if (type_name == f_unknown)
-        return makeNullable(std::make_shared<DataTypeNothing>());
+        return makeNullable(make_intrusive<DataTypeNothing>());
 
     if (type_name.starts_with(f_geometry) || type_name.starts_with(f_geography))
     {
         if (!allow_geo_parser)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Using geometry/geography types is not allowed without enabled allow_geo_types_in_iceberg flag");
-        if (auto violation = findGeoTypeViolation(type_name))
+        if (auto violation = findGeoTypeViolation(canonicalizeTypeSpacing(type_name_arg)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *violation);
         return DataTypeFactory::instance().get("Geometry");
     }
     if (type_name == f_uuid)
-        return std::make_shared<DataTypeUUID>();
+        return make_intrusive<DataTypeUUID>();
 
     if (type_name.starts_with("fixed[") && type_name.ends_with(']'))
     {
@@ -1497,7 +1735,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
         /// Reject trailing garbage such as embedded whitespace ("fixed[1 6]"): the canonicalized
         /// form of a valid spelling has no characters left after the size.
         assertEOF(buf);
-        return std::make_shared<DataTypeFixedString>(n);
+        return make_intrusive<DataTypeFixedString>(n);
     }
 
     if (type_name.starts_with("decimal(") && type_name.ends_with(')'))
@@ -1510,8 +1748,16 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
 }
 
-DataTypePtr
-IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr & type, String & current_full_name, bool is_subfield_of_root)
+DataTypePtr IcebergSchemaProcessor::getFieldTypeFromIcebergField(const Poco::JSON::Object::Ptr & field, bool allow_geo_parser)
+{
+    /// A throwaway processor: with is_subfield_of_root left false nothing is written to the
+    /// per-schema caches, so this cannot disturb the state of a live processor.
+    IcebergSchemaProcessor processor(allow_geo_parser);
+    return processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
+}
+
+DataTypePtr IcebergSchemaProcessor::getComplexTypeFromObject(
+    const Poco::JSON::Object::Ptr & type, String & current_full_name, Names & current_path, bool is_subfield_of_root)
 {
     /// The schema comes from the table metadata and can be nested arbitrarily deeply.
     checkStackSize();
@@ -1521,7 +1767,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
     {
         bool element_required = type->getValue<bool>("element-required");
         auto element_type = getFieldType(type, f_element, element_required);
-        return std::make_shared<DataTypeArray>(element_type);
+        return make_intrusive<DataTypeArray>(element_type);
     }
 
     if (type_name == f_map)
@@ -1529,7 +1775,7 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
         auto key_type = getFieldType(type, f_key, true);
         auto value_required = type->getValue<bool>("value-required");
         auto value_type = getFieldType(type, f_value, value_required);
-        return std::make_shared<DataTypeMap>(key_type, value_type);
+        return make_intrusive<DataTypeMap>(key_type, value_type);
     }
 
     if (type_name == f_struct)
@@ -1551,13 +1797,21 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
                 Int32 schema_id = TSA_SUPPRESS_WARNING_FOR_READ(current_schema_id).value();
 
                 (current_full_name += ".").append(element_names.back());
-                scope_guard guard([&] { current_full_name.resize(current_full_name.size() - element_names.back().size() - 1); });
-                element_types.push_back(getFieldType(field, f_type, required, current_full_name, true));
+                current_path.push_back(element_names.back());
+                scope_guard guard([&]
+                {
+                    current_full_name.resize(current_full_name.size() - element_names.back().size() - 1);
+                    current_path.pop_back();
+                });
+                element_types.push_back(getFieldType(field, f_type, required, current_full_name, current_path, true));
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_types_by_source_ids)
                 [{schema_id, field->getValue<Int32>(f_id)}] = NameAndTypePair{current_full_name, element_types.back()};
 
                 TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_ids_by_source_names)
                 [{schema_id, current_full_name}] = field->getValue<Int32>(f_id);
+
+                TSA_SUPPRESS_WARNING_FOR_WRITE(clickhouse_paths_by_source_ids)
+                [{schema_id, field->getValue<Int32>(f_id)}] = current_path;
             }
             else
             {
@@ -1565,17 +1819,22 @@ IcebergSchemaProcessor::getComplexTypeFromObject(const Poco::JSON::Object::Ptr &
             }
         }
 
-        return std::make_shared<DataTypeTuple>(element_types, element_names);
+        return make_intrusive<DataTypeTuple>(element_types, element_names);
     }
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown Iceberg type: {}", type_name);
 }
 
 DataTypePtr IcebergSchemaProcessor::getFieldType(
-    const Poco::JSON::Object::Ptr & field, const String & type_key, bool required, String & current_full_name, bool is_subfield_of_root)
+    const Poco::JSON::Object::Ptr & field,
+    const String & type_key,
+    bool required,
+    String & current_full_name,
+    Names & current_path,
+    bool is_subfield_of_root)
 {
     if (field->isObject(type_key))
-        return getComplexTypeFromObject(field->getObject(type_key), current_full_name, is_subfield_of_root);
+        return getComplexTypeFromObject(field->getObject(type_key), current_full_name, current_path, is_subfield_of_root);
 
     auto type = field->get(type_key);
     if (type.isString())
@@ -1602,10 +1861,10 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
 **/
 bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_type_arg, const String & new_type_arg)
 {
-    /// Match the whitespace-insensitive rules of the comparison and the parser: a whitespace-only
-    /// difference in a parameterized type string denotes the identical type.
-    const String old_type = canonicalizeTypeSpacing(old_type_arg);
-    const String new_type = canonicalizeTypeSpacing(new_type_arg);
+    /// Match the rules of the comparison and the parser: a whitespace-only difference in a parameterized
+    /// type string, or another name of the same type, denotes the identical type.
+    const String old_type = canonicalizeTypeName(old_type_arg);
+    const String new_type = canonicalizeTypeName(new_type_arg);
 
     bool allowed_type_conversion = (old_type == new_type);
     allowed_type_conversion |= (old_type == f_int) && (new_type == f_long);
@@ -1629,9 +1888,15 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
     if (!new_holder->isObject(key))
     {
         auto old_type = old_holder->get(key);
-        if (!old_holder->isObject(key) && new_type.isString() && old_type.isString()
-            && allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>()))
-            return old_type;
+        if (!old_holder->isObject(key) && new_type.isString() && old_type.isString())
+        {
+            const auto & old_type_name = old_type.extract<String>();
+            const auto & new_type_name = new_type.extract<String>();
+            if (allowPrimitiveTypeConversion(old_type_name, new_type_name))
+                return old_type;
+            if (!isDateToTimestampPromotion(old_type_name, new_type_name))
+                throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Can't cast type {} to type {}", old_type_name, new_type_name);
+        }
         return new_type;
     }
     if (!old_holder->isObject(key))
@@ -1755,8 +2020,8 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
 
                 const ActionsDAG::Node * node = old_node;
                 /// Parameterized primitive types (decimal, geography, ...) can be serialized with
-                /// different spacing across metadata files, so compare ignoring ASCII whitespace:
-                /// a whitespace-only difference is the same type and needs only a rename, not a cast.
+                /// different spacing across metadata files, and some types have other names, so compare
+                /// canonical names: such a difference is the same type and needs only a rename, not a cast.
                 if (canonicalizeTypeName(old_type) == canonicalizeTypeName(new_type))
                 {
                     /// Nullability is carried by the separate `required` key, so equal type strings
@@ -1775,6 +2040,17 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                 else if (allowPrimitiveTypeConversion(old_type, new_type))
                 {
                     node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
+                }
+                else if (!isDateToTimestampPromotion(old_type, new_type))
+                {
+                    throw Exception(
+                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "Can't cast type {} to type {}, field id is {}, old schema id is {}, new schema id is {}",
+                        old_type,
+                        new_type,
+                        id,
+                        old_id,
+                        new_id);
                 }
                 outputs.push_back(node);
             }
@@ -1836,6 +2112,31 @@ Poco::JSON::Object::Ptr IcebergSchemaProcessor::getIcebergTableSchemaById(Int32 
     return it->second;
 }
 
+bool IcebergSchemaProcessor::isMetadataJSONProcessed(const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell) const
+{
+    SharedLockGuard lock(mutex);
+    return std::ranges::any_of(
+        processed_metadata_json_cells,
+        [&](const auto & processed_cell) { return !processed_cell.owner_before(metadata_cell) && !metadata_cell.owner_before(processed_cell); });
+}
+
+void IcebergSchemaProcessor::processMetadataJSONOnce(
+    const std::shared_ptr<IcebergMetadataFilesCacheCell> & metadata_cell, const std::function<void()> & process)
+{
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    std::lock_guard processing_lock(metadata_json_processing_mutex);
+    if (isMetadataJSONProcessed(metadata_cell))
+        return;
+
+    process();
+
+    std::lock_guard lock(mutex);
+    std::erase_if(processed_metadata_json_cells, [](const auto & processed_cell) { return processed_cell.expired(); });
+    processed_metadata_json_cells.push_back(metadata_cell);
+}
+
 void IcebergSchemaProcessor::registerSnapshotWithSchemaId(Int64 snapshot_id, Int32 schema_id)
 {
     std::lock_guard lock(mutex);
@@ -1875,7 +2176,73 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetSchemaIdForSnapshot(Int64 sna
     return std::nullopt;
 }
 
-IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacySchemaScope(const Poco::JSON::Object::Ptr & metadata_object)
+IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_object)
+{
+    const auto properties = metadata_object->getObject(f_properties);
+    if (!properties || !properties->has(f_name_mapping_default) || properties->isNull(f_name_mapping_default))
+        return nullptr;
+
+    const auto mapping_json = properties->getValue<String>(f_name_mapping_default);
+    Poco::Dynamic::Var fields_json;
+    try
+    {
+        fields_json = Poco::JSON::Parser().parse(mapping_json);
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Table property `{}` is not valid JSON: {}",
+            f_name_mapping_default,
+            e.displayText());
+    }
+
+    auto mapping = std::make_shared<IcebergNameMapping>();
+    parseNameMappingFields(fields_json, *mapping);
+
+    std::vector<Poco::JSON::Object::Ptr> schemas;
+    if (const auto schemas_json = metadata_object->getArray(f_schemas))
+        for (UInt32 i = 0; i < schemas_json->size(); ++i)
+            if (const auto schema = schemas_json->getObject(i))
+                schemas.push_back(schema);
+    if (const auto schema = metadata_object->getObject(f_schema))
+        schemas.push_back(schema);
+
+    /// A mapping that has a field id under another parent than a schema of the table does was not made for these schemas.
+    /// E.g. the mapping of a Hive table migrated to Iceberg numbers the fields depth-first, while the schema numbers them
+    /// level by level, so with nested types an id is a field of a struct in the mapping and a top-level column in the schema.
+    /// Such a mapping cannot tell which field a column of a data file is, so it is not used: the table is read as a table
+    /// without a mapping, where a data file without field ids is matched by the names of its columns.
+    ParentsOfMappedFieldIds mapped_parents;
+    UnorderedSetWithMemoryTracking<const IcebergNameMapping *> walked_nested_mappings;
+    bool contradicts_schemas = !collectParentsOfMappedFieldIds(*mapping, std::nullopt, mapped_parents, walked_nested_mappings);
+    for (const auto & schema : schemas)
+        contradicts_schemas = contradicts_schemas || nameMappingContradictsType(mapped_parents, schema, std::nullopt);
+    if (contradicts_schemas)
+    {
+        LOG_DEBUG(
+            getLogger("IcebergSchemaProcessor"),
+            "Table property `{}` is not used: it has a field id under another parent than a schema of the table does",
+            f_name_mapping_default);
+        return nullptr;
+    }
+
+    for (const auto & schema : schemas)
+        collectUnboundFieldIds(schema->getArray(f_fields), mapping.get(), mapping->unbound_field_ids);
+    mapping->hash = sipHash64(mapping_json);
+    return mapping;
+}
+
+UnorderedSetWithMemoryTracking<Int64>
+IcebergSchemaProcessor::getFieldIdsUnboundByNameMapping(const IcebergNameMapping & name_mapping, Int32 schema_id) const
+{
+    UnorderedSetWithMemoryTracking<Int64> result = name_mapping.unbound_field_ids;
+    collectUnboundFieldIds(getIcebergTableSchemaById(schema_id)->getArray(f_fields), &name_mapping, result);
+    return result;
+}
+
+IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacySchemaScope(
+    const Poco::JSON::Object::Ptr & metadata_object, const IcebergNameMappingPtr & name_mapping)
 {
     if (metadata_object->has(f_schemas))
         return nullptr;
@@ -1885,7 +2252,7 @@ IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacyS
 
     LegacySchemaScope scope;
     scope.schema_id = tryGetInt32Value(schema, f_schema_id).value_or(0);
-    switch (getNameMappingOfSchema(metadata_object, schema))
+    switch (getNameMappingOfSchema(name_mapping, schema))
     {
         case NameMappingOfSchema::NamesFieldsAsSchema:
         {
@@ -1894,6 +2261,7 @@ IcebergSchemaProcessor::LegacySchemaScopePtr IcebergSchemaProcessor::makeLegacyS
         }
         case NameMappingOfSchema::Other:
         {
+            scope.of_any_snapshot = true;
             scope.needs_name_mapping = true;
             break;
         }
@@ -1927,7 +2295,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         has_metadata_with_schemas = true;
         legacy_schema_scope = nullptr;
     }
-    else if (auto scope = makeLegacySchemaScope(metadata_object))
+    else if (auto scope = makeLegacySchemaScope(metadata_object, getNameMapping(metadata_object)))
     {
         std::lock_guard lock(mutex);
         if (!has_metadata_with_schemas)
@@ -1945,7 +2313,7 @@ void IcebergSchemaProcessor::registerMetadata(const Poco::JSON::Object::Ptr & me
         }
     }
 
-    const auto specs = metadata_object->getArray(f_partition_specs);
+    const auto specs = tryGetPartitionSpecs(metadata_object);
     if (!specs)
         return;
     for (UInt32 i = 0; i < specs->size(); ++i)
@@ -2020,6 +2388,40 @@ std::vector<std::optional<Int32>> getPartitionSpecFieldIds(const Poco::JSON::Arr
         for (size_t i = 0; i < result.size(); ++i)
             result[i] = static_cast<Int32>(1000 + i);
     return result;
+}
+
+Poco::JSON::Array::Ptr tryGetPartitionSpecs(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (metadata->has(f_partition_specs))
+        return metadata->getArray(f_partition_specs);
+
+    if (tryGetInt32Value(metadata, f_format_version) != 1)
+        return nullptr;
+
+    auto fields = metadata->getArray(f_partition_spec);
+    if (!fields)
+        return nullptr;
+
+    Poco::JSON::Object::Ptr spec = new Poco::JSON::Object;
+    spec->set(f_spec_id, 0);
+    spec->set(f_fields, fields);
+    Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+    specs->add(spec);
+    return specs;
+}
+
+bool hasPartitionSpecWithFields(const Poco::JSON::Array::Ptr & specs, const Poco::JSON::Array::Ptr & fields)
+{
+    if (!specs)
+        return false;
+    for (UInt32 i = 0; i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        const auto spec_fields = spec ? spec->getArray(f_fields) : nullptr;
+        if (spec_fields && partitionSpecsAreEqual(spec_fields, fields))
+            return true;
+    }
+    return false;
 }
 
 
@@ -2108,7 +2510,7 @@ ColumnMapper::Paths IcebergSchemaProcessor::collectIcebergOptionalPaths(Poco::JS
     return result;
 }
 
-ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergFieldIdsOfType(Poco::JSON::Array::Ptr schema, const String & type_name)
 {
     ColumnMapper::FieldIds result;
     for (UInt32 i = 0; i < schema->size(); ++i)
@@ -2119,11 +2521,16 @@ ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::
                 current_object->get(Iceberg::f_type), current_object->getValue<Int64>(Iceberg::f_id),
                 [&](Int64 field_id, const Poco::Dynamic::Var & type)
                 {
-                    if (type.isString() && canonicalizeTypeName(type.extract<String>()) == Iceberg::f_time)
+                    if (type.isString() && canonicalizeTypeName(type.extract<String>()) == type_name)
                         result.insert(field_id);
                 });
     }
     return result;
+}
+
+ColumnMapper::FieldIds IcebergSchemaProcessor::collectIcebergTimeFieldIds(Poco::JSON::Array::Ptr schema)
+{
+    return collectIcebergFieldIdsOfType(schema, Iceberg::f_time);
 }
 
 std::unordered_map<Int64, String> IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(Poco::JSON::Array::Ptr schema)
@@ -2156,8 +2563,10 @@ IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr sch
             continue;
         auto name = field->getValue<String>(f_name);
         auto type = processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
+        /// The dot-joined name of a field of a struct can be the name of a column: each of the two keeps its default.
         if (auto value = getIcebergInitialDefault(field, type))
-            result.emplace(name, ColumnMapper::IcebergInitialDefault{std::move(*value), type});
+            result[name].push_back(
+                ColumnMapper::IcebergInitialDefault{std::move(*value), type, field->getValue<Int64>(f_id), /*is_column=*/ true});
         collectInitialDefaults(field->get(f_type), type, name, result);
     }
     return result;
@@ -2171,6 +2580,59 @@ ColumnMapperPtr IcebergSchemaProcessor::getColumnMapperById(Int32 id) const
     return createColumnMapper(schema);
 }
 
+/// The names of the columns that are the dot-joined names of fields of structs as well (a column `s.c` and the field `c` of a
+/// struct `s`), and the paths of the fields of these columns (of a struct, or the element of a list, or the key and the value
+/// of a map): they tell which of the two fields with one name has a field.
+static std::pair<ColumnMapper::Paths, ColumnMapper::Paths> collectIcebergAmbiguousNames(Poco::JSON::Array::Ptr fields)
+{
+    /// The dot-joined name of a field in a column has a dot.
+    bool has_column_with_dot = false;
+    for (UInt32 i = 0; i < fields->size() && !has_column_with_dot; ++i)
+        has_column_with_dot = fields->getObject(i)->getValue<String>(Iceberg::f_name).contains('.');
+    if (!has_column_with_dot)
+        return {};
+
+    ColumnNameToFieldId fields_in_columns;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto field = fields->getObject(i);
+        if (field->isObject(Iceberg::f_type))
+            traverseComplexType(
+                field->getObject(Iceberg::f_type), fields_in_columns, field->getValue<String>(Iceberg::f_name), /*struct_paths=*/ nullptr);
+    }
+
+    ColumnMapper::Paths ambiguous_names;
+    ColumnMapper::Paths fields_of_ambiguous_columns;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto field = fields->getObject(i);
+        auto name = field->getValue<String>(Iceberg::f_name);
+        if (!fields_in_columns.contains(name))
+            continue;
+        if (field->isObject(Iceberg::f_type))
+        {
+            auto type = field->getObject(Iceberg::f_type);
+            auto type_name = type->getValue<String>(Iceberg::f_type);
+            if (type_name == Iceberg::f_struct)
+            {
+                auto struct_fields = type->getArray(Iceberg::f_fields);
+                for (UInt32 j = 0; j < struct_fields->size(); ++j)
+                    fields_of_ambiguous_columns.insert(
+                        Nested::concatenateName(name, struct_fields->getObject(j)->getValue<String>(Iceberg::f_name)));
+            }
+            else if (type_name == Iceberg::f_list)
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "element"));
+            else if (type_name == Iceberg::f_map)
+            {
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "key"));
+                fields_of_ambiguous_columns.insert(Nested::concatenateName(name, "value"));
+            }
+        }
+        ambiguous_names.insert(std::move(name));
+    }
+    return {std::move(ambiguous_names), std::move(fields_of_ambiguous_columns)};
+}
+
 ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
 {
     auto column_mapper = std::make_shared<ColumnMapper>();
@@ -2180,7 +2642,9 @@ ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
     column_mapper->setIcebergStringPaths(IcebergSchemaProcessor::collectIcebergStringPaths(fields));
     column_mapper->setIcebergOptionalPaths(IcebergSchemaProcessor::collectIcebergOptionalPaths(fields));
     column_mapper->setIcebergTimeFieldIds(IcebergSchemaProcessor::collectIcebergTimeFieldIds(fields));
-    column_mapper->setIcebergInitialDefaults(IcebergSchemaProcessor::collectIcebergInitialDefaults(fields));
+    auto [ambiguous_names, fields_of_ambiguous_columns] = collectIcebergAmbiguousNames(fields);
+    column_mapper->setIcebergInitialDefaults(
+        IcebergSchemaProcessor::collectIcebergInitialDefaults(fields), std::move(ambiguous_names), std::move(fields_of_ambiguous_columns));
     column_mapper->setIcebergSchema();
     return column_mapper;
 }

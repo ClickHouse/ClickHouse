@@ -16,10 +16,11 @@ extern const int LOGICAL_ERROR;
 }
 
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
-JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
+std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     const HashJoin & join,
     ScatteredBlock block,
-    const Block & block_with_columns_to_add,
+    const NamesAndTypes & columns_to_add,
+    const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
     JoinProbe::LeftBlockState & left_block_state,
     bool is_join_get)
 {
@@ -28,13 +29,10 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     auto & disjuncts = left_block_state.disjuncts;
     if (disjuncts.empty())
     {
-        disjuncts.reserve(join.table_join->getClauses().size());
-        for (const auto & onexpr : join.table_join->getClauses())
-        {
-            const auto & key_names = !is_join_get ? onexpr.key_names_left : onexpr.key_names_right;
+        disjuncts.reserve(join.clauses.size());
+        for (const auto & clause : join.clauses)
             disjuncts.emplace_back(
-                JoinOnKeyColumns(block, key_names, onexpr.condColumnNames().first, HashJoin::isLowCardinalityType(join.keyType())));
-        }
+                JoinOnKeyColumns(block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType())));
         left_block_state.key_type = join.keyType();
     }
     else if (left_block_state.key_type != join.keyType())
@@ -54,12 +52,11 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
       */
     AddedColumns added_columns(
         block,
-        block_with_columns_to_add,
-        join.savedBlockSample(),
+        columns_to_add,
+        columns_to_add_saved_positions,
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
-        join.table_join->getMixedJoinExpression(),
-        join.additional_filter_required_rhs_pos,
+        join.mixed_condition ? &*join.mixed_condition : nullptr,
         is_join_get,
         record_refs_for_stats);
 
@@ -75,6 +72,10 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
 
     size_t processed_rows = JoinProbe::probeBlock<KIND, STRICTNESS, MapsTemplate>(
         join.keyType(), join.data->tables, *join.used_flags, added_columns, left_block_state, block.getSelector());
+    const auto & offsets = added_columns.offsets_to_replicate;
+    if (!left_block_state.avg_left_bytes_per_row && join.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
+        left_block_state.avg_left_bytes_per_row = HashJoinResult::getAvgBytesPerRow(block.getSourceChunk());
+    const size_t avg_left_bytes_per_row = left_block_state.avg_left_bytes_per_row.value_or(0);
     if (processed_rows == block.rows())
         left_block_state = {};
 
@@ -82,7 +83,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     {
         stats->collectProbeBlock(processed_rows, countMatchedLeftRows<KIND, STRICTNESS>(added_columns, processed_rows));
 
-        const bool right_matches_marked_inline = added_columns.additional_filter_expression != nullptr;
+        const bool right_matches_marked_inline = added_columns.mixed_condition != nullptr;
         if (stats->hasRightFlags() && !right_matches_marked_inline)
             markRightMatchedFromRowRefs(*stats, added_columns);
     }
@@ -90,16 +91,19 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     std::optional<ScatteredBlock> next_scattered_block;
     if (processed_rows < block.rows())
     {
-        auto [raw_block, raw_selector] = std::move(block).detachData();
+        auto [raw_chunk, raw_selector] = std::move(block).detachData();
         auto split_selector = raw_selector.split(processed_rows);
-        block = ScatteredBlock(raw_block, std::move(split_selector.first));
-        next_scattered_block = ScatteredBlock(std::move(raw_block), std::move(split_selector.second));
+        block = ScatteredBlock(raw_chunk.clone(), std::move(split_selector.first));
+        next_scattered_block = ScatteredBlock(std::move(raw_chunk), std::move(split_selector.second));
     }
 
     /// The counter only advances where the probe records row refs, so without them its zero counts
     /// nothing and must stay distinguishable from a measured zero.
     const std::optional<size_t> matched_right_rows
         = added_columns.record_row_refs ? std::optional<size_t>(added_columns.lazy_output.hash_table_matches) : std::nullopt;
+    const size_t emit_bytes_per_row = added_columns.lazy_output.emit_bytes_per_row;
+    const size_t emit_dictionary_bytes = added_columns.lazy_output.emit_dictionary_bytes;
+    const size_t emit_dictionary_bytes_per_row = added_columns.lazy_output.emit_dictionary_bytes_per_row;
 
     auto join_result = std::make_unique<HashJoinResult>(
         std::move(added_columns.lazy_output),
@@ -110,12 +114,17 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         matched_right_rows,
         std::move(block),
         HashJoinResult::Properties{
-            *join.table_join,
+            *join.parameters,
             join.required_right_keys,
             join.required_right_keys_sources,
+            join.requiredAsofKey(),
+            join.is_left_column_of_result,
             join.max_joined_block_rows,
             join.max_joined_block_bytes,
-            join.data->allocated_size / std::max<size_t>(1, join.data->rows_to_join),
+            emit_bytes_per_row,
+            emit_dictionary_bytes,
+            emit_dictionary_bytes_per_row,
+            avg_left_bytes_per_row,
             join_features.need_filter,
             is_join_get,
             join.joined_block_split_single_row,
