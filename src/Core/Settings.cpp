@@ -5412,7 +5412,7 @@ This setting takes effect only if MEMORY RESERVATION resource is created.
 )", BETA, \
         {"26.10", 0, 64_MiB, "New setting for dynamic spilling via workloads."}) \
     DECLARE(Bool, enable_workload_memory_spilling, true, R"(
-Used in workload scheduling. Chooses how a query spills to disk when it runs under a workload memory reservation: it is part of a workload and a MEMORY RESERVATION resource exists.
+Used in workload scheduling. Chooses how a query spills to disk when it runs under a workload memory reservation.
 When enabled, the workload scheduler decides: it asks the query to spill reclaimable memory when its workload or a parent workload is above its soft memory limit, and the static thresholds `max_bytes_before_external_*` and `max_bytes_ratio_before_external_*` of `GROUP BY`, `ORDER BY`, `JOIN`, `DISTINCT`, `LIMIT BY` and `IN` sets do not apply, even if set explicitly. Then a query whose workloads have no soft limit is not asked to spill before the hard `max_memory` limit.
 When disabled, the static thresholds apply and the scheduler never asks the query to spill. Memory reservation and eviction at the hard `max_memory` limit are not affected.
 A query without a reservation always uses the static thresholds: it is not part of any workload, no MEMORY RESERVATION resource exists, it is a `BACKUP` or `RESTORE`, or it is an internal query, such as the source query of a dictionary.
