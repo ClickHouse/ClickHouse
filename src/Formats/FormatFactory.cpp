@@ -301,6 +301,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.bloom_filter_bits_per_value = settings[Setting::output_format_parquet_bloom_filter_bits_per_value];
     format_settings.parquet.bloom_filter_flush_threshold_bytes = settings[Setting::output_format_parquet_bloom_filter_flush_threshold_bytes];
     format_settings.parquet.local_read_min_bytes_for_seek = settings[Setting::input_format_parquet_local_file_min_bytes_for_seek];
+    format_settings.parquet.adaptive_remote_min_bytes_for_seek = settings[Setting::input_format_parquet_adaptive_remote_min_bytes_for_seek];
     format_settings.parquet.filesystem_cache_min_bytes_for_seek = settings[Setting::input_format_parquet_filesystem_cache_min_bytes_for_seek];
     format_settings.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read
         = settings[Setting::input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read];
@@ -415,6 +416,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.arrow.output_max_record_batch_bytes = settings[Setting::output_format_arrow_max_record_batch_size_bytes];
     format_settings.orc.allow_missing_columns = settings[Setting::input_format_orc_allow_missing_columns];
     format_settings.orc.row_batch_size = settings[Setting::input_format_orc_row_batch_size];
+    format_settings.mcap.allow_truncated_file = settings[Setting::input_format_mcap_allow_truncated_file];
     format_settings.pcap.max_block_size = settings[Setting::input_format_pcap_max_block_size];
     format_settings.pcap.prefer_block_bytes = settings[Setting::input_format_pcap_prefer_block_bytes];
     format_settings.orc.skip_columns_with_unsupported_types_in_schema_inference = settings[Setting::input_format_orc_skip_columns_with_unsupported_types_in_schema_inference];
@@ -1488,6 +1490,14 @@ void FormatFactory::markOutputFormatPrefersLargeBlocks(const String & name)
     target = true;
 }
 
+void FormatFactory::markOutputFormatWritesProgress(const String & name)
+{
+    auto & target = getOrCreateCreators(name).writes_progress;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as writing progress", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
 {
     auto & target = getOrCreateCreators(name).is_tty_friendly;
@@ -1650,6 +1660,12 @@ bool FormatFactory::checkIfOutputFormatPrefersLargeBlocks(const String & name) c
 {
     const auto & target = getCreators(name);
     return target.prefers_large_blocks;
+}
+
+bool FormatFactory::checkIfOutputFormatWritesProgress(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.writes_progress;
 }
 
 bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const

@@ -1,6 +1,7 @@
 #include <WindowFunctions/IAggregateWindowFunction.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionCount.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionCrossTab.h>
+#include <WindowFunctions/Aggregate/AggregateWindowFunctionFirstLast.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionIntegerSum.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionPrefix.h>
 #include <WindowFunctions/Aggregate/AggregateWindowFunctionRecalculate.h>
@@ -25,6 +26,8 @@ AggregateWindowFunctionPtr createAggregateWindowFunction(AggregateFunctionPtr fu
         return count;
     else if (auto cross_tab = tryCreateAggregateWindowFunctionCrossTab(function, window))
         return cross_tab;
+    else if (auto first_last = tryCreateAggregateWindowFunctionFirstLast(function, window))
+        return first_last;
     else if (auto sum = tryCreateAggregateWindowFunctionIntegerSum(function, window))
         return sum;
     else if (auto prefix = tryCreateAggregateWindowFunctionPrefix(function, window))
