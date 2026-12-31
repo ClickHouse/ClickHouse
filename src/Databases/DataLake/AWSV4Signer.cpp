@@ -1,6 +1,6 @@
 #include "config.h"
 
-#if USE_AVRO && USE_SSL && USE_AWS_S3
+#if USE_AVRO && USE_AWS_S3
 
 #include <Databases/DataLake/AWSV4Signer.h>
 
