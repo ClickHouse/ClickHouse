@@ -26,7 +26,8 @@ bool isSpillingDrivenByWorkload(const Settings & settings)
     const auto query_context = thread_group->query_context.lock();
     if (!query_context)
         return false;
-    const auto query_status = query_context->getProcessListElement();
+    /// Null also for a query that is no longer in the process list: it has no reservation
+    const auto query_status = query_context->getProcessListElementSafe();
     return query_status && query_status->getMemoryReservationForSpilling();
 }
 
