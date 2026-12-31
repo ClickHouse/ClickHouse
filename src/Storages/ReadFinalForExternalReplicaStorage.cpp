@@ -40,9 +40,10 @@ const auto physical_with_subcolumns = GetColumnsOptions(GetColumnsOptions::AllPh
 
 void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const NameAndTypePair & expected)
 {
-    /// The nested read prefers a stored column or subcolumn too, see `StorageSnapshot::tryGetSampleColumn`.
-    const auto column = metadata->getColumns().tryGetColumn(physical_with_subcolumns, expected.name);
-    if (!column)
+    const auto & columns = metadata->getColumns();
+    /// A subcolumn hidden by an `ALIAS` column is refused: an old part can still store a full column of that name, which would be read.
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, expected.name);
+    if (!column || !columns.hasPhysical(column->getNameInStorage()))
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
             "There is no stored column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
             backQuote(expected.name), storage->getStorageID().getNameForLogs());

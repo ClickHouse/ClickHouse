@@ -61,8 +61,25 @@ only_alias: default with PREWHERE	33
 size_alias	18	32
 size_alias: PREWHERE	18	32
 size_alias: PREWHERE with a default	18	32
+size_alias_ttl: stored	['a.size0']
 size_alias_ttl	18	32
 size_alias_ttl: PREWHERE	18	32
 size_alias_ttl: PREWHERE with a default	18	32
+version_default: stored	['id','public','s','v']
 version_default: FINAL	new	1
 version_default: merged	new	1
+buffer_Memory	1000	(1000)
+buffer_Memory	2000	(2000)
+buffer_Memory: WHERE	5	1000
+buffer_Log	1000	(1000)
+buffer_Log	2000	(2000)
+buffer_Log: WHERE	5	1000
+buffer_TinyLog	1000	(1000)
+buffer_TinyLog	2000	(2000)
+buffer_TinyLog: WHERE	5	1000
+buffer_MergeTree	1000	(1000)
+buffer_MergeTree	2000	(2000)
+buffer_MergeTree: WHERE	5	1000
+buffer_Buffer	1000	(1000)
+buffer_Buffer	2000	(2000)
+buffer_Buffer: WHERE	5	1000

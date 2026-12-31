@@ -87,6 +87,8 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO {{ table }} VALUES ([4], 7), ([4], 9);
 {% if table == 'size_alias_ttl' -%}
 ALTER TABLE size_alias_ttl MODIFY COLUMN a Array(UInt64) TTL toDateTime(length(a)) SETTINGS mutations_sync = 2;
+SELECT 'size_alias_ttl: stored', groupArraySorted(10)(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 'size_alias_ttl' AND active AND NOT startsWith(column, '_');
 {% endif -%}
 ALTER TABLE {{ table }} ADD COLUMN f UInt8 DEFAULT 1, ADD COLUMN b UInt64 DEFAULT `a.size0` + 1, ADD COLUMN c UInt64 DEFAULT `a.size0` * 2;
 ALTER TABLE {{ table }} MODIFY COLUMN `a.size0` UInt64 ALIAS 100;
@@ -102,11 +104,28 @@ ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS min_bytes_for_wide_part 
     vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1, vertical_merge_algorithm_min_bytes_to_activate = 0;
 INSERT INTO version_default (id, v, public, s) VALUES (1, 100, 1, 'new');
 ALTER TABLE version_default MODIFY COLUMN tup Tuple(f UInt64) DEFAULT tuple(v) TTL toDateTime(v) SETTINGS mutations_sync = 2;
+SELECT 'version_default: stored', groupArraySorted(10)(column) FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 'version_default' AND active AND NOT startsWith(column, '_');
 ALTER TABLE version_default ADD COLUMN `tup.f` UInt64 ALIAS public, ADD COLUMN d UInt64 DEFAULT `tup.f`;
 INSERT INTO version_default (id, v, public, s) VALUES (1, 2, 2, 'old');
 SELECT 'version_default: FINAL', s, d FROM version_default FINAL;
 OPTIMIZE TABLE version_default FINAL;
 SELECT 'version_default: merged', s, d FROM version_default;
+
+-- The other engines that can have an ALIAS column and read subcolumns. A `Buffer` table asks them for its own `tup.f`.
+{% for engine in ['Memory', 'Log', 'TinyLog', 'MergeTree', 'Buffer'] -%}
+
+{% set arguments = {'MergeTree': 'ORDER BY tuple()', 'Buffer': "('', '', 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000)"}.get(engine, '') -%}
+CREATE TABLE destination_{{ engine }} (public UInt64, tup Tuple(f UInt64), `tup.f` UInt8 ALIAS public) ENGINE = {{ engine }} {{ arguments }};
+INSERT INTO destination_{{ engine }} VALUES (5, tuple(1000)), (6, tuple(2000));
+CREATE TABLE buffer_{{ engine }} (public UInt64, tup Tuple(f UInt64))
+ENGINE = Buffer(currentDatabase(), destination_{{ engine }}, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT 'buffer_{{ engine }}', tup.f, tup FROM buffer_{{ engine }} ORDER BY public;
+SELECT 'buffer_{{ engine }}: WHERE', public, tup.f FROM buffer_{{ engine }} WHERE tup.f = 1000;
+DROP TABLE buffer_{{ engine }};
+DROP TABLE destination_{{ engine }};
+
+{% endfor -%}
 
 DROP TABLE version_uint64_compact, version_uint64_wide, version_string_compact, version_string_wide, sign_compact, sign_wide,
     is_deleted_compact, is_deleted_wide, sorting_and_sampling_key, added_key, only_alias, size_alias, size_alias_ttl, version_default;
