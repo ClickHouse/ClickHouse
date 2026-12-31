@@ -22,7 +22,13 @@ Expression
       Filter
         Filter
           ReadFromSystemNumbers
+Expression
+  Aggregating
+    Expression
+      Filter
+        ReadFromSystemNumbers
 Condition: true
+Condition: (val in [0, 0])
 └──ReadFromMergeTree (default.t_05872)
 └──ReadFromMergeTree (default.t_05872_limits)
 └──ReadFromMergeTree (default.t_05872_limits)
