@@ -405,8 +405,10 @@ VirtualColumnsDescription StorageRabbitMQ::createVirtuals(StreamingHandleErrorMo
         desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
-    /// The table's own column `_headers` (also a `Nested` one) shadows this virtual column.
-    if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers"))
+    /// The table's own column `_headers` (also a `Nested` one) shadows this virtual column. A MATERIALIZED one overrides it
+    /// like the other virtual columns: it is computed from its expression, see `addMaterializedColumns`.
+    if (!columns.hasColumnOrNested(GetColumnsOptions::All, "_headers")
+        || columns.tryGetColumn(GetColumnsOptions::Materialized, "_headers"))
         desc.addEphemeral("_headers", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
@@ -1304,7 +1306,9 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
 
-    const bool skip_headers = interpreter.trySkipVirtualColumn("_headers");
+    /// A MATERIALIZED `_headers` does not need the headers of the messages, but the views may read it, so it is not skipped for them.
+    const bool skip_headers = metadata_snapshot->getColumns().tryGetColumn(GetColumnsOptions::Materialized, "_headers")
+        || interpreter.trySkipVirtualColumn("_headers");
     for (auto & source : sources)
         source->setSkipHeaders(skip_headers);
 
