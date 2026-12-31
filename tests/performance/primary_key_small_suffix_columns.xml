@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: the test measures the primary index of `MergeTree` parts and uses `FINAL`. -->
     <!-- The first key column changes in almost every mark of the small parts, so their other key column is in memory only because it is small. -->
     <settings>
         <use_query_condition_cache>0</use_query_condition_cache>
