@@ -3643,6 +3643,26 @@ TEST(IOTestAwsS3Client, LateRejectionDoesNotRefreshCredentialsAgain)
     EXPECT_EQ(fetches, 2);
 }
 
+/// A refresh can take long, so the current credentials stay available during it.
+TEST(IOTestAwsS3Client, CredentialsAreAvailableDuringRefresh)
+{
+    DB::StorageCredentialsProviderPtr provider;
+    std::string access_key_id_during_refresh;
+    UInt64 generation_during_refresh = 0;
+    provider = createStorageCredentialsProvider(createKeys("first"), [&]
+    {
+        access_key_id_during_refresh = std::get<DB::AWSKeys>(provider->get()).access_key_id;
+        generation_during_refresh = provider->getGeneration();
+        return createKeys("refreshed");
+    });
+
+    const auto generation = provider->getGeneration();
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_EQ(access_key_id_during_refresh, "first_access_key");
+    EXPECT_EQ(generation_during_refresh, generation);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "refreshed_access_key");
+}
+
 /// A client is built for one kind of credentials, so the source cannot change it.
 TEST(IOTestAwsS3Client, SourceCannotChangeTypeOfCredentials)
 {

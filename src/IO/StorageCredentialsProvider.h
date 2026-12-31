@@ -1,6 +1,7 @@
 #pragma once
 
 #include <IO/StorageCredentials.h>
+#include <Common/MultiVersion.h>
 #include <base/defines.h>
 
 #include <memory>
@@ -17,7 +18,7 @@ class StorageCredentialsProvider
 public:
     StorageCredentialsProvider(StorageCredentials initial_credentials, CredentialsSourcePtr source_);
 
-    /// Waits for a refresh that is in progress.
+    /// Does not wait for a refresh that is in progress. A request with the old credentials waits for it in `refreshRejected`.
     [[nodiscard]] StorageCredentials get() const;
 
     /// Changes with every refresh. Take it before the request, to tell in `refreshRejected` which credentials were rejected.
@@ -28,12 +29,19 @@ public:
     [[nodiscard]] bool refreshRejected(UInt64 rejected_generation);
 
 private:
-    const CredentialsSourcePtr source;
+    struct State
+    {
+        StorageCredentials credentials;
+        UInt64 generation = 0;
+    };
 
-    /// Held while the source is asked for new credentials, so concurrent requests wait for them.
-    mutable std::mutex mutex;
-    StorageCredentials credentials TSA_GUARDED_BY(mutex);
-    UInt64 generation TSA_GUARDED_BY(mutex) = 0;
+    /// Replaced only under `refresh_mutex`.
+    MultiVersion<State> state;
+
+    /// Held while the source is asked for new credentials, so that concurrent rejected requests wait for them
+    /// instead of asking too. Readers of `state` do not take it.
+    std::mutex refresh_mutex;
+    const CredentialsSourcePtr source TSA_PT_GUARDED_BY(refresh_mutex);
 };
 
 using StorageCredentialsProviderPtr = std::shared_ptr<StorageCredentialsProvider>;
