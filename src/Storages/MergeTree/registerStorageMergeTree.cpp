@@ -5294,6 +5294,9 @@ A table uses one node in ClickHouse Keeper for every data part, regardless of th
 
 - `INSERT` with deduplication of blocks (see the `replicated_deduplication_window` and `replicated_deduplication_window_seconds` settings) and with `insert_quorum`.
   An `INSERT` with a quorum returns when the requested number of replicas have the inserted rows in their sets of parts, so the queries on these replicas see the rows.
+  One exception is an `INSERT` of a block that is a duplicate of a block inserted by another query on another replica that is still running:
+  the replica of that query is counted as soon as the transaction of the query is committed in ClickHouse Keeper, and its queries see the rows
+  only after the query has moved its parts to their places. The rows are not lost if that query fails or the server is stopped in between (see above).
 - Background merges, `OPTIMIZE`, TTL.
 - Mutations: `ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`, lightweight `DELETE`, `KILL MUTATION`.
 - `ALTER` of the structure of the table. The settings and the comment of a table are not replicated.
