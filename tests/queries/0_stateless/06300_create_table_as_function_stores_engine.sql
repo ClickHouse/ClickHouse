@@ -111,6 +111,14 @@ DROP DICTIONARY d; -- { serverError HAVE_DEPENDENT_OBJECTS }
 DROP TABLE t_dict_unqualified;
 DROP DICTIONARY d;
 
+-- The definition has the value of a computed argument, so the table that it was computed from can be dropped.
+SET allow_nondeterministic_engine_arguments = 1;
+CREATE TABLE join_src (k UInt8, s String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO join_src VALUES (1, 'a UInt8');
+CREATE TABLE null_computed AS null(joinGet({CLICKHOUSE_DATABASE:Identifier}.join_src, 's', toUInt8(1)));
+DROP TABLE join_src;
+DROP TABLE null_computed;
+
 DROP TABLE t_null;
 DROP TABLE t_null_ttl;
 DROP TABLE t_random;

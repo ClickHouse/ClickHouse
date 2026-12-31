@@ -7,7 +7,8 @@
 # `sftp`, is stored as a table of the engine of the function (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `HDFS`, `SFTP`), with
 # the same arguments without `structure`.
 # A query with a column list, a call with `SETTINGS`, a relative URL (also one from a named collection), a `url`
-# with a `Range` header (also one from a named collection) and a `url` of another backend keep the function.
+# with a `Range` header (also one from a named collection), a `url` of another backend and an object storage function in a
+# session that reads a change data feed keep the function.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -37,6 +38,7 @@ function cleanup()
         DROP TABLE IF EXISTS t_url_range, t_url_collection_range;
         DROP TABLE IF EXISTS t_s3, t_s3_inferred, t_s3_keys, t_s3_partition, t_s3_kv, t_s3_collection, t_s3_list, t_s3_settings;
         DROP TABLE IF EXISTS t_gcs, t_cosn, t_oss, t_hdfs, t_sftp, t_sftp_password;
+        DROP TABLE IF EXISTS t_s3_cdf, t_hdfs_cdf;
         DROP DATABASE IF EXISTS ${relative_db}" \
         && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}; DROP NAMED COLLECTION IF EXISTS ${collection}_relative"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
@@ -83,6 +85,8 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_s3_list (x UInt32, s String) AS s3('${s3_url}', 'CSV');
     CREATE TABLE t_s3_settings AS s3('${s3_url}', 'CSV', 'x UInt32, s String', SETTINGS input_format_csv_skip_first_lines = 1);
 "
+$CLICKHOUSE_CLIENT --delta_lake_snapshot_start_version 1 -q "CREATE TABLE t_s3_cdf AS s3('http://127.0.0.1:1/a.csv', NOSIGN, 'CSV', 'x UInt32')"
+$CLICKHOUSE_CLIENT --delta_lake_snapshot_end_version 1 -q "CREATE TABLE t_hdfs_cdf AS hdfs('hdfs://127.0.0.1:1/a.csv', 'CSV', 'x UInt32')"
 $CLICKHOUSE_CLIENT --url_base 'http://127.0.0.1:1/' -q "CREATE TABLE t_url_relative AS url('data.csv', 'CSV', 'x UInt32')"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE ${relative_db} ENGINE = Memory"
 $CLICKHOUSE_CLIENT --s3_base "${s3_dir}/" -q "CREATE TABLE ${relative_db}.t_s3_relative AS s3('a.csv', 'CSV', 'x UInt32, s String')"
