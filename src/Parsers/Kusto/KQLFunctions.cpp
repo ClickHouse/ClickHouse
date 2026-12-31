@@ -1246,16 +1246,17 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     /// KQL takes 0-based inclusive bounds, either of which may count back
                     /// from the end. `arraySlice` takes a 1-based offset and a length, so
                     /// both bounds are normalised first.
-                    const auto normalise = [&](const ASTPtr & bound)
+                    const auto normalise = [&](const ASTPtr & bound, bool is_start)
                     {
-                        return makeASTFunction(
-                            "if",
-                            makeASTFunction("less", bound, litI(0)),
-                            makeASTFunction("plus", makeASTFunction("length", a[0]), bound->clone()),
-                            bound->clone());
+                        ASTPtr from_end = makeASTFunction("plus", makeASTFunction("length", a[0]), bound->clone());
+                        /// A negative offset would make `arraySlice` count from the end again.
+                        /// An end before the array must still give an empty slice.
+                        if (is_start)
+                            from_end = makeASTFunction("greatest", from_end, litI(0));
+                        return makeASTFunction("if", makeASTFunction("less", bound, litI(0)), from_end, bound->clone());
                     };
-                    ASTPtr first = normalise(a[1]);
-                    ASTPtr last = normalise(a[2]);
+                    ASTPtr first = normalise(a[1], true);
+                    ASTPtr last = normalise(a[2], false);
                     ASTPtr length = makeASTFunction(
                         "greatest", makeASTFunction("plus", makeASTFunction("minus", last, first->clone()), litI(1)), litI(0));
                     return makeASTFunction("arraySlice", a[0], makeASTFunction("plus", first->clone(), litI(1)), length);
