@@ -1,0 +1,15 @@
+default, after insert
+31	1	1	1
+1001	1	0	0
+default, after load
+31	1	1	1
+1001	1	0	0
+limit 1000
+31	1	1	0
+1001	1	0	0
+limit 0
+31	1	0	0
+1001	1	0	0
+0	0
+0	0
+fewer rows are read when the columns are kept	1

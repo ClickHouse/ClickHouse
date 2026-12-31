@@ -1,0 +1,61 @@
+-- `a` changes in more than 90% of the marks, so the ratio rule alone keeps only `a` in memory.
+SET max_insert_threads = 1, max_block_size = 65536;
+
+DROP TABLE IF EXISTS t_small_suffix;
+CREATE TABLE t_small_suffix (a UInt64, b UInt64, s String) ENGINE = MergeTree ORDER BY (a, b, s)
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SYSTEM STOP MERGES t_small_suffix;
+
+-- 31 marks: `b` takes 248 bytes, `s` about 1800. 1001 marks: `b` alone takes 8008 bytes.
+INSERT INTO t_small_suffix SELECT number + 1, number + 1, repeat('x', 50) FROM numbers(30);
+INSERT INTO t_small_suffix SELECT number + 1, number + 1, repeat('x', 50) FROM numbers(1000);
+
+-- Columns that are not in memory are read as default values.
+CREATE VIEW v_loaded AS SELECT count() AS marks, countIf(a != 0) > 0 AS has_a, countIf(b != 0) > 0 AS has_b, countIf(s != '') > 0 AS has_s
+FROM mergeTreeIndex(currentDatabase(), t_small_suffix) GROUP BY part_name ORDER BY marks;
+
+SELECT 'default, after insert';
+SELECT * FROM v_loaded;
+
+SYSTEM UNLOAD PRIMARY KEY t_small_suffix;
+SYSTEM LOAD PRIMARY KEY t_small_suffix;
+SELECT 'default, after load';
+SELECT * FROM v_loaded;
+
+ALTER TABLE t_small_suffix MODIFY SETTING primary_key_max_suffix_bytes_to_keep_in_memory = 1000;
+SYSTEM UNLOAD PRIMARY KEY t_small_suffix;
+SYSTEM LOAD PRIMARY KEY t_small_suffix;
+SELECT 'limit 1000';
+SELECT * FROM v_loaded;
+
+ALTER TABLE t_small_suffix MODIFY SETTING primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SYSTEM UNLOAD PRIMARY KEY t_small_suffix;
+SYSTEM LOAD PRIMARY KEY t_small_suffix;
+SELECT 'limit 0';
+SELECT * FROM v_loaded;
+
+DROP VIEW v_loaded;
+DROP TABLE t_small_suffix;
+
+-- A read in the order of the key skips the parts that start later, if it knows the whole key of their first row.
+DROP TABLE IF EXISTS t_in_order;
+CREATE TABLE t_in_order (p UInt8, a UInt64, b UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY (a, b)
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', use_primary_key_cache = 0,
+    primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+INSERT INTO t_in_order SELECT number % 10 AS p, p * 100000 + number, number FROM numbers(100000);
+
+SET optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, enable_parallel_replicas = 0;
+
+SELECT a, b FROM t_in_order ORDER BY a, b LIMIT 1 SETTINGS log_comment = 'kept';
+
+ALTER TABLE t_in_order MODIFY SETTING primary_key_max_suffix_bytes_to_keep_in_memory = 0;
+SYSTEM UNLOAD PRIMARY KEY t_in_order;
+SELECT a, b FROM t_in_order ORDER BY a, b LIMIT 1 SETTINGS log_comment = 'skipped';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT 'fewer rows are read when the columns are kept', anyIf(read_rows, log_comment = 'kept') < anyIf(read_rows, log_comment = 'skipped')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('kept', 'skipped');
+
+DROP TABLE t_in_order;
