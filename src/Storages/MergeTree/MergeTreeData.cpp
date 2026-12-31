@@ -9813,6 +9813,26 @@ void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, Setting
     }
 }
 
+void MergeTreeData::normalizeChangedDiskDefinition(
+    StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata, ContextPtr local_context)
+{
+    if (!new_metadata.hasSettingsChanges())
+        return;
+
+    const auto new_settings = new_metadata.getSettingsChanges();
+    const auto & new_changes = new_settings->as<const ASTSetQuery &>().changes;
+    const auto old_changes = old_metadata.hasSettingsChanges()
+        ? old_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes
+        : SettingsChanges{};
+    if (!MergeTreeSettings::isDiskSettingChanged(old_changes, new_changes))
+        return;
+
+    /// The copy gets the name of the disk. The definition itself is shared with `new_settings` and is updated in place.
+    auto resolved_changes = new_changes;
+    MergeTreeSettings::resolveDiskSetting(resolved_changes, local_context, /*is_loading_from_existing_metadata=*/false);
+    new_metadata.setSettingsChanges(new_settings);
+}
+
 void MergeTreeData::changeSettings(
     const ASTPtr & new_settings,
     AlterLockHolder & /* table_lock_holder */,

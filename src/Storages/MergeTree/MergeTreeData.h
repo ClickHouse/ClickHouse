@@ -2377,6 +2377,11 @@ protected:
 
     void checkStoragePolicy(const StoragePolicyPtr & new_storage_policy) const;
 
+    /// If the `disk` setting changed, makes `new_metadata` store the definition of the disk in the form `CREATE TABLE` stores it.
+    /// Every `alter` has to call it after applying the commands: the stored definition identifies the disk when the table is loaded.
+    static void normalizeChangedDiskDefinition(
+        StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata, ContextPtr local_context);
+
     void validateFormatVersion(const DiskPtr & disk) const;
     bool containsTableDataOnNewDisk(const DiskPtr & disk) const;
 
