@@ -2,7 +2,6 @@
 description: 'System table containing information about messages
   received via a streaming engine and parsed with errors.'
 keywords: ['system table', 'dead_letter_queue']
-slug: /operations/system-tables/dead_letter_queue
 title: 'system.dead_letter_queue'
 doc_type: 'reference'
 ---
@@ -37,6 +36,7 @@ It is safe to truncate or drop this table at any time.
 
 ## Columns {#columns}
 
+- `hostname` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Hostname of the server that consumed the message.
 - `clickhouse_version` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — Version of the ClickHouse server that produced the row.
 - `system_processor` ([LowCardinality(String)](/reference/data-types/lowcardinality)) — CPU architecture of the ClickHouse server that produced the row.
 - `table_engine` ([Enum8('Kafka' = 1, 'RabbitMQ' = 2)](/reference/data-types/enum)) — Stream type. Possible values: 'Kafka', 'RabbitMQ'.

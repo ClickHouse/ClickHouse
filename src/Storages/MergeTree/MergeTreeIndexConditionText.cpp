@@ -1,18 +1,26 @@
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Formats/FormatSettings.h>
 
 #include "config.h"
 
 #include <algorithm>
 #include <set>
+#include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/OptimizedRegularExpression.h>
+#include <Common/RegexpUtils.h>
 #include <Common/isValidUTF8.h>
 #include <Common/likePatternToRegexp.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/TypeTree.h>
+#include <Formats/FormatFactory.h>
+#include <Interpreters/convertFieldToType.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/MultiSearchImpl.h>
 #include <Functions/checkHyperscanRegexp.h>
@@ -25,6 +33,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/TokenizerFactory.h>
+#include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/misc.h>
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
@@ -32,15 +41,22 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Storages/MergeTree/TextIndexCache.h>
-#include <absl/container/inlined_vector.h>
+#include <Storages/VirtualColumnUtils.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
 #include <Functions/FunctionHelpers.h>
+
+namespace ProfileEvents
+{
+    extern const Event TextIndexDictionaryDFABuilds;
+}
 
 namespace DB
 {
@@ -49,7 +65,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int NO_SUCH_COLUMN_IN_TABLE;
 }
 
 namespace Setting
@@ -74,7 +89,8 @@ TextSearchQuery::TextSearchQuery(
     TextIndexDirectReadMode direct_read_mode_,
     VectorWithMemoryTracking<String> tokens_,
     std::vector<OptimizedRegularExpression> patterns_,
-    VectorWithMemoryTracking<String> phrase_tokens_)
+    VectorWithMemoryTracking<String> phrase_tokens_,
+    TextIndexAutomatonBudget * automaton_budget)
     : function_name(std::move(function_name_))
     , search_mode(search_mode_)
     , direct_read_mode(direct_read_mode_)
@@ -84,6 +100,125 @@ TextSearchQuery::TextSearchQuery(
 {
     std::sort(tokens.begin(), tokens.end());
     initializeHash();
+
+    for (const auto & pattern : patterns)
+    {
+        std::shared_ptr<const TextIndexDictionaryDFA> automaton;
+
+        const bool is_literal = pattern.getMatchKind() == RegexpMatchKind::Prefix || pattern.getMatchKind() == RegexpMatchKind::Exact;
+        if (!is_literal && !pattern.getRE2())
+        {
+            pattern_automata.push_back(nullptr);
+            continue;
+        }
+
+        /// Other conditions of the same index (e.g. one per partition) compile the same patterns: reuse their automata,
+        /// including the failures. The key contains everything the automaton depends on.
+        String key;
+        if (is_literal)
+            key = fmt::format("{}{}", pattern.getMatchKind() == RegexpMatchKind::Prefix ? 'P' : 'E', pattern.getRequiredSubstring());
+        else
+            key = fmt::format("R{}{}{}", pattern.getRE2()->options().case_sensitive(), static_cast<int>(pattern.getRE2()->options().encoding()), pattern.getRE2()->pattern());
+        if (automaton_budget && automaton_budget->lookup(key, automaton))
+        {
+            pattern_automata.push_back(std::move(automaton));
+            continue;
+        }
+
+        /// Without a budget (no shared condition), only the per-automaton limit applies.
+        const size_t max_memory = automaton_budget ? automaton_budget->available() : TextIndexAutomatonBudget::pattern_limit;
+        /// A failed attempt is charged the full limit: RE2 spends time proportional to its memory budget before it gives up.
+        size_t charge = max_memory;
+        /// If the budget is spent, use the regular dictionary scan.
+        if (max_memory > 0)
+        {
+            if (is_literal)
+            {
+                ProfileEvents::increment(ProfileEvents::TextIndexDictionaryDFABuilds);
+                automaton = TextIndexDictionaryDFA::literal(pattern.getRequiredSubstring(), pattern.getMatchKind() == RegexpMatchKind::Prefix, max_memory);
+            }
+            else
+            {
+                /// The existing SQL surface supplies `LIKE` patterns. Leading wildcards
+                /// cannot prune ASCII prefixes, so avoid determinizing them altogether.
+                std::string prefix;
+                bool fold_case = false;
+                re2::Regexp * suffix = nullptr;
+                const bool has_prefix = pattern.getRE2()->Regexp()->RequiredPrefix(&prefix, &fold_case, &suffix);
+                if (suffix)
+                    suffix->Decref();
+                if (has_prefix && !prefix.empty())
+                {
+                    ProfileEvents::increment(ProfileEvents::TextIndexDictionaryDFABuilds);
+                    automaton = TextIndexDictionaryDFA::fromRegexp(*pattern.getRE2(), max_memory);
+                    if (automaton && !automaton->canSkipPrefixes())
+                        automaton.reset();
+                }
+                else
+                    charge = 0;
+            }
+        }
+        if (automaton)
+            charge = automaton->memoryUsage();
+        if (automaton_budget)
+        {
+            automaton_budget->charge(charge);
+            /// The budget only shrinks, so a failure stays a failure.
+            automaton_budget->store(key, automaton);
+        }
+        pattern_automata.push_back(std::move(automaton));
+    }
+}
+
+TextSearchQueryPtr TextSearchQuery::fromTokens(
+    String function_name,
+    TextSearchMode search_mode,
+    TextIndexDirectReadMode direct_read_mode,
+    VectorWithMemoryTracking<String> tokens)
+{
+    chassert(search_mode != TextSearchMode::Phrase);
+
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        search_mode,
+        direct_read_mode,
+        std::move(tokens),
+        /*patterns_=*/ std::vector<OptimizedRegularExpression>{},
+        /*phrase_tokens_=*/ VectorWithMemoryTracking<String>{},
+        /*automaton_budget=*/ nullptr);
+}
+
+TextSearchQueryPtr TextSearchQuery::fromPatterns(
+    String function_name,
+    TextIndexDirectReadMode direct_read_mode,
+    std::vector<OptimizedRegularExpression> patterns,
+    TextIndexAutomatonBudget * automaton_budget)
+{
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        TextSearchMode::Any,
+        direct_read_mode,
+        /*tokens_=*/ VectorWithMemoryTracking<String>{},
+        std::move(patterns),
+        /*phrase_tokens_=*/ VectorWithMemoryTracking<String>{},
+        automaton_budget);
+}
+
+TextSearchQueryPtr TextSearchQuery::fromPhrase(
+    String function_name,
+    TextIndexDirectReadMode direct_read_mode,
+    VectorWithMemoryTracking<String> phrase_tokens)
+{
+    const std::set<String> unique_tokens(phrase_tokens.begin(), phrase_tokens.end());
+
+    return std::make_shared<TextSearchQuery>(
+        std::move(function_name),
+        TextSearchMode::Phrase,
+        direct_read_mode,
+        VectorWithMemoryTracking<String>(unique_tokens.begin(), unique_tokens.end()),
+        /*patterns_=*/ std::vector<OptimizedRegularExpression>{},
+        std::move(phrase_tokens),
+        /*automaton_budget=*/ nullptr);
 }
 
 void TextSearchQuery::initializeHash()
@@ -159,15 +294,6 @@ static bool tokenizerSplitsAtZeroByte(ITokenizer::Type type)
         ;
 }
 
-/// The token stream an `Array` column stores differs from the one the row-level function sees, per element.
-static bool isIndexedColumnArray(const Block & header)
-{
-    if (header.columns() != 1)
-        return false;
-
-    return isArray(removeNullableOrLowCardinalityNullable(header.getByPosition(0).type));
-}
-
 static std::optional<size_t> tryGetIndexedFixedStringSize(const Block & header)
 {
     /// A text index is always defined on a single expression.
@@ -190,21 +316,22 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     MergeTreeIndexTextPreprocessorPtr preprocessor_,
     MergeTreeIndexTextPostprocessorPtr postprocessor_,
     bool has_positions_,
-    NameSet columns_shadowing_map_subcolumns_,
-    JSONIndexArgumentTypes json_argument_types_)
+    IsShadowingColumn is_column_shadowing_map_subcolumn_,
+    JSONIndexArgumentTypes json_argument_types_,
+    TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
     , json_argument_types(std::move(json_argument_types_))
-    , indexed_column_is_array(isIndexedColumnArray(header))
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
-    , columns_shadowing_map_subcolumns(std::move(columns_shadowing_map_subcolumns_))
+    , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(preprocessor_)
     , has_preprocessor(preprocessor && preprocessor->hasActions())
     , postprocessor(postprocessor_)
     , has_postprocessor(postprocessor && postprocessor->hasActions())
+    , automaton_budget(automaton_budget_ ? std::move(automaton_budget_) : std::make_shared<TextIndexAutomatonBudget>())
     , has_positions(has_positions_)
 {
     if (!predicate)
@@ -255,6 +382,10 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
 
     for (const auto & element : rpn)
     {
+        /// An unknown atom may carry a query the plan rewrites with, but nothing prunes by it.
+        if (element.function == RPNElement::FUNCTION_UNKNOWN)
+            continue;
+
         for (const auto & search_query : element.text_search_queries)
         {
             all_search_tokens_set.insert(search_query->getTokens().begin(), search_query->getTokens().end());
@@ -332,9 +463,27 @@ bool MergeTreeIndexConditionText::isSupportedFunction(const String & function_na
         || function_name == "startsWith"
         || function_name == "endsWith"
         || function_name == "match"
+        || function_name == "fullMatch"
         || function_name == "multiSearchAny"
         || function_name == "multiSearchAnyUTF8"
+        || function_name == "multiSearchAnyCaseInsensitive"
+        || function_name == "multiSearchAnyCaseInsensitiveUTF8"
         || function_name == "multiMatchAny";
+}
+
+bool MergeTreeIndexConditionText::needApplyTokenizer(const String & function_name)
+{
+    return function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
+bool MergeTreeIndexConditionText::needApplyPreprocessor(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
+bool MergeTreeIndexConditionText::needApplyPostprocessor(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
 }
 
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
@@ -366,11 +515,12 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
 {
     const bool is_array_tokenizer = (tokenizer->getType() == ITokenizer::Type::Array);
 
-    /// One token per pair: `m['key'] = 'value'` is one posting list, `mapContainsKeyValue` the union of
-    /// the first-occurrence and repeated-occurrence lists. Nothing else is supported yet.
+    /// One token per pair, so each of these is a union of posting lists: one per set element for `IN` and per array
+    /// element for `has(array, m['key'])`, two for `mapContainsKeyValue`. Nothing else is supported yet.
     if (tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
     {
-        const bool is_exact = function_name == "equals" || function_name == "mapContainsKeyValue";
+        const bool is_exact = function_name == "equals" || function_name == "in" || function_name == "globalIn"
+            || function_name == "has" || function_name == "mapContainsKeyValue";
         return is_exact ? TextIndexDirectReadMode::Exact : TextIndexDirectReadMode::None;
     }
 
@@ -382,7 +532,7 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
     }
 
     if (function_name == "hasPhrase")
-        return has_positions && !indexed_column_is_array ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
+        return has_positions ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
 
     /// Exact mode requires array tokenizer with neither pre- nor postprocessor.
     const bool can_be_exact_read_mode = is_array_tokenizer && !has_preprocessor && !has_postprocessor;
@@ -399,18 +549,22 @@ TextIndexDirectReadMode MergeTreeIndexConditionText::getDirectReadMode(const Str
         return can_be_exact_read_mode ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
     }
 
-    if (function_name == "hasAny")
+    if (function_name == "hasAny" || function_name == "in" || function_name == "globalIn")
     {
-        /// Function hasAny creates several text search queries with
-        /// tokenizers that split strings, so we can't use direct read as a hint.
+        /// These functions create one text search query per element unless the elements are folded into
+        /// one query for exact direct read, so we can't use direct read as a hint.
         return can_be_exact_read_mode ? TextIndexDirectReadMode::Exact : TextIndexDirectReadMode::None;
     }
 
     if (function_name == "like"
+        || function_name == "ilike"
         || function_name == "startsWith"
         || function_name == "endsWith"
         || function_name == "mapContainsKeyLike"
-        || function_name == "mapContainsValueLike")
+        || function_name == "mapContainsValueLike"
+        || function_name == "position"
+        || function_name == "positionUTF8"
+        || function_name == "countSubstrings")
     {
         return getHintOrNoneMode();
     }
@@ -449,31 +603,22 @@ bool MergeTreeIndexConditionText::canAnswerFunctionNode(const ActionsDAG::Node &
     return tokenizerArgumentMatchesIndex(function_name, function_node.getArgumentAt(2));
 }
 
-std::optional<String> MergeTreeIndexConditionText::replaceToVirtualColumn(const TextSearchQuery & query, const String & index_name)
+bool MergeTreeIndexConditionText::isIndexExpression(const ActionsDAG::Node & node) const
+{
+    return hasIndexForColumn(unwrapLosslessConversion(RPNBuilderTreeNode(&node, getContext())).getColumnName());
+}
+
+std::optional<String> MergeTreeIndexConditionText::tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const
 {
     if (query.getTokens().empty() && query.getPatterns().empty() && query.getDirectReadMode() == TextIndexDirectReadMode::Hint)
         return std::nullopt;
 
     auto query_hash = query.getHash();
-    auto it = all_search_queries.find(query_hash);
-
-    if (it == all_search_queries.end())
+    if (!all_search_queries.contains(query_hash))
         return std::nullopt;
 
     auto hash_str = getSipHash128AsHexString(query_hash);
-    String virtual_column_name = fmt::format("{}{}_{}_{}", TEXT_INDEX_VIRTUAL_COLUMN_PREFIX, index_name, query.getFunctionName(), hash_str);
-
-    virtual_column_to_search_query[virtual_column_name] = it->second;
-    return virtual_column_name;
-}
-
-TextSearchQueryPtr MergeTreeIndexConditionText::getSearchQueryForVirtualColumn(const String & column_name) const
-{
-    auto it = virtual_column_to_search_query.find(column_name);
-    if (it == virtual_column_to_search_query.end())
-        throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Virtual column {} not found in MergeTreeIndexConditionText", column_name);
-
-    return it->second;
+    return fmt::format("{}{}_{}_{}", TEXT_INDEX_VIRTUAL_COLUMN_PREFIX, index_name, query.getFunctionName(), hash_str);
 }
 
 bool MergeTreeIndexConditionText::alwaysUnknownOrTrue() const
@@ -570,7 +715,7 @@ bool hasAllTokensInRange(const TextSearchQuery & query, const TextIndexAnalyzer:
 
 }
 
-bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionText::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const auto * granule = typeid_cast<const MergeTreeIndexGranuleText *>(idx_granule.get());
     if (!granule)
@@ -580,7 +725,7 @@ bool MergeTreeIndexConditionText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr id
     const auto & current_range = granule->getCurrentRange();
 
     /// Check like in KeyCondition.
-    absl::InlinedVector<BoolMask, 8> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 8> rpn_stack;
     size_t element_idx = 0;
     for (const auto & element : rpn)
     {
@@ -761,6 +906,9 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
         if (traverseJSONSubcolumnKeyNode(function, out))
             return true;
 
+        if (traverseSubstringSearchNode(function, out))
+            return true;
+
         /// `LIKE pattern ESCAPE 'c'` and `ILIKE pattern ESCAPE 'c'` arrive here as a 3-argument
         /// function call `like(col, pattern, escape_char)`. Fold the escape character into the
         /// pattern and dispatch through the existing 2-argument handler.
@@ -817,11 +965,16 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
         auto lhs_argument = function.getArgumentAt(0);
         auto rhs_argument = function.getArgumentAt(1);
 
+        /// The helper sets `out.function` itself: not every set becomes a per-element disjunction.
         if ((function_name == "in" || function_name == "globalIn"
              || function_name == "nullIn" || function_name == "globalNullIn")
             && tryPrepareSetForTextSearch(lhs_argument, rhs_argument, function_name, out))
         {
-            out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
+            return true;
+        }
+        /// `has(array, x)` with a constant array is `x IN array` for the index.
+        else if (function_name == "has" && tryPrepareSetForTextSearch(rhs_argument, lhs_argument, function_name, out))
+        {
             return true;
         }
         else if (isSupportedFunction(function_name))
@@ -845,12 +998,12 @@ bool MergeTreeIndexConditionText::traverseAtomNode(const RPNBuilderTreeNode & no
     return false;
 }
 
-VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(const Field & field) const
+VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(const Field & field, bool compact) const
 {
-    return stringToTokens(std::string_view(field.safeGet<String>()));
+    return stringToTokens(std::string_view(field.safeGet<String>()), compact);
 }
 
-VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(std::string_view raw) const
+VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(std::string_view raw, bool compact) const
 {
     VectorWithMemoryTracking<String> tokens;
     if (has_preprocessor)
@@ -862,13 +1015,21 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringToTokens(std
     {
         tokenizer->stringToTokens(raw.data(), raw.size(), tokens);
     }
-    if (!has_postprocessor)
+    if (compact && !has_postprocessor)
         return tokenizer->compactTokens(tokens);
 
     /// Containment compaction is unsound after a postprocessor (it maps tokens independently), so only dedup.
-    tokens = postprocessor->processTokens(std::move(tokens));
+    if (has_postprocessor)
+        tokens = postprocessor->processTokens(std::move(tokens));
     std::unordered_set<String> unique_tokens(tokens.begin(), tokens.end());
     return VectorWithMemoryTracking<String>(unique_tokens.begin(), unique_tokens.end());
+}
+
+/// A preprocessor such as `toValidUTF8` can make a needle valid UTF-8, while the scan still matches its raw bytes.
+static bool isValidUTF8Needle(std::string_view raw, std::string_view processed)
+{
+    auto is_valid = [](std::string_view s) { return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(s.data()), s.size()); };
+    return is_valid(raw) && is_valid(processed);
 }
 
 VectorWithMemoryTracking<String> MergeTreeIndexConditionText::substringToTokens(const Field & field, bool is_prefix, bool is_suffix) const
@@ -879,7 +1040,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::substringToTokens(
     const String processed_storage = has_preprocessor ? preprocessor->processConstant(raw) : String{};
     const String & input = has_preprocessor ? processed_storage : raw;
 
-    if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(input.data()), input.size()))
+    if (!isValidUTF8Needle(raw, input))
         return tokens;
 
     tokenizer->substringToTokens(input.data(), input.size(), tokens, is_prefix, is_suffix);
@@ -944,7 +1105,7 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringLikeToTokens
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
     /// granule holding matching rows. No tokens means "cannot prune", as for a pattern like `LIKE '%a%'`.
-    if (likePatternHasUnknownBackslashEscape(pattern))
+    if (likePatternHasUnknownBackslashEscape(pattern) || (tokenizer->requiresValidUTF8() && !isValidUTF8Needle(raw, pattern)))
         return tokens;
 
     tokenizer->stringLikeToTokens(pattern.data(), pattern.size(), tokens);
@@ -959,6 +1120,12 @@ VectorWithMemoryTracking<String> MergeTreeIndexConditionText::stringLikeToTokens
 
 namespace
 {
+
+/// Only a whole dictionary of these tokenizers can be scanned for the tokens that match a `LIKE` pattern.
+bool isDictionaryScanSupported(ITokenizer::Type type)
+{
+    return type == ITokenizer::Type::SplitByNonAlpha || type == ITokenizer::Type::Array;
+}
 
 /// '%needle%' is anchored the same way in a token as in the whole value; an affix is not.
 bool isInfixPattern(const String & pattern)
@@ -986,7 +1153,7 @@ String escapeForLikePattern(std::string_view needle)
 
 /// Returns one pattern, or nothing when the pattern is not eligible for a dictionary scan.
 std::vector<OptimizedRegularExpression>
-MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns) const
+MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns, bool ascii_case_folding) const
 {
     const String value = preprocessor->processConstant(field.safeGet<String>());
     if (value.empty())
@@ -994,11 +1161,9 @@ MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case
 
     const size_t min_pattern_length = getContext()->getSettingsRef()[Setting::text_index_like_min_pattern_length];
 
-    /// The scan matches tokens bytewise, ASCII case-insensitively, while ILIKE folds per code point and also
-    /// equates U+212A with 'k'. The token keeps the raw bytes, so the scan cannot see such an occurrence and
-    /// would prune a granule holding a matching row. Checked for the whole pattern, before any shape-specific
-    /// branch below, because every shape is matched the same way.
-    if (case_insensitive && std::any_of(value.begin(), value.end(), UTF8::isASCIIReachableByCaseFolding))
+    /// The scan compares token bytes ASCII case-insensitively, so it must not answer a needle that ILIKE could
+    /// match through a non-ASCII code point. Checked before the shape-specific branches below.
+    if (case_insensitive && !ascii_case_folding && std::any_of(value.begin(), value.end(), UTF8::isASCIIReachableByCaseFolding))
         return {};
 
     auto compile_pattern = [&](const String & pattern)
@@ -1008,6 +1173,10 @@ MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case
             patterns.emplace_back(Regexps::createRegexp<true, false, true, true>(pattern));
         else
             patterns.emplace_back(Regexps::createRegexp<true, false, true, false>(pattern));
+
+        /// Only a plain substring search folds ASCII letters alone; re2 folds the whole of Unicode.
+        if (ascii_case_folding && patterns.front().getRE2())
+            patterns.clear();
         return patterns;
     };
 
@@ -1015,7 +1184,7 @@ MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case
     if (allow_arbitrary_patterns && tokenizer->getType() == ITokenizer::Type::Array)
     {
         /// A non-ASCII needle is unsafe: `match` folds case for ASCII only, `ilike` for the whole of UTF-8.
-        if (case_insensitive && !isAllASCII(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+        if (case_insensitive && !ascii_case_folding && !isAllASCII(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
             return {};
 
         /// Wildcards do not count, and one literal character is required: the empty string has no token.
@@ -1080,8 +1249,138 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     auto column = type->createColumn();
     column->insert(value);
     WriteBufferFromOwnString buf;
-    type->getDefaultSerialization()->serializeText(*column, 0, buf, {});
+    type->getDefaultSerialization()->serializeText(*column, 0, buf, getDefaultFormatSettings());
     return buf.str();
+}
+
+/// A `Dynamic` or `Variant` value is compared in its own type after converting the constant (a stored `true` equals `1`),
+/// and its cast to `String` follows the query's format settings, while `JSONAllValues` holds its text in the default format.
+static bool readsDynamicOrVariantValues(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
+}
+
+/// The JSON path that `node` reads, under a cast if `node` is one.
+static const ActionsDAG::Node * getJSONPathUnderCast(const RPNBuilderTreeNode & node, bool & is_cast_to_string)
+{
+    const auto * path_node = node.getDAGNode();
+    if (node.isFunction())
+    {
+        const auto function = node.toFunctionNode();
+        const auto function_name = function.getFunctionName();
+        if ((function_name == "CAST" || function_name == "_CAST") && function.getArgumentsSize() == 2)
+        {
+            is_cast_to_string = path_node && isString(path_node->result_type);
+            path_node = function.getArgumentAt(0).getDAGNode();
+        }
+    }
+    return path_node;
+}
+
+/// Whether a cast to `String` writes the values JSON stores as `JSONAllValues` does, with the default format settings.
+static bool castToStringMatchesIndexText(const IDataType & path_type, const ContextPtr & context)
+{
+    /// The cast drops the trailing zero bytes of a `FixedString` value and writes an infinite float in an object as `null`,
+    /// while `JSONAllValues` keeps the zero bytes and quotes the infinity.
+    if (anyInTypeTree(path_type, [](const IDataType & type) { return isFixedString(type) || isObject(type); }))
+        return false;
+
+    const auto format_settings = getFormatSettings(context);
+    /// The cast unescapes the dots in the keys of an object, which `JSONAllValues` keeps escaped.
+    return format_settings.hasDefaultValueOutputSettings() && !format_settings.json.json_type_escape_dots_in_keys;
+}
+
+static bool isSubstringSearchFunction(std::string_view function_name);
+
+/// With a string needle, these functions accept only a string haystack.
+static bool searchesOnlyStrings(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasTokenOrNull"
+        || function_name == "like" || function_name == "ilike" || function_name == "match" || function_name == "fullMatch"
+        || function_name == "startsWith" || function_name == "endsWith" || isSubstringSearchFunction(function_name);
+}
+
+bool MergeTreeIndexConditionText::equalValuesContainTokens(const IDataType & path_type, const String & needle) const
+{
+    /// Such text can be read as an array, a tuple or a map, and an equal composite value can have other text (`[-0]` equals `[0]`).
+    const size_t first = needle.find_first_not_of(" \t\n\v\f\r");
+    if (first != String::npos && (needle[first] == '[' || needle[first] == '(' || needle[first] == '{'))
+        return false;
+
+    /// Besides strings and composite values: the types JSON infers for a path without a type hint, and the ones `Native` input adds.
+    DataTypes types;
+    if (isDynamic(path_type))
+    {
+        for (const char * name : {"Int64", "UInt64", "Float64", "Bool", "Date", "DateTime", "DateTime64(9)", "UUID", "IPv4", "IPv6"})
+            types.push_back(DataTypeFactory::instance().get(name));
+    }
+    else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&path_type))
+        types = variant_type->getVariants();
+    else
+        return false;
+
+    const auto format_settings = getFormatSettings(getContext());
+    const DataTypeString string_type;
+    const auto needle_tokens = stringToTokens(std::string_view(needle), /*compact=*/ true);
+    for (const auto & type : types)
+    {
+        /// The conversion that `equals` applies to the constant: if it fails, no value of this type equals the constant.
+        const Field value = tryConvertFieldToType(Field(needle), *type, &string_type, format_settings);
+        if (value.isNull())
+            continue;
+
+        /// A `FixedString` value equals a longer constant if the rest of the constant is zero bytes.
+        if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(&removeLowCardinality(*type));
+            fixed_string_type && value.getType() == Field::Types::String && value.safeGet<String>().size() > fixed_string_type->getN())
+            return false;
+
+        std::vector<Field> equal_values{value};
+        if (value.getType() == Field::Types::Float64 && value.safeGet<Float64>() == 0)
+            equal_values.emplace_back(-value.safeGet<Float64>());
+
+        for (const auto & equal_value : equal_values)
+        {
+            const String text = serializeFieldAsText(equal_value, type);
+            VectorWithMemoryTracking<String> text_tokens;
+            try
+            {
+                text_tokens = stringToTokens(std::string_view(text), /*compact=*/ false);
+            }
+            catch (const Exception &)
+            {
+                /// Unknown which tokens the index has for this value if the preprocessor rejects its text, e.g. `toUInt64` on `true`.
+                return false;
+            }
+            if (!std::ranges::all_of(needle_tokens, [&](const String & token) { return std::ranges::contains(text_tokens, token); }))
+                return false;
+        }
+    }
+    return true;
+}
+
+bool MergeTreeIndexConditionText::canSearchJSONAllValues(
+    const RPNBuilderTreeNode & node, const String & function_name, const DataTypePtr & value_type, const Field & value) const
+{
+    bool is_cast_to_string = false;
+    const auto * path_node = getJSONPathUnderCast(node, is_cast_to_string);
+    if (!path_node)
+        return false;
+
+    if (!readsDynamicOrVariantValues(*path_node->result_type))
+        return true;
+
+    if (node.isFunction())
+        return is_cast_to_string && castToStringMatchesIndexText(*path_node->result_type, getContext());
+
+    if (!WhichDataType(value_type).isStringOrFixedString())
+        return false;
+
+    /// Only a `String` value, whose text the index holds, can satisfy a search that accepts only a string haystack.
+    if (searchesOnlyStrings(function_name))
+        return true;
+
+    return function_name == "equals" && WhichDataType(value_type).isString()
+        && equalValuesContainTokens(*path_node->result_type, value.safeGet<String>());
 }
 
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
@@ -1140,7 +1439,10 @@ static std::optional<FixedStringPaddingSemantics> fixedStringPaddingSemantics(co
 
 static std::string_view withoutTrailingZeros(std::string_view value)
 {
-    return value.substr(0, value.find_last_not_of('\0') + 1);
+    const size_t last_non_zero = value.find_last_not_of('\0');
+    /// An all-zero value has no such byte, and `npos + 1` wrapped to 0 here; return that empty
+    /// prefix explicitly instead.
+    return last_non_zero == std::string_view::npos ? value.substr(0, 0) : value.substr(0, last_non_zero + 1);
 }
 
 /// Strips or re-pads the needle's trailing zero bytes in place to the form the index stores; false when no single form covers every match.
@@ -1198,9 +1500,9 @@ static bool tryNormalizeNeedlePadding(Field & value, const DataTypePtr & value_t
     return tryNormalizeNeedlePadding(value.safeGet<String>(), isFixedString(inner_type), context);
 }
 
-/// The value an absent map key reads: `''`, or all NUL when the value type is `FixedString`.
-/// `mapValues` stores neither.
-static bool isMapValueDefault(std::string_view value, const Block & header)
+/// The value an absent map key reads, and the element that LEFT ARRAY JOIN adds for an empty array:
+/// `''`, or all NUL when the value type is `FixedString`. The index does not have it for these rows.
+static bool isDefaultValue(std::string_view value, const Block & header)
 {
     /// A text index is always defined on a single expression.
     chassert(header.columns() == 1);
@@ -1211,33 +1513,223 @@ static bool isMapValueDefault(std::string_view value, const Block & header)
     return value.empty() || (isFixedString(value_type) && value.find_first_not_of('\0') == std::string_view::npos);
 }
 
+bool MergeTreeIndexConditionText::absentMapValueMatches(const String & function_name, const VectorWithMemoryTracking<String> & tokens) const
+{
+    const auto * array_type = typeid_cast<const DataTypeArray *>(header.getByPosition(0).type.get());
+    if (!array_type)
+        return false;
+
+    /// An absent key reads NULL, for which these functions are not true.
+    const auto value_type = removeLowCardinality(array_type->getNestedType());
+    if (value_type->isNullable())
+        return false;
+
+    if (!isStringOrFixedString(value_type))
+        return false;
+
+    const auto default_column = value_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+    const auto default_value = default_column->getDataAt(0);
+
+    VectorWithMemoryTracking<String> terms;
+    tokenizer->stringToTokens(default_value.data(), default_value.size(), terms);
+    if (has_postprocessor)
+    {
+        try
+        {
+            terms = postprocessor->processTokens(std::move(terms));
+        }
+        catch (const Exception &)
+        {
+            /// A postprocessor that rejects the default leaves such rows to the predicate.
+            return true;
+        }
+    }
+
+    if (terms.empty())
+        return false;
+
+    /// The plan neither preprocesses a map element nor matches a postprocessed phrase by token membership.
+    if (has_preprocessor || (function_name == "hasPhrase" && has_postprocessor))
+        return true;
+
+    if (tokens.empty())
+        return false;
+
+    const std::unordered_set<std::string_view> term_set(terms.begin(), terms.end());
+    const auto is_term = [&](const String & token) { return term_set.contains(token); };
+    return function_name == "hasAnyTokens" ? std::ranges::any_of(tokens, is_term) : std::ranges::all_of(tokens, is_term);
+}
+
+/// The functions that return 0 if a non-empty needle is not found and a positive number otherwise: the position of its
+/// first occurrence or the number of occurrences.
+static bool isSubstringSearchFunction(std::string_view function_name)
+{
+    return function_name == "position"
+        || function_name == "positionUTF8"
+        || function_name == "positionCaseInsensitive"
+        || function_name == "positionCaseInsensitiveUTF8"
+        || function_name == "countSubstrings"
+        || function_name == "countSubstringsCaseInsensitive"
+        || function_name == "countSubstringsCaseInsensitiveUTF8";
+}
+
+bool MergeTreeIndexConditionText::traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const
+{
+    /// Whether the condition is equivalent to the needle being contained in the haystack, so that the index can
+    /// replace it. Otherwise the condition only implies it, e.g. `position(s, 'a') = 3`, and the index only skips granules.
+    auto traverse_position = [&](const RPNBuilderFunctionTreeNode & position_node, bool equivalent, const RPNBuilderFunctionTreeNode * condition_node)
+    {
+        /// The form with a start position is not supported.
+        if (position_node.getArgumentsSize() != 2)
+            return false;
+
+        /// Only a `String` needle: a `FixedString` one carries its zero padding in the `Field`.
+        Field needle;
+        DataTypePtr needle_type;
+        if (!position_node.getArgumentAt(1).tryGetConstant(needle, needle_type)
+            || !isString(removeLowCardinalityAndNullable(needle_type)))
+            return false;
+
+        /// The index is analyzed under a `CAST` that drops `Nullable` and throws on NULL. Replacing the predicate would
+        /// skip the exception. The direct read optimization checks this only for the arguments of the predicate itself.
+        auto haystack = position_node.getArgumentAt(0);
+        if (unwrapLosslessConversion(haystack, /*allow_drop_nullable=*/ false).getDAGNode() != unwrapLosslessConversion(haystack).getDAGNode())
+            equivalent = false;
+
+        return traverseFunctionNode(position_node, haystack, needle_type, needle, out, /*allow_direct_read=*/ equivalent, condition_node);
+    };
+
+    const String function_name = function_node.getFunctionName();
+
+    /// The result used directly as a condition means it must be non-zero. The index still cannot replace the function:
+    /// the result is a position or a count, not 0 or 1, if it is used in an expression or the SELECT list.
+    if (isSubstringSearchFunction(function_name))
+        return traverse_position(function_node, /*equivalent=*/ false, /*condition_node=*/ nullptr);
+
+    if (function_node.getArgumentsSize() != 2)
+        return false;
+
+    for (size_t position_argument : {0, 1})
+    {
+        auto argument = function_node.getArgumentAt(position_argument);
+        if (!argument.isFunction())
+            continue;
+
+        auto position_node = argument.toFunctionNode();
+        if (!isSubstringSearchFunction(position_node.getFunctionName()))
+            continue;
+
+        Field constant;
+        DataTypePtr constant_type;
+        if (!function_node.getArgumentAt(1 - position_argument).tryGetConstant(constant, constant_type))
+            return false;
+
+        const bool position_is_left_argument = position_argument == 0;
+
+        /// The condition must reject the zero result, which the function returns when the needle is not found.
+        auto result_at_zero = evaluatePositionComparison(function_name, constant, position_is_left_argument, 0);
+        if (!result_at_zero || *result_at_zero)
+            return false;
+
+        /// It is equivalent to the needle being found if it also accepts every value from 1 on. Each comparison except
+        /// `equals` that rejects 0 and accepts 1 does, e.g. `> 0`, `!= 0`, `>= 1`, `> 0.5`, `0 < position(...)`.
+        auto result_at_one = evaluatePositionComparison(function_name, constant, position_is_left_argument, 1);
+        const bool equivalent = result_at_one && *result_at_one && function_name != "equals";
+
+        return traverse_position(position_node, equivalent, &function_node);
+    }
+
+    return false;
+}
+
+bool MergeTreeIndexConditionText::trySearchLikePattern(
+    const String & function_name,
+    const Field & pattern,
+    bool case_insensitive,
+    bool ascii_case_folding,
+    bool allow_affix_patterns,
+    bool allow_exact_mode,
+    RPNElement & out) const
+{
+    const bool tokenizer_supported = isDictionaryScanSupported(tokenizer->getType());
+    const bool scan_enabled = getContext()->getSettingsRef()[Setting::use_text_index_like_evaluation_by_dictionary_scan];
+    const bool processors_supported = !has_postprocessor && (!has_preprocessor || (case_insensitive && preprocessor->isASCIILowerOrUpper()));
+
+    if (!tokenizer_supported || !scan_enabled || !processors_supported)
+        return false;
+
+    /// TODO(ahmadov): With a splitting tokenizer, only '%foo%', 'foo%' and '%foo' are eligible.
+    /// Add support for multiple patterns later with hint mode:
+    /// 1. Handle multiple patterns e.g. %foo bar% -> postings_pattern(%foo) && postings_pattern(bar%) && regex(%foo bar%)
+    /// 2. Handle exact tokens and patterns e.g. %foo bar baz% -> postings_exact(bar) && postings_pattern(%foo) && postings_pattern(bar%)
+    /// 3. Fall-back to the brute-force search for short patterns e.g. %a% -> reading postings for tokens containing 'a' is expensive.
+    /// 4. Fall-back to the brute-force search for other cases for now.
+    /// Follow-up:
+    /// 1. Handle more complex patterns e.g. %foo%bar% -> (postings_pattern(%foo%) && postings_pattern(%bar%)) || postings_pattern(%foo%bar%)
+    /// 2. Seek the sorted dictionary to the matching range of 'foo%' instead of scanning every block.
+    /// 3. Bypass a non-selective hint: it prunes nothing and still costs a dictionary scan.
+    auto patterns = stringLikeToPatterns(pattern, case_insensitive, /*allow_arbitrary_patterns=*/ allow_affix_patterns, ascii_case_folding);
+    const bool is_infix = isInfixPattern(pattern.safeGet<String>());
+    if (patterns.size() != 1 || (!is_infix && !allow_affix_patterns))
+        return false;
+
+    const auto is_exact = (is_infix || tokenizer->getType() == ITokenizer::Type::Array) && allow_exact_mode;
+    const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
+
+    out.function = RPNElement::FUNCTION_LIKE;
+    out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
+    return true;
+}
+
 bool MergeTreeIndexConditionText::traverseFunctionNode(
     const RPNBuilderFunctionTreeNode & function_node,
     const RPNBuilderTreeNode & argument_node,
     DataTypePtr value_type,
     Field value_field,
-    RPNElement & out) const
+    RPNElement & out,
+    bool allow_direct_read,
+    const RPNBuilderFunctionTreeNode * condition_node) const
 {
     const String function_name = function_node.getFunctionName();
     auto direct_read_mode = getDirectReadMode(function_name);
 
     /// The index knows the expression under the conversion, e.g. `m.key_<key>` in `equals(_CAST(m.key_<key>, 'String'), 'value')`.
-    const auto index_column_node = unwrapLosslessConversion(argument_node);
+    auto index_column_node = unwrapLosslessConversion(argument_node);
 
     /// The builders below tokenize a string needle or expect an index on `mapKeys` / `mapValues` / a JSON
     /// path. Partition hard, so none of them can emit a token in the pair format.
     if (tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
         return traverseMapElementKeyValueNode(function_name, index_column_node, direct_read_mode, value_type, value_field, out);
 
+    /// `arrayJoin(arr) = const` needs an element equal to the constant, like `has(arr, const)`; a row answer cannot replace it
+    bool padded = false;
+    if (auto array_join_argument = getIndexedArrayJoinArgument(index_column_node, padded); function_name == "equals" && array_join_argument)
+    {
+        index_column_node = *array_join_argument;
+        direct_read_mode = TextIndexDirectReadMode::None;
+    }
+
     auto index_column_name = index_column_node.getColumnName();
     bool has_index_column = hasIndexForColumn(index_column_name);
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
+    /// An index on an array stores individual elements, while `LIKE` and `ILIKE` match the whole array
+    /// converted to `String`. An index on `JSONAllValues` can still provide a hint for a JSON path below.
+    if (has_index_column && (function_name == "like" || function_name == "ilike")
+        && isArray(removeLowCardinalityAndNullable(index_column_node.getDAGNode()->result_type)))
+        return false;
+
     bool candidate_for_exact_mode = true;
-    if (traverseMapElementValueNode(index_column_node, value_field))
+    bool is_map_element_value = false;
+    /// The plan does not preprocess a map element, so a preprocessor index does not look up a default needle:
+    /// the atom only keeps the rewrite.
+    bool rewrite_only = false;
+    if (traverseMapElementValueNode(condition_node ? *condition_node : function_node, index_column_node, value_field))
     {
         has_index_column = true;
+        is_map_element_value = true;
+        rewrite_only = has_preprocessor && isDefaultValue(value_field.safeGet<String>(), header);
 
         /// If we use index on `mapValues(m)` for `func(m['key'], 'value')`, we can use direct read only as a hint
         /// because we have to match the specific key to the value and therefore execute a real filter.
@@ -1246,39 +1738,34 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
     else if (tryMatchNodeToJSONIndex(index_column_node, header, "JSONAllValues", json_argument_types))
     {
+        if (!canSearchJSONAllValues(index_column_node, function_name, value_type, value_field))
+            return false;
+
         has_index_column = true;
         direct_read_mode = getHintOrNoneMode();
         candidate_for_exact_mode = false;
         bool is_special_text_index_function = function_name == "hasAnyTokens" || function_name == "hasAllTokens";
+
+        /// The array phrase of `hasPhrase` is a token sequence taken verbatim. It matches the stored tokens of a string value
+        /// only without a preprocessor, which direct read does not apply to a JSON path.
+        if (function_name == "hasPhrase" && !has_preprocessor
+            && WhichDataType(removeLowCardinalityAndNullable(argument_node.getDAGNode()->result_type)).isStringOrFixedString())
+            is_special_text_index_function = true;
 
         /// Convert non-string values to their text representation to match the format produced by `JSONAllValues`.
         /// Keep array values as-is for special text index functions.
         if (!is_special_text_index_function && !WhichDataType(value_type).isStringOrFixedString())
         {
             value_field = serializeFieldAsText(value_field, value_type);
-            value_type = std::make_shared<DataTypeString>();
-        }
-    }
-
-    /// Try to parse map subcolumn reference like `map.key_<serialized_key>` for `mapValues` index.
-    if (!has_index_column && !has_map_keys_column && !has_map_values_column)
-    {
-        if (auto parsed = tryParseMapSubcolumnName(index_column_name, columns_shadowing_map_subcolumns))
-        {
-            auto & [map_column_name, _] = *parsed;
-            if (header.has(fmt::format("mapValues({})", map_column_name))
-                && value_field.getType() == Field::Types::String
-                && !isMapValueDefault(value_field.safeGet<String>(), header))
-            {
-                has_index_column = true;
-                direct_read_mode = getHintOrNoneMode();
-                candidate_for_exact_mode = false;
-            }
+            value_type = make_intrusive<DataTypeString>();
         }
     }
 
     if (!has_index_column && !has_map_keys_column && !has_map_values_column)
         return false;
+
+    if (!allow_direct_read)
+        direct_read_mode = TextIndexDirectReadMode::None;
 
     auto value_data_type = WhichDataType(value_type);
     if (!value_data_type.isStringOrFixedString() && !value_data_type.isArray())
@@ -1306,10 +1793,26 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     /// A UInt8 virtual column cannot carry the NULL a predicate returns for a NULL value, which NOT flips to true.
     const bool affix_patterns_allowed = index_column_type && !isNullableOrLowCardinalityNullable(index_column_type);
 
-    /// like/ilike optimization is only supported for splitByNonAlpha and array tokenizers.
-    static const std::unordered_set<ITokenizer::Type> like_optimization_supported_tokenizers = {
-        ITokenizer::Type::SplitByNonAlpha,
-        ITokenizer::Type::Array
+    const bool can_search_substrings
+        = tokenizer->supportsStringLike() || isDictionaryScanSupported(tokenizer->getType());
+
+    /// A needle occurs in a value iff its `%needle%` pattern matches one of the value's tokens.
+    /// `allow_hint`: for a map element or a JSON path, which the index cannot answer exactly, search the dictionary
+    /// as a hint, as `like` does.
+    auto try_search_needle_by_infix_pattern = [&](std::string_view needle, bool case_insensitive, bool ascii_case_folding, bool allow_hint)
+    {
+        /// The dictionary scan pays off only when the index replaces the predicate. For granule skipping alone,
+        /// scanning the whole dictionary can be slower than a full scan of the column.
+        if (!allow_direct_read || (!candidate_for_exact_mode && !allow_hint))
+            return false;
+
+        if (!affix_patterns_allowed || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(needle.data()), needle.size()))
+            return false;
+
+        const String pattern = "%" + escapeForLikePattern(needle) + "%";
+        return trySearchLikePattern(
+            function_name, pattern, case_insensitive, ascii_case_folding,
+            affix_patterns_allowed, candidate_for_exact_mode, out);
     };
 
     if (has_map_keys_column || has_map_values_column)
@@ -1325,26 +1828,38 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 return false;
 
             out.function = RPNElement::FUNCTION_EQUALS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
             return true;
+        };
+
+        auto make_map_like_function = [&]
+        {
+            if (trySearchLikePattern(
+                    function_name, value_field, /*case_insensitive=*/ false, /*ascii_case_folding=*/ false,
+                    affix_patterns_allowed, candidate_for_exact_mode, out))
+            {
+                return true;
+            }
+
+            return tokenizer->supportsStringLike() && make_map_function(stringLikeToTokens(value_field));
         };
 
         /// mapContainsKey* can be used only with an index defined as `mapKeys(Map(String, ...))`
         if (has_map_keys_column)
         {
             if (function_name == "mapContainsKey" || function_name == "has")
-                return make_map_function(stringToTokens(value_field));
-            if (function_name == "mapContainsKeyLike" && tokenizer->supportsStringLike())
-                return make_map_function(stringLikeToTokens(value_field));
+                return make_map_function(stringToTokens(value_field, /*compact=*/ true));
+            if (function_name == "mapContainsKeyLike")
+                return make_map_like_function();
         }
 
         /// mapContainsValue* can be used only with an index defined as `mapValues(Map(String, ...))`
         if (has_map_values_column)
         {
             if (function_name == "mapContainsValue")
-                return make_map_function(stringToTokens(value_field));
-            if (function_name == "mapContainsValueLike" && tokenizer->supportsStringLike())
-                return make_map_function(stringLikeToTokens(value_field));
+                return make_map_function(stringToTokens(value_field, /*compact=*/ true));
+            if (function_name == "mapContainsValueLike")
+                return make_map_like_function();
         }
 
         return false;
@@ -1361,12 +1876,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         ///   is disabled, i.e. `col = ''` is _not_ rewritten into `empty(col)`. The latter doesn't
         ///   use the index (because it doesn't support `empty`). For consistency, make sure `equals('')`
         ///   behaves the same.
-        if (value_field.safeGet<String>().empty())
+        if (value_field.safeGet<String>().empty() || (padded && isDefaultValue(value_field.safeGet<String>(), header)))
             return false;
 
-        auto tokens = stringToTokens(value_field);
+        auto tokens = stringToTokens(value_field, /*compact=*/ true);
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
@@ -1376,7 +1891,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         // hasAny/AllTokens funcs accept either string which will be tokenized or array of strings to be used as-is
         if (value_data_type.isString())
         {
-            search_tokens = stringToTokens(value_field);
+            if (!rewrite_only)
+                search_tokens = stringToTokens(value_field, /*compact=*/ function_name == "hasAllTokens");
         }
         else
         {
@@ -1391,15 +1907,18 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 search_tokens = postprocessor->processTokens(std::move(search_tokens));
         }
 
+        const bool keeps_absent_key_rows = rewrite_only || (is_map_element_value && absentMapValueMatches(function_name, search_tokens));
+        const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
+
         if (function_name == "hasAnyTokens")
         {
-            out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, direct_read_mode, search_tokens));
+            out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ANY_TOKENS;
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, read_mode, search_tokens));
         }
         else
         {
-            out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, search_tokens));
+            out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, search_tokens));
         }
 
         return true;
@@ -1430,7 +1949,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 if (element.getType() != Field::Types::String)
                     return false;
 
-                VectorWithMemoryTracking<String> element_tokens = stringToTokens(element);
+                VectorWithMemoryTracking<String> element_tokens = stringToTokens(element, /*compact=*/ true);
                 if (element_tokens.empty())
                     return false;
 
@@ -1440,12 +1959,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             if (function_name == "hasAny")
             {
                 out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::Any, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, direct_read_mode, std::move(tokens)));
             }
             else
             {
                 out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
             }
         }
         else
@@ -1459,7 +1978,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                     return false;
                 }
 
-                auto element_tokens = stringToTokens(element);
+                auto element_tokens = stringToTokens(element, /*compact=*/ true);
 
                 /// An element that tokenizes to nothing cannot be proven present by the index.
                 /// Bail out to keep the original predicate, same as tryPrepareSetForTextSearch does for IN.
@@ -1469,7 +1988,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                     return false;
                 }
 
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(element_tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(element_tokens)));
             }
 
             out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
@@ -1492,7 +2011,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (function_name == "hasToken" && std::ranges::any_of(value_field.safeGet<String>(), isTokenSeparator))
             return false;
 
-        auto tokens = stringToTokens(value_field);
+        auto tokens = stringToTokens(value_field, /*compact=*/ true);
         if (tokens.empty())
         {
             /// A needle without a word character is invalid: leave it to the scan, which raises or returns NULL.
@@ -1506,7 +2025,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         }
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "hasPhrase")
@@ -1526,8 +2045,19 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!supported_tokenizers.contains(tokenizer->getTokenizerExternalName()))
             return false;
 
-        /// The two sides number an element's tokens differently, so the row-level function decides alone.
-        const bool use_positions = has_positions && !indexed_column_is_array;
+        /// The position increment gap keeps a phrase matched by positions within one `Array` element.
+        const bool use_positions = has_positions;
+
+        /// Without positions, the index answers "all tokens exist" and the row-level `hasPhrase` checks adjacency.
+        /// A phrase of exactly one token has no adjacency to check, so it is the same as `hasAllTokens`, which is exact.
+        /// The count is taken before dedup: 'a a' is two tokens and still needs the row-level check.
+        /// Not for a nullable column: the `UInt8` virtual column cannot carry the NULL the predicate returns, which NOT flips to true.
+        const bool column_is_nullable = !index_column_type || isNullableOrLowCardinalityNullable(index_column_type);
+        auto exact_if_single_token = [&](const VectorWithMemoryTracking<String> & phrase_tokens)
+        {
+            if (!use_positions && candidate_for_exact_mode && !column_is_nullable && phrase_tokens.size() == 1)
+                direct_read_mode = TextIndexDirectReadMode::Exact;
+        };
 
         /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
         if (value_field.getType() == Field::Types::Array)
@@ -1546,28 +2076,24 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             if (has_postprocessor)
                 phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
 
-            std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
-            VectorWithMemoryTracking<String> unique_tokens(dedup.begin(), dedup.end());
+            exact_if_single_token(phrase_tokens);
 
             if (use_positions)
             {
-                auto query = std::make_shared<TextSearchQuery>(
-                    function_name,
-                    TextSearchMode::Phrase,
-                    direct_read_mode,
-                    std::move(unique_tokens),
-                    std::vector<OptimizedRegularExpression>{},
-                    std::move(phrase_tokens));
-
                 out.function = RPNElement::FUNCTION_HAS_PHRASE;
-                out.text_search_queries.emplace_back(std::move(query));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, direct_read_mode, std::move(phrase_tokens)));
                 return true;
             }
 
             out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-            out.text_search_queries.emplace_back(
-                std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(unique_tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, tokenizer->compactTokens(phrase_tokens)));
+            return true;
+        }
 
+        if (rewrite_only)
+        {
+            out.function = RPNElement::FUNCTION_UNKNOWN;
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, {}));
             return true;
         }
 
@@ -1576,35 +2102,18 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// When positions are available, use phrase search with positional intersection.
         if (use_positions)
         {
-            /// phrase_tokens keeps order and duplicates for positional search; unique_tokens is the
-            /// sorted distinct set used for granule-level filtering (all tokens must exist).
             VectorWithMemoryTracking<String> phrase_tokens;
             tokenizer->stringToTokens(value.data(), value.size(), phrase_tokens);
 
-            VectorWithMemoryTracking<String> unique_tokens;
+            /// Dense positions: a token the postprocessor drops leaves no gap, so 'see cat' matches 'see the cat'.
             if (has_postprocessor)
-            {
-                /// Dense positions: a token the postprocessor drops leaves no gap, so 'see cat' matches 'see the cat'.
                 phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
-                std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
-                unique_tokens = VectorWithMemoryTracking<String>(dedup.begin(), dedup.end());
-            }
-            else
-            {
-                unique_tokens = tokenizer->compactTokens(phrase_tokens);
-                std::sort(unique_tokens.begin(), unique_tokens.end());
-            }
 
-            auto query = std::make_shared<TextSearchQuery>(
-                function_name,
-                TextSearchMode::Phrase,
-                direct_read_mode,
-                std::move(unique_tokens),
-                std::vector<OptimizedRegularExpression>{},
-                std::move(phrase_tokens));
+            const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, phrase_tokens);
+            const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
 
-            out.function = RPNElement::FUNCTION_HAS_PHRASE;
-            out.text_search_queries.emplace_back(std::move(query));
+            out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_PHRASE;
+            out.text_search_queries.emplace_back(TextSearchQuery::fromPhrase(function_name, read_mode, std::move(phrase_tokens)));
             return true;
         }
 
@@ -1612,10 +2121,19 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// preprocessor and the postprocessor so the lookup tokens match what was stored in the index;
         /// in Hint mode any false positives are resolved by the row-level filter.
         /// An all-dropped phrase yields empty tokens, i.e. a query that matches nothing (consistent with hasAllTokens).
-        auto tokens = stringToTokens(value_field);
+        auto tokens = stringToTokens(value_field, /*compact=*/ true);
 
-        out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        VectorWithMemoryTracking<String> phrase_tokens;
+        tokenizer->stringToTokens(value.data(), value.size(), phrase_tokens);
+        if (has_postprocessor)
+            phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
+        exact_if_single_token(phrase_tokens);
+
+        const bool keeps_absent_key_rows = is_map_element_value && absentMapValueMatches(function_name, tokens);
+        const auto read_mode = keeps_absent_key_rows ? TextIndexDirectReadMode::None : direct_read_mode;
+
+        out.function = keeps_absent_key_rows ? RPNElement::FUNCTION_UNKNOWN : RPNElement::FUNCTION_HAS_ALL_TOKENS;
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "startsWith" || function_name == "endsWith")
@@ -1627,22 +2145,20 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         /// A needle inside a single token yields no complete token below, so evaluate it as `LIKE 'needle%'`.
         /// The needle is a literal, so escape it: any pattern is accepted below for the array tokenizer.
-        if (like_optimization_supported_tokenizers.contains(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
+        if (isDictionaryScanSupported(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
             && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
         {
             const auto & needle = value_field.safeGet<String>();
             const auto affix_pattern = is_prefix ? escapeForLikePattern(needle) + "%" : "%" + escapeForLikePattern(needle);
             auto patterns = stringLikeToPatterns(affix_pattern, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
+
             if (patterns.size() == 1 && affix_patterns_allowed)
             {
                 const auto is_exact = is_array_tokenizer && candidate_for_exact_mode;
                 const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
 
                 out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    std::make_shared<TextSearchQuery>(
-                        function_name, TextSearchMode::Any, pattern_read_mode,
-                        VectorWithMemoryTracking<String>(), std::move(patterns)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromPatterns(function_name, pattern_read_mode, std::move(patterns), automaton_budget.get()));
                 return true;
             }
         }
@@ -1652,42 +2168,17 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         auto tokens = substringToTokens(value_field, is_prefix, !is_prefix);
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     /// Currently, not all token extractors support LIKE-style matching.
     if (function_name == "like")
     {
-        /// Requires explicit opt-in via use_text_index_like_evaluation_by_dictionary_scan because scanning
-        /// the index dictionary for pattern-matching tokens has non-trivial overhead.
-        if (like_optimization_supported_tokenizers.contains(tokenizer->getType()) && !has_preprocessor && !has_postprocessor
-            && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+        if (trySearchLikePattern(
+                function_name, value_field, /*case_insensitive=*/ false, /*ascii_case_folding=*/ false,
+                affix_patterns_allowed, candidate_for_exact_mode, out))
         {
-            /// TODO(ahmadov): With a splitting tokenizer, only '%foo%', 'foo%' and '%foo' are eligible.
-            /// Add support for multiple patterns later with hint mode:
-            /// 1. Handle multiple patterns e.g. %foo bar% -> postings_pattern(%foo) && postings_pattern(bar%) && regex(%foo bar%)
-            /// 2. Handle exact tokens and patterns e.g. %foo bar baz% -> postings_exact(bar) && postings_pattern(%foo) && postings_pattern(bar%)
-            /// 3. Fall-back to the brute-force search for short patterns e.g. %a% -> reading postings for tokens containing 'a' is expensive.
-            /// 4. Fall-back to the brute-force search for other cases for now.
-            /// Follow-up:
-            /// 1. Handle more complex patterns e.g. %foo%bar% -> (postings_pattern(%foo%) && postings_pattern(%bar%)) || postings_pattern(%foo%bar%)
-            /// 2. Seek the sorted dictionary to the matching range of 'foo%' instead of scanning every block.
-            /// 3. Bypass a non-selective hint: it prunes nothing and still costs a dictionary scan.
-            const auto & like_pattern = value_field.safeGet<String>();
-            auto patterns = stringLikeToPatterns(value_field, /*case_insensitive=*/ false, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
-            const bool is_infix = isInfixPattern(like_pattern);
-            if (patterns.size() == 1 && (is_infix || affix_patterns_allowed))
-            {
-                const auto is_exact = (is_infix || is_array_tokenizer) && candidate_for_exact_mode;
-                const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : direct_read_mode;
-
-                out.function = RPNElement::FUNCTION_LIKE;
-                out.text_search_queries.emplace_back(
-                    std::make_shared<TextSearchQuery>(
-                        function_name, TextSearchMode::Any, pattern_read_mode,
-                        VectorWithMemoryTracking<String>(), std::move(patterns)));
-                return true;
-            }
+            return true;
         }
 
         /// When the like optimization is not enabled, we fallback to the HINT mode.
@@ -1697,39 +2188,24 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         VectorWithMemoryTracking<String> exact_tokens = stringLikeToTokens(value_field);
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(exact_tokens)));
         return true;
     }
-    if (function_name == "ilike" && like_optimization_supported_tokenizers.contains(tokenizer->getType())
-        && settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+    /// Tokens are matched case-sensitively, so only the dictionary scan can answer `ilike`.
+    if (function_name == "ilike")
     {
-        if (has_preprocessor && !preprocessor->isASCIILowerOrUpper())
-            return false;
-        if (has_postprocessor)
-            return false;
-
-        const auto & like_pattern = value_field.safeGet<String>();
-        auto patterns = stringLikeToPatterns(value_field, /*case_insensitive=*/ true, /*allow_arbitrary_patterns=*/ affix_patterns_allowed);
-        const bool is_infix = isInfixPattern(like_pattern);
-        if (patterns.size() == 1 && (is_infix || affix_patterns_allowed))
-        {
-            /// `getDirectReadMode` does not list `ilike`, which is served by the dictionary scan only.
-            const auto is_exact = (is_infix || is_array_tokenizer) && candidate_for_exact_mode;
-            const auto pattern_read_mode = is_exact ? TextIndexDirectReadMode::Exact : getHintOrNoneMode();
-
-            out.function = RPNElement::FUNCTION_LIKE;
-            out.text_search_queries.emplace_back(
-                std::make_shared<TextSearchQuery>(
-                    function_name, TextSearchMode::Any, pattern_read_mode,
-                    VectorWithMemoryTracking<String>(), std::move(patterns)));
-            return true;
-        }
-        return false;
+        return trySearchLikePattern(
+            function_name, value_field, /*case_insensitive=*/ true, /*ascii_case_folding=*/ false,
+            affix_patterns_allowed, candidate_for_exact_mode, out);
     }
-    if (function_name == "match" && tokenizer->supportsStringLike())
+    if ((function_name == "match" || function_name == "fullMatch") && tokenizer->supportsStringLike())
     {
-        /// Compile the pattern as `match` execution does, so an invalid regexp raises exception instead of being silently pruned.
-        const auto & pattern = value_field.safeGet<String>();
+        /// `fullMatch` is `match` with the pattern anchored at both ends, so its tokens come from the anchored form.
+        String pattern = value_field.safeGet<String>();
+        if (function_name == "fullMatch")
+            pattern = anchorRegexpToMatchWholeString(pattern);
+
+        /// Compile the pattern as the execution does, so an invalid regexp raises exception instead of being silently pruned.
         Regexps::createRegexp</*like=*/ false, /*similar_to=*/ false, /*no_capture=*/ true, /*case_insensitive=*/ false>(pattern);
 
         out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
@@ -1739,11 +2215,15 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         for (auto & tokens : tokens_for_queries)
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
 
         return true;
     }
-    if ((function_name == "multiSearchAny" || function_name == "multiSearchAnyUTF8") && tokenizer->supportsStringLike())
+    if ((function_name == "multiSearchAny"
+        || function_name == "multiSearchAnyUTF8"
+        || function_name == "multiSearchAnyCaseInsensitive"
+        || function_name == "multiSearchAnyCaseInsensitiveUTF8")
+        && can_search_substrings)
     {
         if (!value_data_type.isArray())
             return false;
@@ -1760,6 +2240,17 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             out.function = RPNElement::ALWAYS_FALSE;
             return true;
         }
+
+        const bool is_case_insensitive = function_name.starts_with("multiSearchAnyCaseInsensitive");
+
+        /// One needle only: the dictionary scan searches every block once per needle.
+        if (needles.size() == 1 && needles.front().getType() == Field::Types::String
+            && try_search_needle_by_infix_pattern(needles.front().safeGet<String>(), is_case_insensitive, /*ascii_case_folding=*/ false, /*allow_hint=*/ false))
+            return true;
+
+        /// The tokens below are matched case-sensitively.
+        if (is_case_insensitive || !tokenizer->supportsStringLike())
+            return false;
 
         /// multiSearchAny is an OR over literal substrings, so each needle becomes a separate query and the granule passes if any of them may be present.
         out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
@@ -1780,8 +2271,67 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 return false;
             }
 
-            out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+            out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         }
+        return true;
+    }
+    if (isSubstringSearchFunction(function_name) && can_search_substrings)
+    {
+        /// A needle that the function finds, i.e. `multiSearchAny` with this one needle.
+        if (value_field.getType() != Field::Types::String)
+            return false;
+
+        /// `position` finds the empty needle in every value, also in one without tokens, and `countSubstrings` counts it 0 times.
+        const auto & needle = value_field.safeGet<String>();
+        if (needle.empty())
+            return false;
+
+        const bool is_case_insensitive = function_name.starts_with("positionCaseInsensitive") || function_name.starts_with("countSubstringsCaseInsensitive");
+
+        /// The variants without `UTF8` fold the case of ASCII letters only, as the dictionary scan does. So unlike `ILIKE`,
+        /// they also take a needle with `k` or `s`, to which non-ASCII letters fold, and a non-ASCII one with `array`.
+        const bool ascii_case_folding = function_name == "positionCaseInsensitive" || function_name == "countSubstringsCaseInsensitive";
+
+        if (try_search_needle_by_infix_pattern(needle, is_case_insensitive, ascii_case_folding, /*allow_hint=*/ true))
+            return true;
+
+        /// The tokens below are matched case-sensitively.
+        if (is_case_insensitive || !tokenizer->supportsStringLike())
+            return false;
+
+        /// The tokens are taken from the preprocessed needle. They are contained in the preprocessed value only if the
+        /// preprocessor preserves substrings, which an arbitrary expression, e.g. `substring(s, 1, 10)`, does not.
+        /// An ASCII case change does.
+        if (has_preprocessor && !preprocessor->isASCIILowerOrUpper())
+            return false;
+
+        /// These functions search bytes, and neither the column nor the index validates the value as UTF-8. Every tokenizer
+        /// here except `splitByNonAlpha`, which splits by ASCII bytes, advances by the length that the first byte of
+        /// a code point declares. So a malformed leading byte right before the occurrence of the needle swallows up to
+        /// three bytes of it, e.g. `\xC2needle` is indexed with the 3-grams `\xC2nee`, `eed`, `edl`, `dle`, without `nee`.
+        /// A continuation byte is a code point of its own, and the needle is valid UTF-8, so tokenization is back in
+        /// step with the needle from its first code point that starts at the fourth byte or later. Only the tokens of
+        /// that part of the needle are required.
+        Field searched_needle = value_field;
+        if (tokenizer->getType() != ITokenizer::Type::SplitByNonAlpha)
+        {
+            if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(needle.data()), needle.size()))
+                return false;
+
+            static constexpr size_t max_swallowed_bytes = 3;
+            size_t offset = std::min(max_swallowed_bytes, needle.size());
+            while (offset < needle.size() && UTF8::isContinuationOctet(static_cast<UInt8>(needle[offset])))
+                ++offset;
+
+            searched_needle = needle.substr(offset);
+        }
+
+        auto tokens = substringToTokens(searched_needle, false, false);
+        if (tokens.empty())
+            return false;
+
+        out.function = RPNElement::FUNCTION_EQUALS;
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
     if (function_name == "multiMatchAny" && tokenizer->supportsStringLike())
@@ -1830,13 +2380,13 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             }
 
             for (auto & tokens : tokens_for_queries)
-                out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+                out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         }
         return true;
     }
     if (function_name == "has")
     {
-        auto tokens = stringToTokens(value_field);
+        auto tokens = stringToTokens(value_field, /*compact=*/ true);
 
         /// Empty needles produce no tokens that can be searched for, fall back to brute force scan.
         /// See function "equals" for a longer explanation.
@@ -1844,7 +2394,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         out.function = RPNElement::FUNCTION_EQUALS;
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
 
@@ -1901,6 +2451,28 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
     return true;
 }
 
+/// Whether the predicate of the sub-DAG may be true on the default value of its single input column,
+/// i.e. for a row with a missing map key or JSON path. Unknown if the predicate throws on the default value,
+/// e.g. `toUInt64(m['key'])` on an empty string, as in `filterResultForNotMatchedRows` for JOIN.
+static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
+{
+    const auto * input = subdag.getInputs().front();
+    ActionsDAG::IntermediateExecutionResult default_input;
+    default_input.emplace(input, ColumnWithTypeAndName(input->result_type->createColumnConstWithDefaultValue(1), input->result_type, input->result_name));
+
+    ColumnsWithTypeAndName result;
+    try
+    {
+        result = ActionsDAG::evaluatePartialResult(default_input, subdag.getOutputs(), /*input_rows_count=*/ 1);
+    }
+    catch (const Exception &)
+    {
+        return true;
+    }
+
+    return !result.front().column || result.front().column->getBool(0);
+}
+
 bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const
 {
     /// Here we check whether we can use index defined for `mapKeys(m)` for functions like `func(arrayElement(m, 'const_key'), ...)`.
@@ -1917,6 +2489,11 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
         || !WhichDataType(removeLowCardinalityAndNullable(dag_node->result_type)).isUInt8())
         return false;
 
+    /// The result on the default value decides for every row without the key, so no function in the expression
+    /// may return another value on each evaluation.
+    if (!VirtualColumnUtils::isDeterministicInScopeOfQuery(dag_node))
+        return false;
+
     auto subdag = ActionsDAG::cloneSubDAG({dag_node}, true);
     auto required_columns = subdag.getRequiredColumns();
     const auto & outputs = subdag.getOutputs();
@@ -1925,7 +2502,6 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
         return false;
 
     auto required_column = required_columns.front();
-    auto output_column_name = outputs.front()->result_name;
 
     std::optional<String> key_const_value;
 
@@ -1973,7 +2549,7 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
     else
     {
         /// Try to parse map subcolumn reference like `map.key_<serialized_key>`.
-        auto parsed = tryParseMapSubcolumnName(required_column.name, columns_shadowing_map_subcolumns);
+        auto parsed = tryParseMapSubcolumnName(required_column.name, is_column_shadowing_map_subcolumn);
         if (!parsed)
             return false;
 
@@ -1987,22 +2563,30 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
     if (!key_const_value.has_value())
         return false;
 
+    /// A preprocessor sees the lookup as a `String`, which can map it to a token the `FixedString` key never stored.
+    if (indexed_fixed_string_size && has_preprocessor)
+        return false;
+
+    /// The key compares as a value of the key type, so a `FixedString(N)` key is looked up padded to N bytes.
+    const FixedStringNeedleContext key_padding_context{
+        .semantics = FixedStringPaddingSemantics::BothStripped,
+        .indexed_fixed_string_size = indexed_fixed_string_size,
+        .padding_never_in_terms = false,
+    };
+    if (!tryNormalizeNeedlePadding(*key_const_value, /*needle_is_fixed_string=*/ false, key_padding_context))
+        return false;
+
     if (!prepareSetsForDefaultValueEvaluation(subdag, getContext()))
         return false;
 
     /// Evaluate function on the empty map. Empty map will return default value for any key.
-    Block block{{required_column.type->createColumnConstWithDefaultValue(1), required_column.type, required_column.name}};
-    ExpressionActions actions(std::move(subdag));
-    actions.execute(block);
-    const auto & result_column = block.getByName(output_column_name).column;
-
     /// If the function returns true for the empty map, we cannot use index.
-    if (result_column->getBool(0))
+    if (mayBeTrueOnDefaultValue(subdag))
         return false;
 
-    auto tokens = stringToTokens(std::string_view(*key_const_value));
+    auto tokens = stringToTokens(std::string_view(*key_const_value), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>("mapContainsKey", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens("mapContainsKey", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
     return true;
 }
 
@@ -2028,7 +2612,7 @@ std::optional<String> MergeTreeIndexConditionText::tryGetMapElementKeyForIndexCo
     }
 
     /// `m['key']` after the subcolumn rewrite (`optimize_functions_to_subcolumns`).
-    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), columns_shadowing_map_subcolumns);
+    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), is_column_shadowing_map_subcolumn);
     if (!parsed)
         return std::nullopt;
 
@@ -2072,8 +2656,94 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyValueNode(
     tokens.push_back(KeyValuePairsTokenizer::encodeToken(*key, value, /*is_duplicate=*/ false));
 
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(
-        std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
+    return true;
+}
+
+/// The values `x` is compared with: the set of `x IN set`, or the constant array of `has(array, x)`. One column per
+/// component of a tuple `x`. Nothing if the values are not known.
+static std::optional<Columns> tryGetSetElements(const RPNBuilderTreeNode & set_node, const String & function_name)
+{
+    Columns columns;
+
+    if (function_name == "has")
+    {
+        if (!set_node.isConstant())
+            return std::nullopt;
+
+        const ColumnPtr array = set_node.getConstantColumn().column;
+        const auto * array_data = checkAndGetColumnConstData<ColumnArray>(array.get());
+        if (!array_data)
+            return std::nullopt;
+
+        columns.push_back(recursiveRemoveLowCardinality(array_data->getDataPtr()));
+    }
+    else
+    {
+        auto future_set = set_node.tryGetPreparedSet();
+        if (!future_set)
+            return std::nullopt;
+
+        auto prepared_set = future_set->buildOrderedSetInplace(set_node.getContext());
+        if (!prepared_set || !prepared_set->hasExplicitSetElements())
+            return std::nullopt;
+
+        columns = prepared_set->getSetElements();
+    }
+
+    /// A tuple may arrive packed into one column.
+    if (columns.size() == 1 && isTuple(columns.front()->getDataType()))
+        columns = typeid_cast<const ColumnTuple &>(*columns.front()).getColumnsCopy();
+
+    return columns;
+}
+
+bool MergeTreeIndexConditionText::traverseMapElementKeyValueSetNode(
+    const RPNBuilderTreeNode & lhs,
+    const RPNBuilderTreeNode & rhs,
+    const String & function_name,
+    RPNElement & out) const
+{
+    /// Also rejects a tuple left-hand side: a token union cannot bind its other components.
+    auto key = tryGetMapElementKeyForIndexColumn(lhs);
+    if (!key)
+        return false;
+
+    auto columns = tryGetSetElements(rhs, function_name);
+    if (!columns || columns->size() != 1)
+        return false;
+
+    auto set_column_ptr = recursiveRemoveLowCardinality(columns->front());
+    const auto & set_column = *set_column_ptr;
+
+    /// `FixedString` needs the padding normalization of the generic path, `Nullable` carries NULL elements.
+    if (!WhichDataType(set_column.getDataType()).isString())
+        return false;
+
+    VectorWithMemoryTracking<String> tokens;
+    tokens.reserve(set_column.size());
+
+    for (size_t row = 0; row < set_column.size(); ++row)
+    {
+        std::string_view value = set_column.getDataAt(row);
+
+        /// `m['key'] = ''` also holds for the rows that do not have the key and therefore have no token.
+        if (value.empty())
+            return false;
+
+        /// `m['key']` is the key's first occurrence.
+        tokens.push_back(KeyValuePairsTokenizer::encodeToken(*key, value, /*is_duplicate=*/ false));
+    }
+
+    /// A token-less query becomes an always-true virtual column; an empty set matches no row.
+    if (tokens.empty())
+    {
+        out.function = RPNElement::ALWAYS_FALSE;
+        return true;
+    }
+
+    out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
     return true;
 }
 
@@ -2113,8 +2783,7 @@ bool MergeTreeIndexConditionText::traverseMapContainsKeyValueNode(
 
     const auto function_name = function_node.getFunctionName();
     out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, getDirectReadMode(function_name), std::move(tokens)));
     return true;
 }
 
@@ -2133,23 +2802,102 @@ bool MergeTreeIndexConditionText::hasIndexForMapElementValue(const RPNBuilderTre
     }
 
     /// Handle `map.key_<serialized_key>` subcolumn form.
-    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), columns_shadowing_map_subcolumns);
+    auto parsed = tryParseMapSubcolumnName(node.getColumnName(), is_column_shadowing_map_subcolumn);
     if (!parsed)
         return false;
     auto & [map_column_name, serialized_key] = *parsed;
-    return header.has(fmt::format("mapValues({})", map_column_name));
+    return hasIndexForColumn(fmt::format("mapValues({})", map_column_name));
 }
 
-bool MergeTreeIndexConditionText::traverseMapElementValueNode(const RPNBuilderTreeNode & index_column_node, const Field & const_value) const
+bool MergeTreeIndexConditionText::traverseMapElementValueNode(
+    const RPNBuilderFunctionTreeNode & function_node,
+    const RPNBuilderTreeNode & index_column_node,
+    const Field & const_value) const
 {
     /// Here we check whether we can use index defined for `mapValues(m)`
     /// for functions like `func(arrayElement(m, 'const_key'), ...)`.
     /// If index can be used, than we can analyze the index as for scalar string column
     /// because `arrayElement(m, 'const_key')` projects Array(String) to String.
-    if (const_value.getType() != Field::Types::String || isMapValueDefault(const_value.safeGet<String>(), header))
+    if (const_value.getType() != Field::Types::String)
         return false;
 
-    return hasIndexForMapElementValue(index_column_node);
+    /// A default needle can match a row without the key; absentMapValueMatches keeps such rows.
+    const auto function_name = function_node.getFunctionName();
+    const bool is_rewritten_token_search = function_name == "hasAnyTokens" || function_name == "hasAllTokens" || function_name == "hasPhrase";
+    if (!is_rewritten_token_search && isDefaultValue(const_value.safeGet<String>(), header))
+        return false;
+
+    if (!hasIndexForMapElementValue(index_column_node))
+        return false;
+
+    /// The plan applies the index tokenizer and postprocessor to these only when the index takes them.
+    if (is_rewritten_token_search || function_name == "hasToken")
+        return true;
+
+    /// A map element reads the value type's default for a key the map does not hold, while the index
+    /// stores terms only for the elements it does hold.
+    const auto * function_dag_node = function_node.getDAGNode();
+    const auto * element_dag_node = index_column_node.getDAGNode();
+
+    if (!function_dag_node || !element_dag_node
+        || !function_dag_node->function_base || !function_dag_node->isDeterministic()
+        || !WhichDataType(removeLowCardinalityAndNullable(function_dag_node->result_type)).isUInt8())
+        return false;
+
+    /// `hasIndexForMapElementValue` matched this index, so its single expression is `mapValues(m)`.
+    const auto * map_values_type = typeid_cast<const DataTypeArray *>(header.getByPosition(0).type.get());
+    if (!map_values_type)
+        return false;
+
+    ActionsDAG::NodeMapping copy_map;
+    auto subdag = ActionsDAG::cloneSubDAG({function_dag_node}, copy_map, /*remove_aliases=*/ true);
+
+    auto copied_element = copy_map.find(element_dag_node);
+    if (copied_element == copy_map.end() || subdag.getOutputs().size() != 1)
+        return false;
+
+    /// The value is the map value type's default, but the type is the map element's own, which a
+    /// Nullable key widens to Nullable without an absent key reading NULL.
+    const auto * element_node = copied_element->second;
+    ColumnWithTypeAndName default_element
+    {
+        element_node->result_type->createColumnConst(1, map_values_type->getNestedType()->getDefault()),
+        element_node->result_type,
+        element_node->result_name,
+    };
+
+    /// `substitute` leaves a replaced INPUT in `inputs`, where `getRequiredColumns` still finds it.
+    if (element_node->type == ActionsDAG::ActionType::INPUT)
+        subdag.substituteInputForConsumersOnly(element_node->result_name, default_element);
+    else
+        subdag.substitute({{element_node, default_element}});
+
+    subdag.removeUnusedActions(/*allow_remove_inputs=*/ true);
+
+    if (!subdag.getRequiredColumns().empty())
+        return false;
+
+    if (!prepareSetsForDefaultValueEvaluation(subdag, getContext()))
+        return false;
+
+    auto output_column_name = subdag.getOutputs().front()->result_name;
+
+    Block block;
+    size_t num_rows = 1;
+    ExpressionActions actions(std::move(subdag));
+    try
+    {
+        actions.execute(block, num_rows);
+    }
+    catch (const Exception &)
+    {
+        /// Unknown if the predicate throws on the default, e.g. a `CAST` that drops `Nullable` on NULL.
+        return false;
+    }
+    const auto & result_column = block.getByName(output_column_name).column;
+
+    /// A Nullable map value type defaults to NULL, for which the function is NULL and not true.
+    return result_column->isNullAt(0) || !result_column->getBool(0);
 }
 
 bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
@@ -2166,6 +2914,9 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
         || !WhichDataType(removeLowCardinalityAndNullable(dag_node->result_type)).isUInt8())
         return false;
 
+    if (!VirtualColumnUtils::isDeterministicInScopeOfQuery(dag_node))
+        return false;
+
     auto subdag = ActionsDAG::cloneSubDAG({dag_node}, true);
     auto required_columns = subdag.getRequiredColumns();
     const auto & outputs = subdag.getOutputs();
@@ -2173,8 +2924,7 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
     if (required_columns.size() != 1 || outputs.size() != 1)
         return false;
 
-    auto required_column = required_columns.front();
-    auto output_column_name = outputs.front()->result_name;
+    const auto & required_column = required_columns.front();
 
     /// Try to match the required column to a JSON subcolumn with JSONAllPaths index.
     auto json_info = tryMatchJSONSubcolumnToIndex(required_column.name, header, "JSONAllPaths", json_argument_types);
@@ -2187,20 +2937,27 @@ bool MergeTreeIndexConditionText::traverseJSONSubcolumnKeyNode(
     /// Evaluate the function on a default column value.
     /// If the function returns true for the default value (what we'd get when the path is missing),
     /// we cannot safely skip the granule.
-    Block block{{required_column.type->createColumnConstWithDefaultValue(1),
-                 required_column.type, required_column.name}};
-    ExpressionActions actions(std::move(subdag));
-    actions.execute(block);
-    const auto & result_column = block.getByName(output_column_name).column;
-
-    if (result_column->getBool(0))
+    if (mayBeTrueOnDefaultValue(subdag))
         return false;
 
-    auto tokens = stringToTokens(Field(json_info->path));
+    auto tokens = stringToTokens(Field(json_info->path), /*compact=*/ true);
     out.function = RPNElement::FUNCTION_EQUALS;
-    out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(
-        "JSONPathExists", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
+    out.text_search_queries.emplace_back(TextSearchQuery::fromTokens("JSONPathExists", TextSearchMode::All, getHintOrNoneMode(), std::move(tokens)));
     return true;
+}
+
+std::optional<RPNBuilderTreeNode> MergeTreeIndexConditionText::getIndexedArrayJoinArgument(const RPNBuilderTreeNode & node, bool & padded) const
+{
+    auto argument = node.getArrayJoinArgument();
+    if (!argument || hasIndexForColumn(argument->getColumnName()))
+        return argument;
+    if (!argument->isFunction() || argument->toFunctionNode().getFunctionName() != "emptyArrayToSingle")
+        return std::nullopt;
+    auto array = argument->toFunctionNode().getArgumentAt(0);
+    if (!hasIndexForColumn(array.getColumnName()))
+        return std::nullopt;
+    padded = true;
+    return array;
 }
 
 bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
@@ -2209,10 +2966,22 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     const String & function_name,
     RPNElement & out) const
 {
+    /// Tokens frozen here are never revisited, so a set that keeps changing under the query cannot be
+    /// used. See `FutureSet::isMutableDuringQuery` and `prepareSetsForDefaultValueEvaluation`.
+    if (auto future_set = rhs.tryGetPreparedSet(); future_set && future_set->isMutableDuringQuery())
+        return false;
+
+    /// The generic path below tokenizes elements as strings, which never yields a pair token.
+    if (tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
+        return traverseMapElementKeyValueSetNode(lhs, rhs, function_name, out);
+
     std::optional<size_t> set_key_position;
 
     /// `m['key']` answered by a `mapValues(m)` index: an absent key reads the value type's default.
     bool has_index_for_map_element_value = false;
+    /// The index is built on the argument itself, not on `mapValues` of its map, the array of `arrayJoin` or a JSON path.
+    bool has_index_for_argument = false;
+    bool padded = false;
 
     auto has_index = [&](const RPNBuilderTreeNode & argument)
     {
@@ -2222,11 +2991,26 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             has_index_for_map_element_value = true;
             return true;
         }
-        return hasIndexForColumn(node.getColumnName())
-            || tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types);
+        /// `arrayJoin(arr) IN (set)` needs an element in the set, like `hasAny(arr, set)`
+        if (getIndexedArrayJoinArgument(node, padded))
+            return true;
+        if (hasIndexForColumn(node.getColumnName()))
+        {
+            has_index_for_argument = true;
+            return true;
+        }
+        if (!tryMatchNodeToJSONIndex(node, header, "JSONAllValues", json_argument_types))
+            return false;
+        bool is_cast_to_string = false;
+        const auto * path_node = getJSONPathUnderCast(node, is_cast_to_string);
+        return path_node
+            && (!readsDynamicOrVariantValues(*path_node->result_type)
+                || (is_cast_to_string && castToStringMatchesIndexText(*path_node->result_type, getContext())));
     };
 
-    if (lhs.isFunction() && lhs.toFunctionNode().getFunctionName() == "tuple")
+    const bool lhs_is_tuple = lhs.isFunction() && lhs.toFunctionNode().getFunctionName() == "tuple";
+
+    if (lhs_is_tuple)
     {
         const auto function = lhs.toFunctionNode();
         auto arguments_size = function.getArgumentsSize();
@@ -2254,34 +3038,23 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     if (!set_key_position.has_value())
         return false;
 
-    auto future_set = rhs.tryGetPreparedSet();
-    if (!future_set)
+    auto columns = tryGetSetElements(rhs, function_name);
+    if (!columns || *set_key_position >= columns->size())
         return false;
 
-    auto prepared_set = future_set->buildOrderedSetInplace(rhs.getContext());
-    if (!prepared_set || !prepared_set->hasExplicitSetElements())
-        return false;
+    const auto & set_column = *(*columns)[*set_key_position];
 
-    Columns columns = prepared_set->getSetElements();
-    /// Set columns with tuple may be unpacked. Unpack them here to get the correct column index.
-    if (columns.size() == 1 && isTuple(columns.front()->getDataType()))
-        columns = typeid_cast<const ColumnTuple &>(*columns.front()).getColumnsCopy();
-
-    if (*set_key_position >= columns.size())
-        return false;
-
-    const auto & set_column = *columns[*set_key_position];
-
-    /// With setting `transform_null_in = 1`, the IN set can be nullable.
+    /// With setting `transform_null_in = 1`, the IN set can be nullable, and so can the array of `has`.
     const auto * set_column_nullable = typeid_cast<const ColumnNullable *>(&set_column);
     const auto & set_column_values = set_column_nullable ? set_column_nullable->getNestedColumn() : set_column;
 
     if (!WhichDataType(set_column_values.getDataType()).isStringOrFixedString())
         return false;
 
-    size_t total_row_count = prepared_set->getTotalRowCount();
+    size_t total_row_count = set_column.size();
     const bool set_is_fixed_string = WhichDataType(set_column_values.getDataType()).isFixedString();
     /// `IN` casts the value to the set's type, so a `FixedString` on either side drops trailing zero bytes like `equals`.
+    /// `has` with a constant array compares the bytes as they are, which only matches a subset of these.
     const bool has_fixed_string = set_is_fixed_string || indexed_fixed_string_size.has_value();
     const FixedStringNeedleContext context{
         .semantics = FixedStringPaddingSemantics::BothStripped,
@@ -2289,6 +3062,19 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         .padding_never_in_terms = !has_preprocessor && tokenizerSplitsAtZeroByte(tokenizer->getType()),
     };
     String normalized;
+
+    /// With the `array` tokenizer and no processors an element is one token, so `x IN (...)` is the union of their
+    /// posting lists: one `Any` query, read exactly. The original predicate is still needed for the other components
+    /// of a tuple, the key of `m['key']`, the row of `arrayJoin` or a JSON path. A set from a subquery has no AST for
+    /// the parts without a materialized index, so direct read skips it, see `convertSetColumnToAST`. A `UInt8` virtual
+    /// column cannot carry the NULL that `IN` returns for a NULL value, so a nullable left-hand side is not read exactly.
+    /// `has` returns 0 for a NULL value, but compares a `FixedString` with its padding, so it can match fewer rows.
+    const auto * lhs_dag_node = lhs.getDAGNode();
+    const bool lhs_can_be_null = !lhs_dag_node || isNullableOrLowCardinalityNullable(lhs_dag_node->result_type);
+    const bool union_is_exact = function_name == "has" ? !has_fixed_string : !lhs_can_be_null;
+    const bool read_exactly = total_row_count != 0 && !lhs_is_tuple && union_is_exact && has_index_for_argument
+        && getDirectReadMode(function_name) == TextIndexDirectReadMode::Exact;
+    VectorWithMemoryTracking<String> union_tokens;
 
     for (size_t row = 0; row < total_row_count; ++row)
     {
@@ -2316,7 +3102,7 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         /// Reject the index usage when there is an empty string in the set.
         /// The condition with such a predicate will be always true on granule.
         /// See MergeTreeIndexGranuleText::hasAllQueryTokensOrEmpty.
-        if (element.empty() || (has_index_for_map_element_value && isMapValueDefault(element, header)))
+        if (element.empty() || ((has_index_for_map_element_value || padded) && isDefaultValue(element, header)))
         {
             out.text_search_queries.clear();
             return false;
@@ -2325,7 +3111,7 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         /// Apply preprocessor + tokenizer + postprocessor so set elements use the same
         /// tokens that were stored in the index. Skipping the postprocessor here would
         /// produce false negatives for postprocessors like lower(), stem(), etc.
-        VectorWithMemoryTracking<String> tokens = stringToTokens(element);
+        VectorWithMemoryTracking<String> tokens = stringToTokens(element, /*compact=*/ true);
 
         /// An element that tokenizes to nothing cannot be proven present by the index.
         /// Bail out to keep the original predicate.
@@ -2335,9 +3121,24 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
             return false;
         }
 
-        out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
+        if (read_exactly)
+        {
+            chassert(tokens.size() == 1);
+            union_tokens.push_back(std::move(tokens.front()));
+            continue;
+        }
+
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::All, TextIndexDirectReadMode::None, std::move(tokens)));
     }
 
+    if (read_exactly)
+    {
+        out.function = RPNElement::FUNCTION_HAS_ANY_TOKENS;
+        out.text_search_queries.emplace_back(TextSearchQuery::fromTokens(function_name, TextSearchMode::Any, TextIndexDirectReadMode::Exact, std::move(union_tokens)));
+        return true;
+    }
+
+    out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
     return true;
 }
 

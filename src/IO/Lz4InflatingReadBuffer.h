@@ -28,6 +28,7 @@ private:
     LZ4F_dctx* dctx{};
 
     bool in_eof = false;
+    bool at_frame_boundary = true; /// No frame has started, so empty input is valid.
 };
 
 }

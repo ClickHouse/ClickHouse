@@ -32,7 +32,7 @@ public:
     /// Return vector of indexes of filtered paths.
     static void filterOutProcessedAndFailed(
         std::vector<std::string> & paths,
-        const std::filesystem::path & zk_path_,
+        const std::string & zk_path_,
         const std::string & zookeeper_name_,
         LoggerPtr log_);
 
@@ -42,10 +42,6 @@ public:
 
 private:
     std::pair<bool, FileStatus::State> setProcessingImpl() override;
-
-    void debugFinalizeProcessed() override;
-    void debugFinalizeFailed() override;
-    void debugFinalizeResetProcessing() override;
 
     void prepareProcessedRequestsImpl(Coordination::Requests & requests, LastProcessedFileInfoMapPtr created_nodes) override;
     SetProcessingResponseIndexes prepareProcessingRequestsImpl(Coordination::Requests & requests, const std::string & processing_id) override;

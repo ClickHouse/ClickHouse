@@ -1,5 +1,4 @@
 -- Freeze some settings to produce stable query plans
-SET enable_analyzer=1;
 SET enable_parallel_replicas=0;
 SET join_algorithm = 'hash,parallel_hash';
 SET query_plan_optimize_join_order_algorithm='greedy';
@@ -19,7 +18,7 @@ SYSTEM FLUSH LOGS system.query_log;
 
 SELECT ProfileEvents['RuntimeFilterRowsChecked'], ProfileEvents['RuntimeFilterRowsSkipped']
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE AND type = 'QueryFinish' AND log_comment = 'Q1';
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE AND type = 'QueryFinish' AND log_comment = 'Q1';
 
 
 SELECT '============ Filter key count less than exact values limit';
@@ -34,4 +33,4 @@ SYSTEM FLUSH LOGS system.query_log;
 
 SELECT ProfileEvents['RuntimeFilterRowsChecked'], ProfileEvents['RuntimeFilterRowsSkipped']
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE AND type = 'QueryFinish' AND log_comment = 'Q2';
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE AND type = 'QueryFinish' AND log_comment = 'Q2';

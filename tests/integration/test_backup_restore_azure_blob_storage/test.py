@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 
+import datetime
 import io
 import os
+import re
 import time
+import uuid
 
 import pytest
-from azure.storage.blob import BlobServiceClient
+from azure.storage.blob import (
+    AccountSasPermissions,
+    BlobServiceClient,
+    ResourceTypes,
+    generate_account_sas,
+)
 
 from helpers.cluster import ClickHouseCluster
 
@@ -50,6 +58,7 @@ def generate_cluster_def(port):
                 <min_upload_part_size>100000</min_upload_part_size>
                 <max_single_download_retries>10</max_single_download_retries>
                 <max_single_read_retries>10</max_single_read_retries>
+                <persistent_removal_log>true</persistent_removal_log>
             </blob_storage_disk>
             <hdd>
                 <type>local</type>
@@ -97,6 +106,7 @@ def generate_cluster_def_legacy_native_copy(port):
                 <container_name>cont</container_name>
                 <skip_access_check>false</skip_access_check>
                 <use_native_copy>true</use_native_copy>
+                <persistent_removal_log>true</persistent_removal_log>
             </blob_storage_disk_legacy_native_copy>
         </disks>
         <policies>
@@ -139,6 +149,7 @@ def generate_cluster_def_native_copy(port):
                 <container_name>cont</container_name>
                 <skip_access_check>false</skip_access_check>
                 <use_native_copy>true</use_native_copy>
+                <persistent_removal_log>true</persistent_removal_log>
             </blob_storage_disk_native_copy>
         </disks>
         <policies>
@@ -748,7 +759,9 @@ def test_backup_restore_correct_block_ids(cluster):
         CREATE TABLE test_simple_merge_tree(key UInt64, data String)
         Engine = MergeTree()
         ORDER BY tuple()
-        SETTINGS storage_policy='blob_storage_policy', serialization_info_version = 'basic', default_compression_codec = 'LZ4'""",
+        -- min_bytes_for_full_part_storage = 0: the test inspects the `data.bin` blob of the backup, and on
+        -- object storage a small part is in packed storage by default, with no separate `data.bin`.
+        SETTINGS storage_policy='blob_storage_policy', serialization_info_version = 'basic', default_compression_codec = 'LZ4', min_bytes_for_full_part_storage = 0""",
     )
     data_query = "SELECT number, repeat('a', 100) FROM numbers(1000)"
     azure_query(
@@ -941,6 +954,65 @@ def test_backup_legacy_disk_endpoint_settings_loaded(cluster):
     azure_query(node, "DROP TABLE test_legacy_native_copy_restored")
 
 
+def test_connection_string_secrets_not_logged(cluster):
+    # The disk is configured by an account key connection string, which is also its description. The
+    # backup uses a SAS connection string, which the SDK appends to the blob service url as its query.
+    node = cluster.instances["node_legacy_native_copy"]
+    sas = generate_account_sas(
+        "devstoreaccount1",
+        "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
+        resource_types=ResourceTypes(service=True, container=True, object=True),
+        permission=AccountSasPermissions(
+            read=True, write=True, delete=True, list=True, add=True, create=True
+        ),
+        expiry=datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(hours=1),
+    )
+    # URL-encoded, so it has no grep metacharacters.
+    sig = sas.split("sig=")[1].split("&")[0]
+    connection_string = f"BlobEndpoint={cluster.env_variables['AZURITE_STORAGE_ACCOUNT_URL']};SharedAccessSignature={sas}"
+
+    azure_query(node, "DROP TABLE IF EXISTS test_secrets_not_logged SYNC")
+    azure_query(
+        node,
+        "CREATE TABLE test_secrets_not_logged(key UInt64, data String) Engine = MergeTree() ORDER BY tuple() SETTINGS storage_policy='blob_storage_policy_legacy_native_copy'",
+    )
+    azure_query(node, "INSERT INTO test_secrets_not_logged VALUES (1, 'a')")
+
+    backup_destination = (
+        f"AzureBlobStorage('{connection_string}', 'cont', '{new_backup_name()}')"
+    )
+    azure_query(node, f"BACKUP TABLE test_secrets_not_logged TO {backup_destination}")
+    azure_query(node, "DROP TABLE IF EXISTS test_secrets_not_logged_restored")
+    azure_query(
+        node,
+        f"RESTORE TABLE test_secrets_not_logged AS test_secrets_not_logged_restored FROM {backup_destination}",
+    )
+    assert (
+        azure_query(node, "SELECT * from test_secrets_not_logged_restored") == "1\ta\n"
+    )
+
+    function = f"azureBlobStorage('{connection_string}', 'cont', 'test_secrets_not_logged.csv'"
+    azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION {function}, 'CSV', 'auto', 'x UInt64') SELECT 42 SETTINGS azure_truncate_on_insert = 1",
+    )
+    assert azure_query(node, f"SELECT * FROM {function})") == "42\n"
+    sources = azure_query(
+        node,
+        "SELECT source FROM system.schema_inference_cache WHERE source LIKE '%test_secrets_not_logged.csv'",
+    )
+    assert sources != "" and sig not in sources
+
+    assert node.contains_in_log("BackupWriterAzureBlobStorage: Source description")
+    assert node.contains_in_log("BackupReaderAzureBlobStorage: Source description")
+    assert not node.contains_in_log("Source description.*Eby8vdM02xNO")
+    assert not node.contains_in_log(f"Source description.*{sig}")
+
+    azure_query(node, "DROP TABLE test_secrets_not_logged")
+    azure_query(node, "DROP TABLE test_secrets_not_logged_restored")
+
+
 def test_reload_config_keeps_azure_endpoint_settings(cluster):
     # use_native_copy=true must survive SYSTEM RELOAD CONFIG (settings reloaded, not dropped).
     node = cluster.instances["node_native_copy"]
@@ -980,3 +1052,103 @@ def test_reload_config_keeps_azure_endpoint_settings(cluster):
     azure_query(node, "DROP TABLE test_reload_native_copy")
     azure_query(node, "DROP TABLE test_reload_native_copy_r1")
     azure_query(node, "DROP TABLE test_reload_native_copy_r2")
+
+
+def test_restore_incremental_downloads_each_pack_once(cluster):
+    # RESTORE from Azure downloads each pack of a backup and of its base once, and reads members from there.
+    # Red if BackupPackDownloads != the number of pack objects, if a Log file that grew since the base restores wrong, if
+    # the downloaded packs bypass their temporary data scope, or if they outlive the restore.
+    node = cluster.instances["node"]
+    port = cluster.env_variables["AZURITE_PORT"]
+    connection_string = cluster.env_variables["AZURITE_CONNECTION_STRING"]
+    name = "test_restore_downloads_each_pack_once"
+    log_table = f"{name}_log"
+    backups = [new_backup_name(), new_backup_name()]
+    small_parts = {
+        "max_block_size": 100,
+        "max_insert_block_size": 100,
+        "min_insert_block_size_rows": 0,
+        "min_insert_block_size_bytes": 0,
+        "max_insert_threads": 1,
+    }
+
+    def insert(start):
+        azure_query(
+            node,
+            f"INSERT INTO {name} SELECT number, toString(number) FROM numbers({start}, 3000)",
+            settings=small_parts,
+        )
+        # A Log table's files grow on insert, so the incremental backup stores only their new bytes.
+        azure_query(
+            node,
+            f"INSERT INTO {log_table} SELECT number, toString(number) FROM numbers({start}, 3000)",
+        )
+
+    def destination(backup):
+        return f"AzureBlobStorage('{connection_string}', 'cont', '{backup}')"
+
+    for table in (name, log_table):
+        azure_query(node, f"DROP TABLE IF EXISTS {table} SYNC")
+        azure_query(node, f"DROP TABLE IF EXISTS {table}_restored SYNC")
+    azure_query(
+        node,
+        f"CREATE TABLE {name} (a UInt64, s String) ENGINE=MergeTree ORDER BY a "
+        "SETTINGS min_bytes_for_wide_part=0, min_bytes_for_full_part_storage=0",
+    )
+    azure_query(node, f"SYSTEM STOP MERGES {name}")
+    azure_query(node, f"CREATE TABLE {log_table} (a UInt64, s String) ENGINE=Log")
+    insert(0)
+    azure_query(
+        node,
+        f"BACKUP TABLE {name}, TABLE {log_table} TO {destination(backups[0])} SETTINGS backup_use_packed_format=1",
+    )
+    insert(3000)
+    azure_query(
+        node,
+        f"BACKUP TABLE {name}, TABLE {log_table} TO {destination(backups[1])} "
+        f"SETTINGS backup_use_packed_format=1, base_backup={destination(backups[0])}",
+    )
+
+    manifest = get_azure_file_content(f"{backups[1]}/.backup", port)
+    files = re.findall(r"<file>.*?</file>", manifest, re.S)
+    assert any("<base_size>" in f and "<packed>true</packed>" in f for f in files), "no packed file grew"
+    container_client = BlobServiceClient.from_connection_string(
+        connection_string.replace("azurite1", "127.0.0.1")
+    ).get_container_client("cont")
+    pack_sizes = [
+        blob.size
+        for backup in backups
+        for blob in container_client.list_blobs(name_starts_with=f"{backup}/packs_")
+    ]
+    assert len(pack_sizes) >= 2, pack_sizes
+
+    temporary_files_query = "SELECT value FROM system.metrics WHERE metric = 'TemporaryFilesForBackupPacks'"
+    temporary_files_before = azure_query(node, temporary_files_query)
+    query_id = uuid.uuid4().hex
+    node.query(
+        f"RESTORE TABLE {name} AS {name}_restored, TABLE {log_table} AS {log_table}_restored "
+        f"FROM {destination(backups[1])}",
+        query_id=query_id,
+    )
+    for table in (name, log_table):
+        expected = azure_query(node, f"SELECT count(), sum(sipHash64(*)) FROM {table}")
+        assert azure_query(node, f"SELECT count(), sum(sipHash64(*)) FROM {table}_restored") == expected, table
+
+    azure_query(node, "SYSTEM FLUSH LOGS query_log")
+    downloads, download_bytes = map(
+        int,
+        azure_query(
+            node,
+            "SELECT ProfileEvents['BackupPackDownloads'], ProfileEvents['BackupPackDownloadBytes'] "
+            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'",
+        ).split(),
+    )
+    assert downloads == len(pack_sizes), f"downloads={downloads} pack_sizes={pack_sizes}"
+    # The downloaded packs are written to their scope in the query's temporary data, which counts their bytes.
+    assert download_bytes == sum(pack_sizes), f"download_bytes={download_bytes} pack_sizes={pack_sizes}"
+    # The files are released with the backup at the end of the restore.
+    assert azure_query(node, temporary_files_query) == temporary_files_before
+
+    for table in (name, log_table):
+        azure_query(node, f"DROP TABLE {table} SYNC")
+        azure_query(node, f"DROP TABLE {table}_restored SYNC")

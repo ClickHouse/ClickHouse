@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 Выполняет Prometheus-запрос по данным из таблицы TimeSeries.
 
-## Синтаксис
+## Синтаксис {#syntax}
 
 ```sql
 prometheusQuery('db_name', 'time_series_table', 'promql_query', evaluation_time)
@@ -18,50 +18,66 @@ prometheusQuery(db_name.time_series_table, 'promql_query', evaluation_time)
 prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 ```
 
-## Аргументы
+## Аргументы {#arguments}
 
 * `db_name` - Имя базы данных, в которой находится таблица TimeSeries.
 * `time_series_table` - Имя таблицы TimeSeries.
 * `promql_query` - Запрос, написанный в [синтаксисе PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/).
-* `evaluation_time - Временная метка вычисления. Чтобы вычислить запрос на текущий момент, используйте `now()`в качестве`evaluation&#95;time&#96;.
+* `evaluation_time` - Временная метка вычисления с точностью до миллисекунды или выше. Чтобы вычислить запрос на текущий момент, используйте `now()` в качестве `evaluation_time`.
 
-## Возвращаемое значение
+## Возвращаемое значение {#returned-value}
 
-Функция может возвращать разные столбцы в зависимости от типа результата запроса, переданного через параметр `promql_query`:
+Функция возвращает разные столбцы в зависимости от типа результата запроса, переданного через параметр `promql_query`:
 
-| Тип результата | Столбцы результата                                                                | Пример                                              |
-| -------------- | --------------------------------------------------------------------------------- | --------------------------------------------------- |
-| vector         | tags Array(Tuple(String, String)), timestamp TimestampType, value ValueType       | prometheusQuery(mytable, &#39;up&#39;)              |
-| matrix         | tags Array(Tuple(String, String)), samples Array(Tuple(TimestampType, ValueType)) | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
-| scalar         | scalar ValueType                                                                  | prometheusQuery(mytable, &#39;1h30m&#39;)           |
-| string         | string String                                                                     | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
+| Тип результата | Столбцы результата                                                                       | Пример                                              |
+| -------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| vector         | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64[, histogram]        | prometheusQuery(mytable, &#39;up&#39;)              |
+| matrix         | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64))[, histograms] | prometheusQuery(mytable, &#39;up[1m]&#39;)          |
+| scalar         | timestamp DateTime64(S, TZ), value Float64                                               | prometheusQuery(mytable, &#39;1h30m&#39;)           |
+| string         | timestamp DateTime64(S, TZ), value String                                                | prometheusQuery(mytable, &#39;&quot;abc&quot;&#39;) |
+
+Значения всегда имеют тип `Float64` независимо от типа значений в таблице TimeSeries. Для таблицы, хранящей нативные гистограммы (версии 12 или более поздней), результат типа vector также содержит столбец `histogram` типа `Nullable(Tuple(is_float Bool, ..., custom_values Array(Float64)))` — элементы столбца `histograms` таблицы без `timestamp`, — а его столбец `value` имеет тип `Nullable(Float64)`: отсчёт в каждой строке представлен либо числом с плавающей точкой в `value`, либо гистограммой в `histogram`, а другой столбец содержит `NULL`. Результат типа matrix также содержит столбец `histograms` того же типа, что и столбец `histograms` таблицы, но с временными метками результата. Функции вычисляют только отсчёты с плавающей точкой, поэтому `histogram` равен `NULL`, а `histograms` пуст. Масштаб `S` временных меток совпадает с масштабом
+временных меток в таблице, но не может быть меньше 3 (точность до миллисекунд). Если `evaluation_time` имеет
+тип `DateTime` или `DateTime64` с часовым поясом, используется его часовой пояс `TZ`; в противном случае — часовой пояс временных меток в таблице.
 
 Столбец `samples` называется `time_series`, если таблица `TimeSeries` имеет [version](/ru/reference/engines/table-engines/integrations/time-series#schema-versioning) 2 или более раннюю.
 
-## Поддерживаемые возможности PromQL
+## Поддерживаемые возможности PromQL {#supported-promql-features}
 
-### Селекторы
+### Селекторы {#selectors}
 
 Мгновенные селекторы, селекторы диапазона, сопоставители меток (`=`, `!=`, `=~`, `!~`), модификаторы `offset`, модификаторы временной метки `@` и подзапросы.
 
-### Функции
+### Функции {#functions}
 
-| Категория     | Функции                                                                                                                                                                                                                                                                                                              |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Диапазон      | `rate`, `irate`, `delta`, `idelta`, `increase`, `last_over_time`, `sum_over_time`, `avg_over_time`, `count_over_time`, `max_over_time`, `min_over_time`, `ts_of_max_over_time`, `ts_of_min_over_time`, `deriv`, `changes`, `resets`, `present_over_time`, `absent_over_time`, `quantile_over_time`, `predict_linear` |
-| Математика    | `abs`, `sgn`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `log2`, `log10`, `rad`, `deg`, `round`, `clamp`, `clamp_min`, `clamp_max`                                                                                                                                                                                        |
-| Тригонометрия | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`                                                                                                                                                                                                                       |
-| Дата и время  | `day_of_week`, `day_of_month`, `days_in_month`, `day_of_year`, `minute`, `hour`, `month`, `year`                                                                                                                                                                                                                     |
-| Метка         | `label_replace`, `label_join`                                                                                                                                                                                                                                                                                        |
-| Тип           | `scalar`, `vector`                                                                                                                                                                                                                                                                                                   |
-| Гистограмма   | `histogram_quantile`                                                                                                                                                                                                                                                                                                 |
-| Другое        | `time`, `pi`, `absent`                                                                                                                                                                                                                                                                                               |
+| Категория     | Функции                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Диапазон      | `rate`, `irate`, `delta`, `idelta`, `increase`, `last_over_time`, `first_over_time`, `sum_over_time`, `avg_over_time`, `count_over_time`, `max_over_time`, `min_over_time`, `ts_of_max_over_time`, `ts_of_min_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `deriv`, `changes`, `resets`, `present_over_time`, `absent_over_time`, `quantile_over_time`, `stddev_over_time`, `stdvar_over_time`, `mad_over_time`, `predict_linear`, `double_exponential_smoothing` |
+| Математика    | `abs`, `sgn`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `log2`, `log10`, `rad`, `deg`, `round`, `clamp`, `clamp_min`, `clamp_max`, `min_of`, `max_of`                                                                                                                                                                                                                                                                                                                                 |
+| Тригонометрия | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`                                                                                                                                                                                                                                                                                                                                                                                    |
+| Дата и время  | `day_of_week`, `day_of_month`, `days_in_month`, `day_of_year`, `minute`, `hour`, `month`, `year`                                                                                                                                                                                                                                                                                                                                                                                  |
+| Метка         | `label_replace`, `label_join`                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Тип           | `scalar`, `vector`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Гистограмма   | `histogram_quantile`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Сортировка    | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc`                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Другое        | `time`, `step`, `range`, `start`, `end`, `pi`, `absent`, `timestamp`                                                                                                                                                                                                                                                                                                                                                                                                              |
 
-**Note**: `histogram_quantile` использует линейную интерполяцию для классических бакетов гистограммы (обозначаемых меткой `le`). Нативные гистограммы не поддерживаются. Аргумент `phi` (уровень квантиля) должен быть константным скаляром. Выражения, которые меняются на каждом шаге, например `histogram_quantile(time() / 1000, ...)`, отклоняются с исключением `NOT_IMPLEMENTED`.
+**Note**: `histogram_quantile` использует линейную интерполяцию для классических бакетов гистограммы (обозначаемых меткой `le`). Нативные гистограммы не поддерживаются: запросы PromQL обрабатывают только отсчёты с плавающей точкой из выбранных временных рядов и игнорируют их выборки нативных гистограмм. Аргумент `phi` (уровень квантиля) должен быть константным скаляром. Выражения, которые меняются на каждом шаге, например `histogram_quantile(time() / 1000, ...)`, отклоняются с исключением `NOT_IMPLEMENTED`.
 
-**Note**: `ts_of_min_over_time` и `ts_of_max_over_time` — экспериментальные функции в Prometheus (там они включаются с помощью `--enable-feature=promql-experimental-functions`); ClickHouse вычисляет их без необходимости указывать этот флаг.
+**Note**: В запросе по диапазону или внутри подзапроса `quantile_over_time` и `double_exponential_smoothing` не принимают вычисляемый скалярный аргумент (уровень квантиля, коэффициент сглаживания или коэффициент тренда, например `time() / 1000`) в сочетании с фиксированным модификатором `@` у вектора диапазона, даже если значение этого аргумента одинаково на каждом шаге. В этом случае допускается только литерал. Такой запрос отклоняется с исключением `NOT_IMPLEMENTED`.
 
-### Операторы
+**Note**: `min_of(a, b)` и `max_of(a, b)` возвращают меньшее или большее из двух скалярных значений. Оба аргумента должны быть скалярами.
+
+**Note**: Функции сортировки упорядочивают результат, только если они являются самой внешней функцией запроса. В любом другом месте функция сортировки ни на что не влияет, тогда как Prometheus сохраняет порядок, заданный вложенной функцией сортировки, как в `abs(sort_desc(x))`.
+
+* `sort` и `sort_desc` упорядочивают результат по значению выборки, при этом `NaN` идут последними. Серии с равными значениями упорядочиваются по своим меткам.
+* `sort_by_label` и `sort_by_label_desc` упорядочивают результат по значениям указанных меток, которые сравниваются в естественном порядке (`host2` перед `host10`). Серия без указанной метки упорядочивается так, как если бы значение метки было пустым. Серии с равными значениями этих меток упорядочиваются по всем своим меткам.
+
+Этот порядок отличается от порядка в Prometheus в трёх случаях: числа, различающиеся только ведущими нулями (`7` и `007`), считаются равными; числа любой длины сравниваются как числа (Prometheus сравнивает число, выходящее за диапазон `Int64`, как текст); серия без указанной метки всегда располагается перед сериями, у которых она есть (в Prometheus её позиция зависит от порядка входных данных).
+
+**Note**: `step`, `range`, `start`, `end`, `min_of`, `max_of`, `ts_of_min_over_time`, `ts_of_max_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `mad_over_time`, `sort_by_label` и `sort_by_label_desc` — экспериментальные функции в Prometheus (там они включаются с помощью `--enable-feature=promql-experimental-functions`); ClickHouse вычисляет их без необходимости указывать этот флаг.
+
+### Операторы {#operators}
 
 Все арифметические (`+`, `-`, `*`, `/`, `%`, `^`, `atan2`) и сравнительные (`==`, `!=`, `<`, `>`, `<=`, `>=` с необязательным модификатором `bool`) бинарные операторы, а также модификаторы `on()`/`ignoring()` и `group_left()`/`group_right()`.
 
@@ -69,15 +85,11 @@ prometheusQuery('time_series_table', 'promql_query', evaluation_time)
 
 Унарные операторы `+` и `-`.
 
-### Операторы агрегации
+### Операторы агрегации {#aggregation-operators}
 
 `sum`, `avg`, `min`, `max`, `count`, `count_values`, `stddev`, `stdvar`, `group`, `quantile`, `topk`, `bottomk`, `limitk` — с необязательными модификаторами `by()` и `without()`.
 
-### Пока не поддерживаются
-
-* Функции диапазона `stddev_over_time`, `stdvar_over_time`, `mad_over_time`, `first_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`
-
-## Пример
+## Пример {#example}
 
 ```sql
 SELECT * FROM prometheusQuery(mytable, 'rate(http_requests{job="prometheus"}[10m])[1h:10m]', now())

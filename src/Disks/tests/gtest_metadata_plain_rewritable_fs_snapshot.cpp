@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/BlobLinkCounts.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsMetadata.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 
 #include <gtest/gtest.h>
@@ -37,6 +38,32 @@ TEST(FsSnapshot, BranchesRemainIndependent)
     EXPECT_THROW(original.moveDirectory("table", "table/part/child"), std::exception);
     EXPECT_THROW(original.recordFile("table/part/data", {0, 0, ""}), std::exception);
     EXPECT_TRUE(original.existsFile("table/part/data"));
+}
+
+TEST(FsSnapshot, ConcurrentRemovalsOfLinksFindTheLastLink)
+{
+    FsMetadata fs(CurrentMetrics::end(), CurrentMetrics::end());
+    std::unordered_map<std::string, DirectoryRemoteInfo> layout;
+    layout["a"] = {.remote_path = "ra", .etag = "", .files = {{"data", {1, 0, "shared"}}}, .has_explicit_file_list = true};
+    layout["b"] = {.remote_path = "rb", .etag = "", .files = {{"data", {1, 0, "shared"}}}, .has_explicit_file_list = true};
+    fs.applyLayout(std::move(layout));
+
+    /// Two transactions on different directories start from the same committed state, so each sees the other link left.
+    auto first = fs.takeReadWriteSnapshot();
+    auto second = fs.takeReadWriteSnapshot();
+    first->resetToRoot(fs.takeReadOnlySnapshot()->getRoot());
+    second->resetToRoot(fs.takeReadOnlySnapshot()->getRoot());
+    ASSERT_EQ(first->getBlobLinkCount("shared"), 2);
+    ASSERT_EQ(second->getBlobLinkCount("shared"), 2);
+    first->removeFile("a/data");
+    first->removeBlobLink("shared");
+    second->removeFile("b/data");
+    second->removeBlobLink("shared");
+
+    EXPECT_TRUE(fs.applyJournal(first->getJournal()).empty());
+    EXPECT_EQ(fs.applyJournal(second->getJournal()), std::vector<std::string>{"shared"});
+    EXPECT_FALSE(fs.takeReadOnlySnapshot()->existsFile("a/data"));
+    EXPECT_FALSE(fs.takeReadOnlySnapshot()->existsFile("b/data"));
 }
 
 TEST(FsSnapshot, WideDirectorySharesUnchangedEntries)
@@ -132,4 +159,30 @@ TEST(FsSnapshot, DirectoryMapMatchesOrderedMap)
         expected.erase(expected.begin());
         check(actual, expected);
     }
+}
+
+TEST(FsSnapshot, FileLookupMatchesDirectoryInfo)
+{
+    auto blob_link_counts = std::make_shared<BlobLinkCounts>();
+    FsSnapshot snapshot(blob_link_counts);
+    snapshot.recordDirectoryPath("table/part", {.remote_path = "remote", .etag = "etag", .files = {}});
+    snapshot.recordFile("table/part/data", {123, 456, ""});
+    snapshot.recordFile("table/part/link", {789, 456, "other/data"});
+
+    const auto directory = snapshot.getDirectoryRemoteInfo("table/part");
+    ASSERT_TRUE(directory);
+    for (const auto & [name, info] : directory->files)
+    {
+        const auto file = snapshot.getFileBlobKeyAndRemoteInfo("table/part/" + name);
+        ASSERT_TRUE(file);
+        EXPECT_EQ(file->first, getBlobKey(*directory, name, info));
+        EXPECT_EQ(file->second.bytes_size, info.bytes_size);
+    }
+    EXPECT_EQ(snapshot.getFileBlobKeyAndRemoteInfo("table/part/data")->first, "remote/data");
+    EXPECT_EQ(snapshot.getFileBlobKeyAndRemoteInfo("table/part/link")->first, "other/data");
+
+    EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/part/missing"));
+    EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/missing/data"));
+    /// `table` is a virtual directory: it has a subdirectory, but it was not recorded itself.
+    EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/part"));
 }

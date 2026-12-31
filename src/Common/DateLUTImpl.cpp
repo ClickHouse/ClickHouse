@@ -48,6 +48,13 @@ UInt8 getDayOfWeek(const cctz::civil_day & date)
     }
 }
 
+/// Number of days in the given calendar month.
+int daysInCivilMonth(Int64 year, int month)
+{
+    const cctz::civil_day first{static_cast<int>(year), month, 1};
+    return static_cast<int>(cctz::civil_day{cctz::civil_month{first} + 1} - first);
+}
+
 inline cctz::time_point<cctz::seconds> lookupTz(const cctz::time_zone & cctz_time_zone, const cctz::civil_day & date)
 {
     cctz::time_zone::civil_lookup lookup = cctz_time_zone.lookup(date);
@@ -65,11 +72,176 @@ inline cctz::time_point<cctz::seconds> lookupTz(const cctz::time_zone & cctz_tim
         : lookup.pre;
 }
 
+/// The name under which the zone with a fixed offset from UTC is loaded, see
+/// `DateLUTImpl::isCanonicalTimeZoneName`. The offset is a whole number of quarters of an hour.
+std::string fixedOffsetTimeZoneName(int offset_minutes)
+{
+    /// The zone without an offset has a name of its own in the time zone database, and `DateLUT`
+    /// returns it without taking a lock.
+    if (offset_minutes == 0)
+        return "UTC";
+
+    const int absolute_offset = std::abs(offset_minutes);
+    return fmt::format("Fixed/UTC{}{:02}:{:02}:00", offset_minutes < 0 ? '-' : '+', absolute_offset / 60, absolute_offset % 60);
+}
+
+/// An offset from UTC in the ISO 8601 sense, in minutes: positive is east of Greenwich, so `+03:00` is
+/// the time of Moscow and `-05:00` is the winter time of New York. The spellings:
+///     ±H, ±HH, ±H:MM, ±HH:MM, ±HHMM, ±H:MM:SS, ±HH:MM:SS
+/// which is what ISO 8601 has (`±HH`, `±HH:MM`, `±HHMM`), the hour without the leading zero that
+/// people write in `UTC+3`, and the seconds that the canonical name `Fixed/UTC±HH:MM:SS` has.
+///
+/// The offset has to be one that a canonical name exists for: a whole number of quarters of an hour,
+/// no further from UTC than 14 hours. Otherwise the result is empty, and so it is for any other text.
+std::optional<int> tryParseOffsetFromUTC(std::string_view text)
+{
+    if (text.empty() || (text.front() != '+' && text.front() != '-'))
+        return {};
+
+    const bool negative = text.front() == '-';
+    text.remove_prefix(1);
+
+    size_t num_leading_digits = 0;
+    while (num_leading_digits < text.size() && isNumericASCII(text[num_leading_digits]))
+        ++num_leading_digits;
+
+    auto two_digits = [&](size_t pos) { return (text[pos] - '0') * 10 + (text[pos + 1] - '0'); };
+
+    int hours = 0;
+    int minutes = 0;
+    int seconds = 0;
+
+    if (num_leading_digits == 4)
+    {
+        /// ±HHMM
+        if (text.size() != 4)
+            return {};
+        hours = two_digits(0);
+        minutes = two_digits(2);
+    }
+    else if (num_leading_digits == 1 || num_leading_digits == 2)
+    {
+        hours = num_leading_digits == 1 ? text[0] - '0' : two_digits(0);
+        text.remove_prefix(num_leading_digits);
+
+        /// Nothing, `:MM` or `:MM:SS`.
+        if (!text.empty() && text.size() != 3 && text.size() != 6)
+            return {};
+
+        if (!text.empty())
+        {
+            if (text[0] != ':' || !isNumericASCII(text[1]) || !isNumericASCII(text[2]))
+                return {};
+            minutes = two_digits(1);
+        }
+
+        if (text.size() == 6)
+        {
+            if (text[3] != ':' || !isNumericASCII(text[4]) || !isNumericASCII(text[5]))
+                return {};
+            seconds = two_digits(4);
+        }
+    }
+    else
+        return {};
+
+    /// Every component has to be in range on its own: `+00:75` is not a spelling of `+01:15`.
+    if (hours > 14 || minutes > 59 || seconds != 0)
+        return {};
+
+    const int offset_minutes = hours * 60 + minutes;
+    if (offset_minutes % 15 != 0 || offset_minutes > 14 * 60)
+        return {};
+
+    return negative ? -offset_minutes : offset_minutes;
+}
+
+struct TimeZoneAbbreviation
+{
+    std::string_view name;
+    int offset_minutes;
+};
+
+/// The abbreviations that are accepted as time zone names, each with the offset from UTC it stands
+/// for. An abbreviation is the name of an offset and not of a region: `PST` is eight hours behind UTC
+/// in summer as well, when the Pacific coast is on `PDT`. The time of a region is what the names of
+/// the time zone database (`America/Los_Angeles`) are for.
+///
+/// These are the alphabetic abbreviations that the time zone database (2026e) uses for the current
+/// time of its zones, with these exceptions:
+/// - `CET`, `EET`, `EST`, `GMT`, `HST`, `MST`, `UTC` and `WET` are names of the database themselves.
+///   The database wins, so they are not listed here; note that `CET`, `EET` and `WET` are zones with
+///   daylight saving time there.
+/// - `CST`, `CDT` and `PST` stand for more than one offset in the database: `CST` is also the time of
+///   China (+08:00) and of Cuba (-05:00), `CDT` is also the summer time of Cuba (-04:00), and `PST` is
+///   also the time of the Philippines (+08:00). They have the meaning of North America here, the one
+///   that RFC 2822 gives to them.
+/// - `IST` stands for the time of India (+05:30), of Israel (+02:00) and of Ireland (+01:00), and none
+///   of the three is the obvious one, so it is not accepted at all.
+/// `Z` and `UT` are added to them: the designators of UTC in ISO 8601 and in RFC 2822.
+///
+/// Where PostgreSQL's default set of abbreviations has one of these, it gives it the same offset.
+constexpr TimeZoneAbbreviation time_zone_abbreviations[] =
+{
+    /// UTC
+    {"Z", 0},
+    {"UT", 0},
+
+    /// North America
+    {"NST", -(3 * 60 + 30)}, /// Newfoundland Standard Time
+    {"NDT", -(2 * 60 + 30)}, /// Newfoundland Daylight Time
+    {"AST", -4 * 60},        /// Atlantic Standard Time
+    {"ADT", -3 * 60},        /// Atlantic Daylight Time
+    {"EDT", -4 * 60},        /// Eastern Daylight Time
+    {"CST", -6 * 60},        /// Central Standard Time
+    {"CDT", -5 * 60},        /// Central Daylight Time
+    {"MDT", -6 * 60},        /// Mountain Daylight Time
+    {"PST", -8 * 60},        /// Pacific Standard Time
+    {"PDT", -7 * 60},        /// Pacific Daylight Time
+    {"AKST", -9 * 60},       /// Alaska Standard Time
+    {"AKDT", -8 * 60},       /// Alaska Daylight Time
+    {"HDT", -9 * 60},        /// Hawaii-Aleutian Daylight Time
+
+    /// Europe
+    {"WEST", 1 * 60},        /// Western European Summer Time
+    {"BST", 1 * 60},         /// British Summer Time
+    {"CEST", 2 * 60},        /// Central European Summer Time
+    {"EEST", 3 * 60},        /// Eastern European Summer Time
+    {"MSK", 3 * 60},         /// Moscow Time
+
+    /// Africa
+    {"WAT", 1 * 60},         /// West Africa Time
+    {"CAT", 2 * 60},         /// Central Africa Time
+    {"SAST", 2 * 60},        /// South Africa Standard Time
+    {"EAT", 3 * 60},         /// East Africa Time
+
+    /// Asia
+    {"IDT", 3 * 60},         /// Israel Daylight Time
+    {"PKT", 5 * 60},         /// Pakistan Time
+    {"WIB", 7 * 60},         /// Western Indonesia Time
+    {"WITA", 8 * 60},        /// Central Indonesia Time
+    {"WIT", 9 * 60},         /// Eastern Indonesia Time
+    {"HKT", 8 * 60},         /// Hong Kong Time
+    {"JST", 9 * 60},         /// Japan Standard Time
+    {"KST", 9 * 60},         /// Korea Standard Time
+
+    /// Australia and Oceania
+    {"AWST", 8 * 60},        /// Australian Western Standard Time
+    {"ACST", 9 * 60 + 30},   /// Australian Central Standard Time
+    {"ACDT", 10 * 60 + 30},  /// Australian Central Daylight Time
+    {"AEST", 10 * 60},       /// Australian Eastern Standard Time
+    {"AEDT", 11 * 60},       /// Australian Eastern Daylight Time
+    {"NZST", 12 * 60},       /// New Zealand Standard Time
+    {"NZDT", 13 * 60},       /// New Zealand Daylight Time
+    {"ChST", 10 * 60},       /// Chamorro Standard Time
+    {"SST", -11 * 60},       /// Samoa Standard Time
+};
+
 }
 
 __attribute__((__weak__)) extern bool inside_main;
 
-bool DateLUTImpl::isSupportedTimeZoneName(std::string_view time_zone_name)
+bool DateLUTImpl::isCanonicalTimeZoneName(std::string_view time_zone_name)
 {
     /// `cctz` resolves far more names than the time zone database has, and every name that gets loaded
     /// permanently costs ~4.6 MiB in the `DateLUT` cache, which never evicts anything because callers
@@ -95,12 +267,13 @@ bool DateLUTImpl::isSupportedTimeZoneName(std::string_view time_zone_name)
     /// `UTC\0<anything>` as `UTC` would load one zone under unboundedly many keys, which is why
     /// `::getTimeZone` takes a `std::string_view`.
     ///
-    /// So accept only the names of the time zone database that is linked into the binary - which is
-    /// exactly what `system.time_zones` lists, and what the documentation of the `DateTime` type and of
-    /// `session_timezone` already tell users to use - plus the fixed offsets a time zone can really
-    /// have. A name that only the host's database has is no longer accepted: ClickHouse ships its own
+    /// So load a zone only under the names of the time zone database that is linked into the binary -
+    /// which is exactly what `system.time_zones` lists - plus the fixed offsets a time zone can really
+    /// have. A name that only the host's database has is not accepted: ClickHouse ships its own
     /// tzdata so that results do not depend on the host, and such a name is absent from
-    /// `system.time_zones` anyway.
+    /// `system.time_zones` anyway. The other names that are accepted - abbreviations and offsets, see
+    /// `normalizeTimeZoneName` - are aliases of these: they are resolved to one of these names before
+    /// the cache is consulted, so they add nothing to what it can hold.
 
     /// The `Fixed/` family cannot be rejected outright, because reading an Arrow or ORC timestamp
     /// column with a fixed-offset time zone deliberately produces such a name. Accept only the offsets
@@ -152,7 +325,48 @@ bool DateLUTImpl::isSupportedTimeZoneName(std::string_view time_zone_name)
     return !::getTimeZone(time_zone_name).empty();
 }
 
-DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - lut and lut_saturated are fully assigned below
+std::string DateLUTImpl::normalizeTimeZoneName(std::string_view time_zone_name)
+{
+    /// The time zone database goes first: `EST`, `CET` or `GMT+0` are names of it, and they keep the
+    /// meaning they have there.
+    if (isCanonicalTimeZoneName(time_zone_name))
+        return std::string(time_zone_name);
+
+    /// What follows are the aliases. Each of them resolves to a canonical name, and it is the canonical
+    /// name that `DateLUT` caches the zone under, that `DateLUTImpl::getTimeZone` returns and that the
+    /// name of a data type shows: `DateTime('PST')` is `DateTime('Fixed/UTC-08:00:00')`. So however
+    /// many spellings one offset has, it has one `DateLUTImpl`, and that one could be loaded under
+    /// its canonical name anyway.
+    ///
+    /// A name is matched as a whole and by its length, like the names of the database are: `PST\0` is
+    /// not `PST`. The match is case-sensitive, like theirs.
+
+    for (const auto & abbreviation : time_zone_abbreviations)
+        if (time_zone_name == abbreviation.name)
+            return fixedOffsetTimeZoneName(abbreviation.offset_minutes);
+
+    /// The sign of an offset is the one of ISO 8601, also after `UTC` or `GMT`: `UTC+3` is three hours
+    /// ahead of UTC, as in everyday use, as in the canonical name `Fixed/UTC+03:00:00`, and as in a
+    /// date and time with an offset that `parseDateTimeBestEffort` reads. This is the opposite of
+    /// POSIX, where the `TZ` value `UTC+3` is three hours behind UTC, and of the `Etc/GMT+3` of the
+    /// time zone database, which follows POSIX. The names of the database were tried above, so
+    /// `Etc/GMT+3` keeps its meaning; so do `GMT+0` and `GMT-0`, which are in the database too.
+    std::string_view offset_text = time_zone_name;
+    if (offset_text.starts_with("UTC") || offset_text.starts_with("GMT"))
+        offset_text.remove_prefix(3);
+
+    if (const auto offset_minutes = tryParseOffsetFromUTC(offset_text))
+        return fixedOffsetTimeZoneName(*offset_minutes);
+
+    return {};
+}
+
+bool DateLUTImpl::isSupportedTimeZoneName(std::string_view time_zone_name)
+{
+    return !normalizeTimeZoneName(time_zone_name).empty();
+}
+
+DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - lut is fully assigned below
     : time_zone(time_zone_)
 {
     /// DateLUT should not be initialized in global constructors for the following reasons:
@@ -160,13 +374,8 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
     if (&inside_main)
         chassert(inside_main);
 
-    if (!isSupportedTimeZoneName(time_zone))
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
-            "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
-            "further from UTC than 14 hours",
-            time_zone_);
+    /// Never an alias: `DateLUT` resolves a name before it constructs the zone.
+    chassert(isCanonicalTimeZoneName(time_zone));
 
     /// The loaded time zone is kept as a member, so the out-of-range escape paths can use cctz directly.
     cctz_time_zone = std::make_unique<cctz::time_zone>();
@@ -188,6 +397,7 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
     offset_is_whole_number_of_minutes_during_epoch = true;
     offset_is_whole_number_of_hours_in_lut_range = true;
     offset_is_whole_number_of_minutes_in_lut_range = true;
+    offset_change_is_whole_number_of_hours_during_epoch = true;
     offset_is_fixed = true;
     offset_is_fixed_during_epoch = true;
     offset_minute_of_hour_is_constant_during_epoch = true;
@@ -198,14 +408,18 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
     hour_of_day_offset_addend = 86400 - utc_time_of_day_at_local_midnight;
     minute_of_hour_offset_addend = 3600 - utc_time_of_day_at_local_midnight % 3600;
 
-    cctz::civil_day date = lut_start;
-    cctz::time_point<cctz::seconds> start_of_day_time_point_if_no_transitions = lookupTz(tz, date);
+    /// The calendar is walked with plain counters; `cctz` is consulted only at offset transitions.
+    int year = DATE_LUT_MIN_YEAR;
+    int month = 1;
+    int day_of_month = 1;
+    int days_in_month = daysInCivilMonth(year, month);
+    UInt8 day_of_week = getDayOfWeek(lut_start);
 
-    auto next_transition_date = date;
+    Int64 next_transition_index = 0;
 
     /// Fill the lookup table:
-    /// Adjustments only occur at the dates of transitions. We save next_transition_date and add 24h to the
-    /// previous value until we reach the it. Then we do the adjustment and get the new next_transition_date.
+    /// Adjustments only occur at the dates of transitions. We save next_transition_index and add 24h to the
+    /// previous value until we reach it. Then we do the adjustment and get the new next_transition_index.
     UInt32 i = 0;
     do
     {
@@ -214,14 +428,17 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
         values.time_at_offset_change_value = 0;
         values.amount_of_offset_change_value = 0;
 
-        if (date >= next_transition_date)
+        if (i >= next_transition_index)
         {
-            start_of_day_time_point_if_no_transitions = lookupTz(tz, date);
+            const cctz::civil_day date = lut_start + i;
+            const cctz::time_point<cctz::seconds> start_of_day_time_point = lookupTz(tz, date);
+            start_of_day = std::chrono::system_clock::to_time_t(start_of_day_time_point);
 
             /// If UTC offset was changed this day.
             /// Change in time zone without transition is possible, e.g. Moscow 1991 Sun, 31 Mar, 02:00 MSK to EEST
             cctz::time_zone::civil_transition transition{};
-            if (tz.next_transition(start_of_day_time_point_if_no_transitions - std::chrono::seconds(1), &transition)
+            const bool has_next_transition = tz.next_transition(start_of_day_time_point - std::chrono::seconds(1), &transition);
+            if (has_next_transition
                 && (cctz::civil_day(transition.from) == date || cctz::civil_day(transition.to) == date)
                 && transition.from != transition.to)
             {
@@ -238,31 +455,28 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
                 /// Shift the point of time change later.
                 if (values.time_at_offset_change_value + values.amount_of_offset_change_value < 0)
                     values.time_at_offset_change_value = -values.amount_of_offset_change_value;
+
+                if (start_of_day + 86400 > 0 && values.amount_of_offset_change() % 3600 != 0)
+                    offset_change_is_whole_number_of_hours_during_epoch = false;
             }
 
-            next_transition_date = std::min(cctz::civil_day(transition.to), cctz::civil_day(transition.from));
+            /// After the last transition (all the time for UTC) the offset never changes, so stop looking up every day.
+            next_transition_index = has_next_transition
+                ? std::min(cctz::civil_day(transition.to), cctz::civil_day(transition.from)) - lut_start
+                : std::numeric_limits<Int64>::max();
         }
 
-        start_of_day = std::chrono::system_clock::to_time_t(start_of_day_time_point_if_no_transitions);
-
-        values.year = static_cast<UInt16>(date.year());
-        values.month = static_cast<UInt8>(date.month());
-        values.day_of_month = static_cast<UInt8>(date.day());
-        values.day_of_week = getDayOfWeek(date);
+        values.year = static_cast<UInt16>(year);
+        values.month = static_cast<UInt8>(month);
+        values.day_of_month = static_cast<UInt8>(day_of_month);
+        values.day_of_week = day_of_week;
+        values.days_in_month = static_cast<UInt8>(days_in_month);
         values.date = start_of_day;
 
         chassert(values.year >= DATE_LUT_MIN_YEAR && values.year <= DATE_LUT_MAX_YEAR + 1);
         chassert(values.month >= 1 && values.month <= 12);
         chassert(values.day_of_month >= 1 && values.day_of_month <= 31);
         chassert(values.day_of_week >= 1 && values.day_of_week <= 7);
-
-        if (values.day_of_month == 1)
-        {
-            cctz::civil_month month(date);
-            values.days_in_month = static_cast<UInt8>(cctz::civil_day(month + 1) - cctz::civil_day(month));
-        }
-        else
-            values.days_in_month = i != 0 ? lut[i - 1].days_in_month : 31;
 
         if (offset_is_whole_number_of_hours_during_epoch && start_of_day > 0 && start_of_day % 3600)
             offset_is_whole_number_of_hours_during_epoch = false;
@@ -302,8 +516,22 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
             offset_is_fixed = false;
 
         /// Going to next day.
-        start_of_day_time_point_if_no_transitions += std::chrono::hours(24);
-        ++date;
+        start_of_day += 86400;
+        day_of_week = day_of_week == 7 ? 1 : day_of_week + 1;
+        if (day_of_month == days_in_month)
+        {
+            day_of_month = 1;
+            if (month == 12)
+            {
+                month = 1;
+                ++year;
+            }
+            else
+                ++month;
+            days_in_month = daysInCivilMonth(year, month);
+        }
+        else
+            ++day_of_month;
         ++i;
     }
     while (i < DATE_LUT_SIZE && lut[i - 1].year <= DATE_LUT_MAX_YEAR);
@@ -340,19 +568,7 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
         years_months_lut[year_months_lut_index] = first_day_of_last_month;
     }
 
-    /// Fill saturated LUT.
-    {
-        ssize_t day = DATE_LUT_SIZE - 1;
-        for (; day >= 0; --day)
-        {
-            if (lut[day].date >= 0)
-                lut_saturated[day] = lut[day];
-            else
-                break;
-        }
-        for (; day >= 0; --day)
-            lut_saturated[day] = lut_saturated[day + 1];
-    }
+    first_non_negative_date = std::partition_point(lut, lut + DATE_LUT_SIZE, [](const Values & values) { return values.date < 0; })->date;
 }
 
 DateLUTImpl::~DateLUTImpl() = default;
@@ -364,13 +580,6 @@ namespace
 Int64 dayIndexOfCivilDay(cctz::civil_day day)
 {
     return day - cctz::civil_day{DATE_LUT_MIN_YEAR, 1, 1};
-}
-
-/// Number of days in the given calendar month.
-int daysInCivilMonth(Int64 year, int month)
-{
-    const cctz::civil_day first{static_cast<int>(year), month, 1};
-    return static_cast<int>(cctz::civil_day{cctz::civil_month{first} + 1} - first);
 }
 
 }
@@ -452,6 +661,52 @@ DateLUTImpl::Time DateLUTImpl::timezoneOffsetOutOfRange(Time t) const
     /// The UTC offset of the time zone at the given time point.
     t = std::clamp(t, min_representable_time, max_representable_time);
     return cctz_time_zone->lookup(std::chrono::system_clock::from_time_t(t)).offset;
+}
+
+DateLUTImpl::Time DateLUTImpl::timezoneOffsetAtLocalTimeOutOfRange(Time t) const
+{
+    t = std::clamp(t, min_representable_time, max_representable_time);
+    const auto local = cctz::civil_second{1970, 1, 1} + t;
+    return t - std::chrono::system_clock::to_time_t(
+        cctz_time_zone->lookup(local).post);
+}
+
+DateLUTImpl::Time DateLUTImpl::toStartOfHourOutOfRange(Time t) const
+{
+    /// The same rounding as `roundDownToWallClockHour` does inside the lookup table, with the offset change
+    /// taken from the time zone rules: the last whole hour on the clock that `t` is read on, but not before
+    /// an offset change by a fraction of an hour. The clock itself is used instead of a grid counted from the
+    /// start of the day, because a day can start after such a change: on 1899-05-01 `Australia/Adelaide`
+    /// skipped the half hour after midnight, so that day starts at 00:30 on the clock.
+    ///
+    /// Only the chrono-safe bounds are applied to `t`, as in `toDateTimeComponentsOutOfRange`: a time whose
+    /// local calendar value is representable can be up to a day outside of the UTC calendar range
+    /// (`9999-12-31 23:00:00` in `America/Caracas`), and it must keep its own hour.
+    t = std::clamp(t, min_chrono_safe_time, max_chrono_safe_time);
+    const Time offset = timezoneOffsetOutOfRange(t);
+    const Time clock = t + offset;
+    Time clock_hour = clock / 3600 * 3600;
+    if (clock_hour > clock)
+        clock_hour -= 3600;
+    const Time start = clock_hour - offset;
+
+    /// If the offset changed by a whole number of hours since `start`, it is a whole hour on both clocks.
+    const Time amount = offset - timezoneOffsetOutOfRange(start);
+    if (amount % 3600 == 0)
+        return start;
+
+    /// Find the instant of the offset change between `start` and `t`: the first second with the offset of `t`.
+    Time before = start;
+    Time after = t;
+    while (after - before > 1)
+    {
+        const Time middle = before + (after - before) / 2;
+        if (timezoneOffsetOutOfRange(middle) == offset)
+            after = middle;
+        else
+            before = middle;
+    }
+    return after;
 }
 
 DateLUTImpl::Time DateLUTImpl::addDaysOutOfRange(Time t, Int64 delta) const
@@ -681,15 +936,14 @@ namespace cctz_extension
             const std::function<std::unique_ptr<cctz::ZoneInfoSource>(const std::string & name)> &)
         {
             /// `name`, not `name.data()`: the name can carry an embedded `\0` and must not match the
-            /// zone that its prefix names, see `isSupportedTimeZoneName`.
+            /// zone that its prefix names, see `isCanonicalTimeZoneName`.
             std::string_view tz_file = getTimeZone(name);
 
             /// `cctz`'s own fallback is deliberately not used. It resolves a name as a path under the
             /// time zone database directory - or, for a `file:` prefix, as an arbitrary path - so it
-            /// accepts unboundedly many spellings of the same zone, opens files outside that directory,
-            /// and does the open while `DateLUT::getImplementation` holds its global mutex, where a
-            /// FIFO or a hung network mount would block every time zone lookup server-wide. The
-            /// supported set is the database linked into the binary, see `isSupportedTimeZoneName`.
+            /// accepts unboundedly many spellings of the same zone and opens files outside that directory,
+            /// where a FIFO or a hung network mount would hang the query that loads the zone. The
+            /// supported set is the database linked into the binary, see `isCanonicalTimeZoneName`.
             if (tz_file.empty())
                 return nullptr;
 
@@ -699,3 +953,13 @@ namespace cctz_extension
 
     ZoneInfoSourceFactory zone_info_source_factory = custom_factory;
 }
+
+#if defined(OS_WINDOWS)
+namespace cctz
+{
+    /// `zone_info_source.cc` is not built on Windows - see `contrib/cctz-cmake/CMakeLists.txt` -
+    /// so these two, which have nothing to do with the factory above, come from here instead.
+    ZoneInfoSource::~ZoneInfoSource() = default;
+    std::string ZoneInfoSource::Version() const { return std::string(); }
+}
+#endif

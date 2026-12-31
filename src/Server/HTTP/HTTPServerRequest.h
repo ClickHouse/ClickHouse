@@ -8,7 +8,6 @@
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
-#include <config.h>
 
 #include <Poco/Net/HTTPServerSession.h>
 
@@ -21,6 +20,8 @@ namespace DB
 class X509Certificate;
 class HTTPServerResponse;
 class ReadBufferFromPocoSocket;
+struct HTTPConnectionRegistration;
+struct TLSConnectionParameters;
 
 class HTTPServerRequest : public HTTPRequest
 {
@@ -50,10 +51,16 @@ public:
     /// Returns the server's address.
     const Poco::Net::SocketAddress & serverAddress() const { return server_address; }
 
-#if USE_SSL
     bool havePeerCertificate() const;
     X509Certificate peerCertificate() const;
-#endif
+
+    /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
+    /// handshake of this connection. Empty if the connection is not secure or the client sent no SNI.
+    std::string getTLSServerNameIndication() const;
+
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on this connection.
+    /// Empty if the connection is not secure.
+    TLSConnectionParameters getTLSConnectionParameters() const;
 
     bool canKeepAlive() const
     {
@@ -81,14 +88,13 @@ public:
 
     std::string toStringForLogging() const;
 
-private:
-    /// Limits for basic sanity checks when reading a header
-    enum Limits
-    {
-        MAX_METHOD_LENGTH = 32,
-        MAX_VERSION_LENGTH = 8,
-    };
+    /// The registration of the connection of this request in `system.connections`.
+    /// On a keep-alive connection, the registration stays after this request.
+    /// Null if `HTTPServerConnection` does not serve the request.
+    HTTPConnectionRegistration * getConnectionRegistration() const { return connection_registration; }
+    void setConnectionRegistration(HTTPConnectionRegistration * connection_registration_) { connection_registration = connection_registration_; }
 
+private:
     const size_t max_uri_size;
     const size_t max_fields_number;
     const size_t max_field_name_size;
@@ -103,6 +109,8 @@ private:
 
     bool stream_is_bounded = false;
     bool secure;
+
+    HTTPConnectionRegistration * connection_registration = nullptr;
 
     void readRequest(ReadBuffer & in);
 };

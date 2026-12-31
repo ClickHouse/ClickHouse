@@ -1,17 +1,13 @@
 #include <Interpreters/JoinedTables.h>
 
-#include <Access/Common/RowPolicyDefs.h>
-#include <Access/EnabledRowPolicies.h>
 #include <Core/Settings.h>
-#include <Core/SettingsEnums.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/InJoinSubqueriesPreprocessor.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Functions/FunctionsExternalDictionaries.h>
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -23,9 +19,6 @@
 
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageProxy.h>
-#include <Storages/StorageDictionary.h>
-#include <Storages/StorageJoin.h>
 #include <Storages/StorageValues.h>
 #include <Storages/VirtualColumnsDescription.h>
 
@@ -35,14 +28,10 @@ namespace Setting
 {
     extern const SettingsBool asterisk_include_alias_columns;
     extern const SettingsBool asterisk_include_materialized_columns;
-    extern const SettingsBool joined_subquery_requires_alias;
-    extern const SettingsJoinAlgorithm join_algorithm;
 }
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
-    extern const int ALIAS_REQUIRED;
     extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int LOGICAL_ERROR;
 }
@@ -200,21 +189,6 @@ bool JoinedTables::resolveTables()
     if (tables_with_columns.size() != table_expressions.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected tables count");
 
-    if (settings[Setting::joined_subquery_requires_alias] && tables_with_columns.size() > 1)
-    {
-        for (size_t i = 0; i < tables_with_columns.size(); ++i)
-        {
-            const auto & t = tables_with_columns[i];
-            if (t.table.table.empty() && t.table.alias.empty())
-            {
-                throw Exception(ErrorCodes::ALIAS_REQUIRED,
-                                "No alias for subquery or table function "
-                                "in JOIN (set joined_subquery_requires_alias=0 to disable restriction). "
-                                "While processing '{}'", table_expressions[i]->formatForErrorMessage());
-            }
-        }
-    }
-
     return !tables_with_columns.empty();
 }
 
@@ -235,9 +209,9 @@ void JoinedTables::makeFakeTable(StoragePtr storage, const StorageMetadataPtr & 
         tables_with_columns.emplace_back(DatabaseAndTableWithAlias{}, source_header.getNamesAndTypesList());
 }
 
-void JoinedTables::rewriteDistributedInAndJoins(ASTPtr & query)
+void JoinedTables::rewriteDistributedIn(ASTPtr & query)
 {
-    /// Rewrite IN and/or JOIN for distributed tables according to distributed_product_mode setting.
+    /// Rewrite IN for distributed tables according to distributed_product_mode setting.
     InJoinSubqueriesPreprocessor::SubqueryTables renamed_tables;
     InJoinSubqueriesPreprocessor(context, renamed_tables).visit(query);
 
@@ -256,89 +230,6 @@ void JoinedTables::rewriteDistributedInAndJoins(ASTPtr & query)
         RenameQualifiedIdentifiersVisitor::Data data(renamed);
         RenameQualifiedIdentifiersVisitor(data).visit(subquery);
     }
-}
-
-std::shared_ptr<TableJoin> JoinedTables::makeTableJoin(const ASTSelectQuery & select_query_)
-{
-    if (tables_with_columns.size() < 2)
-        return {};
-
-    const auto & settings = context->getSettingsRef();
-    MultiEnum<JoinAlgorithm> join_algorithm = settings[Setting::join_algorithm];
-    bool try_use_direct_join = join_algorithm.isSet(JoinAlgorithm::DIRECT) || join_algorithm.isSet(JoinAlgorithm::DEFAULT);
-    auto table_join = std::make_shared<TableJoin>(
-        settings, context->getJoinAnalyzeMode(), context->getGlobalTemporaryVolume(), context->getTempDataOnDisk());
-
-    const ASTTablesInSelectQueryElement * ast_join = select_query_.join();
-    const auto & table_to_join = ast_join->table_expression->as<ASTTableExpression &>();
-
-    /// TODO This syntax does not support specifying a database name.
-    if (table_to_join.database_and_table_name)
-    {
-        auto joined_table_id = context->resolveStorageID(table_to_join.database_and_table_name);
-        StoragePtr storage = DatabaseCatalog::instance().tryGetTable(joined_table_id, context);
-
-        /// A special storage replaces the right-side plan, and with it the `FilterStep` carrying the
-        /// table's row policy, so such a table has to be joined as an ordinary stream. A `Join` table
-        /// is a prebuilt hash table read as is, so it cannot be filtered at all.
-        if (storage)
-        {
-            auto row_policy_filter = context->getRowPolicyFilter(
-                joined_table_id.getDatabaseName(), joined_table_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
-            if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-            {
-                if (typeid_cast<StorageJoin *>(resolveStorageProxyLoading(storage).get()))
-                    throw Exception(ErrorCodes::ACCESS_DENIED,
-                        "Cannot join table {} with the Join engine because a row policy is applied on it", joined_table_id.getNameForLogs());
-                storage = nullptr;
-            }
-        }
-
-        if (storage)
-        {
-            if (auto storage_join = castStorage<StorageJoin>(storage, DeferredTable::Load); storage_join)
-            {
-                table_join->setStorageJoin(storage_join);
-            }
-
-            auto storage_dict = std::dynamic_pointer_cast<StorageDictionary>(storage);
-            if (storage_dict && try_use_direct_join && storage_dict->getDictionary()->getSpecialKeyType() != DictionarySpecialKeyType::Range)
-            {
-                FunctionDictHelper dictionary_helper(context);
-
-                auto dictionary_name = storage_dict->getDictionaryName();
-                auto dictionary = dictionary_helper.getDictionary(dictionary_name);
-                if (!dictionary)
-                {
-                    LOG_TRACE(getLogger("JoinedTables"), "Can't use dictionary join: dictionary '{}' was not found", dictionary_name);
-                    return nullptr;
-                }
-                if (dictionary->getSpecialKeyType() == DictionarySpecialKeyType::Range)
-                {
-                    LOG_TRACE(getLogger("JoinedTables"), "Can't use dictionary join: dictionary '{}' is a range dictionary", dictionary_name);
-                    return nullptr;
-                }
-
-                /// NOLINT(storage-cast): a dictionary, which the catalog never hands out behind a proxy.
-                auto dictionary_kv = std::dynamic_pointer_cast<const IKeyValueEntity>(dictionary);
-                table_join->setStorageJoin(dictionary_kv);
-            }
-
-            if (auto storage_kv = castStorage<IKeyValueEntity>(storage, DeferredTable::Load); storage_kv && try_use_direct_join)
-            {
-                table_join->setStorageJoin(storage_kv);
-            }
-        }
-    }
-
-    return table_join;
-}
-
-void JoinedTables::reset(const ASTSelectQuery & select_query_)
-{
-    table_expressions = getTableExpressions(select_query_);
-    left_table_expression = extractTableExpression(select_query_, 0);
-    left_db_and_table = getDatabaseAndTable(select_query_, 0);
 }
 
 }

@@ -149,42 +149,13 @@ def test_lwu_upgrade(started_cluster, table_engine):
         )
     assert "NOT_IMPLEMENTED" in str(e.value)
 
-    node3.query(
-        "ALTER TABLE lwu_table_upgrade MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1, apply_patches_on_merge = 0"
-    )
-    node3.query(
-        "UPDATE lwu_table_upgrade SET y = 'updated' WHERE x >= 50000 AND x < 150000",
-        settings={
-            "enable_lightweight_update": 1,
-            "update_parallel_mode": "auto",
-        },
-    )
-
-    assert (
-        node3.query("SELECT count() FROM lwu_table_upgrade WHERE y = 'updated'")
-        == "100000\n"
-    )
-
-    node3.query("OPTIMIZE TABLE lwu_table_upgrade FINAL")
-
-    assert (
-        node3.query("SELECT count() FROM lwu_table_upgrade WHERE y = 'updated'")
-        == "100000\n"
-    )
-
-    node3.query(
-        "ALTER TABLE lwu_table_upgrade MODIFY SETTING apply_patches_on_merge = 1"
-    )
-
-    node3.query("OPTIMIZE TABLE lwu_table_upgrade FINAL")
-
-    assert (
+    # The block column settings can be set only when the table is created,
+    # so a table created by the old version cannot get lightweight updates.
+    with pytest.raises(Exception) as e:
         node3.query(
-            "SELECT count() FROM lwu_table_upgrade WHERE y = 'updated'",
-            settings={"apply_patch_parts": 0},
+            "ALTER TABLE lwu_table_upgrade MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1"
         )
-        == "100000\n"
-    )
+    assert "BAD_ARGUMENTS" in str(e.value)
 
 
 def test_lwu_on_cluster(started_cluster):

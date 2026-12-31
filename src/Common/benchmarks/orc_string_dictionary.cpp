@@ -1,5 +1,6 @@
 #include <base/defines.h>
 
+#include <algorithm>
 #include <random>
 #include <unordered_map>
 
@@ -26,10 +27,10 @@ public:
     // get dict entries in insertion order
     void getEntriesInInsertionOrder(std::vector<const DictEntry *> &) const;
 
-    size_t size() const;
+    [[nodiscard]] size_t size() const;
 
     // return total length of strings in the dictionary
-    uint64_t length() const;
+    [[nodiscard]] uint64_t length() const;
 
     void clear();
 
@@ -88,7 +89,10 @@ void OldSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const
     std::vector<size_t> mapping(dict.size());
     size_t dictIdx = 0;
     for (const auto & item : dict)
-        mapping[item.second] = dictIdx++;
+    {
+        mapping[item.second] = dictIdx;
+        ++dictIdx;
+    }
 
     // do the transformation
     for (auto & index : idxBuffer)
@@ -215,7 +219,10 @@ void NewSortedStringDictionary::reorder(std::vector<int64_t> & idxBuffer) const
     std::vector<size_t> mapping(flatDict_.size());
     size_t dictIdx = 0;
     for (const auto & item : flatDict_)
-        mapping[item.index] = dictIdx++;
+    {
+        mapping[item.index] = dictIdx;
+        ++dictIdx;
+    }
 
     // do the transformation
     for (auto & index : idxBuffer)

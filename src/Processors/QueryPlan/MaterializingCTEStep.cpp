@@ -1,6 +1,9 @@
 #include <Planner/Utils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 
+#include <Analyzer/TableNode.h>
+#include <Analyzer/traverseQueryTree.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -9,6 +12,7 @@
 
 #include <functional>
 #include <stack>
+#include <Common/StackWithMemoryTracking.h>
 
 namespace DB
 {
@@ -59,15 +63,7 @@ void MaterializingCTEStep::transformPipeline(QueryPipelineBuilder & pipeline, co
     pipeline.addMaterializingCTETransform(getOutputHeader(), std::move(cte));
 }
 
-void MaterializingCTEStep::describeActions([[maybe_unused]] JSONBuilder::JSONMap & map) const
-{
-}
-
-void MaterializingCTEStep::describeActions([[maybe_unused]] FormatSettings & settings) const
-{
-}
-
-MaterializingCTEsStep::MaterializingCTEsStep(SharedHeaders input_headers_, std::vector<MaterializedCTEPtr> ctes_)
+MaterializingCTEsStep::MaterializingCTEsStep(SharedHeaders input_headers_, VectorWithMemoryTracking<MaterializedCTEPtr> ctes_)
     : ctes(std::move(ctes_))
 {
     input_headers = std::move(input_headers_);
@@ -105,9 +101,11 @@ QueryPipelineBuilderPtr MaterializingCTEsStep::updatePipeline(QueryPipelineBuild
 
 DelayedMaterializingCTEsStep::DelayedMaterializingCTEsStep(
     SharedHeader input_header,
-    std::vector<MaterializedCTEPtr> ctes_
+    VectorWithMemoryTracking<MaterializedCTEPtr> ctes_,
+    bool is_safety_net_
 )
     : ctes(std::move(ctes_))
+    , is_safety_net(is_safety_net_)
 {
     input_headers = {input_header};
     output_header = std::move(input_header);
@@ -150,9 +148,9 @@ bool DelayedMaterializingCTEsStep::eraseCTEs(const MaterializedCTESet & ctes_to_
     return ctes.empty();
 }
 
-std::vector<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMaterializingCTEsStep::makePlansForCTEs(DelayedMaterializingCTEsStep && step)
+VectorWithMemoryTracking<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMaterializingCTEsStep::makePlansForCTEs(DelayedMaterializingCTEsStep && step)
 {
-    std::vector<ClaimedCTE> claimed;
+    VectorWithMemoryTracking<ClaimedCTE> claimed;
     for (auto & materialized_cte : step.ctes)
     {
         /// Every claimed entry carries a plan, so the attach site can dereference it. Skipping
@@ -191,7 +189,7 @@ std::vector<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMaterializingCTEsSt
 /// pre-built IN-subquery plan for *runtime* set construction. The strip is
 /// what guarantees the outer query plan's `resolveMaterializingCTEs` wins
 /// `is_materialization_planned.exchange(true)` for every referenced CTE — if
-/// any `DelayedMaterializingCTEsStep` survives in the sub-plan tree, the
+/// any step for a CTE an enclosing plan materializes survives in the sub-plan tree, the
 /// sub-plan's recursive `plan->optimize` will claim the CTE first, attach the
 /// writer somewhere inside the sub-plan tree (in the worst case inside a
 /// single `UnionStep` branch), and leave the outer-plan step degenerate. That
@@ -245,7 +243,7 @@ static void removeDelayedMaterializingCTEsStepIf(
     /// replace the pointer with its single grandchild. The orphaned step's
     /// `Node` remains in `QueryPlan::nodes` (memory is owned by the list) but
     /// is no longer reachable from the root.
-    std::stack<QueryPlan::Node *> stack;
+    StackWithMemoryTracking<QueryPlan::Node *> stack;
     stack.push(root);
     while (!stack.empty())
     {
@@ -272,9 +270,9 @@ static void removeDelayedMaterializingCTEsStepIf(
     }
 }
 
-void removeAllDelayedMaterializingCTEsStep(QueryPlan & plan)
+void removeSafetyNetDelayedMaterializingCTEsSteps(QueryPlan & plan)
 {
-    removeDelayedMaterializingCTEsStepIf(plan, [](DelayedMaterializingCTEsStep &) { return true; });
+    removeDelayedMaterializingCTEsStepIf(plan, [](DelayedMaterializingCTEsStep & step) { return step.isSafetyNet(); });
 }
 
 void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedCTESet & ctes_to_remove)
@@ -284,6 +282,25 @@ void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedC
 
     removeDelayedMaterializingCTEsStepIf(
         plan, [&](DelayedMaterializingCTEsStep & step) { return step.eraseCTEs(ctes_to_remove); });
+}
+
+MaterializedCTESet collectMaterializedCTEsFromQueryTree(const QueryTreeNodePtr & node)
+{
+    MaterializedCTESet result;
+    if (!node)
+        return result;
+
+    traverseQueryTree(node, Everything{},
+        [&](const QueryTreeNodePtr & current_node)
+        {
+            if (const auto * table_node = current_node->as<TableNode>())
+            {
+                if (auto cte = table_node->getMaterializedCTE())
+                    result.insert(std::move(cte));
+            }
+        });
+
+    return result;
 }
 
 }

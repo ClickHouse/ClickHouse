@@ -27,7 +27,6 @@
 #include <base/Numa.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/TCPServerParams.h>
-#include <Poco/Net/TCPServer.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Environment.h>
 #include <sys/stat.h>
@@ -53,11 +52,9 @@
 #include "config_tools.h"
 
 
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/SecureServerSocket.h>
-#    include <Server/CertificateReloader.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/SecureServerSocket.h>
+#include <Server/CertificateReloader.h>
 
 #include <Server/ProtocolServerAdapter.h>
 #include <Server/KeeperTCPHandlerFactory.h>
@@ -95,7 +92,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NO_ELEMENTS_IN_CONFIG;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int NETWORK_ERROR;
     extern const int LOGICAL_ERROR;
 }
@@ -115,7 +111,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 memory_worker_decay_adjustment_period_ms;
 }
 
-Poco::Net::SocketAddress Keeper::socketBindListen(Poco::Net::ServerSocket & socket, const std::string & host, UInt16 port, [[maybe_unused]] bool secure) const
+Poco::Net::SocketAddress Keeper::socketBindListen(Poco::Net::ServerSocket & socket, const std::string & host, UInt16 port) const
 {
     auto address = makeSocketAddress(host, port, &logger());
     socket.bind(address, /* reuseAddress = */ true, /* reusePort = */ config().getBool("listen_reuse_port", false));
@@ -207,7 +203,7 @@ bool Keeper::allowTextLog() const
     return false;
 }
 
-void Keeper::handleCustomArguments(const std::string & arg, [[maybe_unused]] const std::string & value) // NOLINT
+void Keeper::handleCustomArguments(const std::string & arg, const std::string & value) // NOLINT
 {
     if (arg == "force-recovery")
     {
@@ -249,49 +245,49 @@ struct KeeperHTTPContext : public IHTTPContext
         : context(std::move(context_))
     {}
 
-    uint64_t getMaxHstsAge() const override
+    [[nodiscard]] uint64_t getMaxHstsAge() const override
     {
-        return context->getConfigRef().getUInt64("keeper_server.hsts_max_age", 0);
+        return context->getConfigRefSlow().getUInt64("keeper_server.hsts_max_age", 0);
     }
 
-    uint64_t getMaxUriSize() const override
+    [[nodiscard]] uint64_t getMaxUriSize() const override
     {
-        return context->getConfigRef().getUInt64("keeper_server.http_max_uri_size", 1048576);
+        return context->getConfigRefSlow().getUInt64("keeper_server.http_max_uri_size", 1048576);
     }
 
-    uint64_t getMaxFields() const override
+    [[nodiscard]] uint64_t getMaxFields() const override
     {
-        return context->getConfigRef().getUInt64("keeper_server.http_max_fields", 1000000);
+        return context->getConfigRefSlow().getUInt64("keeper_server.http_max_fields", 1000000);
     }
 
-    uint64_t getMaxFieldNameSize() const override
+    [[nodiscard]] uint64_t getMaxFieldNameSize() const override
     {
-        return context->getConfigRef().getUInt64("keeper_server.http_max_field_name_size", 128 * 1024);
+        return context->getConfigRefSlow().getUInt64("keeper_server.http_max_field_name_size", 128 * 1024);
     }
 
-    uint64_t getMaxFieldValueSize() const override
+    [[nodiscard]] uint64_t getMaxFieldValueSize() const override
     {
-        return context->getConfigRef().getUInt64("keeper_server.http_max_field_value_size", 128 * 1024);
+        return context->getConfigRefSlow().getUInt64("keeper_server.http_max_field_value_size", 128 * 1024);
     }
 
-    uint64_t getMaxRequestHeaderSize() const override
+    [[nodiscard]] uint64_t getMaxRequestHeaderSize() const override
     {
-        return context->getConfigRef().getUInt64("keeper_server.http_max_request_header_size", 0);
+        return context->getConfigRefSlow().getUInt64("keeper_server.http_max_request_header_size", 0);
     }
 
-    Poco::Timespan getHeadersReadTimeout() const override
+    [[nodiscard]] Poco::Timespan getHeadersReadTimeout() const override
     {
-        return {context->getConfigRef().getInt64("keeper_server.http_headers_read_timeout", 0), 0};
+        return {context->getConfigRefSlow().getInt64("keeper_server.http_headers_read_timeout", 0), 0};
     }
 
-    Poco::Timespan getReceiveTimeout() const override
+    [[nodiscard]] Poco::Timespan getReceiveTimeout() const override
     {
-        return {context->getConfigRef().getInt64("keeper_server.http_receive_timeout", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC), 0};
+        return {context->getConfigRefSlow().getInt64("keeper_server.http_receive_timeout", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC), 0};
     }
 
-    Poco::Timespan getSendTimeout() const override
+    [[nodiscard]] Poco::Timespan getSendTimeout() const override
     {
-        return {context->getConfigRef().getInt64("keeper_server.http_send_timeout", DBMS_DEFAULT_SEND_TIMEOUT_SEC), 0};
+        return {context->getConfigRefSlow().getInt64("keeper_server.http_send_timeout", DBMS_DEFAULT_SEND_TIMEOUT_SEC), 0};
     }
 
     ContextPtr context;
@@ -423,7 +419,7 @@ try
     /// Don't want to use DNS cache
     DNSResolver::instance().setDisableCacheFlag();
 
-    Poco::ThreadPool server_pool(3, config().getUInt("max_connections", 1024));
+    TCPServerThreadPool server_pool(config().getUInt("max_connections", 1024));
     std::mutex servers_lock;
     auto servers = std::make_shared<std::vector<ProtocolServerAdapter>>();
 
@@ -451,7 +447,8 @@ try
             std::lock_guard lock(servers_lock);
             metrics.reserve(servers->size());
             for (const auto & server : *servers)
-                metrics.emplace_back(ProtocolServerMetrics{server.getPortName(), server.currentThreads(), server.refusedConnections()});
+                metrics.emplace_back(ProtocolServerMetrics{
+                    server.getPortName(), server.getProtocolType(), server.currentThreads(), server.refusedConnections()});
             return metrics;
         },
         /*update_jemalloc_epoch_=*/memory_worker.getSource() != MemoryWorker::MemoryUsageSource::Jemalloc,
@@ -467,10 +464,8 @@ try
         listen_try = true;
     }
 
-#if USE_SSL
     CertificateReloader::instance().tryLoad(config());
     CertificateReloader::instance().tryLoadClient(config());
-#endif
 
     /// Initialize keeper RAFT. Do nothing if no keeper_server in config.
     global_context->initializeKeeperDispatcher(/* start_async = */ false);
@@ -478,12 +473,14 @@ try
 
     auto config_getter = [&] () -> const Poco::Util::AbstractConfiguration &
     {
-        return global_context->getConfigRef();
+        return global_context->getConfigRefSlow();
     };
 
     auto tcp_receive_timeout = config().getInt64("keeper_server.socket_receive_timeout_sec", DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC);
     auto tcp_send_timeout = config().getInt64("keeper_server.socket_send_timeout_sec", DBMS_DEFAULT_SEND_TIMEOUT_SEC);
     auto tcp_nodelay = config().getBool("keeper_server.tcp_nodelay", true);
+
+    auto keeper_http_client = createKeeperHTTPClient(*this, global_context->getKeeperDispatcher());
 
     for (const auto & listen_host : listen_hosts)
     {
@@ -498,10 +495,12 @@ try
 
             Poco::Net::TCPServerParams::Ptr tcp_params = new Poco::Net::TCPServerParams;
             tcp_params->setNoDelay(tcp_nodelay);
+            tcp_params->setMaxQueued(config().getUInt("listen_backlog", 64));
 
             servers->emplace_back(
                 listen_host,
                 port_name,
+                ServerType::Type::END,
                 "Keeper (tcp): " + address.toString(),
                 std::make_unique<TCPServer>(
                     new KeeperTCPHandlerFactory(
@@ -512,27 +511,24 @@ try
         const char * secure_port_name = "keeper_server.tcp_port_secure";
         createServer(listen_host, secure_port_name, listen_try, [&](UInt16 port)
         {
-#if USE_SSL
             Poco::Net::SecureServerSocket socket;
-            auto address = socketBindListen(socket, listen_host, port, /* secure = */ true);
+            auto address = socketBindListen(socket, listen_host, port);
             socket.setReceiveTimeout(Poco::Timespan{tcp_receive_timeout, 0});
             socket.setSendTimeout(Poco::Timespan{tcp_send_timeout, 0});
 
             Poco::Net::TCPServerParams::Ptr tcp_params = new Poco::Net::TCPServerParams;
             tcp_params->setNoDelay(tcp_nodelay);
+            tcp_params->setMaxQueued(config().getUInt("listen_backlog", 64));
 
             servers->emplace_back(
                 listen_host,
                 secure_port_name,
+                ServerType::Type::END,
                 "Keeper with secure protocol (tcp_secure): " + address.toString(),
                 std::make_unique<TCPServer>(
                     new KeeperTCPHandlerFactory(
                         config_getter, global_context->getKeeperDispatcher(),
                         tcp_receive_timeout, tcp_send_timeout, true), server_pool, socket, tcp_params));
-#else
-            UNUSED(port);
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
         });
 
         const auto & config = config_getter();
@@ -541,6 +537,8 @@ try
         Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
         http_params->setTimeout(http_context->getReceiveTimeout());
         http_params->setKeepAliveTimeout(keep_alive_timeout);
+        http_params->setShutdownPollInterval(Poco::Timespan(config.getUInt("http_shutdown_poll_interval", 1), 0));
+        http_params->setMaxQueued(config.getUInt("listen_backlog", 64));
 
         /// Prometheus (if defined and not setup yet with http_port)
         port_name = "prometheus.port";
@@ -563,6 +561,7 @@ try
                     servers->emplace_back(
                         listen_host,
                         port_name,
+                        ServerType::Type::PROMETHEUS,
                         "Prometheus: http://" + address.toString(),
                         std::make_unique<HTTPServer>(
                             std::move(my_http_context), handler_factory, server_pool, socket, http_params));
@@ -574,7 +573,7 @@ try
         if (config.has(port_name))
         {
             auto handler_factory = createKeeperHTTPHandlerFactory(
-                *this, config, global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
+                config, global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPHandler-factory");
             createServer(listen_host, port_name, listen_try, [&](UInt16 port) mutable
             {
                 auto my_http_context = httpContext();
@@ -586,6 +585,7 @@ try
                 servers->emplace_back(
                     listen_host,
                     port_name,
+                    ServerType::Type::END,
                     "HTTP Control: http://" + address.toString(),
                     std::make_unique<HTTPServer>(
                         std::move(my_http_context),
@@ -600,22 +600,20 @@ try
         port_name = "keeper_server.http_control.secure_port";
         if (config.has(port_name))
         {
-#if USE_SSL
             auto handler_factory = createKeeperHTTPHandlerFactory(
-                *this, config, global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
-#endif
+                config, global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPSHandler-factory");
             createServer(listen_host, port_name, listen_try, [&](UInt16 port) mutable
             {
-#if USE_SSL
                 auto my_http_context = httpContext();
 
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(socket, listen_host, port);
                 socket.setReceiveTimeout(my_http_context->getReceiveTimeout());
                 socket.setSendTimeout(my_http_context->getSendTimeout());
                 servers->emplace_back(
                     listen_host,
                     port_name,
+                    ServerType::Type::END,
                     "HTTPS Control: https://" + address.toString(),
                     std::make_unique<HTTPServer>(
                         std::move(my_http_context),
@@ -623,21 +621,9 @@ try
                         server_pool,
                         socket,
                         http_params));
-#else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS control protocol is disabled because Poco library was built without NetSSL support.");
-#endif
             });
         }
     }
-
-    for (auto & server : *servers)
-    {
-        server.start();
-        LOG_INFO(log, "Listening for {}", server.getDescription());
-    }
-
-    async_metrics.start();
 
     Coordination::EventPtr unused_event = std::make_shared<Poco::Event>();
 
@@ -666,10 +652,8 @@ try
             if (config().has("keeper_server"))
                 global_context->updateKeeperConfiguration(config());
 
-#if USE_SSL
             CertificateReloader::instance().tryLoad(config());
             CertificateReloader::instance().tryLoadClient(config());
-#endif
         });
 
     SCOPE_EXIT({
@@ -738,10 +722,10 @@ try
         else
             LOG_INFO(log, "Closed Keeper TCP connections.");
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
+        server_pool.wait();
 
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
-        server_pool.joinAll();
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         LOG_DEBUG(log, "Destroyed global context.");
 
@@ -752,8 +736,18 @@ try
         }
     });
 
+    for (auto & server : *servers)
+    {
+        server.start();
+        LOG_INFO(log, "Listening for {}", server.getDescription());
+    }
 
     buildLoggers(config(), logger());
+
+    /// Start the metrics only after the loggers are rebuilt: `buildLoggers` replaces the log channel and registers its
+    /// queues, and the metrics read them.
+    async_metrics.start();
+
     main_config_reloader->start();
 
     std::optional<CgroupsMemoryUsageObserver> cgroups_memory_usage_observer;

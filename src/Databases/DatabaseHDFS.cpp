@@ -5,6 +5,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabaseHDFS.h>
 
+#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -90,7 +91,7 @@ bool DatabaseHDFS::checkUrl(const std::string & url, ContextPtr context_, bool t
     try
     {
         checkHDFSURL(url);
-        context_->getGlobalContext()->getRemoteHostFilter().checkURL(Poco::URI(url));
+        context_->getGlobalContext()->getRemoteHostFilter().checkURL(parseURI(url));
     }
     catch (...)
     {
@@ -191,7 +192,7 @@ ASTPtr DatabaseHDFS::getCreateDatabaseQueryImpl() const
     const auto & settings = getContext()->getSettingsRef();
     ParserCreateQuery parser;
 
-    const String query = fmt::format("CREATE DATABASE {} ENGINE = HDFS('{}')", backQuoteIfNeed(database_name), source);
+    const String query = fmt::format("CREATE DATABASE {} ENGINE = HDFS({})", backQuoteIfNeed(database_name), quoteString(source));
     ASTPtr ast
         = parseQuery(parser, query.data(), query.data() + query.size(), "", 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
@@ -268,14 +269,15 @@ void registerDatabaseHDFS(DatabaseFactory & factory)
           * what turns a stored host into a disallowed one. Every statement a user writes, `CREATE` and
           * `ATTACH` alike, is still checked up front, and the allowlist holds for every use of the
           * database regardless: `DatabaseHDFS::checkUrl` runs it for each table, which is where
-          * `DatabaseS3` enforces it too.
+          * `DatabaseS3` enforces it too. The loader flag, not `internal`, is the discriminator: wrappers
+          * such as `PARALLEL WITH` and `RESTORE DATABASE` run user-controlled statements as internal ones.
           */
-        if (!args.internal && !source_url.empty())
-            args.context->getGlobalContext()->getRemoteHostFilter().checkURL(Poco::URI(source_url));
+        if (!args.is_metadata_replay && !source_url.empty())
+            args.context->getGlobalContext()->getRemoteHostFilter().checkURL(parseURI(source_url));
 
         return std::make_shared<DatabaseHDFS>(args.database_name, source_url, args.context);
     };
-    factory.registerDatabase("HDFS", create_fn, {
+    factory.registerDatabase("HDFS", create_fn, SecretArgumentsSpec{}, {
         .supports_arguments = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::HDFS,
@@ -287,18 +289,18 @@ The `HDFS` database engine exposes files in HDFS as read-only tables. A table na
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS([hdfs_host_and_root_path]);
+ENGINE = HDFS([hdfs_host]);
 ```
 
-`hdfs_host_and_root_path` optionally sets a base HDFS URL. When it is present, table names are paths relative to that URL. Without it, table names must be full `hdfs://` URLs.
+`hdfs_host` optionally sets the HDFS host as `hdfs://<host_name>:<port>`, without a path. When it is present, table names are paths on that host. Without it, table names must be full `hdfs://` URLs.
 
 ## Usage {#usage}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS('hdfs://namenode:9000/data');
+ENGINE = HDFS('hdfs://namenode:9000');
 
-SELECT * FROM hdfs_data.`events.parquet`;
+SELECT * FROM hdfs_data.`data/events.parquet`;
 ```
 
 The schema and format are inferred in the same way as for the `hdfs` table function. The database owns no table definitions and does not support table DDL or writes.
@@ -319,7 +321,7 @@ See the [`SOURCES` privileges](/reference/statements/grant#sources) for version 
 - [Filesystem database engine](/reference/engines/database-engines/filesystem)
 - [S3 database engine](/reference/engines/database-engines/s3)
 )DOCS_MD",
-        .syntax = "ENGINE = HDFS([hdfs_host_and_root_path])",
+        .syntax = "ENGINE = HDFS([hdfs_host])",
         .related = {"S3", "Filesystem"}});
 }
 } // DB

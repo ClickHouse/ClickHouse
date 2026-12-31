@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+
+import os
+import socket
+import sys
+import uuid
+
+CLICKHOUSE_HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
+CLICKHOUSE_PORT = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
+CLIENT_NAME = "simple native protocol"
+REVISION = 54449
+
+USER, FILE, DICTIONARY = sys.argv[1:]
+
+
+def varUInt(x):
+    res = bytearray()
+    while True:
+        byte = x & 0x7F
+        x >>= 7
+        if x:
+            byte |= 0x80
+        res.append(byte)
+        if not x:
+            return res
+
+
+def string(s):
+    b = s.encode()
+    return varUInt(len(b)) + b
+
+
+def readStrict(s, size):
+    res = bytearray()
+    while len(res) < size:
+        cur = s.recv(size - len(res))
+        assert cur, "Connection closed"
+        res.extend(cur)
+    return res
+
+
+def readVarUInt(s):
+    x = 0
+    for i in range(10):
+        byte = readStrict(s, 1)[0]
+        x |= (byte & 0x7F) << (7 * i)
+        if not byte & 0x80:
+            break
+    return x
+
+
+def readString(s):
+    return readStrict(s, readVarUInt(s)).decode()
+
+
+def hello(s):
+    s.sendall(
+        varUInt(0)  # Hello
+        + string(CLIENT_NAME)
+        + varUInt(21)
+        + varUInt(9)
+        + varUInt(REVISION)
+        + string("")  # database
+        + string(USER)
+        + string("")  # password
+    )
+    assert readVarUInt(s) == 0  # Hello
+    readString(s)  # name
+    for _ in range(3):  # version major, minor, revision
+        readVarUInt(s)
+    readString(s)  # timezone
+    readString(s)  # display name
+    readVarUInt(s)  # version patch
+
+
+def sendQuery(s, query):
+    query_id = uuid.uuid4().hex
+    s.sendall(
+        varUInt(1)  # Query
+        + string(query_id)
+        # ClientInfo
+        + bytes([2])  # SECONDARY_QUERY
+        + string(USER)  # initial_user
+        + string(query_id)  # initial_query_id
+        + string("127.0.0.1:9000")  # initial_address
+        + bytes(8)  # initial_query_start_time_microseconds
+        + bytes([1])  # TCP
+        + string("os_user")
+        + string("client_hostname")
+        + string(CLIENT_NAME)
+        + varUInt(21)
+        + varUInt(9)
+        + varUInt(REVISION)
+        + string("")  # quota_key
+        + varUInt(0)  # distributed_depth
+        + varUInt(1)  # client_version_patch
+        + bytes([0])  # no telemetry
+        #
+        + string("")  # end of settings
+        + string("")  # no interserver secret
+        + varUInt(2)  # stage: Complete
+        + bytes([0])  # no compression
+        + string(query)
+        # Empty block: no external tables
+        + varUInt(2)  # Data
+        + string("")
+        + varUInt(1) + bytes([0]) + varUInt(2) + bytes(4) + varUInt(0)  # BlockInfo
+        + varUInt(0)  # columns
+        + varUInt(0)  # rows
+    )
+
+
+def constant(name, data_type, value):
+    return (
+        bytes([1])  # COLUMN
+        + string(name)
+        + bytes([data_type])
+        + varUInt(0)  # children
+        + bytes([3])  # has column, deterministic
+        + value
+    )
+
+
+def sendReadTaskResponse(s):
+    TYPE_UINT64 = 0x04
+    TYPE_STRING = 0x15
+
+    # dictGet(DICTIONARY, 'v', 1)
+    dag = (
+        varUInt(4)  # nodes
+        + constant("dictionary", TYPE_STRING, string(DICTIONARY))
+        + constant("attribute", TYPE_STRING, string("v"))
+        + constant("key", TYPE_UINT64, (1).to_bytes(8, "little"))
+        + bytes([4])  # FUNCTION
+        + string("x")
+        + bytes([TYPE_STRING])
+        + varUInt(3)  # children
+        + varUInt(0) + varUInt(1) + varUInt(2)
+        + bytes([0])  # no column
+        + string("dictGet")
+        + varUInt(0)  # inputs
+        + varUInt(1)  # outputs
+        + varUInt(3)
+    )
+    s.sendall(
+        varUInt(9)  # ReadTaskResponse
+        + varUInt(2)  # DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_METADATA
+        + string(FILE)
+        + dag
+    )
+
+
+def skipHeader(s):
+    readString(s)  # temporary table
+    assert readVarUInt(s) == 1
+    readStrict(s, 1)  # is_overflows
+    assert readVarUInt(s) == 2
+    readStrict(s, 4)  # bucket_num
+    assert readVarUInt(s) == 0
+    columns = readVarUInt(s)
+    assert readVarUInt(s) == 0  # rows
+    for _ in range(columns):
+        readString(s)  # name
+        readString(s)  # type
+
+
+def readException(s):
+    code = int.from_bytes(readStrict(s, 4), "little")
+    readString(s)  # name
+    text = readString(s)
+    return code, text
+
+
+def main():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(60)
+        s.connect((CLICKHOUSE_HOST, CLICKHOUSE_PORT))
+        hello(s)
+        sendQuery(
+            s,
+            f"SELECT * FROM fileCluster('test_shard_localhost', '{FILE}', 'CSV', 'x String')",
+        )
+
+        while True:
+            packet = readVarUInt(s)
+            if packet == 1:  # Data
+                skipHeader(s)
+            elif packet == 3:  # Progress
+                for _ in range(5):
+                    readVarUInt(s)
+            elif packet == 13:  # ReadTaskRequest
+                sendReadTaskResponse(s)
+            elif packet == 2:  # Exception
+                code, text = readException(s)
+                if code == 497 and "dictGet" in text:
+                    print("ACCESS_DENIED")
+                else:
+                    print(code, text)
+                break
+            else:
+                print("Unexpected packet", packet)
+                break
+
+
+if __name__ == "__main__":
+    main()

@@ -1,22 +1,20 @@
 #include <Common/TargetSpecific.h>
 
-#if USE_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
-#    include "config.h"
-#    if USE_SSL
+#if USE_X86_64_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
 
-#        include <gtest/gtest.h>
+#    include <gtest/gtest.h>
 
-#        include <cstring>
-#        include <iomanip>
-#        include <random>
-#        include <sstream>
-#        include <string>
-#        include <vector>
+#    include <cstring>
+#    include <iomanip>
+#    include <random>
+#    include <sstream>
+#    include <string>
+#    include <vector>
 
-#        include <openssl/evp.h>
+#    include <openssl/evp.h>
 
-#        define SHA1_GTEST_UNIT_TEST
-#        include "Functions/FunctionSHA1.cpp" // NOLINT(bugprone-suspicious-include)
+#    define SHA1_GTEST_UNIT_TEST
+#    include "Functions/FunctionSHA1.cpp" // NOLINT(bugprone-suspicious-include)
 
 namespace
 {
@@ -348,6 +346,4 @@ TYPED_TEST(SHA1MultiBufTest, StressRandom)
 
 } // anonymous namespace
 
-#    endif // USE_SSL
-
-#endif // USE_MULTITARGET_CODE && x86_64
+#endif // USE_X86_64_MULTITARGET_CODE && x86_64

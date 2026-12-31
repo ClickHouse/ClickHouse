@@ -1,14 +1,11 @@
 ---
 sidebarTitle: 'Migration guide'
-slug: /migrations/snowflake
 description: 'Migrating from Snowflake to ClickHouse'
 keywords: ['Snowflake']
 title: 'Migrate from Snowflake to ClickHouse'
 show_related_blogs: false
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 > This guide shows you how to migrate data from Snowflake to ClickHouse.
 
@@ -20,7 +17,15 @@ of ClickHouse.
 <Steps>
 <Step title="Export data from Snowflake" id="1-exporting-data-from-snowflake">
 
-<Image img="/images/migrations/migrate_snowflake_clickhouse.webp" size="md" alt="Migrating from Snowflake to ClickHouse"/>
+<div className="ch-image-md">
+
+<Frame>
+
+![Migrating from Snowflake to ClickHouse](/images/migrations/migrate_snowflake_clickhouse.webp)
+
+</Frame>
+
+</div>
 
 Exporting data from Snowflake requires the use of an external stage, as shown in the diagram above.
 

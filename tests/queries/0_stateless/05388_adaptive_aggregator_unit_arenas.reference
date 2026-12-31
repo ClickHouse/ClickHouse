@@ -1,0 +1,9 @@
+Final string and array results
+matches the baseline	1
+more units than buckets, staged records spilled, tables spilled	1	0	0
+-State results
+matches the baseline	1
+more units than buckets, staged records spilled, tables spilled	1	0	0
+Final results of units read back from disk
+matches the baseline	1
+more units than buckets, staged records spilled, tables spilled	1	1	1

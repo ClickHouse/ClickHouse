@@ -80,7 +80,7 @@ void TableFunctionMongoDB::parseArguments(const ASTPtr & ast_function, ContextPt
 
     ASTs & args = func_args.arguments->children;
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, mongoDBSecretArguments()))
     {
         if (!named_collection->has("structure"))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Required key (structure) is not specified.");
@@ -137,7 +137,13 @@ void TableFunctionMongoDB::parseArguments(const ASTPtr & ast_function, ContextPt
     size_t next_positional = 0;
     auto take_positional = [&]() -> ASTPtr
     {
-        return next_positional < positional_optionals.size() ? positional_optionals[next_positional++] : nullptr;
+        if (next_positional < positional_optionals.size())
+        {
+            ASTPtr res = positional_optionals[next_positional];
+            ++next_positional;
+            return res;
+        }
+        return nullptr;
     };
     if (is_uri_form)
     {
@@ -306,7 +312,7 @@ SELECT * FROM mongodb(
 
 - [The `MongoDB` table engine](/reference/engines/table-engines/integrations/mongodb)
 - [Using MongoDB as a dictionary source](/reference/statements/create/dictionary/sources/mongodb)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mongoDBSecretArguments(), {.named_collection_argument = 0});
 }
 
 }

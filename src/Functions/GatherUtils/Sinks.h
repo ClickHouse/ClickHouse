@@ -55,12 +55,12 @@ struct NumericArraySink : public ArraySinkImpl<NumericArraySink<T>>
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == offsets.size();
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }
@@ -80,7 +80,7 @@ struct StringSink
     size_t row_num = 0;
     ColumnString::Offset current_offset = 0;
 
-    StringSink(ColumnString & col, size_t column_size)
+    ALWAYS_INLINE StringSink(ColumnString & col, size_t column_size)
             : elements(col.getChars()), offsets(col.getOffsets())
     {
         offsets.resize_exact(column_size);
@@ -92,12 +92,12 @@ struct StringSink
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == offsets.size();
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }
@@ -130,12 +130,12 @@ struct FixedStringSink
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == total_rows;
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }
@@ -170,12 +170,12 @@ struct GenericArraySink : public ArraySinkImpl<GenericArraySink>
         ++row_num;
     }
 
-    bool isEnd() const
+    [[nodiscard]] bool isEnd() const
     {
         return row_num == offsets.size();
     }
 
-    size_t rowNum() const
+    [[nodiscard]] size_t rowNum() const
     {
         return row_num;
     }

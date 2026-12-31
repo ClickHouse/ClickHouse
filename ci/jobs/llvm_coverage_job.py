@@ -121,10 +121,15 @@ def report_s3_base():
 
 
 def master_coverage_url(sha):
-    """Link to the `llvm_coverage.info` published by `MasterCI` at master
-    commit `sha`."""
+    """Link to the `llvm_coverage.info` published for master commit `sha`.
+
+    Since 2026-10-09 the scheduled `CoverageReport` workflow measures master (one run
+    every 3 hours, on the commit current at that time); `MasterCI` no longer runs the
+    coverage jobs. The diff step probes the master-track commits in order and uses the
+    newest one with a published tracefile, so the gaps between the scheduled runs are
+    fine, but a wrong workflow prefix finds nothing at all."""
     prefix = _Environment.get_s3_prefix_static(
-        pr_number=0, branch="master", sha=sha, workflow_name="MasterCI"
+        pr_number=0, branch="master", sha=sha, workflow_name="CoverageReport"
     )
     return f"https://{S3_BUCKET_HTTP_ENDPOINT}/{prefix}/llvm_coverage/llvm_coverage.info"
 
@@ -283,17 +288,20 @@ def get_git_info() -> tuple[str, list[str], str, str, str, int]:
 
     # master_track_commits is a list of master-side commits (nearest first) stored by
     # store_data.py.  The first entry doubles as the base commit for diff comparisons.
-    # In a local run (or when the hook has not populated the key) we fall back to
-    # deriving the merge base via the GitHub API and walking back 30 commits from it.
+    # In a local run (or when the hook has not populated the key) we fall back to the
+    # merge base store_data.py recorded, or resolve it locally, and walk master back
+    # from it with local git - so no gh/token is needed inside the container.
     master_track_commits: list[str] = info.get_kv_data("master_track_commits_sha") or []
     if not master_track_commits:
-        merge_base = Shell.get_output(
-            f"gh api repos/ClickHouse/ClickHouse/compare/master...{current_commit_sha} -q .merge_base_commit.sha",
-            verbose=True,
-        ).strip()
+        merge_base = (
+            info.get_kv_data("merge_base_commit_sha")
+            or Shell.get_output(
+                "git merge-base origin/master HEAD", verbose=True
+            ).strip()
+        )
         if merge_base:
             raw = Shell.get_output(
-                f"gh api 'repos/ClickHouse/ClickHouse/commits?sha={merge_base}&per_page=100' -q '.[].sha'",
+                f"git rev-list --first-parent --max-count=100 {merge_base}",
                 verbose=True,
             )
             master_track_commits = raw.splitlines()
@@ -302,26 +310,14 @@ def get_git_info() -> tuple[str, list[str], str, str, str, int]:
         info.git_branch
         or Shell.get_output("git branch --show-current", verbose=True).strip()
     )
-    base_branch = (
-        info.base_branch
-        or Shell.get_output(
-            "gh pr view --json baseRefName --template '{{.baseRefName}}'", verbose=True
-        ).strip().replace("origin/", "")
-        or "master"
-    )
+    base_branch = info.base_branch or "master"
     repo_name = (
         info.repo_name
         or Shell.get_output(
             "basename -s .git `git config --get remote.origin.url`", verbose=True
         ).strip()
     )
-    if info.pr_number > 0:
-        pr_number = info.pr_number
-    else:
-        _gh_out = Shell.get_output(
-            "gh pr view --json number -q .number", verbose=True
-        ).strip()
-        pr_number = int(_gh_out) if _gh_out else 0
+    pr_number = info.pr_number if info.pr_number > 0 else 0
     return (
         current_commit_sha,
         master_track_commits,

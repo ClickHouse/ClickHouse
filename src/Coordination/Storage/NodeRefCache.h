@@ -30,10 +30,13 @@ struct NodeRefCache
     };
 
     Entry * findEntry(NodePathHash path_hash); // nullptr if not found
-    const Entry * findEntry(NodePathHash path_hash) const; // nullptr if not found
+    [[nodiscard]] const Entry * findEntry(NodePathHash path_hash) const; // nullptr if not found
     Entry & getOrInsertEntry(NodePathHash path_hash);
     void eraseEntry(NodePathHash path_hash, Entry & entry);
-    size_t size() const { return map.size(); }
+    [[nodiscard]] size_t size() const { return map.size(); }
+
+    /// Pre-size the map to hold num_nodes entries, so a bulk load doesn't rehash.
+    void reserve(size_t num_nodes) { map.reserve(num_nodes); }
 
     bool tryGet(NodePathHash path_hash, NodeRef & out_node, const Entry ** out_entry = nullptr) const;
 

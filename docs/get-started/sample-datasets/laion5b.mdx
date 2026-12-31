@@ -1,13 +1,10 @@
 ---
 description: 'Dataset containing 10 million vectors from the LAION 5B dataset'
 sidebarTitle: 'LAION 5B dataset'
-slug: /getting-started/example-datasets/laion-5b-dataset
 title: 'LAION 5B dataset'
 keywords: ['semantic search', 'vector similarity', 'approximate nearest neighbours', 'embeddings']
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 ## Introduction {#introduction}
 
@@ -18,6 +15,8 @@ dimension of each embedding vector is `768`.
 This dataset can be used to model design, sizing and performance aspects for a large scale,
 real world vector search application. The dataset can be used for both text to image search and
 image to image search.
+
+Try image-to-image search on a collection of Flickr photos in the [Embeddings Explorer](https://embeddings.info/). The presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/) shows how rotation and quantization can reduce the amount of data read during a search.
 
 ## Dataset details {#dataset-details}
 
@@ -162,6 +161,14 @@ with torch.no_grad():
 
 The result of the above search is shown below: 
 
-<Image img="/images/getting-started/example-datasets/laion5b_visualization_1.webp" alt="Vector Similarity Search Results" size="md"/>
+<div className="ch-image-md">
+
+<Frame>
+
+![Vector Similarity Search Results](/images/getting-started/example-datasets/laion5b_visualization_1.webp)
+
+</Frame>
+
+</div>
 </Step>
 </Steps>

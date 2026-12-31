@@ -1,11 +1,12 @@
 #pragma once
 
-#if USE_JWT_CPP && USE_SSL
+#include <config.h>
+
+#if USE_JWT_CPP
 
 #include <Client/JWTProvider.h>
 #include <Poco/Timestamp.h>
 #include <string>
-#include <iosfwd>
 #include <map>
 
 namespace DB
@@ -18,14 +19,14 @@ public:
     CloudJWTProvider(
         JWTProviderOptions options,
         std::string host,
-        std::ostream & out,
-        std::ostream & err);
+        WriteBuffer & out,
+        WriteBuffer & err);
 
     std::string getJWT() override;
 
 private:
-    std::string getAudience() const override;
-    bool preferCompleteVerificationURI() const override;
+    [[nodiscard]] std::string getAudience() const override;
+    [[nodiscard]] bool preferCompleteVerificationURI() const override;
 
     struct AuthEndpoints
     {

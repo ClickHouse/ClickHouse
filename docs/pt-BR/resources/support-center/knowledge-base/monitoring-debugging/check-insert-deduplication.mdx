@@ -1,0 +1,174 @@
+---
+title: 'Como verificar se os inserts foram desduplicados'
+sidebarTitle: 'Verificar se os inserts foram desduplicados'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication
+description: 'Encontre os inserts que o ClickHouse ignorou por serem duplicados: o evento DuplicatedInsertedBlocks em system.query_log e as entradas INSERT_WAS_DEDUPLICATED em system.part_log.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'System Tables', 'Troubleshooting']
+keywords: ['desduplicação de inserções', 'DuplicatedInsertedBlocks', 'INSERT_WAS_DEDUPLICATED', 'system.part_log', 'system.query_log', 'linhas ausentes']
+---
+
+Quando um `INSERT` repete um bloco de dados que a tabela já recebeu, o ClickHouse ignora o bloco e mesmo assim informa sucesso, para que um insert tentado novamente não gere duplicatas. Se parecer que faltam linhas após um insert bem-sucedido, verifique se o insert foi desduplicado:
+
+* por consulta, o evento de criação de perfil `DuplicatedInsertedBlocks` em [`system.query_log`](/pt-BR/reference/system-tables/query_log) é maior que zero;
+* por tabela, [`system.part_log`](/pt-BR/reference/system-tables/part_log) contém uma entrada `NewPart` com o erro `INSERT_WAS_DEDUPLICATED`.
+
+As inserções assíncronas são desduplicadas pelo flush que as grava e são registradas de outra forma: consulte [Inserções assíncronas](#asynchronous-inserts).
+
+## Exemplo {#example}
+
+As tabelas `Replicated*MergeTree` mantêm um log de desduplicação por padrão. Uma tabela `MergeTree` simples só faz isso quando a configuração [`non_replicated_deduplication_window`](/pt-BR/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window) está definida, recurso que este exemplo usa para ser autossuficiente. Uma visão materializada também foi incluída para mostrar que sua tabela de destino é igualmente desduplicada. Os inserts desativam `async_insert` para que cada um seja gravado por uma consulta própria:
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS non_replicated_deduplication_window = 100;
+
+CREATE TABLE events_per_message
+(
+    message String,
+    events UInt64
+)
+ENGINE = SummingMergeTree
+ORDER BY message
+SETTINGS non_replicated_deduplication_window = 100;
+
+CREATE MATERIALIZED VIEW events_mv TO events_per_message AS
+SELECT
+    message,
+    count() AS events
+FROM events
+GROUP BY message;
+
+INSERT INTO events SETTINGS async_insert = 0 VALUES (1, 'first'), (2, 'second');
+INSERT INTO events SETTINGS async_insert = 0 VALUES (1, 'first'), (2, 'second');
+INSERT INTO events SETTINGS async_insert = 0 VALUES (3, 'third');
+
+SELECT count() FROM events;
+```
+
+```text
+   ┌─count()─┐
+1. │       3 │
+   └─────────┘
+```
+
+Os três inserts foram concluídos com sucesso, mas a tabela tem três linhas, não cinco: o segundo insert repetia o primeiro e foi ignorado.
+
+## Encontrar inserts desduplicados no log de consultas {#find-deduplicated-inserts-in-the-query-log}
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query,
+    written_rows,
+    ProfileEvents['DuplicatedInsertedBlocks'] AS duplicated_blocks
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.events')
+    AND event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─query────────────────────────────────────────────────┬─written_rows─┬─duplicated_blocks─┐
+1. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │            4 │                 0 │
+2. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │            4 │                 4 │
+3. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │            2 │                 0 │
+   └──────────────────────────────────────────────────────┴──────────────┴───────────────────┘
+```
+
+Um valor diferente de zero em `duplicated_blocks` indica um insert em que pelo menos um bloco foi ignorado, seja na própria tabela, seja na tabela de destino de uma visão materializada. Trate esse valor como um indicador, e não como o número exato de blocos. A coluna `written_rows` não ajuda aqui: ela conta as linhas que a consulta enviou para as tabelas, tenham elas sido mantidas ou não.
+
+## Encontre as tabelas afetadas no part log {#find-the-affected-tables-in-the-part-log}
+
+Cada parte criada por um insert é registrada em `system.part_log` como um evento `NewPart`. Um bloco ignorado por ser duplicado também é registrado, com o erro `INSERT_WAS_DEDUPLICATED` (código 389):
+
+```sql
+SELECT
+    database,
+    table,
+    countIf(error = 0) AS new_parts,
+    countIf(errorCodeToName(error) = 'INSERT_WAS_DEDUPLICATED') AS deduplicated_blocks
+FROM system.part_log
+WHERE event_type = 'NewPart'
+    AND event_time >= now() - INTERVAL 10 MINUTE
+GROUP BY
+    database,
+    table
+ORDER BY
+    database,
+    table;
+```
+
+```text
+   ┌─database─┬─table──────────────┬─new_parts─┬─deduplicated_blocks─┐
+1. │ default  │ events             │         2 │                   1 │
+2. │ default  │ events_per_message │         2 │                   1 │
+   └──────────┴────────────────────┴───────────┴─────────────────────┘
+```
+
+A `system.part_log` também contém o `query_id` do insert, então você pode fazer uma junção com a `system.query_log` para ver qual consulta foi desduplicada em qual tabela:
+
+```sql
+SELECT
+    q.query,
+    p.table,
+    errorCodeToName(p.error) AS result
+FROM system.part_log AS p
+INNER JOIN system.query_log AS q ON q.query_id = p.query_id
+WHERE p.event_type = 'NewPart'
+    AND q.type = 'QueryFinish'
+    AND p.event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY
+    p.event_time_microseconds,
+    p.table;
+```
+
+```text
+   ┌─query────────────────────────────────────────────────┬─table──────────────┬─result──────────────────┐
+1. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events             │ OK                      │
+2. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events_per_message │ OK                      │
+3. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events             │ INSERT_WAS_DEDUPLICATED │
+4. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events_per_message │ INSERT_WAS_DEDUPLICATED │
+5. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events             │ OK                      │
+6. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events_per_message │ OK                      │
+   └──────────────────────────────────────────────────────┴────────────────────┴─────────────────────────┘
+```
+
+O log do servidor contém as mesmas informações em formato de texto. Para uma tabela non-replicated, a mensagem é `Block with ID ... already exists as part ...; ignoring it` e, para uma tabela replicada, `Block with ID ... already exists locally as part ...; ignoring it.` ou `... already exists on other replicas as part ...; ignoring it.`, ambas no nível `Information`. Você pode procurá-las em [`system.text_log`](/pt-BR/reference/system-tables/text_log) usando `message LIKE 'Block with ID%ignoring it%'`.
+
+## Inserções assíncronas {#asynchronous-inserts}
+
+Com `async_insert = 1`, que é o padrão desde o ClickHouse 26.2, os dados de várias consultas `INSERT` são acumulados em um buffer e gravados por um flush separado. A desduplicação ocorre durante o flush; por isso, ela é registrada na entrada do flush em `system.query_log` (`query_kind = 'AsyncInsertFlush'`), e não nas entradas das consultas `INSERT`, nas quais `DuplicatedInsertedBlocks` permanece zero. Dois eventos fazem essa contagem:
+
+* `SelfDuplicatedAsyncInserts`: inserts que repetiram outro insert do mesmo flush;
+* `DuplicatedAsyncInserts`: inserts que repetiram dados que a tabela já havia recebido antes do flush.
+
+```sql
+SELECT
+    event_time,
+    ProfileEvents['SelfDuplicatedAsyncInserts'] AS duplicates_within_flush,
+    ProfileEvents['DuplicatedAsyncInserts'] AS duplicates_of_earlier_inserts
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'AsyncInsertFlush'
+    AND has(tables, 'default.events')
+    AND event_time >= now() - INTERVAL 10 MINUTE
+    AND (duplicates_within_flush > 0 OR duplicates_of_earlier_inserts > 0)
+ORDER BY event_time_microseconds;
+```
+
+`system.part_log` mostra apenas um caso: um flush em que todos os inserts repetiam dados anteriores é registrado com `INSERT_WAS_DEDUPLICATED`, como mostrado acima. Um flush que descartou alguns de seus inserts como duplicados e gravou o restante aparece como uma entrada `NewPart` comum, sem erro; portanto, no caso de inserções assíncronas, verifique os dois eventos. Consulte [Desduplicação para inserções assíncronas](/pt-BR/concepts/features/operations/insert/deduplicating-inserts-on-retries#deduplication-for-asynchronous-inserts).
+
+## Se a desduplicação não for desejada {#if-the-deduplication-is-not-wanted}
+
+A desduplicação compara blocos inseridos inteiros, portanto também é acionada quando você insere intencionalmente os mesmos dados duas vezes, por exemplo, em um teste. Para inserir dados idênticos de propósito, atribua a cada insert um [`insert_deduplication_token`](/pt-BR/reference/settings/session-settings/insert#insert_deduplication_token) diferente ou desative a desduplicação para a consulta com [`deduplicate_insert = 'disable'`](/pt-BR/reference/settings/session-settings/deduplicate-insert#deduplicate_insert). A forma como os blocos são identificados, por quanto tempo ficam registrados e como as visões materializadas participam do processo é descrita em [Deduplicação de inserts em retentativas](/pt-BR/concepts/features/operations/insert/deduplicating-inserts-on-retries).

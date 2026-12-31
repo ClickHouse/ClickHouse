@@ -1,0 +1,25 @@
+<clickhouse>
+  <users>
+    <!-- No password, but the server asks for a one-time password: the user is protected. -->
+    <default replace="replace">
+      <no_password/>
+      <time_based_one_time_password>
+        <secret>TWLIAMWVKGJ7BYIZ4YNBECJJ7LOSCM5R</secret>
+      </time_based_one_time_password>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+    </default>
+    <!-- SHA-256 of `listen_test_password`, encrypted with the key of `encryption-key.xml` -->
+    <listen_test_user replace="replace">
+      <password_sha256_hex encrypted_by="AES_128_GCM_SIV">965B00000040000000000093DA08115A129724639BEAEF5529631A0AF7052CA4C11F9B5424C00807E1E60FB94E105B6A3A67BCBC753FE4589C606C6A85A0E20CDE3659503207226D42C9876C7AF1BBA2715A1B9CA35BD8E22877A6</password_sha256_hex>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+    </listen_test_user>
+  </users>
+</clickhouse>

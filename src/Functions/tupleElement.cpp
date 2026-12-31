@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/getVariantGlobalDiscriminator.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -8,6 +9,7 @@
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnArray.h>
@@ -16,6 +18,7 @@
 #include <Columns/ColumnQBit.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
+#include <Columns/ColumnVariant.h>
 #include <Common/assert_cast.h>
 
 #include <memory>
@@ -35,7 +38,8 @@ namespace
 
 /** Extract element of tuple by constant index or name. The operation is essentially free.
   * Also the function looks through Arrays: you can get Array of tuple elements from Array of Tuples.
-  * The logic of qbitElement is integrated into this function because AST makes any dot syntax (vec.i) a tupleElement(vec, i) call.
+  * The logic of qbitElement and named Variant subcolumns is integrated into this function because AST makes
+  * dot syntax (vec.i or variant.Type) a tupleElement call.
   */
 class FunctionTupleElement final : public IFunction
 {
@@ -43,21 +47,50 @@ public:
     static constexpr auto name = "tupleElement";
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTupleElement>(); }
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     /// Keep nested LowCardinality element types intact: the default implementation would strip them via
     /// `recursiveRemoveLowCardinality` before extraction, making `tupleElement(t, 'a')` disagree with the
     /// subcolumn path `t.a` (which preserves `LowCardinality(...)`). tupleElement only extracts a column, so
     /// it is naturally correct for any element type without the framework's LowCardinality unwrapping.
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForDynamic() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    /// Documentation-only. The result type is the requested element, looked up from the const
+    /// second argument (an integer index — negative indices count from the end — or a string
+    /// element/sub-column name) against the first argument's type structure. This is a value- and
+    /// structure-dependent lookup rather than a settings-dependent one (so, unlike CAST or
+    /// `dateTrunc`, it could in principle be expressed with a bespoke type function), but the logic
+    /// is substantial and specialised — Array nesting is peeled and re-applied, `Nullable(Tuple)`
+    /// wraps the element when it can hold NULL, `QBit` resolves a bit-plane element, `JSON` resolves
+    /// a combined `@` sub-column, and the optional third argument is the type used when the element
+    /// is missing — so it stays in the dedicated `getReturnTypeImpl` below. The signature string is
+    /// purely descriptive; it is only rendered, never applied.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Tuple | Nullable(Tuple) | Variant | Array | QBit | JSON | Nullable(JSON), const index_or_name, [Any default]) -> Any";
+    }
+
+    /// The declarative signature above is documentation-only: the exact result type is not
+    /// expressible in the DSL, so the `ColumnsWithTypeAndName` override below is authoritative.
+    /// Route the types-only path to it as well, so the base
+    /// `IFunction::getReturnTypeImpl(DataTypes)` never applies the documentation string (which
+    /// would reject valid calls or evaluate an uncaptured return-type name).
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        ColumnsWithTypeAndName columns;
+        columns.reserve(arguments.size());
+        for (const auto & type : arguments)
+            columns.emplace_back(nullptr, type, String{});
+        return getReturnTypeImpl(columns);
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         const size_t number_of_arguments = arguments.size();
 
@@ -116,6 +149,16 @@ public:
 
             return arguments[2].type;
         }
+        else if (const DataTypeVariant * variant = checkAndGetDataType<DataTypeVariant>(input_type))
+        {
+            auto discriminator = getVariantGlobalDiscriminator(getName(), arguments[1].column, *variant, number_of_arguments);
+            if (!discriminator)
+                return arguments[2].type;
+
+            return wrapInArrays(
+                makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(variant->getVariant(*discriminator)),
+                count_arrays);
+        }
         else if (const DataTypeObject * object = checkAndGetDataType<DataTypeObject>(input_type))
         {
             if (number_of_arguments != 2)
@@ -141,12 +184,12 @@ public:
 
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "First argument for function {} must be Tuple, Nullable(Tuple), QBit, JSON, Nullable(JSON) or array of these. Actual {}",
+            "First argument for function {} must be Tuple, Nullable(Tuple), Variant, QBit, JSON, Nullable(JSON) or array of these. Actual {}",
             getName(),
             arguments[0].type->getName());
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto & input_arg = arguments[0];
         const IDataType * input_type = input_arg.type.get();
@@ -170,10 +213,12 @@ public:
         }
 
         /// Handle Nullable(Tuple)
+        bool is_nullable = false;
         ColumnPtr null_map_column = nullptr;
         if (const ColumnNullable * nullable_col = checkAndGetColumn<ColumnNullable>(input_col))
         {
-            null_map_column = nullable_col->getNullMapColumnPtr();
+            is_nullable = true;
+            null_map_column = nullable_col->tryGetNullMapColumnPtr();
             input_col = &nullable_col->getNestedColumn();
 
             if (const DataTypeNullable * nullable_type = checkAndGetDataType<DataTypeNullable>(input_type))
@@ -193,12 +238,12 @@ public:
 
             res = input_col_as_tuple.getColumnPtr(index.value());
 
-            if (null_map_column)
+            if (is_nullable)
                 res = applyOuterNullMap(res, input_type_as_tuple->getElements()[index.value()], null_map_column);
         }
         else if (const DataTypeQBit * input_type_as_qbit = checkAndGetDataType<DataTypeQBit>(input_type))
         {
-            if (null_map_column)
+            if (is_nullable)
             {
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -215,6 +260,16 @@ public:
 
             res = assert_cast<const ColumnTuple &>(input_col_as_qbit.getTupleColumn()).getColumnPtr(index.value());
         }
+        else if (const DataTypeVariant * input_type_as_variant = checkAndGetDataType<DataTypeVariant>(input_type))
+        {
+            auto discriminator = getVariantGlobalDiscriminator(getName(), arguments[1].column, *input_type_as_variant, arguments.size());
+            if (!discriminator)
+                return arguments[2].column;
+
+            res = input_type_as_variant->getSubcolumn(
+                input_type_as_variant->getVariant(*discriminator)->getName(),
+                assert_cast<const ColumnVariant &>(*input_col).getPtr());
+        }
         else if (const DataTypeObject * input_type_as_object = checkAndGetDataType<DataTypeObject>(input_type))
         {
             const auto * subcolumn_name_col = checkAndGetColumnConst<ColumnString>(arguments[1].column.get());
@@ -229,14 +284,14 @@ public:
             res = getObjectElement(*input_type_as_object, input_col->getPtr(), subcolumn_name);
 
             /// Fold the outer `Nullable(JSON)` null map into the extracted path, matching `getReturnTypeImpl`.
-            if (null_map_column)
+            if (is_nullable)
                 res = applyOuterNullMap(res, getObjectElementType(*input_type_as_object, subcolumn_name), null_map_column);
         }
         else
         {
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "First argument for function {} must be Tuple, Nullable(Tuple), QBit, JSON, Nullable(JSON) or array of these. Actual {}",
+                "First argument for function {} must be Tuple, Nullable(Tuple), Variant, QBit, JSON, Nullable(JSON) or array of these. Actual {}",
                 getName(),
                 input_arg.type->getName());
         }
@@ -252,7 +307,7 @@ public:
     }
 
 private:
-    std::optional<size_t> getTupleElementIndex(const ColumnPtr & index_column, const DataTypeTuple & tuple, size_t argument_size) const
+    [[nodiscard]] std::optional<size_t> getTupleElementIndex(const ColumnPtr & index_column, const DataTypeTuple & tuple, size_t argument_size) const
     {
         if (checkAndGetColumnConst<ColumnUInt8>(index_column.get()) || checkAndGetColumnConst<ColumnUInt16>(index_column.get())
             || checkAndGetColumnConst<ColumnUInt32>(index_column.get()) || checkAndGetColumnConst<ColumnUInt64>(index_column.get()))
@@ -299,7 +354,7 @@ private:
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument to {} must be a constant Int, UInt or String", getName());
     }
 
-    std::optional<size_t> getQBitElementIndex(const ColumnPtr & index_column, const DataTypeQBit & qbit, size_t argument_size) const
+    [[nodiscard]] std::optional<size_t> getQBitElementIndex(const ColumnPtr & index_column, const DataTypeQBit & qbit, size_t argument_size) const
     {
         if (checkAndGetColumnConst<ColumnUInt8>(index_column.get()) || checkAndGetColumnConst<ColumnUInt16>(index_column.get())
             || checkAndGetColumnConst<ColumnUInt32>(index_column.get()) || checkAndGetColumnConst<ColumnUInt64>(index_column.get()))
@@ -319,10 +374,10 @@ private:
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument to {} must be a constant UInt", getName());
     }
 
-    DataTypePtr wrapInArrays(DataTypePtr nested_type, size_t count_arrays) const
+    [[nodiscard]] DataTypePtr wrapInArrays(DataTypePtr nested_type, size_t count_arrays) const
     {
         for (; count_arrays; --count_arrays)
-            nested_type = std::make_shared<DataTypeArray>(nested_type);
+            nested_type = make_intrusive<DataTypeArray>(nested_type);
 
         return nested_type;
     }
@@ -335,19 +390,19 @@ private:
         return DataTypeObject::getCombinedSubcolumnName(element_name);
     }
 
-    ColumnPtr getObjectElement(const DataTypeObject & object_type, const ColumnPtr & object_column, const String & element_name) const
+    [[nodiscard]] ColumnPtr getObjectElement(const DataTypeObject & object_type, const ColumnPtr & object_column, const String & element_name) const
     {
         return object_type.getSubcolumn(getObjectCombinedSubcolumnName(element_name), object_column);
     }
 
-    DataTypePtr getObjectElementType(const DataTypeObject & object_type, const String & element_name) const
+    [[nodiscard]] DataTypePtr getObjectElementType(const DataTypeObject & object_type, const String & element_name) const
     {
         return object_type.getSubcolumnType(getObjectCombinedSubcolumnName(element_name));
     }
 
     /// Fold the null map of a `Nullable(Tuple(...))` / `Nullable(JSON)` first argument into the element
-    /// extracted from its nested column, so that outer NULLs are visible in the result.
-    ColumnPtr applyOuterNullMap(const ColumnPtr & element_column, const DataTypePtr & element_type, const ColumnPtr & null_map_column) const
+    /// extracted from its nested column, so that outer NULLs are visible in the result. A null `null_map_column` means no NULLs.
+    [[nodiscard]] ColumnPtr applyOuterNullMap(const ColumnPtr & element_column, const DataTypePtr & element_type, const ColumnPtr & null_map_column) const
     {
         if (canExtractedSubcolumnsBeInsideNullableOrLowCardinalityNullable(element_type) || canContainNull(*element_type))
         {
@@ -356,13 +411,16 @@ private:
             /// element that already carries NULLs (Nullable / LowCardinality(Nullable) / Dynamic / Variant),
             /// and promote a non-nullable `LowCardinality(T)` element to `LowCardinality(Nullable(T))` first.
             /// Keeps the (type, column) pair consistent with `getReturnTypeImpl` and the subcolumn reader.
-            return NullableSubcolumnCreator(null_map_column).create(element_column);
+            return NullableSubcolumnCreator(null_map_column).create(element_column, element_type);
         }
 
         /// The element (e.g. Map, Array) can neither be wrapped in `Nullable` nor carry NULL itself, so it
         /// has no NULL representation. Write the element's default for outer-NULL rows -- matching
         /// `NestedUtils::unwrapNullableTuple` and the stored subcolumn -- instead of leaking whatever payload
         /// sits under the null map in the hidden nested column.
+        if (!null_map_column)
+            return element_column;
+
         const auto & null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
 
         auto result_column = element_type->createColumn();
@@ -386,21 +444,21 @@ private:
 REGISTER_FUNCTION(TupleElement)
 {
     FunctionDocumentation::Description description = R"(
-Extracts an element from a tuple by index or name.
+Extracts an element from a tuple by index or name, or a named alternative from a Variant.
 
-For access by index, an 1-based numeric index is expected.
-For access by name, the element name can be provided as a string (works only for named tuples).
-
-Negative indexes are supported. In this case, the corresponding element is selected, numbered from the end. For example, `tuple.-1` is the last element in the tuple.
+For tuple and QBit access by index, a 1-based numeric index is expected.
+For access by name, use a constant string (a named tuple field or a Variant alternative type such as 'String').
+Negative tuple indexes count from the end. For example, `tuple.-1` is the last element in the tuple.
 
 An optional third argument specifies a default value which is returned instead of throwing an exception when the accessed element does not exist.
-All arguments must be constants.
+The index or name must be constant; the input and default value can be expressions.
 
-This function has zero runtime cost and implements the operators `x.index` and `x.name`.
+This function implements the operators `x.index` and `x.name`. Tuple extraction normally reuses the underlying column;
+Variant alternative extraction may materialize null or default values.
 )";
-    FunctionDocumentation::Syntax syntax = "tupleElement(tuple, index|name[, default_value])";
+    FunctionDocumentation::Syntax syntax = "tupleElement(tuple_or_variant, index|name[, default_value])";
     FunctionDocumentation::Arguments arguments = {
-        {"tuple", "A tuple or array of tuples.", {"Tuple(T)", "Array(Tuple(T))"}},
+        {"tuple_or_variant", "A tuple, Variant, or array of tuples or Variants.", {"Tuple(T)", "Variant(T1, T2)", "Array(Tuple(T))", "Array(Variant(T1, T2))"}},
         {"index", "Column index, starting from 1.", {"const UInt8/16/32/64"}},
         {"name", "Name of the element.", {"const String"}},
         {"default_value", "Default value returned when index is out of bounds or element doesn't exist.", {"Any"}}
@@ -425,6 +483,11 @@ INSERT INTO example VALUES (('Alice', 30));
 SELECT tupleElement(values, 'name') FROM example;
          )",
          "Alice"
+    },
+    {
+        "Variant alternative",
+        "SELECT tupleElement(CAST(toUInt64(42), 'Variant(String, UInt64)'), 'UInt64')",
+        "42"
     },
     {
         "With default value",

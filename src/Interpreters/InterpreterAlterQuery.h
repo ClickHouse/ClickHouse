@@ -35,19 +35,26 @@ public:
     /// `context_` resolves the source table of `ATTACH`/`REPLACE PARTITION ... FROM`, so that a session
     /// temporary table is checked under `TEMPORARY_DATABASE` rather than the current database. Pass null
     /// to keep the source as written (e.g. for `ON CLUSTER`, where temporary tables are not visible).
+    /// `engine` is the engine of the table, empty for `ON CLUSTER`.
     static AccessRightsElements getRequiredAccessForCommand(
         const ASTAlterCommand & command,
         const String & database,
         const String & table,
         RowExistsColumnKind row_exists_column_kind,
-        const ContextPtr & context_);
+        const ContextPtr & context_,
+        const String & engine = {});
 
     /// Returns unknown when the target storage is not available on the submitting host.
     static RowExistsColumnKind getRowExistsColumnKind(const StoragePtr & storage, const ContextPtr & context_);
 
+    /// The parts of an `UPDATE` that are evaluated over the table: the assigned values, except the
+    /// `_row_exists = 0` delete marker, and the `WHERE` condition.
+    static ASTs getExpressionsEvaluatedByUpdate(
+        const ASTs & assignments, const ASTPtr & predicate, RowExistsColumnKind row_exists_column_kind);
+
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr context) const override;
 
-    bool supportsTransactions() const override { return true; }
+    [[nodiscard]] bool supportsTransactions() const override { return true; }
 
     /// Skip this query's own access check. Set only for the internal `ATTACH PARTITION` that fills the
     /// temporary table of a `CREATE OR REPLACE TABLE ... CLONE AS` (see `fillTableIfNeeded`): the query
@@ -57,11 +64,16 @@ public:
     void setSkipAccessCheck(bool skip) { skip_access_check = skip; }
 
 private:
-    AccessRightsElements getRequiredAccess(const StoragePtr & storage) const;
+    [[nodiscard]] AccessRightsElements getRequiredAccess(const StoragePtr & storage) const;
 
     /// Adds the grants `processSQLSecurityOption` demands for the view's stored SQL security, so replacing the
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.
     void addRequiredAccessForModifyQuerySQLSecurity(AccessRightsElements & required_access, const StoragePtr & storage) const;
+
+    /// The expressions that `command` evaluates over the table: the `DEFAULT` / `ALIAS` / `MATERIALIZED` / `TTL`
+    /// expressions of a column, the assigned values and the condition of `UPDATE`, the condition of `DELETE`,
+    /// and the parts of `MODIFY TTL`. They need `SELECT` on the columns they read.
+    static ASTs getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind);
 
     BlockIO executeToTable(const ASTAlterQuery & alter);
 
