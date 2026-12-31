@@ -232,6 +232,12 @@ public:
             types.reserve(arguments.size());
             for (const auto & argument : arguments)
                 types.push_back(argument.type);
+
+            /// Without a `Map` argument, e.g. for a `Dynamic` that the adaptor for it asks about before it tries the
+            /// types of values, the types of the nested arrays are not known, so answer for any arguments.
+            if (!std::ranges::any_of(types, [](const DataTypePtr & type) { return isMap(type); }))
+                return impl.getStability({});
+
             Adapter::extractNestedTypes(types);
 
             ColumnsWithTypeAndName nested_arguments;

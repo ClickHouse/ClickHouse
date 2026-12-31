@@ -9,6 +9,8 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -32,6 +34,11 @@ FunctionStability FunctionArrayConcat::getStability(const ColumnsWithTypeAndName
         if (!type->onlyNull())
             types.push_back(removeNullable(type));
     }
+
+    /// A `Dynamic` (or `Variant`) argument holds arrays of types that are not known here, so answer for any arguments.
+    /// The adaptor of the function for `Dynamic` asks about the original arguments too, before it tries the types of values.
+    if (!std::ranges::all_of(types, [](const DataTypePtr & type) { return isArray(type); }))
+        return getStability({});
 
     if (types.size() < 2)
         return FunctionStability::Stable;
