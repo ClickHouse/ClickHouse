@@ -1,0 +1,35 @@
+<test>
+    <!-- A join whose right side does not fit under `max_bytes_before_external_join`, so the join spills: at three thresholds,
+         with the default join algorithm and with `grace_hash`.
+         The thresholds are 70%, 40% and 15% of 99121664 bytes, rounded down: 69385164, 39648665 and 14868249.
+         Without a threshold the join holds about that much at the end of its build: 2000000 rows of 16 bytes and
+         4194304 hash table cells of 16 bytes.
+         Each row of `far_spill_l` finds one row of `far_spill_r`. -->
+    <settings>
+        <max_threads>16</max_threads>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+    </settings>
+
+    <create_query>CREATE TABLE far_spill_l (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <create_query>CREATE TABLE far_spill_r (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO far_spill_l SELECT number % 2000000, number FROM numbers(5000000)</fill_query>
+    <fill_query>INSERT INTO far_spill_r SELECT number, number FROM numbers(2000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE far_spill_l FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE far_spill_r FINAL</fill_query>
+
+    <!-- 70% -->
+    <query>SELECT count(), sum(l.v), sum(r.v) FROM far_spill_l AS l INNER JOIN far_spill_r AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 69385164 FORMAT Null</query>
+    <query>SELECT count(), sum(l.v), sum(r.v) FROM far_spill_l AS l INNER JOIN far_spill_r AS r ON l.k = r.k SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 69385164 FORMAT Null</query>
+    <!-- 40% -->
+    <query>SELECT count(), sum(l.v), sum(r.v) FROM far_spill_l AS l INNER JOIN far_spill_r AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 39648665 FORMAT Null</query>
+    <query>SELECT count(), sum(l.v), sum(r.v) FROM far_spill_l AS l INNER JOIN far_spill_r AS r ON l.k = r.k SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 39648665 FORMAT Null</query>
+    <!-- 15% -->
+    <query>SELECT count(), sum(l.v), sum(r.v) FROM far_spill_l AS l INNER JOIN far_spill_r AS r ON l.k = r.k SETTINGS max_bytes_before_external_join = 14868249 FORMAT Null</query>
+    <query>SELECT count(), sum(l.v), sum(r.v) FROM far_spill_l AS l INNER JOIN far_spill_r AS r ON l.k = r.k SETTINGS join_algorithm = 'grace_hash', max_bytes_before_external_join = 14868249 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS far_spill_l</drop_query>
+    <drop_query>DROP TABLE IF EXISTS far_spill_r</drop_query>
+</test>
