@@ -27,11 +27,11 @@ SET allow_prefetched_read_pool_for_local_filesystem = 1, local_filesystem_read_m
     enable_parallel_replicas = 0, use_statistics_for_sum_avg_aggregation = 0;
 
 SELECT sum(t.b) FROM t_compact_prefetch_subcolumn_shared SETTINGS local_filesystem_read_prefetch = 0, log_comment = '05843_shared_no_prefetch';
-SELECT sum(t.b) FROM t_compact_prefetch_subcolumn_shared SETTINGS local_filesystem_read_prefetch = 1, log_comment = '05843_shared_prefetch';
+SELECT sum(t.b) FROM t_compact_prefetch_subcolumn_shared SETTINGS local_filesystem_read_prefetch = 1, enable_filesystem_read_prefetches_log = 1, log_comment = '05843_shared_prefetch';
 SELECT sum(t.b) FROM t_compact_prefetch_subcolumn_stripes SETTINGS local_filesystem_read_prefetch = 0, log_comment = '05843_stripes_no_prefetch';
-SELECT sum(t.b) FROM t_compact_prefetch_subcolumn_stripes SETTINGS local_filesystem_read_prefetch = 1, log_comment = '05843_stripes_prefetch';
+SELECT sum(t.b) FROM t_compact_prefetch_subcolumn_stripes SETTINGS local_filesystem_read_prefetch = 1, enable_filesystem_read_prefetches_log = 1, log_comment = '05843_stripes_prefetch';
 
-SYSTEM FLUSH LOGS query_log;
+SYSTEM FLUSH LOGS query_log, filesystem_read_prefetches_log;
 
 -- The prefetch does not read the subcolumn `t.s`: the queries read about the same number of bytes.
 SELECT
@@ -42,6 +42,15 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish'
     AND current_database = currentDatabase() AND log_comment LIKE '05843_%' AND query_kind = 'Select';
+
+-- The prefetches are done and used: otherwise the check above passes trivially.
+SELECT q.log_comment, countIf(p.state = 'USED') > 0
+FROM system.query_log AS q
+LEFT JOIN (SELECT query_id, state FROM system.filesystem_read_prefetches_log WHERE event_date >= yesterday()) AS p ON p.query_id = q.query_id
+WHERE q.event_date >= yesterday() AND q.event_time >= now() - 600 AND q.type = 'QueryFinish'
+    AND q.current_database = currentDatabase() AND q.log_comment IN ('05843_shared_prefetch', '05843_stripes_prefetch') AND q.query_kind = 'Select'
+GROUP BY q.log_comment
+ORDER BY q.log_comment;
 
 DROP TABLE t_compact_prefetch_subcolumn_shared;
 DROP TABLE t_compact_prefetch_subcolumn_stripes;

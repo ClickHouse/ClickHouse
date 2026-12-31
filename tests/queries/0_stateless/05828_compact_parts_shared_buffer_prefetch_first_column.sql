@@ -19,9 +19,9 @@ SET allow_prefetched_read_pool_for_local_filesystem = 1, local_filesystem_read_m
     enable_parallel_replicas = 0, use_statistics_for_sum_avg_aggregation = 0;
 
 SELECT sum(b) FROM t_compact_shared_prefetch SETTINGS local_filesystem_read_prefetch = 0, log_comment = '05828_no_prefetch';
-SELECT sum(b) FROM t_compact_shared_prefetch SETTINGS local_filesystem_read_prefetch = 1, log_comment = '05828_prefetch';
+SELECT sum(b) FROM t_compact_shared_prefetch SETTINGS local_filesystem_read_prefetch = 1, enable_filesystem_read_prefetches_log = 1, log_comment = '05828_prefetch';
 
-SYSTEM FLUSH LOGS query_log;
+SYSTEM FLUSH LOGS query_log, filesystem_read_prefetches_log;
 
 -- The prefetch does not read the column `s`: both queries read about the same number of bytes.
 SELECT
@@ -30,5 +30,13 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish'
     AND current_database = currentDatabase() AND log_comment IN ('05828_prefetch', '05828_no_prefetch') AND query_kind = 'Select';
+
+-- The prefetch is done and used: otherwise the check above passes trivially.
+SELECT count() > 0
+FROM system.filesystem_read_prefetches_log
+WHERE event_date >= yesterday() AND state = 'USED' AND query_id IN (
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish'
+        AND current_database = currentDatabase() AND log_comment = '05828_prefetch' AND query_kind = 'Select');
 
 DROP TABLE t_compact_shared_prefetch;
