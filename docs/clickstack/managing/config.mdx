@@ -195,7 +195,13 @@ A metric source also stores its timestamp and resource-attribute mappings (norma
 
 #### PromQL {#promql-source-settings}
 
-When PromQL is enabled, you can create a PromQL source. In addition to the common name, connection, database, table, query settings, and enabled fields, it has **Minimum auto granularity**. For a ClickHouse connection, select the `TimeSeries` engine table. The timestamp expression is set automatically. Minimum auto granularity also determines the scrape interval used to calculate `$__rate_interval`; when unset, this assumes a 15-second scrape interval.
+When PromQL is enabled, you can create a PromQL source. In addition to the common name, connection, database, table, query settings, and enabled fields, it has **Minimum auto granularity** and, on a ClickHouse connection, **PromQL backend**. For a ClickHouse connection, select the `TimeSeries` engine table. The timestamp expression is set automatically. Minimum auto granularity also determines the scrape interval used to calculate `$__rate_interval`; when unset, this assumes a 15-second scrape interval.
+
+**PromQL backend** sets which ClickHouse interface ClickStack sends the source's queries to. **Auto (detect from server)**, which is the default, uses ClickHouse's Prometheus HTTP API when the server serves it (ClickHouse 26.6 or later with the [`prometheus_api_v1` handler](/concepts/features/connect-to-clickhouse/prometheus#configure-prometheus-api) configured), and the `prometheusQuery` and `prometheusQueryRange` table functions otherwise. Choose **Prometheus HTTP API** or **Table functions** to skip the detection.
+
+When a team has a connection but no sources yet, onboarding creates one PromQL source, named `PromQL`, for the first `TimeSeries` table it finds: `prometheus.metrics`, then a `metrics_ts` table in the database of the OpenTelemetry tables, then a `metrics_ts` table in any database, and finally the only `TimeSeries` table, if there's exactly one.
+
+See [PromQL charts](/clickstack/features/dashboards/promql) for charting with a PromQL source.
 
 #### Sessions {#settings}
 
@@ -468,8 +474,9 @@ Without OpAMP, OIDC, or `OTLP_AUTH_TOKEN`, the standalone OTLP receiver has no a
 | `HYPERDX_OTEL_EXPORTER_METRICS_TTL` | `HYPERDX_OTEL_EXPORTER_TABLES_TTL` | Metrics retention for migration-managed tables. |
 | `HYPERDX_OTEL_EXPORTER_SESSIONS_TTL` | `HYPERDX_OTEL_EXPORTER_TABLES_TTL` | Session retention for migration-managed tables. |
 | `HYPERDX_OTEL_EXPORTER_RECONCILE_TABLE_TTL` | `false` | Opt in to applying configured TTLs to existing migration-managed tables. Review retention changes before enabling this: shorter TTLs can remove existing data. |
+| `HYPERDX_OTEL_EXPORTER_SET_TEXT_INDEX_BLOCK_SIZE` | `true` | On ClickHouse 26.6 and later, the migration tool sets [`text_index_dictionary_block_size`](/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size) to `8192` on `otel_logs`, `otel_traces`, and `hyperdx_sessions`, unless a table already sets it. Set to `false` to leave the tables unchanged. |
 
-The per-signal TTLs and reconciliation setting apply to the migration tool, which is skipped when legacy schema creation is enabled.
+The per-signal TTLs, reconciliation, and text index block size settings apply to the migration tool, which is skipped when legacy schema creation is enabled.
 
 ### Migration TLS {#collector-migration-tls}
 

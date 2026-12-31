@@ -34,6 +34,7 @@ namespace ProfileEvents
     extern const Event ReadBufferFromS3InitMicroseconds;
     extern const Event ReadBufferFromS3Bytes;
     extern const Event ReadBufferFromS3RequestsErrors;
+    extern const Event ReadBufferFromS3RequestsFailed;
     extern const Event ReadBufferFromS3RequestsCut;
     extern const Event ReadBufferSeekCancelConnection;
     extern const Event S3GetObject;
@@ -234,7 +235,7 @@ bool ReadBufferFromS3::nextImpl()
         }
         catch (...)
         {
-            if (!processException(getPosition(), attempt) || last_attempt)
+            if (!shouldRetryAfterException(getPosition(), attempt, last_attempt))
                 throw;
 
             /// Drop the failed request before pausing. Its connection is of no use to this buffer
@@ -356,7 +357,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
         {
             observe_request_metrics();
 
-            if (!processException(range_begin, attempt) || last_attempt)
+            if (!shouldRetryAfterException(range_begin, attempt, last_attempt))
                 throw;
 
             /// Drop the failed request before pausing, for the same reason as in `nextImpl`: its
@@ -376,6 +377,26 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
     }
 
     return initial_n;
+}
+
+bool ReadBufferFromS3::shouldRetryAfterException(size_t read_offset, size_t attempt, bool last_attempt) const
+{
+    /// `processException` itself can throw, e.g. when the query is cancelled or the credentials refresh fails.
+    /// The read has failed in that case as well, so it is counted the same way.
+    bool retry = false;
+    try
+    {
+        retry = processException(read_offset, attempt) && !last_attempt;
+    }
+    catch (...)
+    {
+        ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
+        throw;
+    }
+
+    if (!retry)
+        ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
+    return retry;
 }
 
 bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) const

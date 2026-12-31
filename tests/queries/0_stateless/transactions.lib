@@ -2,7 +2,27 @@
 
 # shellcheck disable=SC2015
 
-# Useful to run queries in parallel sessions
+# Sessions used by the test. A file, because `tx` often runs in a subshell: in a pipeline or in `$(...)`.
+TX_SESSIONS_FILE="${CLICKHOUSE_TMP}/tx_sessions_${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}"
+rm -f "$TX_SESSIONS_FILE"
+
+# Rolls back the transactions that the test left open, for example because `set -e` stopped it halfway.
+# Otherwise they live until `session_timeout`, and hold back the trim of the transaction log for all other tests.
+# A session that still runs a query is locked and is not rolled back.
+# A test that sets its own `EXIT` trap replaces the one below and must call this function from it.
+function tx_rollback_all()
+{
+    [ -f "$TX_SESSIONS_FILE" ] || return 0
+
+    # One `curl` for all sessions. Most of them have no open transaction, so errors are expected.
+    sort -u "$TX_SESSIONS_FILE" \
+        | sed "s|.*|url = \"http://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/?session_id=&\&close_session=1\"|" \
+        | ${CLICKHOUSE_CURL} --max-time 10 -sk --parallel --data "ROLLBACK" --config - > /dev/null 2>&1 ||:
+    rm -f "$TX_SESSIONS_FILE"
+}
+trap tx_rollback_all EXIT
+
+# Useful to run queries in parallel sessions. `TX_URL_SETTINGS` adds settings to every session, as `&name=value`.
 function tx()
 {
     local tx_num=$1
@@ -10,8 +30,9 @@ function tx()
 
     local session="${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_tx$tx_num"
     local query_id="${session}_${RANDOM}${RANDOM}${RANDOM}${RANDOM}"
+    echo "$session" >> "$TX_SESSIONS_FILE"
     local url_without_session="http://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/?"
-    local url="${url_without_session}session_id=$session&query_id=$query_id&database=$CLICKHOUSE_DATABASE&apply_mutations_on_fly=0&session_timeout=600&max_execution_time=90"
+    local url="${url_without_session}session_id=$session&query_id=$query_id&database=$CLICKHOUSE_DATABASE&apply_mutations_on_fly=0&session_timeout=600&max_execution_time=90${TX_URL_SETTINGS:-}"
 
     ${CLICKHOUSE_CURL} --max-time 90 -sSk "$url" --data "$query" | sed "s/^/tx$tx_num\t/"
 }
@@ -57,8 +78,9 @@ function tx_async()
 
     local session="${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_tx$tx_num"
     local query_id="${session}_${RANDOM}"
+    echo "$session" >> "$TX_SESSIONS_FILE"
     local url_without_session="http://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/?"
-    local url="${url_without_session}session_id=$session&query_id=$query_id&database=$CLICKHOUSE_DATABASE&apply_mutations_on_fly=0&session_timeout=600&max_execution_time=90"
+    local url="${url_without_session}session_id=$session&query_id=$query_id&database=$CLICKHOUSE_DATABASE&apply_mutations_on_fly=0&session_timeout=600&max_execution_time=90${TX_URL_SETTINGS:-}"
 
     # We cannot be sure that query will actually start execution and appear in system.processes before the next call to tx_wait
     # Also we cannot use global map in bash to store last query_id for each tx_num, so we use tmp file...
