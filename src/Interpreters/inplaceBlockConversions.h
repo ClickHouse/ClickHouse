@@ -83,6 +83,7 @@ NameSet getNonDeterministicDefaults(
     ContextPtr context,
     DeterminismScope scope = DeterminismScope::AnyRun);
 
+/// The arrays of `columns_without_sizes` take no sizes from the other arrays of the block.
 void fillMissingColumns(
     Columns & res_columns,
     size_t num_rows,
@@ -92,7 +93,8 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
-    const NameSet & additional_available_columns = {});
+    const NameSet & additional_available_columns = {},
+    const NameSet & columns_without_sizes = {});
 
 /// Whether `fillMissingColumns` may leave `column` unfilled for `evaluateMissingDefaults`.
 bool mayLeaveColumnToMissingDefaults(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column);

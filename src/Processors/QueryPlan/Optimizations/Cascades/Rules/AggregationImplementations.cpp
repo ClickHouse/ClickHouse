@@ -66,13 +66,13 @@ public:
     /// See `addShuffleAggregation` for why each condition disables the shuffle strategy.
     [[nodiscard]] bool isShuffleApplicable() const
     {
-        return !agg_step.getParams().keys.empty()
+        return !agg_step.getDescription().keys.empty()
             && !agg_step.isGroupingSets()
-            && !agg_step.getParams().overflow_row
-            && agg_step.getParams().max_rows_to_group_by == 0;
+            && !agg_step.getDescription().overflow_row
+            && agg_step.getSettings().max_rows_to_group_by == 0;
     }
 
-    [[nodiscard]] bool hasMultipleKeys() const { return agg_step.getParams().keys.size() >= 2; }
+    [[nodiscard]] bool hasMultipleKeys() const { return agg_step.getDescription().keys.size() >= 2; }
 
     /// After this call the Shuffle strategy does not accept an exchange that makes the distribution of its input.
     void requireShuffleInputWithoutExchange() { shuffle_input_without_enforcer = true; }
@@ -229,7 +229,7 @@ void AggregationImplementation::StrategyEnumerator::addShuffleAggregation(size_t
 {
     DistributionDescription by_keys;
     by_keys.node_count = node_count;
-    for (const auto & key : agg_step.getParams().keys)
+    for (const auto & key : agg_step.getKeyNames())
         by_keys.columns.push_back({key});
 
     addAlternative(strategySingleton<ShuffleAggregationStrategy>(), by_keys, by_keys,
@@ -242,7 +242,7 @@ void AggregationImplementation::StrategyEnumerator::addShuffleAggregation(size_t
 /// because all rows with the same `(A, B)` have the same `A`, hence the same node.
 void AggregationImplementation::StrategyEnumerator::addSingleKeyShuffleAggregations(const VectorWithMemoryTracking<size_t> & candidate_node_counts)
 {
-    for (const auto & single_key : agg_step.getParams().keys)
+    for (const auto & single_key : agg_step.getKeyNames())
     {
         for (size_t candidate_node_count : candidate_node_counts)
         {
@@ -331,12 +331,12 @@ GroupExpressions AggregationImplementation::applyImpl(GroupExpressionPtr express
     const auto & context = memo.getContext();
     const bool can_shuffle_partial_states = context.distributed_plan_partial_aggregation_before_shuffle
         && !context.distributed_plan_force_shuffle_aggregation
-        && !agg_step->getParams().only_merge
+        && !agg_step->getDescription().only_merge
         && !agg_step->shouldProduceResultsInBucketOrder()
         && !agg_step->inOrder()
         && !agg_step->explicitSortingRequired();
     const bool group_count_is_unknown
-        = isGroupCountUnknown(agg_step->getParams().keys, *memo.getGroup(expression->inputs.front().group_id));
+        = isGroupCountUnknown(agg_step->getKeyNames(), *memo.getGroup(expression->inputs.front().group_id));
 
     if (can_shuffle_partial_states && group_count_is_unknown)
         strategies.requireShuffleInputWithoutExchange();
@@ -382,13 +382,13 @@ bool TwoStageAggregationTransformation::checkPattern(GroupExpressionPtr expressi
     /// shuffle strategy is available: a final aggregation with group keys. A grouping-set
     /// aggregation has no shuffle strategy (see `isShuffleApplicable`), and neither has a non-final
     /// one, so the setting does not apply to them.
-    const bool shuffle_available = agg_step->getFinal() && !agg_step->getParams().keys.empty() && !agg_step->isGroupingSets();
+    const bool shuffle_available = agg_step->getFinal() && !agg_step->getDescription().keys.empty() && !agg_step->isGroupingSets();
     if (shuffle_available && memo.getContext().distributed_plan_force_shuffle_aggregation)
         return false;
 
-    return !agg_step->getParams().overflow_row
-        && agg_step->getParams().max_rows_to_group_by == 0  /// global row limit must be enforced by one aggregator
-        && !agg_step->getParams().only_merge;    /// don't split a merge step that's already from a prior split
+    return !agg_step->getDescription().overflow_row
+        && agg_step->getSettings().max_rows_to_group_by == 0  /// global row limit must be enforced by one aggregator
+        && !agg_step->getDescription().only_merge;    /// don't split a merge step that's already from a prior split
 }
 
 GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & /*required_properties*/, Memo & memo) const
@@ -465,15 +465,15 @@ private:
         if (!merge_step.isFinal() || merge_step.shouldProduceResultsInBucketOrder() || merge_step.memoryBoundMergingWillBeUsed())
             return false;
 
-        const auto & params = merge_step.getParams();
+        const auto & description = merge_step.getDescription();
 
         /// Without keys there is nothing to shuffle by. `GROUPING SETS` merge over subsets of the keys.
-        if (params.keys.empty() || merge_step.isGroupingSets())
+        if (description.keys.empty() || merge_step.isGroupingSets())
             return false;
 
         /// The overflow row and the `max_rows_to_group_by` limit are global: per bucket they would be
         /// made or checked once on every node.
-        return !params.overflow_row && params.max_rows_to_group_by == 0;
+        return !description.overflow_row && merge_step.getSettings().max_rows_to_group_by == 0;
     }
 };
 
@@ -509,7 +509,7 @@ GroupExpressions MergingAggregationImplementation::applyImpl(GroupExpressionPtr 
     {
         DistributionDescription by_keys;
         by_keys.node_count = candidate_node_count;
-        for (const auto & key : merge_step->getParams().keys)
+        for (const auto & key : merge_step->getKeyNames())
             by_keys.columns.push_back({key});
 
         auto shuffle = std::make_shared<GroupExpression>(*expression);

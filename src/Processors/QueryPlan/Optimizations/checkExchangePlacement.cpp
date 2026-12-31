@@ -281,9 +281,9 @@ private:
             return std::move(inputs.front());
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(&step))
             return placementOfAggregation(
-                step, aggregating->getParams(), aggregating->getFinal(), aggregating->isGroupingSets(), inputs.front());
+                step, aggregating->getDescription(), aggregating->getSettings().max_rows_to_group_by, inputs.front());
         if (const auto * merging = typeid_cast<const MergingAggregatedStep *>(&step))
-            return placementOfAggregation(step, merging->getParams(), merging->isFinal(), merging->isGroupingSets(), inputs.front());
+            return placementOfAggregation(step, merging->getDescription(), merging->getSettings().max_rows_to_group_by, inputs.front());
         if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
             return placementOfDistinct(*distinct, std::move(inputs.front()));
         if (const auto * window = typeid_cast<const WindowStep *>(&step))
@@ -418,28 +418,30 @@ private:
     }
 
     Placement placementOfAggregation(
-        const IQueryPlanStep & step, const Aggregator::Params & params, bool is_final, bool has_grouping_sets, Placement & input)
+        const IQueryPlanStep & step, const AggregationDescription & aggregation, size_t max_rows_to_group_by, Placement & input)
     {
+        const bool has_grouping_sets = !aggregation.grouping_sets.empty();
         /// Partial states of one group can be in more than one task: the merge above joins them.
-        if (input.isOneTask() || (!is_final && !input.are_copies))
+        if (input.isOneTask() || (!aggregation.final && !input.are_copies))
         {
             if (has_grouping_sets)
                 input.split_by.clear();
             return std::move(input);
         }
 
-        if (params.max_rows_to_group_by != 0)
+        if (max_rows_to_group_by != 0)
         {
             fail(step, "has the limit `max_rows_to_group_by` for the groups of all tasks, and its input is in {} tasks", input.tasks);
             return {};
         }
 
         /// Each task would add its own row of the subtotals or its own overflow row.
-        const bool has_results_over_all_rows = has_grouping_sets || params.overflow_row;
-        if (input.are_copies || has_results_over_all_rows || !keepsGroupsTogether(input, params.keys))
+        const bool has_results_over_all_rows = has_grouping_sets || aggregation.overflow_row;
+        const Names keys = aggregation.getKeyNames();
+        if (input.are_copies || has_results_over_all_rows || !keepsGroupsTogether(input, keys))
         {
             fail(step, "needs the rows of each group [{}] in one task, and its input is in {} tasks: {}",
-                fmt::join(params.keys, ", "), input.tasks, describeSplit(input));
+                fmt::join(keys, ", "), input.tasks, describeSplit(input));
             return {};
         }
         return std::move(input);

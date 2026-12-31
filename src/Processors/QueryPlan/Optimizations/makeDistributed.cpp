@@ -382,7 +382,7 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
         return {};
 
 
-    if (aggregating_step->getParams().max_rows_to_group_by != 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by != 0)
         return PreformattedMessage::create(
             "make_distributed_plan does not support aggregation with a global GROUP BY limit (max_rows_to_group_by): "
             "the limit cannot be enforced once aggregation is split per bucket");
@@ -885,19 +885,8 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     const AggregatingStep & aggregating_step, const SharedHeader & input_header, bool memory_efficient_merge,
     bool produce_results_in_bucket_order, bool memory_bound_merging)
 {
-    Aggregator::Params aggregator_params = aggregating_step.getParams();
-    aggregator_params.only_merge = true;
-    auto merge_step = std::make_unique<MergingAggregatedStep>(
-        input_header,
-        aggregator_params,
-        aggregating_step.getGroupingSetsParamsList(),
-        /* final */ aggregating_step.getFinal(),
-        memory_efficient_merge,
-        aggregating_step.getTemporaryDataMergeThreads(),
-        produce_results_in_bucket_order,
-        aggregating_step.getMaxBlockSize(),
-        aggregating_step.getMaxBlockSizeForAggregationInOrder(),
-        memory_bound_merging);
+    auto merge_step = MergingAggregatedStep::makeForPartialStates(
+        aggregating_step, input_header, memory_efficient_merge, produce_results_in_bucket_order, memory_bound_merging);
     merge_step->setStepDescription("merge");
     return merge_step;
 }
@@ -938,7 +927,7 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
         return;
 
-    Names aggregation_keys = aggregating_step->getParams().keys;
+    Names aggregation_keys = aggregating_step->getKeyNames();
 
     enum AggregationStrategy
     {
@@ -1017,7 +1006,7 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     /// aggregation, the same as in the Cascades optimizer.
     if (strategy == Shuffle && optimization_settings.distributed_plan_partial_aggregation_before_shuffle
         && !optimization_settings.distributed_plan_force_shuffle_aggregation
-        && can_use_partial_aggregation && !aggregating_step->getParams().overflow_row && !partial_aggregation_reduces_little)
+        && can_use_partial_aggregation && !aggregating_step->getDescription().overflow_row && !partial_aggregation_reduces_little)
         strategy = ShufflePartialStates;
 
     const size_t bucket_count = optimization_settings.distributed_plan_default_shuffle_join_bucket_count;    /// TODO: estimate number of buckets based on statistics and available nodes and memory
@@ -1446,7 +1435,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     const auto & window_input_header = root_child.step->getOutputHeader();
     auto bucket_window = std::make_unique<WindowStep>(
         window_input_header, window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
-        window_step->getSortSettings(), window_step->getFunctionSettings());
+        window_step->getSortSettings(), window_step->getFunctionSettings(), window_step->getContext());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
 

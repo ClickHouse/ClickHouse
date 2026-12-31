@@ -1378,7 +1378,7 @@ private:
     static MapWithMemoryTracking<String, String> planNamesOfAggregationKeys(
         const Node & node, const Names & checked_keys, const AggregatingStep & aggregating)
     {
-        const auto & step_keys = aggregating.getParams().keys;
+        const Names step_keys = aggregating.getKeyNames();
         if (step_keys.size() != checked_keys.size())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: the planner made an aggregation with {} keys for the node '{}', which has {} keys",

@@ -1119,9 +1119,9 @@ private:
         if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
             return exportDistinct(*distinct, std::move(inputs.at(0)));
         if (const auto * rollup = typeid_cast<const RollupStep *>(&step))
-            return exportSubtotals("rollup", rollup->isGroupByUseNulls(), std::move(inputs.at(0)));
+            return exportSubtotals("rollup", rollup->getDescription().group_by_use_nulls, std::move(inputs.at(0)));
         if (const auto * cube = typeid_cast<const CubeStep *>(&step))
-            return exportSubtotals("cube", cube->isGroupByUseNulls(), std::move(inputs.at(0)));
+            return exportSubtotals("cube", cube->getDescription().group_by_use_nulls, std::move(inputs.at(0)));
         if (const auto * union_step = typeid_cast<const UnionStep *>(&step))
             return exportUnion(*union_step, std::move(inputs));
         if (const auto * intersect_or_except = typeid_cast<const IntersectOrExceptStep *>(&step))
@@ -2072,15 +2072,16 @@ private:
 
     Relation exportAggregating(const AggregatingStep & aggregating, Relation input)
     {
-        const auto & params = aggregating.getParams();
-        if (params.overflow_row)
+        const auto & description = aggregating.getDescription();
+        if (description.overflow_row)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: an aggregation `WITH TOTALS` has no form in a plan document");
-        if (params.only_merge)
+        if (description.only_merge)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: an aggregation that only merges states has no form in a plan document");
         /// The planner removes constant keys, and without rows such an aggregation returns no row. An `aggregate` node without
         /// keys would return one row.
-        const bool has_only_constant_keys = params.keys.empty() && params.empty_result_for_aggregation_by_empty_set
+        const bool has_only_constant_keys = description.keys.empty()
+            && aggregating.getSettings().empty_result_for_aggregation_by_empty_set
             && !context->getSettingsRef()[Setting::empty_result_for_aggregation_by_empty_set];
         if (has_only_constant_keys)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -2088,7 +2089,7 @@ private:
 
         Names keys;
         Names result_columns;
-        for (const auto & key : params.keys)
+        for (const auto & key : aggregating.getKeyNames())
         {
             const auto & name = names.get(key);
             keys.push_back(identifierText(name));
@@ -2096,7 +2097,7 @@ private:
         }
 
         Names aggregates;
-        for (const auto & aggregate : params.aggregates)
+        for (const auto & aggregate : aggregating.getAggregateDescriptions())
         {
             aggregates.push_back(functionText(
                 aggregate.function->getName(), aggregate.argument_names, aggregate.parameters, aggregate.column_name, input));

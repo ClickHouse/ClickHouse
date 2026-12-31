@@ -23,18 +23,11 @@ TwoPhaseAggregation splitAggregation(const AggregatingStep & aggregating, bool m
     result.partial->setShouldProduceResultsInBucketOrder(is_merge_memory_efficient);
     result.partial->setStepDescription(fmt::format("Partial: {}", aggregating.getStepDescription()), 200);
 
-    auto merge_params = aggregating.getParams();
-    merge_params.only_merge = true;
-    result.merge = std::make_unique<MergingAggregatedStep>(
+    result.merge = MergingAggregatedStep::makeForPartialStates(
+        aggregating,
         result.partial->getOutputHeader(),
-        std::move(merge_params),
-        aggregating.getGroupingSetsParamsList(),
-        aggregating.getFinal(),
         is_merge_memory_efficient,
-        aggregating.getTemporaryDataMergeThreads(),
         aggregating.shouldProduceResultsInBucketOrder(),
-        aggregating.getMaxBlockSize(),
-        aggregating.getMaxBlockSizeForAggregationInOrder(),
         aggregating.usingMemoryBoundMerging());
     result.merge->setStepDescription(fmt::format("Merge: {}", aggregating.getStepDescription()), 200);
     return result;

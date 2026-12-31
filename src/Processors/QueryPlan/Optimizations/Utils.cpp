@@ -386,6 +386,11 @@ bool nodeReadsUnspecifiedValueUnderNull(const ActionsDAG::Node * root)
     return false;
 }
 
+bool nodeFunctionReadsUnspecifiedValueUnderNull(const ActionsDAG::Node & node)
+{
+    return !allNodeFunctions(node, valueUnderNullMapIsNotRead);
+}
+
 bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag)
 {
     /// `assumeNotNull` returns the value stored under the null map, and for a NULL that value is
@@ -775,7 +780,7 @@ bool isUniqueByColumns(
         /// An aggregation outputs one row per value of its keys, unless it is to be finished by another step:
         /// by the initiator of a distributed query, or by `ROLLUP`, `CUBE` and `WITH TOTALS`.
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
-            return aggregating->isFinal() && !aggregating->isGroupingSets() && has_all(aggregating->getParams().keys);
+            return aggregating->isFinal() && !aggregating->isGroupingSets() && has_all(aggregating->getKeyNames());
 
         /// The other steps looked through only drop or reorder rows, some leaving them unique on the way.
         const ActionsDAG * expression = nullptr;
