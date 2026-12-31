@@ -14,6 +14,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <string_view>
 #include <unordered_map>
 
 namespace DB
@@ -48,6 +49,9 @@ bool subtreeMayReadViewSource(const IQueryTreeNode * node, const ContextPtr & co
 
 /// Returns true if function name is name of IN function or its variations, false otherwise
 bool isNameOfInFunction(const std::string & function_name);
+
+/// The same for a name that is not resolved yet: `enable_case_insensitive_syntax` finds a function ignoring the case of its name.
+bool isNameOfInFunctionIgnoringCase(std::string_view function_name);
 
 /// Returns true if function name is name of local IN function or its variations, false otherwise
 bool isNameOfLocalInFunction(const std::string & function_name);

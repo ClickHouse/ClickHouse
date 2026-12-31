@@ -30,6 +30,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Storages/ColumnsDescription.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -74,6 +75,7 @@
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+#include <algorithm>
 #include <deque>
 #include <unordered_map>
 
@@ -1103,10 +1105,10 @@ bool astContainsSubqueryImpl(const ASTPtr & ast, UnorderedSetWithMemoryTracking<
     if (const auto * function = ast->as<ASTFunction>())
     {
         /// The analyzer reads the table named by a bare `IN some_table` / `IN some_table_function(...)` the way it reads a subquery.
-        if (function->arguments && isNameOfInFunction(function->name) && function->arguments->children.size() >= 2)
+        if (function->arguments && isNameOfInFunctionIgnoringCase(function->name) && function->arguments->children.size() >= 2)
         {
             const auto & right = function->arguments->children[1];
-            if (right->as<ASTIdentifier>())
+            if (right->as<ASTIdentifier>() || right->as<ASTTableIdentifier>())
                 return true;
 
             if (const auto * right_function = right->as<ASTFunction>();
@@ -1122,9 +1124,13 @@ bool astContainsSubqueryImpl(const ASTPtr & ast, UnorderedSetWithMemoryTracking<
 
     if (udf_name)
     {
-        auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(*udf_name);
-        if (udf_body && visited_udfs.insert(*udf_name).second && astContainsSubqueryImpl(udf_body, visited_udfs))
-            return true;
+        /// `enable_case_insensitive_syntax` looks a UDF up by the lower-cased name.
+        for (const String & name : {*udf_name, toLowerCopyASCII(*udf_name)})
+        {
+            auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            if (udf_body && visited_udfs.insert(name).second && astContainsSubqueryImpl(udf_body, visited_udfs))
+                return true;
+        }
     }
 
     for (const auto & child : ast->children)
@@ -1214,7 +1220,19 @@ bool hiddenFilterMayReadTable(const IStorage & storage, const String & table_exp
     if (row_policy_filter && astContainsSubquery(row_policy_filter->expression))
         return true;
 
-    return astContainsSubquery(parseAdditionalTableFilter(storage, table_expression_alias, context));
+    const auto additional_filter = parseAdditionalTableFilter(storage, table_expression_alias, context);
+    if (astContainsSubquery(additional_filter))
+        return true;
+
+    if (!row_policy_filter && !additional_filter)
+        return false;
+
+    /// The filter may use an `ALIAS` column, whose expression can read a table with `IN some_table`.
+    const auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    return std::ranges::any_of(metadata->getColumns(), [](const ColumnDescription & column)
+    {
+        return column.default_desc.kind == ColumnDefaultKind::Alias && astContainsSubquery(column.default_desc.expression);
+    });
 }
 
 bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)

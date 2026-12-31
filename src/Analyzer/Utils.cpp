@@ -49,6 +49,7 @@
 #include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
+#include <Common/StringUtils.h>
 
 #include <base/unit.h>
 
@@ -215,26 +216,39 @@ bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root
     return false;
 }
 
+namespace
+{
+
+constexpr std::string_view in_function_names[]
+{
+    "in",
+    "globalIn",
+    "notIn",
+    "globalNotIn",
+    "nullIn",
+    "globalNullIn",
+    "notNullIn",
+    "globalNotNullIn",
+    "inIgnoreSet",
+    "globalInIgnoreSet",
+    "notInIgnoreSet",
+    "globalNotInIgnoreSet",
+    "nullInIgnoreSet",
+    "globalNullInIgnoreSet",
+    "notNullInIgnoreSet",
+    "globalNotNullInIgnoreSet",
+};
+
+}
+
 bool isNameOfInFunction(const std::string & function_name)
 {
-    bool is_special_function_in = function_name == "in" ||
-        function_name == "globalIn" ||
-        function_name == "notIn" ||
-        function_name == "globalNotIn" ||
-        function_name == "nullIn" ||
-        function_name == "globalNullIn" ||
-        function_name == "notNullIn" ||
-        function_name == "globalNotNullIn" ||
-        function_name == "inIgnoreSet" ||
-        function_name == "globalInIgnoreSet" ||
-        function_name == "notInIgnoreSet" ||
-        function_name == "globalNotInIgnoreSet" ||
-        function_name == "nullInIgnoreSet" ||
-        function_name == "globalNullInIgnoreSet" ||
-        function_name == "notNullInIgnoreSet" ||
-        function_name == "globalNotNullInIgnoreSet";
+    return std::ranges::contains(in_function_names, function_name);
+}
 
-    return is_special_function_in;
+bool isNameOfInFunctionIgnoringCase(std::string_view function_name)
+{
+    return std::ranges::any_of(in_function_names, [&](std::string_view name) { return equalsCaseInsensitive(name, function_name); });
 }
 
 bool isNameOfLocalInFunction(const std::string & function_name)

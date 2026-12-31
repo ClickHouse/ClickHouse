@@ -16,11 +16,11 @@ UDF="udf_05388_${CLICKHOUSE_DATABASE}"
 ARRAY_SCALARS=$(printf '(SELECT groupArray(x) FROM ppar), %.0s' $(seq 31))'(SELECT groupArray(x) FROM ppar)'
 
 $CLICKHOUSE_CLIENT -m -q "
-DROP TABLE IF EXISTS mv_policy_in, mv_policy_own_filter, mv_policy_two_filters, mv_policy_udf, mv_policy_udf_ref, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
+DROP TABLE IF EXISTS mv_policy_in, mv_policy_own_filter, mv_policy_two_filters, mv_policy_udf, mv_policy_udf_ref, mv_policy_alias, mv_merge_alias, mv_atf_alias, mv_atf_any_case, mv_atf_udf_any_case, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
 DROP TABLE IF EXISTS mv_alias_merge, mv_buffer_merge, mv_mv_merge, mv_tf_merge, mv_loop_merge_policy, mv_loop_policy, mv_loop_atf, mv_loop_arf, mpol_mv;
-DROP ROW POLICY IF EXISTS policy_05388 ON pin, pudf, pudfr, pmerge, pml, plp, pn1, pn2, parr, pnsc, ppar, pvt, pvar, pdeny;
+DROP ROW POLICY IF EXISTS policy_05388 ON pin, pudf, pudfr, pal, pmerge, pml, plp, pn1, pn2, parr, pnsc, ppar, pvt, pvar, pdeny;
 DROP TABLE IF EXISTS mpol_alias, mpol_buffer, mpol_tf, mpol, mpl;
-DROP TABLE IF EXISTS pin, pudf, pudfr, pmerge, pn1, pn2, pns, patf, src_atf, pmatf, parr, pnsc, pvt, pvar, pdeny, src_par, ppar, dst_par;
+DROP TABLE IF EXISTS pin, pudf, pudfr, pal, pal_atf, pmerge, pn1, pn2, pns, patf, src_atf, pmatf, parr, pnsc, pvt, pvar, pdeny, src_par, ppar, dst_par;
 DROP TABLE IF EXISTS mpol_other, pml, plp, plf, dst_eq;
 DROP FUNCTION IF EXISTS ${UDF};
 DROP TABLE IF EXISTS dst;
@@ -40,6 +40,10 @@ CREATE TABLE dst (name String, block_rows UInt64, value UInt64) ENGINE = MergeTr
 CREATE TABLE pin ENGINE = MergeTree ORDER BY x AS SELECT number + 1 AS x FROM numbers(3);
 CREATE TABLE pudf ENGINE = MergeTree ORDER BY x AS SELECT number + 1 AS x FROM numbers(3);
 CREATE TABLE pudfr ENGINE = MergeTree ORDER BY x AS SELECT number + 1 AS x FROM numbers(3);
+CREATE TABLE pal (x UInt64, in_src UInt8 ALIAS x IN ${CLICKHOUSE_DATABASE}.src) ENGINE = MergeTree ORDER BY x;
+INSERT INTO pal SELECT number + 1 FROM numbers(3);
+CREATE TABLE pal_atf (x UInt64, in_src UInt8 ALIAS x IN ${CLICKHOUSE_DATABASE}.src) ENGINE = MergeTree ORDER BY x;
+INSERT INTO pal_atf SELECT number + 1 FROM numbers(3);
 CREATE TABLE pmerge ENGINE = MergeTree ORDER BY x AS SELECT number + 1 AS x FROM numbers(3);
 CREATE TABLE pn1 ENGINE = MergeTree ORDER BY x AS SELECT number + 1 AS x FROM numbers(3);
 CREATE TABLE pn2 ENGINE = MergeTree ORDER BY x AS SELECT number + 1 AS x FROM numbers(3);
@@ -57,6 +61,7 @@ CREATE FUNCTION ${UDF} AS (v) -> v IN (SELECT x FROM ${CLICKHOUSE_DATABASE}.src)
 CREATE ROW POLICY policy_05388 ON pin, pmerge, pml, plp, pn2, pvt USING x IN (SELECT x FROM ${CLICKHOUSE_DATABASE}.src) TO ALL;
 CREATE ROW POLICY policy_05388 ON pudf USING ${UDF}(x) TO ALL;
 CREATE ROW POLICY policy_05388 ON pudfr USING arrayExists(${UDF}, [x]) TO ALL;
+CREATE ROW POLICY policy_05388 ON pal USING in_src TO ALL;
 CREATE ROW POLICY policy_05388 ON pn1 USING x <= (SELECT max(x) FROM ${CLICKHOUSE_DATABASE}.pn2) TO ALL;
 CREATE ROW POLICY policy_05388 ON parr USING has((SELECT groupArray(x) FROM ${CLICKHOUSE_DATABASE}.src), x) TO ALL;
 CREATE ROW POLICY policy_05388 ON pnsc USING x <= (SELECT (SELECT max(x) FROM ${CLICKHOUSE_DATABASE}.src)) TO ALL;
@@ -83,6 +88,29 @@ CREATE MATERIALIZED VIEW mv_policy_udf TO dst AS
     SELECT 'policy udf' AS name, count() AS block_rows, (SELECT max(x) FROM pudf) AS value FROM src;
 CREATE MATERIALIZED VIEW mv_policy_udf_ref TO dst AS
     SELECT 'policy udf reference' AS name, count() AS block_rows, (SELECT max(x) FROM pudfr) AS value FROM src;
+-- The filter uses an 'ALIAS' column, whose expression reads the source.
+CREATE MATERIALIZED VIEW mv_policy_alias TO dst AS
+    SELECT 'policy alias column' AS name, count() AS block_rows, (SELECT max(x) FROM pal) AS value FROM src;
+CREATE MATERIALIZED VIEW mv_merge_alias TO dst AS
+    SELECT 'merge policy alias column' AS name, count() AS block_rows,
+        (SELECT max(x) FROM merge(${CLICKHOUSE_DATABASE}, '^pal\$')) AS value
+    FROM src;
+CREATE MATERIALIZED VIEW mv_atf_alias TO dst AS
+    SELECT 'additional filters alias column' AS name, count() AS block_rows,
+        (SELECT max(x) FROM (SELECT x FROM pal_atf
+            SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.pal_atf': 'in_src'})) AS value
+    FROM src;
+-- Function names are found ignoring case.
+CREATE MATERIALIZED VIEW mv_atf_any_case TO dst AS
+    SELECT 'additional filters any case' AS name, count() AS block_rows,
+        (SELECT max(x) FROM (SELECT x FROM pns SETTINGS enable_case_insensitive_syntax = 1,
+            additional_table_filters = {'${CLICKHOUSE_DATABASE}.pns': 'GLOBALIN(x, ${CLICKHOUSE_DATABASE}.src)'})) AS value
+    FROM src;
+CREATE MATERIALIZED VIEW mv_atf_udf_any_case TO dst AS
+    SELECT 'additional filters udf any case' AS name, count() AS block_rows,
+        (SELECT max(x) FROM (SELECT x FROM pns SETTINGS enable_case_insensitive_syntax = 1,
+            additional_table_filters = {'${CLICKHOUSE_DATABASE}.pns': '${UDF^^}(x)'})) AS value
+    FROM src;
 CREATE MATERIALIZED VIEW mv_merge_policy TO dst AS
     SELECT 'merge policy' AS name, count() AS block_rows,
         (SELECT max(x) FROM merge(${CLICKHOUSE_DATABASE}, '^pmerge\$')) AS value
@@ -196,11 +224,11 @@ SELECT name, scalar_value = join_value AS same, count() FROM dst_eq GROUP BY nam
 SELECT 'parallel array policy', count(), countIf(NOT arrayAll(a -> a = [x], arrs)) FROM dst_par;
 SELECT 'merge variant policy without a view', count() FROM merge(${CLICKHOUSE_DATABASE}, '^pvar\$');
 
-DROP TABLE mv_policy_in, mv_policy_own_filter, mv_policy_two_filters, mv_policy_udf, mv_policy_udf_ref, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
+DROP TABLE mv_policy_in, mv_policy_own_filter, mv_policy_two_filters, mv_policy_udf, mv_policy_udf_ref, mv_policy_alias, mv_merge_alias, mv_atf_alias, mv_atf_any_case, mv_atf_udf_any_case, mv_merge_policy, mv_nested_policy, mv_atf, mv_nested_settings, mv_merge_atf, mv_merge_array_policy, mv_merge_variant_policy, mv_merge_nested_scalar, mv_merge_pruned_child, mv_parallel_array;
 DROP TABLE mv_alias_merge, mv_buffer_merge, mv_mv_merge, mv_tf_merge, mv_loop_merge_policy, mv_loop_policy, mv_loop_atf, mv_loop_arf, mpol_mv;
-DROP ROW POLICY policy_05388 ON pin, pudf, pudfr, pmerge, pml, plp, pn1, pn2, parr, pnsc, ppar, pvt, pvar, pdeny;
+DROP ROW POLICY policy_05388 ON pin, pudf, pudfr, pal, pmerge, pml, plp, pn1, pn2, parr, pnsc, ppar, pvt, pvar, pdeny;
 DROP TABLE mpol_alias, mpol_buffer, mpol_tf, mpol, mpl;
-DROP TABLE pin, pudf, pudfr, pmerge, pn1, pn2, pns, patf, src_atf, pmatf, parr, pnsc, pvt, pvar, pdeny, src_par, ppar, dst_par;
+DROP TABLE pin, pudf, pudfr, pal, pal_atf, pmerge, pn1, pn2, pns, patf, src_atf, pmatf, parr, pnsc, pvt, pvar, pdeny, src_par, ppar, dst_par;
 DROP TABLE mpol_other, pml, plp, plf, dst_eq;
 DROP FUNCTION ${UDF};
 DROP TABLE dst;
