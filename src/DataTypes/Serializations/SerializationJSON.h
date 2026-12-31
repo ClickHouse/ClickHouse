@@ -3,6 +3,7 @@
 #include <DataTypes/Serializations/SerializationObject.h>
 #include <Formats/JSONExtractTree.h>
 #include <Common/ObjectPool.h>
+#include <Common/StringWithMemoryTracking.h>
 
 namespace DB
 {
@@ -69,6 +70,8 @@ public:
 
 private:
     void serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings, bool pretty = false, size_t indent = 0) const;
+    /// The text can be far larger than the value, so its memory must be refusable at the memory limit.
+    StringWithMemoryTracking serializeTextToString(const IColumn & column, size_t row_num, const FormatSettings & settings) const;
 
     std::unique_ptr<JSONExtractTreeNode<Parser>> json_extract_tree;
     /// Pool of parser objects to make SerializationJSON thread safe.

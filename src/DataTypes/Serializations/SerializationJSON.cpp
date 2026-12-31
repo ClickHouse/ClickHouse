@@ -1,6 +1,7 @@
 #include <Common/SipHash.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
+#include <IO/WriteBufferFromStringWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
@@ -281,6 +282,16 @@ void SerializationJSON<Parser>::serializeTextImpl(const IColumn & column, size_t
 }
 
 template <typename Parser>
+StringWithMemoryTracking SerializationJSON<Parser>::serializeTextToString(const IColumn & column, size_t row_num, const FormatSettings & settings) const
+{
+    StringWithMemoryTracking text;
+    WriteBufferFromStringWithMemoryTracking buf(text);
+    serializeTextImpl(column, row_num, buf, settings);
+    buf.finalize();
+    return text;
+}
+
+template <typename Parser>
 void SerializationJSON<Parser>::deserializeObject(IColumn & column, std::string_view object, const FormatSettings & settings) const
 {
     typename Parser::Element document;
@@ -314,9 +325,7 @@ void SerializationJSON<Parser>::deserializeWholeText(IColumn & column, ReadBuffe
 template <typename Parser>
 void SerializationJSON<Parser>::serializeTextEscaped(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    WriteBufferFromOwnString buf;
-    serializeTextImpl(column, row_num, buf, settings);
-    writeEscapedString(buf.str(), ostr);
+    writeEscapedString(serializeTextToString(column, row_num, settings), ostr);
 }
 
 template <typename Parser>
@@ -330,14 +339,13 @@ void SerializationJSON<Parser>::deserializeTextEscaped(IColumn & column, ReadBuf
 template <typename Parser>
 void SerializationJSON<Parser>::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    WriteBufferFromOwnString buf;
-    serializeTextImpl(column, row_num, buf, settings);
+    const auto text = serializeTextToString(column, row_num, settings);
     if (settings.values.mysql_string_literals)
-        writeQuotedStringMySQL(buf.str(), ostr);
+        writeQuotedStringMySQL(text, ostr);
     else if (settings.values.escape_quote_with_quote)
-        writeQuotedStringPostgreSQL(buf.str(), ostr);
+        writeQuotedStringPostgreSQL(text, ostr);
     else
-        writeQuotedString(buf.str(), ostr);
+        writeQuotedString(text, ostr);
 }
 
 template <typename Parser>
@@ -354,9 +362,7 @@ void SerializationJSON<Parser>::deserializeTextQuoted(IColumn & column, ReadBuff
 template <typename Parser>
 void SerializationJSON<Parser>::serializeTextCSV(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    WriteBufferFromOwnString buf;
-    serializeTextImpl(column, row_num, buf, settings);
-    writeCSVString(buf.str(), ostr);
+    writeCSVString(serializeTextToString(column, row_num, settings), ostr);
 }
 
 template <typename Parser>
@@ -370,9 +376,7 @@ void SerializationJSON<Parser>::deserializeTextCSV(IColumn & column, ReadBuffer 
 template <typename Parser>
 void SerializationJSON<Parser>::serializeTextXML(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    WriteBufferFromOwnString buf;
-    serializeTextImpl(column, row_num, buf, settings);
-    writeXMLStringForTextElement(buf.str(), ostr);
+    writeXMLStringForTextElement(serializeTextToString(column, row_num, settings), ostr);
 }
 
 template <typename Parser>
