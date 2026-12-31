@@ -204,6 +204,20 @@ SELECT '$["k%2El"]', countIf(toString(JSONRemove(j, '$["k%2El"]')) != toString(C
 SELECT '$.arr[0]["a%2Eb"]', countIf(toString(JSONRemove(j, '$.arr[0]["a%2Eb"]')) != toString(CAST(JSONRemove(j::String, '$.arr[0]["a%2Eb"]'), toTypeName(j)))) FROM t_remove_escaped;
 SELECT '$.m["a%2Eb"]', countIf(toString(JSONRemove(j, '$.m["a%2Eb"]')) != toString(CAST(JSONRemove(j::String, '$.m["a%2Eb"]'), toTypeName(j)))) FROM t_remove_escaped;
 SELECT '$.m["a.b"]', countIf(toString(JSONRemove(j, '$.m["a.b"]')) != toString(CAST(JSONRemove(j::String, '$.m["a.b"]'), toTypeName(j)))) FROM t_remove_escaped;
+
+-- A %2E or %25 in a key is escaped as well. The second row is stored without escaping, so its keys p%25 and r%25 are written as p% and r%.
+DROP TABLE IF EXISTS t_remove_percent;
+CREATE TABLE t_remove_percent (id UInt32, j JSON(max_dynamic_paths = 2)) ENGINE = Memory;
+INSERT INTO t_remove_percent VALUES (1, '{"a%2Eb":1,"k%2El":{"x":1,"y":2},"q%25":3,"q.":4}');
+INSERT INTO t_remove_percent SETTINGS json_type_escape_dots_in_keys = 0 VALUES (2, '{"p%25":1,"r%25":{"x":1,"y":2},"s":3}');
+SELECT id, JSONDynamicPaths(j), JSONSharedDataPaths(j), j FROM t_remove_percent ORDER BY id;
+SELECT id, JSONRemove(j, '$["a%2Eb"]', '$["q%25"]', '$["p%"]', '$["r%"].y') FROM t_remove_percent ORDER BY id;
+SELECT '$["a%2Eb"]', countIf(toString(JSONRemove(j, '$["a%2Eb"]')) != toString(CAST(JSONRemove(j::String, '$["a%2Eb"]'), toTypeName(j)))) FROM t_remove_percent;
+SELECT '$["k%2El"].x', countIf(toString(JSONRemove(j, '$["k%2El"].x')) != toString(CAST(JSONRemove(j::String, '$["k%2El"].x'), toTypeName(j)))) FROM t_remove_percent;
+SELECT '$["q%25"]', countIf(toString(JSONRemove(j, '$["q%25"]')) != toString(CAST(JSONRemove(j::String, '$["q%25"]'), toTypeName(j)))) FROM t_remove_percent;
+SELECT '$["p%"]', countIf(toString(JSONRemove(j, '$["p%"]')) != toString(CAST(JSONRemove(j::String, '$["p%"]'), toTypeName(j)))) FROM t_remove_percent;
+SELECT '$["r%"].y', countIf(toString(JSONRemove(j, '$["r%"].y')) != toString(CAST(JSONRemove(j::String, '$["r%"].y'), toTypeName(j)))) FROM t_remove_percent;
+SELECT '$["p%25"]', countIf(toString(JSONRemove(j, '$["p%25"]')) != toString(CAST(JSONRemove(j::String, '$["p%25"]'), toTypeName(j)))) FROM t_remove_percent;
 SET json_type_escape_dots_in_keys = 0;
 
 -- A changed value gets the types the parser infers for its new text, as with the formula.
@@ -308,6 +322,7 @@ DROP TABLE t_remove_typed;
 DROP TABLE t_remove_typed_more;
 DROP TABLE t_remove_variant;
 DROP TABLE t_remove_escaped;
+DROP TABLE t_remove_percent;
 DROP TABLE t_remove_layout;
 DROP TABLE t_remove_layout_copy;
 DROP TABLE t_remove_mt;

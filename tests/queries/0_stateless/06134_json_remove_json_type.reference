@@ -191,6 +191,16 @@ $["k%2El"]	0
 $.arr[0]["a%2Eb"]	0
 $.m["a%2Eb"]	0
 $.m["a.b"]	0
+1	['a%252Eb','k%252El.x']	['k%252El.y','q%2525','q%2E']	{"a%2Eb":1,"k%2El":{"x":1,"y":2},"q%25":3,"q.":4}
+2	[]	['p%25','r%25.x','r%25.y','s']	{"p%":1,"r%":{"x":1,"y":2},"s":3}
+1	{"k%2El":{"x":1,"y":2},"q.":4}
+2	{"r%":{"x":1},"s":3}
+$["a%2Eb"]	0
+$["k%2El"].x	0
+$["q%25"]	0
+$["p%"]	0
+$["r%"].y	0
+$["p%25"]	0
 types of changed values
 {'a':'Array(Nullable(Int64))','e':'Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))'}	{'a':'Array(Nullable(Int64))','e':'Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))'}
 Array(Nullable(Int64))	Array(Nullable(Int64))

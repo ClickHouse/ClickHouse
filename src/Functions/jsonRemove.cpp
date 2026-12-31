@@ -27,7 +27,6 @@
 #include <Interpreters/Context.h>
 #include <Parsers/Lexer.h>
 #include <Common/JSONParsers/RapidJSONMemoryTrackerAllocator.h>
-#include <Common/StringWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
@@ -639,11 +638,6 @@ ParsedPath convertPathForObject(const ParsedPath & path, bool escape_dots_in_key
     return result;
 }
 
-bool isDescendantPath(std::string_view path, std::string_view ancestor)
-{
-    return path.size() > ancestor.size() && path.starts_with(ancestor) && path[ancestor.size()] == '.';
-}
-
 std::string_view toStringView(const ColumnString::Chars & chars)
 {
     return {reinterpret_cast<const char *>(chars.data()), chars.size()};
@@ -699,54 +693,47 @@ private:
     JSONRemoveProcessor processor;
 };
 
-/// The stored paths of a `JSON` column that one path removes or changes.
+/// Whether the key of a stored path is `name` in the text of the document, where the escaped `%2E` and `%25` are decoded.
+bool isStoredKeyOfMember(std::string_view stored_key, std::string_view name, bool escape_dots_in_keys)
+{
+    if (escape_dots_in_keys && stored_key.contains('%'))
+        return unescapeDotInJSONKey(String(stored_key)) == name;
+    return stored_key == name;
+}
+
+/// The stored paths of a `JSON` column that one path removes or changes. The first step is a member.
 struct PathSelection
 {
     std::span<const PathStep> steps;
-    StringWithMemoryTracking full_path;
-    size_t first_key_size = 0;
-    bool remove_subtree = false;
+    bool escape_dots_in_keys;
 
     /// 0: the stored path is removed. N > 0: the stored path is the path of the first N steps, the rest of the steps change its value.
     [[nodiscard]] std::optional<size_t> classify(std::string_view stored_path) const
     {
-        const std::string_view full = full_path;
-        if (remove_subtree && (stored_path == full || isDescendantPath(stored_path, full)))
-            return 0;
-        if (stored_path == full || isDescendantPath(full, stored_path))
+        size_t depth = 0;
+        while (true)
         {
-            const size_t depth = 1 + static_cast<size_t>(std::ranges::count(stored_path, '.'));
-            if (depth < steps.size())
+            const size_t dot = stored_path.find('.');
+            const auto & step = steps[depth];
+            if (step.type != PathStep::Type::Member || !isStoredKeyOfMember(stored_path.substr(0, dot), step.member_name, escape_dots_in_keys))
+                return std::nullopt;
+
+            ++depth;
+            if (depth == steps.size())
+                return 0;
+            if (dot == std::string_view::npos)
                 return depth;
+            stored_path.remove_prefix(dot + 1);
         }
-        return std::nullopt;
+    }
+
+    /// Every selected stored path starts with it.
+    [[nodiscard]] std::string_view getStoredPathPrefix() const
+    {
+        const std::string_view name = steps.front().member_name;
+        return escape_dots_in_keys ? name.substr(0, name.find_first_of(".%")) : name;
     }
 };
-
-/// Only the leading member steps that are keys of the document select stored paths. With escaping, a stored key
-/// is written with `%2E` unescaped, so a member name spelled with `%2E` is no key of the document.
-std::optional<PathSelection> selectPath(std::span<const PathStep> steps, bool escape_dots_in_keys)
-{
-    PathSelection selection{.steps = steps, .full_path = {}, .first_key_size = 0, .remove_subtree = false};
-    size_t num_members = 0;
-    for (; num_members < steps.size() && steps[num_members].type == PathStep::Type::Member; ++num_members)
-    {
-        const auto & name = steps[num_members].member_name;
-        const String key = escape_dots_in_keys ? escapeDotInJSONKey(name) : name;
-        if (escape_dots_in_keys && unescapeDotInJSONKey(key) != name)
-            break;
-
-        if (num_members)
-            selection.full_path += '.';
-        selection.full_path += key;
-        if (!num_members)
-            selection.first_key_size = selection.full_path.size();
-    }
-    if (num_members == 0)
-        return std::nullopt;
-    selection.remove_subtree = num_members == steps.size();
-    return selection;
-}
 
 /// What all the paths do to one stored path, in their order, as the formula's single cast sees it: removing it wins,
 /// otherwise every path that goes into its value is applied to the value at once.
@@ -797,8 +784,8 @@ public:
         VectorWithMemoryTracking<PathSelection> selections;
         selections.reserve(paths.size());
         for (const auto & path : paths)
-            if (auto selection = selectPath(path, escape_dots_in_keys))
-                selections.push_back(std::move(*selection));
+            if (path.front().type == PathStep::Type::Member)
+                selections.push_back({.steps = path, .escape_dots_in_keys = escape_dots_in_keys});
         if (selections.empty())
             return column;
 
@@ -1014,17 +1001,17 @@ private:
         const auto [paths, values] = column_object.getSharedDataPathsAndValues();
         const auto & offsets = column_object.getSharedDataOffsets();
 
-        /// The paths are sorted in each row, and every selected path starts with the first key.
+        /// The paths are sorted in each row.
         bool has_candidates = false;
         for (size_t row = 0; row < offsets.size() && !has_candidates; ++row)
         {
             const size_t end = offsets[row];
             for (const auto & selection : selections)
             {
-                const std::string_view first_key = std::string_view(selection.full_path).substr(0, selection.first_key_size);
+                const std::string_view prefix = selection.getStoredPathPrefix();
                 const size_t lower_bound
-                    = ColumnObject::findPathLowerBoundInSharedData(first_key, *paths, offsets[static_cast<ssize_t>(row) - 1], end);
-                if (lower_bound < end && paths->getDataAt(lower_bound).starts_with(first_key))
+                    = ColumnObject::findPathLowerBoundInSharedData(prefix, *paths, offsets[static_cast<ssize_t>(row) - 1], end);
+                if (lower_bound < end && paths->getDataAt(lower_bound).starts_with(prefix))
                 {
                     has_candidates = true;
                     break;
@@ -1271,7 +1258,7 @@ Object member steps follow all members with matching names, including duplicates
 A final object member step removes all matching members. Missing paths do not remove any values.
 The result is compacted. Invalid JSON causes an exception.
 
-Since version 26.12, `json` can also be a value of the [`JSON`](/reference/data-types/newjson) data type.
+Since version 27.1, `json` can also be a value of the [`JSON`](/reference/data-types/newjson) data type.
 Then the result has the same `JSON` type, and it is built from the stored paths without converting the whole value to text:
 
 - The result is the same as `CAST(JSONRemove(CAST(json AS String), path[, path ...]), toTypeName(json))`.
