@@ -1,0 +1,39 @@
+DROP PARTITION
+r1	1	100
+r2	1	100
+DETACH PARTITION
+r1	2	200
+r2	2	200
+REPLACE PARTITION
+r1	3	30
+r1	3	300
+r2	3	30
+r2	3	300
+MOVE PARTITION TO TABLE
+r1	4	400
+r2	4	400
+dst	4	4
+The replica with the part executes the drop last
+r1 before	0
+r1	5	500
+r2	5	500
+A drop of another partition does not fail the quorum
+r1	6	6
+r2	6	6
+ATTACH PARTITION FROM drops nothing
+r1	7	7
+r1	7	70
+r1	7	700
+r2	7	7
+r2	7	70
+r2	7	700
+TRUNCATE
+r1	8	800
+r2	8	800
+failed_parts
+1_0_0_0
+2_0_0_0
+3_0_0_0
+4_0_0_0
+5_0_0_0
+8_0_0_0

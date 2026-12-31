@@ -2561,7 +2561,8 @@ bool StorageReplicatedMergeTree::getOpsToCheckPartChecksumsAndCommit(const ZooKe
 
 
 MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAndCommit(Transaction & transaction,
-    const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files, bool replace_zero_copy_lock)
+    const MutableDataPartPtr & part, const std::optional<HardlinkedFiles> & hardlinked_files, bool replace_zero_copy_lock,
+    bool check_failed_quorum)
 {
     auto zookeeper = std::make_shared<ZooKeeperWithFaultInjection>(getZooKeeper());
 
@@ -2587,6 +2588,10 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
         Coordination::Requests ops;
         size_t num_check_ops = 0;
         getOpsToCheckPartChecksumsAndCommit(zookeeper, part, hardlinked_files, replace_zero_copy_lock, ops, num_check_ops);
+
+        /// The quorum can be marked as failed while the part is fetched.
+        if (check_failed_quorum)
+            zkutil::addCheckNotExistsRequest(ops, *zookeeper, zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "failed_parts", part->name));
 
         Coordination::Responses responses;
         Coordination::Error e{};
@@ -2764,12 +2769,29 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
     if (entry.type == LogEntry::DROP_RANGE || entry.type == LogEntry::DROP_PART)
     {
         executeDropRange(entry);
+
+        /// DROP_PART is not created for a part with a pending quorum.
+        if (entry.type == LogEntry::DROP_RANGE)
+        {
+            const auto drop_range = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
+            failPendingQuorumInRange(drop_range);
+            cleanLastPartNode(drop_range);
+        }
+
         return true;
     }
 
     if (entry.type == LogEntry::REPLACE_RANGE)
     {
         executeReplaceRange(entry);
+
+        const auto drop_range = MergeTreePartInfo::fromPartName(entry.replace_range_entry->drop_range_part_name, format_version);
+        if (!LogEntry::ReplaceRangeEntry::isMovePartitionOrAttachFrom(drop_range))
+        {
+            failPendingQuorumInRange(drop_range);
+            cleanLastPartNode(drop_range);
+        }
+
         return true;
     }
 
@@ -5775,6 +5797,68 @@ void StorageReplicatedMergeTree::updateQuorum(const String & part_name, bool is_
 }
 
 
+void StorageReplicatedMergeTree::failPendingQuorumInRange(const MergeTreePartInfo & drop_range)
+{
+    auto zookeeper = getZooKeeper();
+    const String quorum_status_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status");
+    const String quorum_last_part_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "last_part");
+
+    while (true)
+    {
+        if (shutdown_called || partial_shutdown_called)
+            throw Exception(ErrorCodes::ABORTED, "Cannot fail a pending quorum because shutdown called");
+
+        /// Reaching a quorum changes `last_part`. The version of `status` is not enough: the next INSERT creates the node again with version 0.
+        Coordination::Stat last_part_stat;
+        zookeeper->get(quorum_last_part_path, &last_part_stat);
+
+        String value;
+        Coordination::Stat status_stat;
+        if (!zookeeper->tryGet(quorum_status_path, value, &status_stat))
+            return;
+
+        const String part_name = ReplicatedMergeTreeQuorumEntry(value).part_name;
+        if (!drop_range.contains(MergeTreePartInfo::fromPartName(part_name, format_version)))
+            return;
+
+        Coordination::Requests ops;
+        ops.emplace_back(zkutil::makeRemoveRequest(quorum_status_path, status_stat.version));
+        ops.emplace_back(zkutil::makeCheckRequest(quorum_last_part_path, last_part_stat.version));
+        ops.emplace_back(zkutil::makeCreateRequest(
+            zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "failed_parts", part_name), "", zkutil::CreateMode::Persistent));
+
+        for (const auto & replica : zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas")))
+        {
+            if (replica == replica_name)
+                continue;
+
+            /// The version of `host` changes when the replica becomes active.
+            const String host_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "host");
+            Coordination::Stat host_stat;
+            zookeeper->get(host_path, &host_stat);
+            ops.emplace_back(zkutil::makeCheckRequest(host_path, host_stat.version));
+
+            if (!checkReplicaHavePart(replica, part_name))
+                zkutil::addCheckNotExistsRequest(ops, *zookeeper, zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "parts", part_name));
+            else if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "is_active")))
+                return; /// It will get here after it removes the part.
+        }
+
+        Coordination::Responses responses;
+        auto code = zookeeper->tryMulti(ops, responses);
+
+        if (code == Coordination::Error::ZOK)
+        {
+            LOG_DEBUG(log, "Marked quorum for part {} as failed because the part is dropped", part_name);
+            return;
+        }
+        /// On these codes the state has changed: read it again.
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE && code != Coordination::Error::ZNODEEXISTS)
+            throw Coordination::Exception::fromPath(code, quorum_status_path);
+    }
+}
+
+
 void StorageReplicatedMergeTree::cleanLastPartNode(const MergeTreePartInfo & drop_range)
 {
     auto zookeeper = getZooKeeper();
@@ -6077,7 +6161,8 @@ bool StorageReplicatedMergeTree::fetchPart(
             transaction.renameParts();
 
             chassert(!part_to_clone || !is_zero_copy_part(part));
-            replaced_parts = checkPartChecksumsAndCommit(transaction, part, /*hardlinked_files*/ {}, /*replace_zero_copy_lock*/ true);
+            replaced_parts = checkPartChecksumsAndCommit(transaction, part, /*hardlinked_files*/ {}, /*replace_zero_copy_lock*/ true,
+                /*check_failed_quorum*/ part_info.level == 0 && part_info.mutation == 0);
 
             /** If a quorum is tracked for this part, you must update it.
               * If you do not have time, in case of losing the session, when you restart the server - see the `ReplicatedMergeTreeRestartingThread::updateQuorumIfWeHavePart` method.
