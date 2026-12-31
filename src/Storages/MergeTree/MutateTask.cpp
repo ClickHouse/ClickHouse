@@ -2978,6 +2978,7 @@ static void finalizeMutatedPart(
         /// Write a file with ttl infos in json format.
         auto out_ttl = new_data_part->getDataPartStorage().writeFile("ttl.txt", 4096, context->getWriteSettings());
         HashingWriteBuffer out_hashing(*out_ttl);
+        new_data_part->ttl_infos.setRowsTTLDataChecksum(new_data_part->checksums);
         new_data_part->ttl_infos.write(out_hashing);
         out_hashing.finalize();
         new_data_part->checksums.files["ttl.txt"].file_size = out_hashing.count();
@@ -5898,6 +5899,7 @@ bool MutateTask::prepare()
             part->getDataPartStorage().removeFile("ttl.txt");
             auto out_ttl = part->getDataPartStorage().writeFile("ttl.txt", 4096, ctx->context->getWriteSettings());
             HashingWriteBuffer out_hashing(*out_ttl);
+            part->ttl_infos.setRowsTTLDataChecksum(part->checksums);
             part->ttl_infos.write(out_hashing);
             out_hashing.finalize();
             part->checksums.files["ttl.txt"].file_size = out_hashing.count();
@@ -6345,6 +6347,13 @@ bool MutateTask::prepare()
         ctx->new_data_part->ttl_infos.group_by_ttl_applied_at = 0;
         ctx->new_data_part->ttl_infos.recompression_ttl_applied_at = 0;
     }
+
+    /// A rows-TTL fingerprint that the mutation keeps is bound to the data files of the source part
+    /// (see `MergeTreeDataPartTTLInfos::table_ttl_data_checksum`). Write `ttl.txt` again to bind it to the
+    /// data files of the new part, otherwise the hardlinked copy is dropped as stale on the next load.
+    /// This is done after the reset of the applied times above, which keep their own condition.
+    if (ctx->execute_ttl_type == ExecuteTTLType::NONE && !ctx->new_data_part->ttl_infos.table_ttl_expression.empty())
+        ctx->rewrite_ttl_infos = true;
 
     if ((*ctx->data->getSettings())[MergeTreeSetting::exclude_deleted_rows_for_part_size_in_merge] && lightweight_delete_mode)
     {

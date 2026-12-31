@@ -3252,6 +3252,9 @@ void IMergeTreeDataPart::loadTTLInfos()
             }
             else
                 throw Exception(ErrorCodes::BAD_TTL_FILE, "Unknown ttl format version: {}", toString(format_version));
+
+            /// `ttl.txt` may have been hardlinked from another part with other data (see `table_ttl_data_checksum`).
+            ttl_infos.dropRowsTTLFingerprintIfDataChanged(checksums);
         }
     }
 }

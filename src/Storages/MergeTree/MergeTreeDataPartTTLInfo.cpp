@@ -8,6 +8,9 @@
 #include <Parsers/IAST.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/TTLDescription.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
+#include <Common/SipHash.h>
+#include <Common/Hex.h>
 
 #include <base/JSON.h>
 
@@ -164,6 +167,42 @@ void MergeTreeDataPartTTLInfos::resetBounds()
 }
 
 
+String MergeTreeDataPartTTLInfos::getRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums)
+{
+    SipHash hash;
+    for (const auto & [name, checksum] : checksums.files)
+    {
+        if (!name.ends_with(".bin"))
+            continue;
+        hash.update(name.size());
+        hash.update(name.data(), name.size());
+        hash.update(checksum.file_hash);
+    }
+    return getHexUIntLowercase(getSipHash128AsPair(hash));
+}
+
+void MergeTreeDataPartTTLInfos::setRowsTTLDataChecksum(const MergeTreeDataPartChecksums & checksums)
+{
+    if (table_ttl_expression.empty())
+        table_ttl_data_checksum.clear();
+    else
+        table_ttl_data_checksum = getRowsTTLDataChecksum(checksums);
+}
+
+void MergeTreeDataPartTTLInfos::dropRowsTTLFingerprintIfDataChanged(const MergeTreeDataPartChecksums & checksums)
+{
+    if (table_ttl_expression.empty() && table_ttl_timezone.empty())
+        return;
+
+    if (table_ttl_data_checksum.empty() || table_ttl_data_checksum != getRowsTTLDataChecksum(checksums))
+    {
+        table_ttl_expression.clear();
+        table_ttl_timezone.clear();
+        table_ttl_data_checksum.clear();
+        has_unknown_rows_ttl_provenance = true;
+    }
+}
+
 void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
 {
     String json_str;
@@ -208,6 +247,9 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
 
         if (table.has("timezone"))
             table_ttl_timezone = table["timezone"].getString();
+
+        if (table.has("data_checksum"))
+            table_ttl_data_checksum = table["data_checksum"].getString();
 
         updatePartMinMaxTTL(table_ttl);
     }
@@ -315,6 +357,11 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
         {
             writeString(R"(,"timezone":)", out);
             writeString(doubleQuoteString(table_ttl_timezone), out);
+        }
+        if (!table_ttl_expression.empty() && !table_ttl_data_checksum.empty())
+        {
+            writeString(R"(,"data_checksum":)", out);
+            writeString(doubleQuoteString(table_ttl_data_checksum), out);
         }
         writeString("}", out);
     }
