@@ -15,7 +15,7 @@ class ImageBuilder:
     class PrebuiltVenv:
         name: str
         packages: List[str] = field(default_factory=list)
-        python: str = "python3.12"
+        python: str = "python3"
         path: str = ""
         version: str = ""
         description: str = ""
@@ -27,6 +27,7 @@ class ImageBuilder:
 
         image_recipe_version: str = "1.0.0"
         parent_image: str = ""  # AMI id or Image Builder managed image ARN
+        parent_image_ssm: str = ""  # AWS SSM public-parameter path -> AMI id
         parent_image_resolver: Optional[Callable[[str], str]] = None
         components: List[str] = field(default_factory=list)  # list of component ARNs
         inline_components: List[Dict[str, Any]] = field(default_factory=list)
@@ -180,7 +181,7 @@ class ImageBuilder:
                         f"prebuilt_venvs entries must have name for ImageBuilder '{self.name}'"
                     )
                 path = venv.path or f"/opt/praktika/base-venvs/{venv.name}"
-                python = venv.python or "python3.12"
+                python = venv.python or "python3"
                 commands = [
                     f"mkdir -p {shlex.quote(path.rsplit('/', 1)[0] if '/' in path else '.')}",
                     f"if [ ! -x {shlex.quote(path)}/bin/python ]; then {shlex.quote(python)} -m venv {shlex.quote(path)}; fi",
@@ -371,7 +372,17 @@ class ImageBuilder:
                     f"image_recipe_name must be set for ImageBuilder '{self.name}'"
                 )
             if not self.parent_image:
-                if self.parent_image_resolver:
+                if self.parent_image_ssm:
+                    from .native.configs import resolve_ssm_ami
+
+                    self.parent_image = resolve_ssm_ami(
+                        self.region, self.parent_image_ssm
+                    )
+                    if not self.parent_image:
+                        raise Exception(
+                            f"parent_image_ssm resolved to empty AMI for ImageBuilder '{self.name}'"
+                        )
+                elif self.parent_image_resolver:
                     self.parent_image = self.parent_image_resolver(self.region)
                     if not self.parent_image:
                         raise Exception(
@@ -651,6 +662,13 @@ class ImageBuilder:
                                 f"Launch Template '{launch_template.name}' is not deployed yet; "
                                 f"skipping Image Builder launch template propagation for '{self.name}'"
                             )
+                            # The distribution config is being created without this
+                            # LT wired in (LTs deploy after image builders on a
+                            # first run). Mark the build incomplete so the deploy
+                            # manifest doesn't record it as done — the next deploy
+                            # must re-run and attach the now-existing LT, else its
+                            # AMI will never auto-update via setDefaultVersion.
+                            self.ext["deploy_incomplete"] = True
                             continue
                         raise
                     launch_template_id = launch_template.ext.get(
@@ -965,6 +983,10 @@ class ImageBuilder:
                 )
 
         def deploy(self):
+            # Cleared here; set if a launch template can't be wired into the
+            # distribution config yet (first run, LTs deploy later). The deploy
+            # manifest then skips recording so the next deploy re-attaches it.
+            self.ext.pop("deploy_incomplete", None)
             try:
                 self.fetch()
             except Exception:

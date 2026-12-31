@@ -190,7 +190,8 @@ const DictionaryAttribute & DictionaryStructure::getAttribute(const std::string 
 
     if (!attribute.type->equals(*type))
         throw Exception(ErrorCodes::TYPE_MISMATCH,
-            "Attribute type does not match, expected {}, found {}",
+            "Attribute {} type does not match, expected {}, found {}",
+            attribute_name,
             attribute.type->getName(),
             type->getName());
 
