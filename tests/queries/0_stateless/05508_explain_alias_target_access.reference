@@ -4,6 +4,7 @@ denied
 denied
 denied
 denied
+denied
 -- an alias over an implicitly granted system table
 ok
 -- a column-level grant on the alias only

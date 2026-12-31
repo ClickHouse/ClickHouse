@@ -139,6 +139,7 @@ check_denied "$(as_user "${u_alias}" "EXPLAIN SYNTAX run_query_tree_passes = 1 S
 check_denied "$(as_user "${u_alias}" "EXPLAIN QUERY TREE SELECT * FROM chain_a1")"
 check_denied "$(as_user "${u_alias}" "SELECT secret_column_1 FROM alias_t")"
 check_denied "$(as_user "${u_alias}" "SELECT no_such_column FROM alias_t")"
+check_denied "$(as_user "${u_alias}" "EXPLAIN QUERY TREE SELECT * FROM ALIAS_T SETTINGS enable_case_insensitive_syntax = 1")"
 
 echo "-- an alias over an implicitly granted system table"
 check_ok "$(as_user "${u_alias}" "EXPLAIN QUERY TREE SELECT * FROM alias_one")"
