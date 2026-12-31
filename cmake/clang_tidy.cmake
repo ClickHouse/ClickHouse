@@ -18,6 +18,10 @@ if (ENABLE_CLANG_TIDY)
     endif ()
 
     if (CLANG_TIDY_PATH)
+        # Run the checks defined by AST matchers under `CustomChecks` in the .clang-tidy file.
+        # It is appended here rather than stored in the cache, so that it also applies to existing build directories.
+        list (APPEND CLANG_TIDY_PATH "--experimental-custom-checks")
+
         message (STATUS
             "Using clang-tidy: ${CLANG_TIDY_PATH}.
             The checks will be run during the build process.

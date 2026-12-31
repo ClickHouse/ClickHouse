@@ -65,7 +65,6 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
 
     const auto grid = tryGetPaneGrid(query_node);
     rejectIf(!grid, "GROUP BY, HAVING or an aggregate function without a window");
-    rejectIf(grid && grid->slide != grid->size, "GROUP BY, HAVING or an aggregate function with a HOP window");
     rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
     rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
     rejectIf(hasStreamColumnInGroupBy(query_node), "A stream column in a GROUP BY key");

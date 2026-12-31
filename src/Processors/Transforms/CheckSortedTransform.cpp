@@ -1,10 +1,9 @@
 #include <Processors/Transforms/CheckSortedTransform.h>
 #include <Columns/IColumn.h>
 #include <Common/FieldVisitorDump.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Core/SortDescription.h>
-
-#include <absl/container/inlined_vector.h>
 
 
 namespace DB
@@ -15,11 +14,10 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
-CheckSortedTransform::CheckSortedTransform(SharedHeader header, const SortDescription & sort_description)
+CheckSortedTransform::CheckSortedTransform(SharedHeader header, const PositionalSortDescription & sort_description)
     : ISimpleTransform(header, header, false)
+    , sort_description_map(sort_description)
 {
-    for (const auto & column_description : sort_description)
-        sort_description_map.emplace_back(column_description, header->getPositionByName(column_description.column_name));
 }
 
 void CheckSortedTransform::transform(Chunk & chunk)
@@ -37,7 +35,7 @@ void CheckSortedTransform::transform(Chunk & chunk)
             const IColumn * left_col = left[column_number].get();
             const IColumn * right_col = right[column_number].get();
 
-            int res = elem.base.direction * left_col->compareAt(left_index, right_index, *right_col, elem.base.nulls_direction);
+            int res = elem.direction * left_col->compareAt(left_index, right_index, *right_col, elem.nulls_direction);
             if (res < 0)
             {
                 return;
@@ -75,9 +73,9 @@ void CheckSortedTransform::transform(Chunk & chunk)
         int direction;
         int nulls_direction;
     };
-    absl::InlinedVector<KeyColumn, 4> key_columns;
+    InlinedVectorWithMemoryTracking<KeyColumn, 4> key_columns;
     for (const auto & elem : sort_description_map)
-        key_columns.push_back({chunk_columns[elem.column_number].get(), elem.base.direction, elem.base.nulls_direction});
+        key_columns.push_back({chunk_columns[elem.column_number].get(), elem.direction, elem.nulls_direction});
 
     for (size_t i = 1; i < num_rows; ++i)
     {

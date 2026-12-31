@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
 #include <Common/OpenSSLHelpers.h>
 
 #include <Common/Base64.h>
@@ -117,26 +114,25 @@ void encodeSHA1(const void * text, size_t size, unsigned char * out)
 
 std::string rsaSHA256Sign(EVP_PKEY * pkey, const std::string & data)
 {
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 
     if (!ctx)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, pkey) != 1)
+    if (EVP_DigestSignInit(ctx.get(), nullptr, EVP_sha256(), nullptr, pkey) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestSignUpdate(ctx, data.data(), data.size()) != 1)
+    if (EVP_DigestSignUpdate(ctx.get(), data.data(), data.size()) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
     size_t signature_length = 0;
-    if (EVP_DigestSignFinal(ctx, nullptr, &signature_length) != 1)
+    if (EVP_DigestSignFinal(ctx.get(), nullptr, &signature_length) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
     std::string signature(signature_length, 0);
-    if (EVP_DigestSignFinal(ctx, reinterpret_cast<unsigned char *>(signature.data()), &signature_length) != 1)
+    if (EVP_DigestSignFinal(ctx.get(), reinterpret_cast<unsigned char *>(signature.data()), &signature_length) != 1)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    EVP_MD_CTX_free(ctx);
     signature.resize(signature_length);
 
     return signature;
@@ -144,24 +140,22 @@ std::string rsaSHA256Sign(EVP_PKEY * pkey, const std::string & data)
 
 static bool genericSHA256Verify(EVP_PKEY * pkey, const std::string & data, const std::string & signature)
 {
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(EVP_MD_CTX_new(), EVP_MD_CTX_free);
 
     if (!ctx)
         throw DB::Exception(DB::ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestVerifyInit(ctx, nullptr, EVP_sha256(), nullptr, pkey) != 1)
+    if (EVP_DigestVerifyInit(ctx.get(), nullptr, EVP_sha256(), nullptr, pkey) != 1)
         throw DB::Exception(DB::ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
-    if (EVP_DigestVerifyUpdate(ctx, data.data(), data.size()) != 1)
+    if (EVP_DigestVerifyUpdate(ctx.get(), data.data(), data.size()) != 1)
         throw DB::Exception(DB::ErrorCodes::OPENSSL_ERROR, "{}", getOpenSSLErrors());
 
     int result = EVP_DigestVerifyFinal(
-        ctx,
+        ctx.get(),
         reinterpret_cast<const unsigned char*>(signature.data()),
         static_cast<int>(signature.size())
     );
-
-    EVP_MD_CTX_free(ctx);
 
     return result == 1;
 }
@@ -357,4 +351,3 @@ TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
 }
 
 }
-#endif
