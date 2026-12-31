@@ -15,6 +15,8 @@
 
 #include <Poco/String.h>
 
+#include <base/unaligned.h>
+
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -149,8 +151,8 @@ std::optional<T> readStatisticsValue(std::string_view value)
 {
     if (value.size() != sizeof(T))
         return std::nullopt;
-    T result;
-    std::copy_n(value.begin(), sizeof(T), reinterpret_cast<char *>(&result));
+    /// Parquet stores numeric statistics in the plain encoding, which is little-endian.
+    const T result = unalignedLoadLittleEndian<T>(value.data());
     if constexpr (std::is_floating_point_v<T>)
         if (std::isnan(result))
             return std::nullopt;
