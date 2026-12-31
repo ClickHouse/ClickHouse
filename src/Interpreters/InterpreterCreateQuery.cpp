@@ -267,7 +267,7 @@ void evaluateArgumentsOfTableFunction(ASTCreateQuery & create, const ContextPtr 
     if (!table_function)
         return;
 
-    create.set(create.as_table_function, create.as_table_function->clone());
+    create.replace(create.as_table_function, create.as_table_function->clone());
     table_function->evaluateArgumentsOfTableDefinition(create.as_table_function->as<ASTFunction &>(), context);
 }
 
