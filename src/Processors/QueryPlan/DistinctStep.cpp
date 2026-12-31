@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Interpreters/WorkloadMemorySpilling.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
@@ -85,11 +84,8 @@ DistinctStep::Settings::Settings(const DB::Settings & settings_)
     max_block_size = settings_[Setting::max_block_size];
     prefer_external_sort_block_bytes = settings_[Setting::prefer_external_sort_block_bytes];
 
-    if (!isSpillingDrivenByWorkload(settings_))
-    {
-        max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
-        max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
-    }
+    max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
+    max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
 
     max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
@@ -228,7 +224,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
 
     checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before DistinctStep");
 
-    const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
+    const size_t external_threshold = build_settings.isSchedulerSpillingEnabled() ? 0 : getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_distinct,
         settings.max_bytes_ratio_before_external_distinct,
         "max_bytes_ratio_before_external_distinct");

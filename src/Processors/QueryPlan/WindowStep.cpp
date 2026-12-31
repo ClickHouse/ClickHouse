@@ -231,6 +231,8 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
     /// The sorting step before the window sorts only the main stream, but `WindowTransform` also processes the totals,
     /// which an `arrayJoin` can expand into several unsorted rows.
+    if (settings.isSchedulerSpillingEnabled())
+        sort_settings.ignoreStaticSpillThresholds();
     if (!window_description.full_sort_description.empty())
         SortingStep::fullSortStreams(
             pipeline, sort_settings, bindSortDescription(window_description.full_sort_description, pipeline.getHeader()), /*limit_=*/0,

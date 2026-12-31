@@ -6,7 +6,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/WorkloadMemorySpilling.h>
+#include <Interpreters/ProcessList.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 
 #include <Common/SipHash.h>
@@ -267,9 +267,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     max_optimizations_to_apply = from[Setting::query_plan_max_optimizations_to_apply];
 
     remove_redundant_sorting = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_remove_redundant_sorting];
-    /// The shuffle does not spill, so a sorting that the workload scheduler can ask to spill is kept.
-    use_shuffle_for_order_by_rand = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_use_shuffle_for_order_by_rand]
-        && !isSpillingDrivenByWorkload(from);
+    use_shuffle_for_order_by_rand = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_use_shuffle_for_order_by_rand];
 
     lift_up_array_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_lift_up_array_join];
     push_down_limit = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_limit];
@@ -536,6 +534,12 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
         ExpressionActionsSettings(from),
         from->getPreparedSetsCache())
 {
+    const auto process_list_element = from->getProcessListElementSafe();
+    spilling_driven_by_workload = process_list_element && process_list_element->getMemoryReservationForSpilling();
+    /// The shuffle does not spill, so a sorting that the scheduler can ask to spill is kept.
+    if (spilling_driven_by_workload)
+        use_shuffle_for_order_by_rand = false;
+
     skip_forced_projection_check = from->isExplainWhatIf();
     automatic_parallel_replicas_mode = from->getAutomaticParallelReplicasMode();
     if (from->canUseParallelReplicasOnFollower())

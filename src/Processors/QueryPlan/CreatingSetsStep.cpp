@@ -80,7 +80,8 @@ CreatingSetStep::CreatingSetStep(
 
 void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
-    const size_t max_bytes_before_external_set = getMaxBytesBeforeExternalProcessing(
+    const bool scheduler_spilling = set_settings.allow_spilling && build_settings.isSchedulerSpillingEnabled();
+    const size_t max_bytes_before_external_set = scheduler_spilling ? 0 : getMaxBytesBeforeExternalProcessing(
         set_settings.max_bytes_before_external_set,
         set_settings.max_bytes_ratio_before_external_set,
         "max_bytes_ratio_before_external_set");
@@ -88,7 +89,6 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// The transform applies these settings only when it builds the set itself.
     /// A set on disk is shared through the prepared sets cache like one in memory.
     SetSpillSettings spill_settings;
-    const bool scheduler_spilling = set_settings.allow_spilling && build_settings.isSchedulerSpillingEnabled();
     if (max_bytes_before_external_set || scheduler_spilling)
     {
         if (!build_settings.temp_data_on_disk)

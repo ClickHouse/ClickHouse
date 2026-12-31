@@ -1,5 +1,4 @@
 #include <Planner/PlannerAggregation.h>
-#include <Interpreters/WorkloadMemorySpilling.h>
 
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -118,7 +117,7 @@ AggregationSettings getAggregationSettings(const ContextPtr & query_context)
         .group_by_overflow_mode = settings[Setting::group_by_overflow_mode].value,
         .group_by_two_level_threshold = settings[Setting::group_by_two_level_threshold],
         .group_by_two_level_threshold_bytes = settings[Setting::group_by_two_level_threshold_bytes],
-        .max_bytes_before_external_group_by = isSpillingDrivenByWorkload(settings) ? 0 : Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
+        .max_bytes_before_external_group_by = Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
             settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
         .min_bytes_before_external_group_by = settings[Setting::min_bytes_before_external_group_by],
         .min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data],

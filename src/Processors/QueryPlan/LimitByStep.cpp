@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/LimitByStep.h>
-#include <Interpreters/WorkloadMemorySpilling.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -85,11 +84,8 @@ LimitByStep::Settings::Settings(const DB::Settings & settings_)
     max_block_size = settings_[Setting::max_block_size];
     prefer_external_sort_block_bytes = settings_[Setting::prefer_external_sort_block_bytes];
 
-    if (!isSpillingDrivenByWorkload(settings_))
-    {
-        max_bytes_before_external_limit_by = settings_[Setting::max_bytes_before_external_limit_by];
-        max_bytes_ratio_before_external_limit_by = settings_[Setting::max_bytes_ratio_before_external_limit_by];
-    }
+    max_bytes_before_external_limit_by = settings_[Setting::max_bytes_before_external_limit_by];
+    max_bytes_ratio_before_external_limit_by = settings_[Setting::max_bytes_ratio_before_external_limit_by];
 
     max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
@@ -192,7 +188,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     /// stays in memory over an input that may never end (see `QueryPipelineBuilder::isUnbounded`), where an
     /// outer `LIMIT` or a streaming consumer needs the rows as they come.
     const UInt64 group_limit_end = computeGroupLimitEnd(group_length, group_offset);
-    const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
+    const size_t external_threshold = build_settings.isSchedulerSpillingEnabled() ? 0 : getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_limit_by, settings.max_bytes_ratio_before_external_limit_by,
         "max_bytes_ratio_before_external_limit_by");
     const bool external = !input_order_unknown && !pipeline.isUnbounded()

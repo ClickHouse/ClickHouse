@@ -727,6 +727,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
 
     /// The parameters of this execution: the values below are derived from the pipeline and are not a part of the plan.
     Aggregator::Params params = makeAggregatorParams();
+    if (settings.isSchedulerSpillingEnabled())
+        params.max_bytes_before_external_group_by = 0;
     const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
     const bool final = description.final;
     const bool skip_merging = hints.skip_merging;

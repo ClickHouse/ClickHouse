@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <Interpreters/WorkloadMemorySpilling.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <vector>
@@ -198,17 +197,8 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     grace_hash_join_initial_buckets = query_settings[Setting::grace_hash_join_initial_buckets];
     grace_hash_join_max_buckets = query_settings[Setting::grace_hash_join_max_buckets];
 
-    if (isSpillingDrivenByWorkload(query_settings))
-    {
-        /// The join stays spillable, but only the workload scheduler makes it spill
-        max_bytes_before_external_join = std::numeric_limits<UInt64>::max();
-        max_bytes_ratio_before_external_join = 0.;
-    }
-    else
-    {
-        max_bytes_before_external_join = query_settings[Setting::max_bytes_before_external_join];
-        max_bytes_ratio_before_external_join = query_settings[Setting::max_bytes_ratio_before_external_join];
-    }
+    max_bytes_before_external_join = query_settings[Setting::max_bytes_before_external_join];
+    max_bytes_ratio_before_external_join = query_settings[Setting::max_bytes_ratio_before_external_join];
 
     max_rows_in_set_to_optimize_join = query_settings[Setting::max_rows_in_set_to_optimize_join];
 
