@@ -12,6 +12,8 @@
             <profile>default</profile>
             <named_collection_control>1</named_collection_control>
             <show_named_collections_secrets>1</show_named_collections_secrets>
+            <!-- To create a restricted user in the DELETE access tests. -->
+            <access_management>1</access_management>
         </default>
     </users>
 </clickhouse>

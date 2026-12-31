@@ -634,6 +634,14 @@ void checkStatisticsMutationsAreAllowed(const MutationCommands & commands, const
     }
 }
 
+void checkExternalMutationIsWholeAlter(const StoragePtr & mutated_table, const StoragePtr & table)
+{
+    if (mutated_table->isExternalDatabase())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "A mutation of the external-database table {} cannot be combined with other ALTER commands; "
+            "run it as an ALTER of its own", table->getStorageID().getNameForLogs());
+}
+
 BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, bool no_ddl_lock)
 {
     BlockIO res;
@@ -660,11 +668,8 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
     /// An external database commits a mutation at once and cannot roll it
     /// back, so a later segment that fails would leave it applied. Such a
     /// mutation must be the whole ALTER; checked before any segment runs.
-    if (segments.size() > 1 && hasCommands<MutationCommands>(segments)
-        && IStorage::tryGetFinalStorageForMutations(table, context)->isExternalDatabase())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "A mutation of the external-database table {} cannot be combined with other ALTER commands; "
-            "run it as an ALTER of its own", table->getStorageID().getNameForLogs());
+    if (segments.size() > 1 && hasCommands<MutationCommands>(segments))
+        checkExternalMutationIsWholeAlter(IStorage::getFinalStorageForMutations(table, context), table);
 
     /// Each segment takes its own locks, a multi-segment ALTER is not atomic against concurrent DDL.
     for (auto & segment : segments)
@@ -726,6 +731,9 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                     mutation_chain.push_back(std::move(next));
                 }
                 const StoragePtr & mutated_table = mutation_chain.back();
+                /// Again on what `mutate` gets: a name may be rebound since.
+                if (segments.size() > 1)
+                    checkExternalMutationIsWholeAlter(mutated_table, table);
                 mutated_table->checkMutationIsPossible(*mutation_commands, settings);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
                 auto metadata_snapshot = mutated_table->getInMemoryMetadataPtr(context, true);

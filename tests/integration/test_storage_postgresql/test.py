@@ -2812,15 +2812,16 @@ def test_postgres_delete_on_cluster_rejected(started_cluster):
     cursor.execute("SELECT count(*) FROM test_delete_cluster")
     assert cursor.fetchall() == [(5,)]
 
-    # And through an Alias, or a chain of them: each forwards the delete,
-    # so each must also report the target as an external database.
-    node1.query(
-        "CREATE TABLE test.pg_delete_cluster_alias "
-        "ENGINE = Alias('test', 'pg_delete_cluster')"
-    )
+    # And through an Alias, or a chain of them: each forwards the delete.
+    # An Alias may not be created onto an existing Alias, so a chain is
+    # built from its outer end, while its target does not exist yet.
     node1.query(
         "CREATE TABLE test.pg_delete_cluster_alias2 "
         "ENGINE = Alias('test', 'pg_delete_cluster_alias')"
+    )
+    node1.query(
+        "CREATE TABLE test.pg_delete_cluster_alias "
+        "ENGINE = Alias('test', 'pg_delete_cluster')"
     )
     # Alias of the table-function proxy: forwarded through StorageProxy.
     node1.query(
@@ -2837,6 +2838,34 @@ def test_postgres_delete_on_cluster_rejected(started_cluster):
             f"DELETE FROM test.{alias} ON CLUSTER test_shard_localhost WHERE id = 1"
         )
         assert "ON CLUSTER is not supported" in error_alias, alias
+    cursor.execute("SELECT count(*) FROM test_delete_cluster")
+    assert cursor.fetchall() == [(5,)]
+
+    # Without access to the target, the user learns nothing about it: the
+    # access error comes before any external-database one.
+    user = "pg_delete_alias_user"
+    node1.query(f"DROP USER IF EXISTS {user}")
+    node1.query(f"CREATE USER {user}")
+    node1.query(f"GRANT SELECT, ALTER ON test.pg_delete_cluster_alias TO {user}")
+    node1.query(f"GRANT CLUSTER ON *.* TO {user}")
+    queries = (
+        "DELETE FROM test.pg_delete_cluster_alias ON CLUSTER test_shard_localhost "
+        "WHERE id = 1",
+        "ALTER TABLE test.pg_delete_cluster_alias DELETE WHERE id = 1, "
+        "COMMENT COLUMN id 'c'",
+    )
+    for query in queries:
+        error = node1.query_and_get_error(query, user=user)
+        assert "ACCESS_DENIED" in error, f"{query}: {error}"
+    # With access to the target too, the external-database error follows.
+    node1.query(
+        f"GRANT SELECT, ALTER, SHOW COLUMNS ON test.pg_delete_cluster TO {user}"
+    )
+    error = node1.query_and_get_error(queries[0], user=user)
+    assert "ON CLUSTER is not supported" in error, error
+    error = node1.query_and_get_error(queries[1], user=user)
+    assert "cannot be combined with other ALTER commands" in error, error
+    node1.query(f"DROP USER {user}")
     cursor.execute("SELECT count(*) FROM test_delete_cluster")
     assert cursor.fetchall() == [(5,)]
 

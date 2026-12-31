@@ -176,11 +176,12 @@ BlockIO InterpreterDeleteQuery::execute()
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DELETE ... IN PARTITION is not supported for table {}", table->getStorageID().getFullTableName());
 
-        /// This returns after a local mutate, before cluster dispatch, so an
-        /// `ON CLUSTER` clause is dropped. For an external DB, hosts may point
-        /// at different remotes, so it deletes only the initiator's, reporting
-        /// success; reject it (`ALTER ... DELETE` takes the distributed path).
-        if (!delete_query.cluster.empty() && table->isExternalDatabase())
+        /// This returns after a local mutate, so `ON CLUSTER` would delete only
+        /// on the initiator's remote: reject it for an external DB. The access
+        /// check of the chain runs first, so the error reveals nothing about a
+        /// target the user may not see.
+        if (!delete_query.cluster.empty()
+            && IStorage::getFinalStorageForMutations(table, getContext())->isExternalDatabase())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DELETE ... ON CLUSTER is not supported for the external-database table {}. "
                 "If all hosts share one external table, run the DELETE without ON CLUSTER; "
