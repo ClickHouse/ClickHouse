@@ -1123,7 +1123,7 @@ df.write()
 | `spark.clickhouse.read.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect: the ClickHouse Java client always asks the server for compressed responses and decompresses them itself. | 0.5.0 |
 | `spark.clickhouse.read.distributed.convertLocal` | `true` | When reading a Distributed table, read the local tables instead. If `true`, `spark.clickhouse.read.distributed.useClusterNodes` is ignored. | 0.1.0 |
 | `spark.clickhouse.read.fixedStringAs` | `binary` | Read the ClickHouse `FixedString` type as the specified Spark data type. Supported types: `binary`, `string`. | 0.8.0 |
-| `spark.clickhouse.read.format` | `json` | Serialization format for reading. Supported formats: `json`, `binary`. See [Supported data formats](#supported-formats). | 0.6.0 |
+| `spark.clickhouse.read.format` | `json` | Serialization format for reading. Supported formats: `json`, `binary` and, from version 0.11.2, `arrow`. See [Supported data formats](#supported-formats). | 0.6.0 |
 | `spark.clickhouse.read.jsonAs` | `variant` | Spark 4.x only. Read ClickHouse `JSON` columns as the specified Spark data type. Supported types: `variant` (`VariantType`), `string`. | 0.10.0 |
 | `spark.clickhouse.read.pushdown.topN` | `true` | If `true`, push top-N (`ORDER BY ... LIMIT n`) down to ClickHouse. Set to `false` to disable. See [Push-down operations](#push-down-operations). | 0.10.1 |
 | `spark.clickhouse.read.runtimeFilter.enabled` | `false` | Enable runtime filters for reading. | 0.8.0 |
@@ -1489,7 +1489,7 @@ Spark into ClickHouse.
 | `Map`                                                             | `MapType`                      | ✅         | No           | Key and value types are also converted; keys can't be nullable. With the default `json` read format only `String` keys can be read; reading a map with other key types fails |
 | `IntervalYear`, `IntervalMonth`                                   | `YearMonthIntervalType`        | ❌         |              | Shown with this type in the schema, but reading the column fails with `Unsupported catalyst type` |
 | `IntervalDay`, `IntervalHour`, `IntervalMinute`, `IntervalSecond` | `DayTimeIntervalType`          | ❌         |              | Shown with this type in the schema, but reading the column fails with `Unsupported catalyst type` |
-| `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. `JSON` can be read as `StringType` with `spark.clickhouse.read.jsonAs=string`. On Spark 3.x, `JSON` maps to `StringType` but its values are read as empty strings in 0.11.0, and `Variant` isn't supported |
+| `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. `JSON` can be read as `StringType` with `spark.clickhouse.read.jsonAs=string`. On Spark 3.x, `JSON` maps to `StringType`, and only the `arrow` read format returns it as JSON text; `Variant` isn't supported |
 | `Tuple`                                                           | `StructType`                   | ✅         | No           | Supports both named and unnamed tuples. Named tuples map to struct fields by name, unnamed tuples use `_1`, `_2`, etc. Supports nested structs and nullable fields. A tuple with an unsupported element type is itself unsupported |
 | `Object`                                                          |                                | ❌         |              |                                                    |
 | `Nested`                                                          |                                | ❌         |              | With ClickHouse's default `flatten_nested=1`, a `Nested` column is stored as separate `Array` columns, which can be read |
@@ -1555,8 +1555,8 @@ The connector supports Spark's `VariantType` for semi-structured data. `VariantT
 <Note>
 `VariantType` support is available on Spark 4.x (4.0, 4.1 and 4.2) and requires ClickHouse 25.3+, where the `JSON` and
 `Variant` types are production-ready and enabled by default. On Spark 3.x, which has no `VariantType`, ClickHouse `JSON`
-columns map to `StringType`, but in 0.11.0 their values are read as empty strings, and `Variant` columns aren't
-supported. Read `JSON` columns on Spark 4.x.
+columns map to `StringType`, and `Variant` columns aren't supported. To read `JSON` columns on Spark 3.x, use the
+`arrow` [read format](#supported-formats): the default `json` format returns empty strings for them.
 </Note>
 
 ### ClickHouse type mapping {#clickhouse-type-mapping}
@@ -2066,12 +2066,13 @@ result.show(false);
 ## Supported data formats {#supported-formats}
 
 The connector exchanges data with ClickHouse in the following wire formats. The read and write formats are configured
-separately, and their names aren't symmetric: `binary` is read-only and `arrow` is write-only.
+separately: `json` and `arrow` work in both directions, `binary` is read-only.
 
 | Direction | Configuration | Value | ClickHouse format | Notes |
 |---|---|---|---|---|
 | Read | `spark.clickhouse.read.format` | `json` (default) | `JSONCompactEachRowWithNamesAndTypes` | Widest compatibility. Maps can be read only with `String` keys |
 | Read | `spark.clickhouse.read.format` | `binary` | `RowBinaryWithNamesAndTypes` | Faster for large reads. See [Read performance](#read-performance) |
+| Read | `spark.clickhouse.read.format` | `arrow` | `ArrowStream` | Fastest for large reads. See [Read performance](#read-performance) |
 | Write | `spark.clickhouse.write.format` | `arrow` (default) | `ArrowStream` | Faster than JSON for most data types. Stores every value written to a ClickHouse `Variant` column as a `String` |
 | Write | `spark.clickhouse.write.format` | `json` | `JSONEachRow` | Recommended for `VariantType` data |
 
@@ -2132,6 +2133,12 @@ ClickHouse Java client handles compression itself.
   [Push-down operations](#push-down-operations).
 - **`spark.clickhouse.read.settings` can't be set per read** with a DataFrame `.option()`. See
   [Settings for reads or writes only](#query-settings-tableprovider-api).
+- **The `arrow` read format needs a ClickHouse user that can change settings.** For a user with `readonly=1`, set
+  `output_format_arrow_compression_method=none` and `output_format_json_escape_forward_slashes=0` in the user's settings
+  in ClickHouse.
+- **The `arrow` read format can crash the executor in a `TRANSFORM` or `RDD.pipe` query that ends early**, for example
+  under a `LIMIT`: Spark closes the reader while the script's thread still reads rows from its memory. Use the `json` or
+  `binary` read format for such queries.
 - **The compression codec configurations have no effect.** See [Supported data formats](#supported-formats).
 
 **Data types**
@@ -2149,8 +2156,8 @@ ClickHouse Java client handles compression itself.
 - **Map keys**: with the default `json` read format, only maps with `String` keys can be read; reading a map with other
   key types fails. Keys can't be nullable. When the connector creates a table, map keys are limited to `StringType`.
 - **Timestamps**: tables created by the connector use `DateTime`, which has second precision.
-- **`VariantType` needs Spark 4.x and ClickHouse 25.3+.** On Spark 3.x, `JSON` columns map to `StringType` but their
-  values are read as empty strings in 0.11.0, and `Variant` columns aren't supported.
+- **`VariantType` needs Spark 4.x and ClickHouse 25.3+.** On Spark 3.x, `JSON` columns map to `StringType`, and only
+  the `arrow` read format returns them as JSON text. `Variant` columns aren't supported.
 - **The ClickHouse `JSON` type stores JSON objects only.** Use a `Variant` column for primitives and arrays.
 - **Arrow writes to a ClickHouse `Variant` column store every value as a `String`.** Use the `json` write format. See
   [Write format support](#write-format-support).
@@ -2170,7 +2177,7 @@ ClickHouse Java client handles compression itself.
 
 | Tuning | Configuration | Notes |
 |---|---|---|
-| **Use the binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) is faster than JSON for large reads. The default is `json` for wider compatibility. |
+| **Use the arrow read format** | `spark.clickhouse.read.format=arrow` | Arrow (`ArrowStream`) is the fastest format for large reads: it hands Spark column batches instead of rows. Binary (`RowBinaryWithNamesAndTypes`) is also faster than JSON. The default is `json` for wider compatibility. |
 | **Column pruning** | Use explicit `SELECT col1, col2` | Avoid `SELECT *`; the connector pushes column selection to ClickHouse. |
 | **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
 | **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Make sure all shard hosts are accessible. |
