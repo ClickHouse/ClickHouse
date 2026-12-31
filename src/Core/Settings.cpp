@@ -3601,7 +3601,7 @@ Enables real-time previews of query results.
 
 While a long-running query of a simple shape (aggregation, optionally followed by `HAVING`, projection expressions, `DISTINCT`, window functions, `ORDER BY`, and `LIMIT`, or a top-N sorting) is running, the accumulating processors periodically emit a snapshot of the intermediate result. The snapshot is processed by the rest of the query pipeline like ordinary data (so `HAVING`, projections, sorting, and `LIMIT` apply to it) and is delivered to the client as a preview: over the native protocol as a separate `PreviewData` packet, rendered by `clickhouse-client` as a live-updating table, and over HTTP as `preview` packets of [framing formats](/interfaces/framing-formats), rendered by the Web UI. Each preview fully replaces the previous one. If the output format of the query is `Chart`, a preview is a chart of the intermediate result, so `clickhouse-client` and the Web UI redraw the chart while the query runs. Previews never affect the query result: they are excluded from result limits, quotas, `result_rows`/`result_bytes` counters, and the query result cache.
 
-Previews are emitted only while the intermediate state is small: the aggregation state must be single-level, not spilled to disk, with at most `query_result_previews_max_result_rows` keys and at most `query_result_previews_max_result_bytes` of memory; a sorting must have a `LIMIT` of at most `query_result_previews_max_result_rows` rows. The frequency of previews is limited by `query_result_previews_min_interval_ms`, `query_result_previews_min_rows`, and `query_result_previews_min_bytes`.
+Previews are emitted only while the intermediate state is small: the aggregation state must be single-level, not spilled to disk, with at most `query_result_previews_max_result_rows` keys and at most `query_result_previews_max_result_bytes` of memory; a sorting must have a `LIMIT` of at most `query_result_previews_max_result_rows` rows. A zero value of either limit means no limit. The frequency of previews is limited by `query_result_previews_min_interval_ms`, `query_result_previews_min_rows`, and `query_result_previews_min_bytes`.
 
 Stateful operations apply to each preview standalone: `DISTINCT` deduplicates the preview alone, and window functions are computed over the preview alone (so `bar(x, 0, max(x) OVER (), 100)` draws bars scaled by the maximum of the intermediate result). For queries with `WITH TOTALS`, `ROLLUP`, `CUBE`, `GROUPING SETS`, `LIMIT BY`, `WITH FILL`, and for the merging stages of distributed queries, previews are not emitted.
 )", EXPERIMENTAL, \
@@ -3619,11 +3619,11 @@ The minimum number of source bytes an accumulating processor has to process betw
 )", EXPERIMENTAL, \
         {"27.1", 0, 0, "New setting to limit the frequency of query result previews."}) \
     DECLARE(UInt64, query_result_previews_max_result_rows, 1000, R"(
-The maximum number of rows in the intermediate state (the number of aggregation keys of the whole aggregation, or the `LIMIT` of a sorting) for which previews of the query result are emitted (see `query_result_previews`). When the state grows above this threshold, previews stop.
+The maximum number of rows in the intermediate state (the number of aggregation keys of the whole aggregation, or the `LIMIT` of a sorting) for which previews of the query result are emitted (see `query_result_previews`). When the state grows above this threshold, previews stop. Zero means no limit.
 )", EXPERIMENTAL, \
         {"27.1", 1000, 1000, "New setting to limit the size of the intermediate state for which query result previews are emitted."}) \
     DECLARE(UInt64, query_result_previews_max_result_bytes, 67108864, R"(
-The maximum size in bytes of the intermediate state for which previews of the query result are emitted (see `query_result_previews`). When the state grows above this threshold, previews stop.
+The maximum size in bytes of the intermediate state for which previews of the query result are emitted (see `query_result_previews`). When the state grows above this threshold, previews stop. Zero means no limit.
 
 The size is the memory the aggregation really holds across all of its threads, as accounted by the aggregation's own memory tracker - the one that also decides when to spill to disk. It covers the arenas and the hash tables as well as everything the aggregate function states allocate on their own, which is where a `uniq`, a `uniqExact` or a `groupArray` keeps almost all of its data.
 )", EXPERIMENTAL, \

@@ -401,6 +401,7 @@ On error at any point the server sends an `Exception` instead of `EndOfStream`, 
    | `Log` (10)            | Server log line. |
    | `TableColumns` (11)   | Column-defaults metadata. |
    | `ProfileEvents` (14)  | Performance counters. |
+   | `PreviewData` (19)    | A preview of the query result (see [PreviewData](#previewdata)); only from servers at revision 54517 and above, with the `query_result_previews` setting enabled. Consume the body, then display or ignore it. Never count its rows as result rows. |
    | `Exception` (2)       | Decode and return as error. Exit the loop and return to `READY`. |
    | anything else         | Unexpected during the query phase. Terminate the connection. |
 
