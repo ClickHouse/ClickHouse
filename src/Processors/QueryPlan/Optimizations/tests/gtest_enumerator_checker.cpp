@@ -16,6 +16,7 @@ struct TestPlan
     double cost = 0;
     double rows_cost = 0;
     double sel = 0;
+    bool assumes_unique_key = false;
     JoinKind kind = JoinKind::Inner;
     JoinStrictness strictness = JoinStrictness::All;
     JoinMethod method = JoinMethod::Hash;
@@ -40,6 +41,9 @@ struct TestOptimizer
 {
     LoggerPtr log = getLogger("EnumeratorCheckerTest");
     VectorWithMemoryTracking<JoinActionRef *> edges;
+    mutable size_t selectivity_calls = 0;
+
+    [[nodiscard]] double minJoinedRows(UInt32, std::optional<UInt64>, std::optional<UInt64>) const { return 0; }
 
     [[nodiscard]] std::optional<std::pair<JoinKind, JoinStrictness>> resolveJoinMask(UInt32, UInt32) const
     {
@@ -51,6 +55,7 @@ struct TestOptimizer
         const VectorWithMemoryTracking<JoinActionRef *> &, UInt32, UInt32,
         std::optional<UInt64> left_rows, std::optional<UInt64>) const
     {
+        ++selectivity_calls;
         const double value = left_rows == 10 ? 0.1 : 0.01;
         return {.value = value, .reported_value = value, .reliable = true, .has_equi = true};
     }
@@ -104,6 +109,7 @@ TEST(EnumeratorCheckerWithCosts, MergeJoinUsesSelectedInputRowsForSelectivity)
     ASSERT_EQ(result.left_plan, 0);
     EXPECT_DOUBLE_EQ(result.sel, 0.1);
     EXPECT_EQ(result.estimated_rows, 10);
+    EXPECT_EQ(optimizer.selectivity_calls, 2);
 }
 
 }
