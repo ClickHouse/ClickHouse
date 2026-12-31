@@ -855,6 +855,14 @@ TEST(Statistics, LikeSelectivity)
     EXPECT_EQ(estimate_pattern("h like '%1%' and h is null"), 0u);
     EXPECT_EQ(estimate_pattern("h like '%1%' or h is null"), 5500u);
     EXPECT_EQ(estimate_pattern("not (h like '%1%' or h is null)"), 4500u);
+    EXPECT_EQ(estimate_pattern("not (h like '%1%' or h is null or h like '%2%')"), 4050u);
+    EXPECT_EQ(estimate_pattern("not (h like '%1%' or h like '%2%' or h is null)"), 4050u);
+    EXPECT_EQ(estimate_pattern("not ((h is null or h like '%1%') or (h like '%2%' or h is null))"), 4050u);
+    EXPECT_EQ(estimate_pattern("h like '%1%' or h is null or h like '%'"), 10000u);
+    EXPECT_EQ(estimate_pattern("h like '%1%' or h is not null"), 5000u);
+    EXPECT_EQ(estimate_pattern("not (h = '10' or h is null or h like '%1%')"), 4499u);
+    EXPECT_EQ(estimate_pattern("not (h like '%1%' or h = '10' or h is null)"), 4499u);
+    EXPECT_EQ(estimate_pattern("(h like '%1%' and h is null) or h like '%2%'"), 500u);
     EXPECT_EQ(estimate_pattern("(h is null or h like '%1%') and s not like '%1%'"), 4950u);
     EXPECT_EQ(estimate_pattern("h like '%1%' or h like '%2%'"), 950u);
     EXPECT_EQ(estimate_pattern("not (h like '%1%' or h like '%2%')"), 4050u);

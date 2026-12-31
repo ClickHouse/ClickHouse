@@ -1211,27 +1211,6 @@ const ConditionSelectivityEstimator::AtomMap ConditionSelectivityEstimator::atom
 /// merge CNF or DNF
 bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & lhs, RPNElement & rhs)
 {
-    /// Conditions on one column are NULL on the same rows, so under `OR` two factors of a column combine into one, and
-    /// `IS NULL` adds exactly the rows on which the factor is NULL. No other disjunction with a factor is merged.
-    if (function == FUNCTION_OR && (lhs.isSingleColumnFactor() || rhs.isSingleColumnFactor()))
-    {
-        const RPNElement & pattern = lhs.isSingleColumnFactor() ? lhs : rhs;
-        const RPNElement & other = lhs.isSingleColumnFactor() ? rhs : lhs;
-        const auto & [column_name, factor] = *pattern.column_factors.begin();
-        if (other.isSingleColumnFactor() && other.column_factors.contains(column_name))
-        {
-            function = FUNCTION_IN_RANGE;
-            column_factors.emplace(column_name, 1.0 - (1.0 - factor) * (1.0 - other.column_factors.at(column_name)));
-            return true;
-        }
-        if (other.function == FUNCTION_IS_NULL && !other.finalized && other.null_check_columns.contains(column_name))
-        {
-            column_factors.emplace(column_name, factor);
-            null_check_columns.insert(column_name);
-            return true;
-        }
-    }
-
     auto can_merge_with = [](const RPNElement & e, Function function_to_merge)
     {
         /// An operand carrying no ranges contributes a bare factor that a merge cannot represent as a
@@ -1243,15 +1222,16 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
         if (e.isConstantFactor())
             return function_to_merge == FUNCTION_AND;
 
-        /// A clause that already absorbed an unknown atom, or holds column factors, is a conjunction
-        /// times a factor. That composes with another conjunction, but not with a disjunction:
-        /// `P((a AND u) OR b)` is not the selectivity of the united ranges times the factor.
-        if ((e.hasAbsorbed() || !e.column_factors.empty()) && function_to_merge != FUNCTION_AND)
+        /// A clause that already absorbed an unknown atom is a conjunction times a factor. That
+        /// composes with another conjunction, but not with a disjunction: `P((a AND u) OR b)` is not
+        /// the selectivity of the united ranges times the factor.
+        if (e.hasAbsorbed() && function_to_merge != FUNCTION_AND)
             return false;
 
-        /// The factor of a disjunction with `IS NULL` does not apply to that whole clause.
-        if (e.function == FUNCTION_OR && !e.column_factors.empty())
-            return false;
+        /// A column factor scales the ranges of its column in a conjunction and adds to them in a disjunction,
+        /// so next to other conditions it only merges into a clause of the same kind.
+        if (!e.column_factors.empty())
+            return e.isSingleColumnFactor() || e.function == function_to_merge;
 
         return (e.function == FUNCTION_IN_RANGE
                 || e.function == FUNCTION_IS_NULL
@@ -1307,7 +1287,7 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
             {
                 auto [it, inserted] = column_factors.emplace(column_name, factor);
                 if (!inserted)
-                    it->second *= factor;
+                    it->second = function == FUNCTION_AND ? it->second * factor : it->second + (1.0 - it->second) * factor;
             }
 
             if (!side->isConstantFactor())
@@ -1434,18 +1414,26 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
         }
     }
 
-    /// A factor scales the TRUE share of its column: with no other condition on the column, all of its non-NULL rows.
+    /// A factor is NULL exactly on the NULL rows of its column. It scales the TRUE share of the column (with no other
+    /// condition on the column, all of its non-NULL rows). Under `OR` it adds rows on which the other conditions are FALSE.
     for (const auto & [column_name, factor] : factors)
     {
         auto it = estimate_results.find(column_name);
-        if (it == estimate_results.end())
+        if (it != estimate_results.end() && function == FUNCTION_OR)
         {
-            const PlainRanges non_null(Range::createWholeUniverseWithoutNull());
-            const auto * est = get_estimator(column_name);
-            it = estimate_results.emplace(
-                column_name, est ? est->estimateRanges(non_null) : estimate_unknown_ranges(column_name, non_null)).first;
+            it->second.true_sel += std::max(0.0, 1.0 - it->second.true_sel - it->second.null_sel) * factor;
         }
-        it->second.true_sel *= factor;
+        else
+        {
+            if (it == estimate_results.end())
+            {
+                const PlainRanges non_null(Range::createWholeUniverseWithoutNull());
+                const auto * est = get_estimator(column_name);
+                it = estimate_results.emplace(
+                    column_name, est ? est->estimateRanges(non_null) : estimate_unknown_ranges(column_name, non_null)).first;
+            }
+            it->second.true_sel *= factor;
+        }
         /// A pattern that matches none or all of the values has an exact factor of 0 or 1. Any other factor is a default.
         if (factor != 0 && factor != 1)
             it->second.uses_default = true;
