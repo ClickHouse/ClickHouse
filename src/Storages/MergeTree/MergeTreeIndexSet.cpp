@@ -815,8 +815,7 @@ const ActionsDAG::Node * MergeTreeIndexConditionSet::atomFromDAG(
     }
 
     /// Children carry their query-side types, so `node.function_base` still declares the right type.
-    auto result_name = ActionsDAG::nameForRebuiltFunction(node.function_base->getName(), children, node.result_name);
-    return &result_dag.addFunction(node.function_base, children, std::move(result_name));
+    return &result_dag.addFunction(node.function_base, children, {});
 }
 
 const ActionsDAG::Node * MergeTreeIndexConditionSet::operatorFromDAG(const ActionsDAG::Node & node,

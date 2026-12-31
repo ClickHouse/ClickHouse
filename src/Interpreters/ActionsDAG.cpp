@@ -52,6 +52,7 @@
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
+#include <Common/Hex.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
@@ -1063,11 +1064,29 @@ const ActionsDAG::Node & ActionsDAG::addFunctionImpl(
     if (result_name.empty())
     {
         result_name = function_base->getName() + "(";
-        for (size_t i = 0; i < num_arguments; ++i)
+
+        size_t name_size = result_name.size() + 1;
+        for (const auto * child : node.children)
+            name_size += child->result_name.size() + 2;
+
+        if (name_size > MAX_GENERATED_NAME_SIZE)
         {
-            if (i)
-                result_name += ", ";
-            result_name += node.children[i]->result_name;
+            SipHash hash;
+            for (const auto * child : node.children)
+            {
+                hash.update(child->result_name.size());
+                hash.update(child->result_name);
+            }
+            result_name += getHexUIntLowercase(hash.get128());
+        }
+        else
+        {
+            for (size_t i = 0; i < num_arguments; ++i)
+            {
+                if (i)
+                    result_name += ", ";
+                result_name += node.children[i]->result_name;
+            }
         }
         result_name += ")";
     }
@@ -1075,15 +1094,6 @@ const ActionsDAG::Node & ActionsDAG::addFunctionImpl(
     node.result_name = std::move(result_name);
 
     return addNode(std::move(node));
-}
-
-std::string ActionsDAG::nameForRebuiltFunction(std::string_view function_name, const NodeRawConstPtrs & children, const std::string & source_name)
-{
-    size_t generated_size = function_name.size() + 2;
-    for (size_t i = 0; i < children.size(); ++i)
-        generated_size += children[i]->result_name.size() + (i > 0 ? 2 : 0);
-
-    return generated_size > MAX_GENERATED_NAME_SIZE ? source_name : std::string{};
 }
 
 const ActionsDAG::Node & ActionsDAG::addPlaceholder(std::string name, DataTypePtr type)
@@ -5155,9 +5165,6 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
 
                 auto function_arguments = getFunctionArguments(function_children);
                 auto function_base = function_overload_resolver ? function_overload_resolver->build(function_arguments.first) : node->function_base;
-
-                if (result_name.empty())
-                    result_name = ActionsDAG::nameForRebuiltFunction(function_base->getName(), function_children, node->result_name);
 
                 result_node = &result_dag.addFunction(
                     function_base,

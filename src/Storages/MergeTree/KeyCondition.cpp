@@ -1618,7 +1618,7 @@ static const ActionsDAG::Node * tryRewriteIdempotentOrInvolutiveComparison(
             values_node = &inverted_dag.addColumn(
                 ColumnConst::create(ColumnSet::create(1, std::move(set)), 0),
                 make_intrusive<DataTypeSet>(),
-                fmt::format("{}_{}", constant->result_name, call->result_name));
+                fmt::format("{}_{}", constant->result_name, PreparedSets::toString(hash, {})));
         }
         else
         {
@@ -1815,11 +1815,10 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     }
                 }
 
-                auto result_name = ActionsDAG::nameForRebuiltFunction(name, children, node.result_name);
                 if (index_hint_resolver)
-                    res = &inverted_dag.addFunction(index_hint_resolver, children, std::move(result_name));
+                    res = &inverted_dag.addFunction(index_hint_resolver, children, "");
                 else
-                    res = &inverted_dag.addFunction(node.function_base, children, std::move(result_name));
+                    res = &inverted_dag.addFunction(node.function_base, children, "");
                 handled_inversion = true;
             }
             else if (name == "materialize" && !isNothing(removeNullable(node.result_type)))
@@ -1865,12 +1864,9 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     res = tryRemoveRepeatedConjunct(children);
 
                 /// We match columns by name, so it is important to fill name correctly.
+                /// So, use empty string to make it automatically.
                 if (!res)
-                {
-                    auto result_name = ActionsDAG::nameForRebuiltFunction(
-                        function_builder->getName(), children, "not(" + node.result_name + ")");
-                    res = &inverted_dag.addFunction(function_builder, children, std::move(result_name));
-                }
+                    res = &inverted_dag.addFunction(function_builder, children, "");
                 handled_inversion = true;
             }
             else if (const auto * rewritten = !need_inversion && boolean_context
@@ -1909,9 +1905,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 {
                     const auto & func_name = it->second;
                     auto function_builder = FunctionFactory::instance().get(func_name, context);
-                    auto result_name = ActionsDAG::nameForRebuiltFunction(
-                        func_name, children, "not(" + node.result_name + ")");
-                    res = &inverted_dag.addFunction(function_builder, children, std::move(result_name));
+                    res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
                     if (boolean_context)
                         res = rewriteClonedCondition(res, func_name, inverted_dag, cache, context);
@@ -1934,15 +1928,14 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                         }
                     }
 
-                    auto result_name = ActionsDAG::nameForRebuiltFunction(name, children, node.result_name);
                     if (types_changed)
                     {
                         auto function_builder = FunctionFactory::instance().get(name, context);
-                        res = &inverted_dag.addFunction(function_builder, children, std::move(result_name));
+                        res = &inverted_dag.addFunction(function_builder, children, "");
                     }
                     else
                     {
-                        res = &inverted_dag.addFunction(node.function_base, children, std::move(result_name));
+                        res = &inverted_dag.addFunction(node.function_base, children, "");
                     }
 
                     if (!need_inversion && boolean_context)
@@ -6323,11 +6316,8 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
             copy = &dag.addArrayJoin(*children.front(), {});
             break;
         case ActionsDAG::ActionType::FUNCTION:
-        {
-            auto result_name = ActionsDAG::nameForRebuiltFunction(node.function_base->getName(), children, node.result_name);
-            copy = &dag.addFunction(node.function_base, std::move(children), std::move(result_name));
+            copy = &dag.addFunction(node.function_base, std::move(children), {});
             break;
-        }
         case ActionsDAG::ActionType::PLACEHOLDER:
             copy = &dag.addPlaceholder(node.result_name, node.result_type);
             break;

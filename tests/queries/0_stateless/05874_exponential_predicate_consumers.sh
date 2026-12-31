@@ -75,6 +75,11 @@ for _ in $(seq 1 15); do
     nested="$disjuncts OR ($conjuncts AND ($nested))"
 done
 run "SELECT count() FROM $(chain 2 6 val '' t_final) WHERE NOT ($nested)"
+# The same for the masks that the `set` index builds.
+run "SELECT count() FROM $(chain 2 6 val '' t_skip) WHERE NOT ($nested)"
+
+# Index analysis moves each of these calls to the constants of IN and names the new set.
+run "SELECT count() FROM $(chain 5 6 a2_6 '' "$(chain 2 6 val '' t_final)" 'bitXor(bitNot(@), 1)') WHERE a5_6 IN (0, 1)"
 
 # A stored name has no size limit: a JSON path of 66000 bytes still uses the index.
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_json (json JSON, INDEX i_paths JSONAllPaths(json) TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS replace_long_file_name_to_hash = 1"
