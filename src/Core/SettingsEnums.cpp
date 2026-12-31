@@ -382,7 +382,9 @@ IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
      {"line", FormatSettings::ChartType::Line},
      {"bar", FormatSettings::ChartType::Bar},
      {"scatter", FormatSettings::ChartType::Scatter},
-     {"heatmap", FormatSettings::ChartType::Heatmap}})
+     {"heatmap", FormatSettings::ChartType::Heatmap},
+     {"sparkline", FormatSettings::ChartType::Sparkline},
+     {"horizon", FormatSettings::ChartType::Horizon}})
 
 IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", FormatSettings::ChartOutput::Auto},
