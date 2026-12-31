@@ -562,7 +562,7 @@ public:
 
         const auto & txn = request.transaction.getTransaction();
         for (const auto & source : request.source_parts)
-            MergeTreeTransaction::removeOldPart(storage.shared_from_this(), source, txn.get(), LockKind::REMOVAL);
+            MergeTreeTransaction::removeOldPart(storage.shared_from_this(), source, txn.get());
     }
 
 protected:
@@ -784,9 +784,15 @@ void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
     {
         auto target = storage.getActiveContainingPart(entry.part_name, parts_lock);
         if (!target || target->name != entry.part_name)
+        {
+            /// Until the csn of the merge that replaced the part is loaded, a rescan finds the part again.
+            const CSN creation_csn = target ? target->version->getInfo().creation_csn : Tx::UnknownCSN;
+            if (request.out_conflict_csn && Tx::isCommittedCSN(creation_csn))
+                *request.out_conflict_csn = creation_csn;
             throw Exception(ErrorCodes::ABORTED,
                 "UNIQUE KEY DELETE conflicts with other operation on part {}, rerun the DELETE",
                 entry.part_name);
+        }
 
         target_parts.push_back({std::move(target), entry.rows});
     }
