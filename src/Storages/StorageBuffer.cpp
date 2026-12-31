@@ -551,7 +551,6 @@ void StorageBuffer::read(
             }
 
             const auto & our_table_columns = metadata_snapshot->getColumns();
-            /// The requested members of `Nested` structures (or their subcolumns) that the destination does not have.
             std::map<String, NamesAndTypesList> missing_nested_members;
 
             Names columns_intersection = column_names;
@@ -624,7 +623,6 @@ void StorageBuffer::read(
                     };
                     /// Parts that do not store an array with a default evaluate the default, which can have other sizes.
                     prefer([&](const auto & source) { return !destination_table_columns.hasDefault(source.name); });
-                    /// An array that the query reads anyway costs nothing.
                     prefer([&](const auto & source) { return std::ranges::contains(columns_intersection, source.name); });
 
                     const auto name = ExpressionActions::getSmallestColumn(sources).name;
