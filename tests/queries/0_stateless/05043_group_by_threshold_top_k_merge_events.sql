@@ -87,9 +87,10 @@ SELECT k, max(toString(u)) AS m FROM threshold_top_k_events GROUP BY k ORDER BY 
 
 -- The bucket selection can discard counts that fail the lower bound in `HAVING`.
 SELECT k, count() AS c FROM threshold_top_k_events GROUP BY k HAVING c > 1 ORDER BY c DESC LIMIT 10
-    SETTINGS log_comment = '05043_ttkm_k_having', max_rows_to_group_by = 0 FORMAT Null;
+    SETTINGS log_comment = '05043_ttkm_k_having' FORMAT Null;
 
--- More than one ORDER BY column: dropped boundary ties would break the tiebreaker.
+-- Every bucket has fewer than ten heavy keys. Its remaining groups all tie at four rows,
+-- so the bucket goes to the final sort in full.
 SELECT k, count() AS c FROM threshold_top_k_events GROUP BY k ORDER BY c DESC, k ASC LIMIT 10
     SETTINGS log_comment = '05043_ttkm_l_two_columns' FORMAT Null;
 -- The extremum bounds against the direction of the extremum: the merged value of a group is

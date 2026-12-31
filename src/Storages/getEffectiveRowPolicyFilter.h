@@ -25,7 +25,9 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const S
 /// or `throw_on_unmatched_row_policies` refuses the user because no row policy of the table is for them.
 bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context);
 
-/// A copy of `context` without the reader's external and temporary tables, current database `database`; keep it alive with its plan.
+/// The context to analyze a row policy filter in, a copy of `context`: the external and temporary tables of the reader are not
+/// visible in it, the current database is `database`, and names are read as written, whatever the settings of the reader.
+/// The plan that uses the filter must own it (`QueryPlan::addInterpreterContext`): functions keep their context weakly.
 ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context, const String & database);
 
 }

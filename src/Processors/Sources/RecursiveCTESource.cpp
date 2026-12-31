@@ -236,7 +236,7 @@ public:
                 break;
 
             executor.reset();
-            /// Moving the next step's pipeline into `pipeline` would keep this step's resources: the assignment appends them.
+            /// Assigning the pipeline of the next step appends its resources to those of this step.
             pipeline.reset();
 
             if (read_rows_during_recursive_step == 0)
@@ -411,6 +411,7 @@ private:
             }
 
             executor.reset();
+            /// Assigning the pipeline of the next step appends its resources to those of this step.
             pipeline.reset();
 
             /// Apply the candidates to the accumulated state. A key whose last produced row is identical

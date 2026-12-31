@@ -1,8 +1,13 @@
 #include <Processors/Formats/RowInputFormatWithDiagnosticInfo.h>
 #include <Formats/verbosePrintString.h>
 #include <IO/Operators.h>
+#include <IO/PeekableReadBuffer.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 #include <DataTypes/IDataType.h>
+#include <base/scope_guard.h>
+
+#include <cstdint>
 
 
 namespace DB
@@ -32,6 +37,8 @@ void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfo()
 
     offset_of_prev_row = offset_of_current_row;
     offset_of_current_row = in->offset();
+    prev_row_between_delimiter_already_skipped = current_row_between_delimiter_already_skipped;
+    current_row_between_delimiter_already_skipped = row_between_delimiter_already_skipped;
 }
 
 void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfoAfterBatch(size_t rows, size_t offset_of_previous_row, size_t offset_of_last_row)
@@ -51,9 +58,15 @@ void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfoAfterBatch(size_t row
 
     bytes_read_at_start_of_buffer_on_current_row = bytes_read_at_start_of_buffer;
     offset_of_current_row = offset_of_last_row;
+    /// Batches are read only by CSV and TSV, which have no row-between delimiter and whose
+    /// `syncAfterError` never sets the recovery flag. Clear the state and the live flag anyway,
+    /// so that a reader supporting both features cannot keep it across a batch.
+    row_between_delimiter_already_skipped = false;
+    prev_row_between_delimiter_already_skipped = false;
+    current_row_between_delimiter_already_skipped = false;
 }
 
-std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawDataImpl(bool is_errors_record)
+std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawDataImpl(bool is_errors_record, size_t bytes_read_before_buffer)
 {
     WriteBufferFromOwnString out_diag;
     WriteBufferFromOwnString out_data;
@@ -69,7 +82,7 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     /// It is possible to display detailed diagnostics only if the row with error is still in the read buffer.
     /// The previous row may already have fallen out of the buffer (e.g. if the row with error is the first
     /// row after a buffer refill, or the first row of the input), it is printed only if it is still in the buffer.
-    size_t bytes_read_at_start_of_buffer = in->count() - in->offset();
+    size_t bytes_read_at_start_of_buffer = bytes_read_before_buffer + in->count() - in->offset();
     if (bytes_read_at_start_of_buffer != bytes_read_at_start_of_buffer_on_current_row)
     {
         out_diag << "Could not print diagnostic info because the row with error is no longer in the read buffer (rare case)\n";
@@ -93,25 +106,13 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
     {
         in->position() = in->buffer().begin() + offset_of_prev_row;
 
-        out_diag << "\nRow " << getRowNum() - 1 << ":\n";
-        if (!parseRowAndPrintDiagnosticInfo(columns, out_diag))
+        const size_t row_number = getRowNum() - 1;
+        out_diag << "\nRow " << row_number << ":\n";
+        if (!parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, prev_row_between_delimiter_already_skipped))
             return std::make_pair(out_diag.str(), out_data.str());
     }
     else
     {
-        /// When the error is recorded to the errors file, the replay below moves the read position and does not
-        /// restore it, so `syncAfterError` starts from the moved position instead of the original failure position.
-        /// Keep requiring the previous row to be in the buffer for this case (including the first row when header
-        /// detection advanced the buffer start), otherwise a valid row that starts at a buffer boundary can be
-        /// skipped. Remove this restriction once the replay restores the position
-        /// (https://github.com/ClickHouse/ClickHouse/issues/147846).
-        if (is_errors_record && !previous_row_in_buffer)
-        {
-            out_diag << "Could not print diagnostic info because two last rows aren't in buffer (rare case)\n";
-            out_data << "Could not collect raw data because two last rows aren't in buffer (rare case)\n";
-            return std::make_pair(out_diag.str(), out_data.str());
-        }
-
         if (in->buffer().size() < offset_of_current_row)
         {
             out_diag << "Could not print diagnostic info because parsing of data hasn't started.\n";
@@ -129,8 +130,9 @@ std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawD
         ++data;
     }
 
-    out_diag << "\nRow " << getRowNum() << ":\n";
-    parseRowAndPrintDiagnosticInfo(columns, out_diag);
+    const size_t row_number = getRowNum();
+    out_diag << "\nRow " << row_number << ":\n";
+    parseRowAndPrintDiagnosticInfo(columns, out_diag, row_number, current_row_between_delimiter_already_skipped);
     out_diag << "\n";
 
     return std::make_pair(out_diag.str(), out_data.str());
@@ -144,7 +146,16 @@ String RowInputFormatWithDiagnosticInfo::getDiagnosticInfo()
 
 std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawData()
 {
-    return getDiagnosticAndRawDataImpl(true);
+    /// `syncAfterError` continues from the current position of `in`, so `in` must not be moved or refilled here.
+    ReadBuffer & original_buf = *in;
+    ReadBufferFromMemory data(original_buf.buffer().begin(), original_buf.buffer().size());
+    data.position() += original_buf.offset();
+    PeekableReadBuffer replay_buf(data);
+
+    switchReadBuffer(replay_buf);
+    SCOPE_EXIT(switchReadBuffer(original_buf));
+
+    return getDiagnosticAndRawDataImpl(/*is_errors_record=*/ true, original_buf.count() - original_buf.offset());
 }
 
 bool RowInputFormatWithDiagnosticInfo::deserializeFieldAndPrintDiagnosticInfo(const String & col_name,
@@ -158,6 +169,7 @@ bool RowInputFormatWithDiagnosticInfo::deserializeFieldAndPrintDiagnosticInfo(co
         << "type: " << alignedName(type->getName(), max_length_of_data_type_name);
 
     auto * prev_position = in->position();
+    const size_t prev_count = in->count();
     std::exception_ptr exception;
 
     try
@@ -169,6 +181,14 @@ bool RowInputFormatWithDiagnosticInfo::deserializeFieldAndPrintDiagnosticInfo(co
         exception = std::current_exception();
     }
     auto * curr_position = in->position();
+
+    /// After a refill, or a rollback to the own memory of `PeekableReadBuffer`, the positions are in different buffers.
+    const auto count_diff = static_cast<std::ptrdiff_t>(in->count()) - static_cast<std::ptrdiff_t>(prev_count);
+    if (count_diff != reinterpret_cast<std::intptr_t>(curr_position) - reinterpret_cast<std::intptr_t>(prev_position))
+    {
+        out << "Could not print the parsed text because the read buffer was refilled (rare case)\n";
+        return false;
+    }
 
     if (curr_position < prev_position)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Parsing is non-deterministic.");
@@ -230,6 +250,9 @@ void RowInputFormatWithDiagnosticInfo::resetParser()
     bytes_read_at_start_of_buffer_on_prev_row = 0;
     offset_of_current_row = std::numeric_limits<size_t>::max();
     offset_of_prev_row = std::numeric_limits<size_t>::max();
+    current_row_between_delimiter_already_skipped = false;
+    prev_row_between_delimiter_already_skipped = false;
+    row_between_delimiter_already_skipped = false;
     max_length_of_column_name = 0;
     max_length_of_data_type_name = 0;
 }

@@ -3,12 +3,18 @@
 #include <Access/Common/RowPolicyDefs.h>
 #include <Common/Exception.h>
 #include <Core/Names.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Parsers/StorageID.h>
 #include <Storages/IStorage.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -67,15 +73,6 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const S
     return filter;
 }
 
-ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context, const String & database)
-{
-    auto policy_context = Context::createCopy(context);
-    policy_context->isolateExternalTables();
-    /// Unchecked: a policy on a table function is `ON _table_function.<name>`, which is not a database of the catalog.
-    policy_context->setCurrentDatabaseUnchecked(database);
-    return policy_context;
-}
-
 bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context)
 {
     try
@@ -88,6 +85,17 @@ bool isReadRestrictedByRowPolicies(const IStorage & storage, const StorageID & s
             return true;
         throw;
     }
+}
+
+ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context, const String & database)
+{
+    auto policy_context = Context::createCopy(context);
+    policy_context->isolateExternalTables();
+    /// Unchecked: a policy on a table function is `ON _table_function.<name>`, which is not a database of the catalog.
+    policy_context->setCurrentDatabaseUnchecked(database);
+    if (policy_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        policy_context->setSetting("enable_case_insensitive_syntax", false);
+    return policy_context;
 }
 
 }
