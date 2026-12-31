@@ -11,8 +11,7 @@
 
     <query>SELECT AdvEngineID, count() FROM hits_100m_single GROUP BY AdvEngineID ORDER BY AdvEngineID LIMIT 2 FORMAT Null</query>
     <query>SELECT AdvEngineID, count() FROM top_k_few_rows_dropped_parquet GROUP BY AdvEngineID ORDER BY AdvEngineID LIMIT 2 FORMAT Null</query>
-    <query>SELECT AdvEngineID, ResolutionWidth FROM hits_100m_single ORDER BY AdvEngineID, ResolutionWidth LIMIT 5 FORMAT Null</query>
-    <query>SELECT AdvEngineID, ResolutionWidth FROM top_k_few_rows_dropped_parquet ORDER BY AdvEngineID, ResolutionWidth LIMIT 5 FORMAT Null</query>
+    <query>SELECT AdvEngineID, ResolutionWidth FROM hits_100m_single ORDER BY AdvEngineID LIMIT 5 FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS top_k_few_rows_dropped_parquet</drop_query>
 </test>

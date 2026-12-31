@@ -17,6 +17,9 @@ MergeTree, filter = 1
 1	1
 1	2
 1	3
+0
+1
+1
 Parquet, filter = 1
 0	65333	6533266683
 1	65334	6533400000
@@ -36,6 +39,12 @@ Parquet, filter = 1
 1	1
 1	2
 1	3
+0
+1
+1
+0	0
+0	1
+0	2
 0	21417
 1	21414
 2	21414
@@ -83,6 +92,9 @@ MergeTree, filter = 0
 1	1
 1	2
 1	3
+0
+1
+1
 Parquet, filter = 0
 0	65333	6533266683
 1	65334	6533400000
@@ -102,6 +114,12 @@ Parquet, filter = 0
 1	1
 1	2
 1	3
+0
+1
+1
+0	0
+0	1
+0	2
 0	21417
 1	21414
 2	21414
@@ -146,10 +164,14 @@ filter 1, adaptive 1, PREWHERE few != 0 AND v % 3 > 0	1
 filter 1, adaptive 1, PREWHERE few + 1 > 1 AND v % 3 > 0 AND few + 1 < 105	1
 filter 1, adaptive 1, PREWHERE few < 1000 AND most < 9223372036854775808	1
 filter 1, adaptive 1, PREWHERE v % 3 > 0 AND few != 0	1
-and without the step that compares them
+and without the step that compares them, except for a sort by two columns
 Parquet few 1	1
-filter 1, Parquet, ORDER BY common DESC	1
-filter 1, Parquet, ORDER BY rare	1
+filter 1, Parquet, ORDER BY all_but_one	1
+filter 1, Parquet, ORDER BY common DESC	0
+filter 1, Parquet, ORDER BY rare	0
+a sort by two columns compares every block of MergeTree as well
+filter 0, ORDER BY rare_block	0
+filter 1, ORDER BY rare_block	1
 with PREWHERE, most rows are read without that step
 filter 1, adaptive 0, PREWHERE few != 0 AND v % 3 > 0	1
 filter 1, adaptive 0, PREWHERE few < 1000 AND most < 9223372036854775808	1

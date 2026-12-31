@@ -91,7 +91,7 @@ void ITopKThresholdTracker::recordFilteredRows(size_t rows, size_t rows_dropped)
     const UInt64 rows_skipped = filter_rows_skipped.load();
     filter_rows_dropped.fetch_add(rows_dropped);
     const UInt64 total_rows = filter_rows_compared.fetch_add(rows) + rows;
-    if (10 * rows_dropped < rows && 10 * filter_rows_dropped.load() < total_rows)
+    if (!filter_all_rows && 10 * rows_dropped < rows && 10 * filter_rows_dropped.load() < total_rows)
         filter_rows_skip_end.store(rows_skipped + total_rows);
 }
 

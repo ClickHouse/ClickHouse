@@ -42,6 +42,9 @@ public:
     void setSharedByPlanCopies() { shared_by_plan_copies.store(true, std::memory_order_relaxed); }
     bool isSharedByPlanCopies() const { return shared_by_plan_copies.load(std::memory_order_relaxed); }
 
+    /// For a sort by several columns: it is faster without the rows beyond the threshold, even if they are few.
+    void setFilterAllRows() { filter_all_rows = true; }
+
     /// While comparing rows with the threshold drops almost none, as many next rows as were compared so far are read without it.
     void recordFilteredRows(size_t rows, size_t rows_dropped);
     bool shouldSkipFilter(size_t rows);
@@ -51,6 +54,7 @@ protected:
     DataTypePtr data_type;
     std::atomic<UInt64> version{0};
     std::atomic<bool> shared_by_plan_copies{false};
+    bool filter_all_rows = false;
     std::atomic<UInt64> filter_rows_compared{0};
     std::atomic<UInt64> filter_rows_dropped{0};
     std::atomic<UInt64> filter_rows_skipped{0};
