@@ -30,6 +30,6 @@ Names getColumnsReadByExpressionsOverTable(
 
 /// Whether `expressions` use a named lambda, or a name that can be a SQL function (existing ones must be inlined already).
 /// The text does not show which columns these read, so `SELECT` on the whole table is needed.
-bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
+bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context, bool in_subqueries = false);
 
 }

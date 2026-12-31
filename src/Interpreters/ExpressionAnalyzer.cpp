@@ -21,7 +21,6 @@
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
-#include <DataTypes/validateGroupByKeyType.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Functions/FunctionsExternalDictionaries.h>
 #include <IO/Operators.h>
@@ -51,7 +50,6 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/QueryParameterVisitor.h>
-#include <Processors/QueryPlan/AggregatingStep.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageDistributed.h>
@@ -76,7 +74,6 @@ namespace Setting
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsUInt64 parallel_replicas_count;
     extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
-    extern const SettingsBool allow_suspicious_types_in_group_by;
     extern const SettingsBool allow_suspicious_types_in_order_by;
 }
 
@@ -288,7 +285,6 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
                     const ASTExpressionList * group_ast_element = group_asts[i]->as<const ASTExpressionList>();
                     group_elements_ast = group_ast_element->children;
 
-                    NamesAndTypesList grouping_set_list;
                     ColumnNumbers grouping_set_indexes_list;
 
                     for (ssize_t j = 0; j < ssize_t(group_elements_ast.size()); ++j)
@@ -325,8 +321,6 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
 
                         NameAndTypePair key{column_name, use_nulls ? makeNullableOrLowCardinalityNullableSafe(node->result_type) : node->result_type };
 
-                        grouping_set_list.push_back(key);
-
                         /// Aggregation keys are unique.
                         if (!unique_keys.contains(key.name))
                         {
@@ -343,7 +337,6 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
                         }
                     }
 
-                    aggregation_keys_list.push_back(std::move(grouping_set_list));
                     aggregation_keys_indexes_list.push_back(std::move(grouping_set_indexes_list));
                 }
                 else
@@ -404,10 +397,6 @@ void ExpressionAnalyzer::analyzeAggregation(ActionsDAG & temp_actions)
                 has_aggregation = !aggregate_descriptions.empty();
             }
         }
-
-        /// Constant expressions are already removed during first 'analyze' run.
-        /// So for second `analyze` information is taken from select_query.
-        has_const_aggregation_keys = select_query->group_by_with_constant_keys;
     }
     else
         aggregated_columns = temp_actions.getNamesAndTypesList();
@@ -740,125 +729,6 @@ bool SelectQueryExpressionAnalyzer::appendWhere(ExpressionActionsChain & chain, 
     if (!filter_type->canBeUsedInBooleanContext())
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER, "Invalid type for filter in WHERE: {}",
                         filter_type->getName());
-
-    return true;
-}
-
-bool SelectQueryExpressionAnalyzer::appendGroupBy(ExpressionActionsChain & chain, bool only_types)
-{
-    const auto * select_query = getAggregatingQuery();
-
-    if (!select_query->groupBy())
-        return false;
-
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
-
-    ASTs asts = select_query->groupBy()->children;
-    NameSet group_by_keys;
-    if (select_query->group_by_with_grouping_sets)
-    {
-        for (const auto & ast : asts)
-        {
-            for (const auto & ast_element : ast->children)
-            {
-                step.addRequiredOutput(ast_element->getColumnName());
-                group_by_keys.insert(ast_element->getColumnName());
-                getRootActions(ast_element, only_types, step.actions()->dag);
-            }
-        }
-    }
-    else
-    {
-        for (const auto & ast : asts)
-        {
-            step.addRequiredOutput(ast->getColumnName());
-            group_by_keys.insert(ast->getColumnName());
-            getRootActions(ast, only_types, step.actions()->dag);
-        }
-    }
-
-    for (const auto & result_column : step.getResultColumns())
-    {
-        if (group_by_keys.contains(result_column.name))
-            validateGroupByKeyType(result_column.type);
-    }
-
-    return true;
-}
-
-void SelectQueryExpressionAnalyzer::validateGroupByKeyType(const DB::DataTypePtr & key_type) const
-{
-    DB::validateGroupByKeyType(key_type, getContext()->getSettingsRef()[Setting::allow_suspicious_types_in_group_by]);
-}
-
-void SelectQueryExpressionAnalyzer::appendAggregateFunctionsArguments(ExpressionActionsChain & chain, bool only_types)
-{
-    const auto * select_query = getAggregatingQuery();
-
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(columns_after_array_join);
-
-    for (const auto & desc : aggregate_descriptions)
-        for (const auto & name : desc.argument_names)
-            step.addRequiredOutput(name);
-
-    /// Collect aggregates removing duplicates by node.getColumnName()
-    /// It's not clear why we recollect aggregates (for query parts) while we're able to use previously collected ones (for entire query)
-    /// @note The original recollection logic didn't remove duplicates.
-    GetAggregatesVisitor::Data data;
-    GetAggregatesVisitor(data).visit(select_query->select());
-
-    if (select_query->having())
-        GetAggregatesVisitor(data).visit(select_query->having());
-
-    if (select_query->orderBy())
-        GetAggregatesVisitor(data).visit(select_query->orderBy());
-
-    /// TODO: data.aggregates -> aggregates()
-    for (const ASTPtr & ast : data.aggregates)
-    {
-        const ASTFunction & node = typeid_cast<const ASTFunction &>(*ast);
-        if (node.arguments)
-            for (auto & argument : node.arguments->children)
-                getRootActions(argument, only_types, step.actions()->dag);
-    }
-}
-
-void SelectQueryExpressionAnalyzer::appendGroupByModifiers(ActionsDAG & before_aggregation, ExpressionActionsChain & chain, bool /* only_types */)
-{
-    const auto * select_query = getAggregatingQuery();
-
-    if (!select_query->groupBy() || !(select_query->group_by_with_rollup || select_query->group_by_with_cube))
-        return;
-
-    auto source_columns = before_aggregation.getResultColumns();
-    ColumnsWithTypeAndName result_columns;
-
-    for (const auto & source_column : source_columns)
-    {
-        if (source_column.type->canBeInsideNullable())
-            result_columns.emplace_back(makeNullableSafe(source_column.type), source_column.name);
-        else
-            result_columns.push_back(source_column);
-    }
-    auto required_output = chain.getLastStep().required_output;
-    ExpressionActionsChainSteps::Step & step = chain.addStep(before_aggregation.getNamesAndTypesList());
-    step.required_output = std::move(required_output);
-
-    step.actions()->dag = ActionsDAG::makeConvertingActions(source_columns, result_columns, ActionsDAG::MatchColumnsMode::Position, getContext());
-}
-
-bool SelectQueryExpressionAnalyzer::appendHaving(ExpressionActionsChain & chain, bool only_types)
-{
-    const auto * select_query = getAggregatingQuery();
-
-    if (!select_query->having())
-        return false;
-
-    ExpressionActionsChainSteps::Step & step = chain.lastStep(aggregated_columns);
-
-    getRootActionsForHaving(select_query->having(), only_types, step.actions()->dag);
-
-    step.addRequiredOutput(select_query->having()->getColumnName());
 
     return true;
 }
@@ -1234,8 +1104,6 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
     : first_stage(first_stage_)
     , second_stage(second_stage_)
     , from_aggregation_stage(from_aggregation_stage_)
-    , need_aggregate(query_analyzer.hasAggregation())
-    , use_grouping_set_key(query_analyzer.useGroupingSetKey())
 {
     /// first_stage: Do I need to perform the first part of the pipeline - running on remote servers during distributed processing.
     /// second_stage: Do I need to execute the second part of the pipeline - running on the initiating server during distributed processing.
@@ -1253,11 +1121,10 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
     Names additional_required_columns_after_prewhere;
     ssize_t prewhere_step_num = -1;
     ssize_t where_step_num = -1;
-    ssize_t having_step_num = -1;
 
     ActionsAndProjectInputsFlagPtr prewhere_dag_and_flags;
 
-    auto finalize_chain = [&](ExpressionActionsChain & chain) -> ColumnsWithTypeAndName
+    auto finalize_chain = [&](ExpressionActionsChain & chain)
     {
         if (prewhere_step_num >= 0)
         {
@@ -1282,11 +1149,9 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
             prewhere_dag_and_flags.reset();
         }
 
-        finalize(chain, prewhere_step_num, where_step_num, having_step_num, query);
+        finalize(chain, prewhere_step_num, where_step_num, query);
 
-        auto res = chain.getLastStep().getResultColumns();
         chain.clear();
-        return res;
     };
 
     {
@@ -1387,76 +1252,8 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
             chain.addStep();
         }
 
-        if (need_aggregate)
-        {
-            query_analyzer.appendGroupBy(chain, only_types || !first_stage);
-            query_analyzer.appendAggregateFunctionsArguments(chain, only_types || !first_stage);
-            before_aggregation = chain.getLastActions();
-
-            if (settings[Setting::group_by_use_nulls])
-                query_analyzer.appendGroupByModifiers(before_aggregation->dag, chain, only_types);
-
-            auto columns_before_aggregation = finalize_chain(chain);
-
-            /// Here we want to check that columns after aggregation have the same type as
-            /// were promised in query_analyzer.aggregated_columns
-            /// Ideally, they should be equal. In practice, this may be not true.
-            /// As an example, we don't build sets for IN inside ExpressionAnalysis::analyzeAggregation,
-            /// so that constant folding for expression (1 in 1) will not work. This may change the return type
-            /// for functions with LowCardinality argument: function "substr(toLowCardinality('abc'), 1 IN 1)"
-            /// should usually return LowCardinality(String) when (1 IN 1) is constant, but without built set
-            /// for (1 IN 1) constant is not propagated and "substr" returns String type.
-            /// See 02503_in_lc_const_args_bug.sql
-            ///
-            /// As a temporary solution, we add converting actions to the next chain.
-            /// Hopefully, later we can
-            /// * use the analyzer where this issue is absent
-            /// * or remove ExpressionActionsChain completely and re-implement its logic on top of the query plan
-            {
-                for (auto & col : columns_before_aggregation)
-                    if (!col.column)
-                        col.column = col.type->createColumn();
-
-                Block header_before_aggregation(std::move(columns_before_aggregation));
-
-                auto keys = query_analyzer.aggregationKeys().getNames();
-                const auto & aggregates = query_analyzer.aggregates();
-
-                bool has_grouping = query_analyzer.group_by_kind != GroupByKind::ORDINARY;
-                auto actual_header = Aggregator::Params::getHeader(
-                    header_before_aggregation, /*only_merge*/ false, keys, aggregates, /*final*/ true);
-                actual_header
-                    = AggregatingStep::appendGroupingColumn(actual_header, keys, has_grouping, settings[Setting::group_by_use_nulls]);
-
-                Block expected_header;
-                for (const auto & expected : query_analyzer.aggregated_columns)
-                    expected_header.insert(ColumnWithTypeAndName(expected.type, expected.name));
-
-                if (!blocksHaveEqualStructure(actual_header, expected_header))
-                {
-                    auto converting = ActionsDAG::makeConvertingActions(
-                        actual_header.getColumnsWithTypeAndName(),
-                        expected_header.getColumnsWithTypeAndName(),
-                        ActionsDAG::MatchColumnsMode::Name,
-                        context,
-                        true);
-
-                    auto & step = chain.lastStep(query_analyzer.aggregated_columns);
-                    auto & actions = step.actions()->dag;
-                    actions = ActionsDAG::merge(std::move(actions), std::move(converting));
-                }
-            }
-
-            if (query_analyzer.appendHaving(chain, only_types || !second_stage))
-            {
-                having_step_num = chain.steps.size() - 1;
-                before_having = chain.getLastActions();
-                chain.addStep();
-            }
-        }
-
-        /// If there is aggregation, we execute expressions in SELECT and ORDER BY on the initiating server, otherwise on the source servers.
-        query_analyzer.appendSelect(chain, only_types || (need_aggregate ? !second_stage : !first_stage));
+        /// We execute expressions in SELECT and ORDER BY on the source servers.
+        query_analyzer.appendSelect(chain, only_types || !first_stage);
 
         selected_columns.clear();
         selected_columns.reserve(chain.getLastStep().required_output.size());
@@ -1464,7 +1261,7 @@ ExpressionAnalysisResult::ExpressionAnalysisResult(
             selected_columns.emplace_back(it.first);
 
         has_order_by = query.orderBy() != nullptr;
-        before_order_by = query_analyzer.appendOrderBy(chain, only_types || (need_aggregate ? !second_stage : !first_stage));
+        before_order_by = query_analyzer.appendOrderBy(chain, only_types || !first_stage);
 
         if (query_analyzer.appendLimitBy(chain, only_types || !second_stage))
         {
@@ -1497,7 +1294,6 @@ void ExpressionAnalysisResult::finalize(
     const ExpressionActionsChain & chain,
     ssize_t & prewhere_step_num,
     ssize_t & where_step_num,
-    ssize_t & having_step_num,
     const ASTSelectQuery & query)
 {
     if (prewhere_step_num >= 0)
@@ -1523,21 +1319,12 @@ void ExpressionAnalysisResult::finalize(
         remove_where_filter = chain.steps.at(where_step_num)->required_output.find(where_column_name)->second;
         where_step_num = -1;
     }
-
-    if (having_step_num >= 0)
-    {
-        having_column_name = query.having()->getColumnName();
-        remove_having_filter = chain.steps.at(having_step_num)->required_output.find(having_column_name)->second;
-        having_step_num = -1;
-    }
 }
 
 void ExpressionAnalysisResult::removeExtraColumns() const
 {
     if (hasWhere())
         before_where->project_input = true;
-    if (hasHaving())
-        before_having->project_input = true;
 }
 
 void ExpressionAnalysisResult::checkActions() const
@@ -1548,7 +1335,7 @@ void ExpressionAnalysisResult::checkActions() const
         auto check_actions = [](ActionsDAG & actions)
         {
             for (const auto & node : actions.getNodes())
-                if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+                if (node.isArrayJoin())
                     throw Exception(ErrorCodes::ILLEGAL_PREWHERE, "PREWHERE cannot contain ARRAY JOIN action");
         };
 
@@ -1560,7 +1347,6 @@ std::string ExpressionAnalysisResult::dump() const
 {
     WriteBufferFromOwnString ss;
 
-    ss << "need_aggregate " << need_aggregate << "\n";
     ss << "has_order_by " << has_order_by << "\n";
 
     if (before_array_join)
@@ -1586,16 +1372,6 @@ std::string ExpressionAnalysisResult::dump() const
     if (row_policy_info)
     {
         ss << "filter_info " << row_policy_info->dump() << "\n";
-    }
-
-    if (before_aggregation)
-    {
-        ss << "before_aggregation " << before_aggregation->dag.dumpDAG() << "\n";
-    }
-
-    if (before_having)
-    {
-        ss << "before_having " << before_having->dag.dumpDAG() << "\n";
     }
 
     if (before_order_by)

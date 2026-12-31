@@ -303,7 +303,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         return 0;
 
     /// ties on another key than the sort key are not handled
-    if (limit_step->withTies() && limit_step->getTiesDescription() != sort_step->getSortDescription())
+    if (limit_step->withTies() && limit_step->getPositionalTiesDescription() != sort_step->getPositionalSortDescription())
         return 0;
 
     SortDescription description = sort_step->getSortDescription();
