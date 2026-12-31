@@ -1031,7 +1031,6 @@ struct NoStagedRecordSlots
     [[nodiscard]] static const char * end(const char *, const char * end, const char * = nullptr) { return end; }
 };
 
-/// The size that `record`, of a format that stores it, keeps at `size_offset`.
 template <typename Format>
 size_t ALWAYS_INLINE readStagedRecordSize(const Format & format, const char * record, size_t size_offset, const char * end)
 {
