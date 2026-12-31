@@ -1171,6 +1171,20 @@ CSN TransactionManager::getCSN(const TransactionID & tid, bool memory_only)
     return instance().getCSNImpl(tid, memory_only);
 }
 
+CSN TransactionManager::getCSNWithSnapshot(const TransactionID & tid, CSN snapshot_version)
+{
+    if (tid.isNonTransactional())
+        return Tx::NonTransactionalCSN;
+
+    auto & manager = instance();
+    /// Read before the map lookup in `getCSNImpl`. Read after it, `runUpdatingThread` could add `tid` to `tid_to_csn` and
+    /// advance `latest_snapshot` in between, and a commit at or below `snapshot_version` would be answered as unknown.
+    const CSN latest_snapshot = manager.txn_log.getLatestSnapshot();
+    /// `tid_to_csn` has every commit at or below `latest_snapshot` that is still in the log, so on a miss `tid` has no CSN
+    /// at or below `snapshot_version`. A commit the cleanup removed from the log is unknown to the Keeper read as well.
+    return manager.getCSNImpl(tid, /*memory_only=*/ snapshot_version <= latest_snapshot);
+}
+
 CSN TransactionManager::getCSNImpl(const TransactionID & tid, bool memory_only)
 {
     const TIDHash tid_hash = tid.getHash();
