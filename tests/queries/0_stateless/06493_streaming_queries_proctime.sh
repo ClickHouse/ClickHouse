@@ -18,7 +18,8 @@ $CLICKHOUSE_CLIENT -q "INSERT INTO t_streaming_proctime SELECT number, 1 FROM nu
 # The time of a row is the time at which it is read.
 $STREAMING_CLIENT -q "
     SELECT DISTINCT toTypeName(timeAttribute()), abs(dateDiff('second', timeAttribute(), now64(3))) < 60
-    FROM t_streaming_proctime STREAM BOUNDED PROCTIME"
+    FROM t_streaming_proctime STREAM PROCTIME
+    LIMIT 1"
 
 # A window closes when the clock passes its end, with no new rows.
 $STREAMING_CLIENT -q "
@@ -33,7 +34,7 @@ $CLICKHOUSE_CLIENT -q "SELECT formatQuerySingleLine('SELECT * FROM t STREAM PROC
 # PROCTIME stands in the place of WATERMARK.
 $STREAMING_CLIENT -q "SELECT x FROM t_streaming_proctime STREAM WATERMARK FOR x AS x PROCTIME" 2>&1 | grep -o -m1 "Syntax error"
 
-# The time of a row does not depend on the order of the rows, so PROCTIME can be UNORDERED.
-$STREAMING_CLIENT -q "SELECT count() FROM t_streaming_proctime STREAM BOUNDED UNORDERED PROCTIME"
+# PROCTIME cannot be UNORDERED, as WATERMARK cannot.
+$STREAMING_CLIENT -q "SELECT x FROM t_streaming_proctime STREAM UNORDERED PROCTIME" 2>&1 | grep -o -m1 "ILLEGAL_STREAM"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_streaming_proctime"
