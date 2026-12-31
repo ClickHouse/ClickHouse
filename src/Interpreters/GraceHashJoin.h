@@ -38,7 +38,7 @@ struct JoinBloomFilterCandidate;
  *
  * 2) At the second stage we process left table blocks via @joinChunk.
  * Again, each input block is split into multiple buckets by hash.
- * The first bucket is joined in-memory via HashJoin::joinBlock, and the remaining buckets are written to the disk.
+ * The first bucket is joined in-memory via HashJoin::joinChunk, and the remaining buckets are written to the disk.
  *
  * 3) When the last thread reading left table block finishes, the last stage begins.
  * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedChunks until there are no more unfinished buckets left.
@@ -146,9 +146,9 @@ private:
     /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
     InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
-    /// Add right table block to the @join. Calls @rehash on overflow.
-    /// `block` has the layout of the saved sample of the in-memory join (`prepareRightBlock`).
-    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
+    /// Add right table chunk to the @join. Calls @rehash on overflow.
+    /// `chunk` has the layout of the saved sample of the in-memory join (`HashJoin::prepareRightColumns`).
+    void addChunkImpl(Chunk chunk, JoinBuildContext context, bool parallel_load = false);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -164,7 +164,7 @@ private:
     bool startNextBucket(size_t num_streams);
 
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
+    void repartitionCurrentBucket(size_t prev_keys_num, Chunk leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
     /// Check that join satisfies limits on rows/bytes in parameters.
@@ -181,9 +181,6 @@ private:
     /// It is fine; these rows will be written to the corresponding buckets during the third stage.
     Buckets rehashBuckets();
 
-    /// Perform some bookkeeping after all calls to @joinChunk.
-    void startReadingDelayedBlocks();
-
     /// `max_rows_in_join` / `max_bytes_in_join` as a hard cap on the whole right side. False means
     /// `join_overflow_mode = 'break'`; it throws for `'throw'`.
     bool checkSizeLimits() const;
@@ -193,11 +190,8 @@ private:
 
     GraceHashJoinStats collectStats() const;
 
-    /// Structure block to store in the HashJoin according to sample_block.
-    Block prepareRightBlock(const Block & block);
-
-    /// Records where the rows of `block`, which joins the bucket in memory, go after all allowed splits.
-    void noteBucketBlock(const Block & block);
+    /// Records where the rows of `chunk`, which joins the bucket in memory, go after all allowed splits.
+    void noteBucketChunk(const Chunk & chunk);
     /// Whether some split can separate the rows of the bucket in memory.
     bool bucketCanSplit() const { return bucket_destination.load(std::memory_order_relaxed) == mixed_destinations; }
 

@@ -44,8 +44,7 @@ printf 'x\n' | ${CLICKHOUSE_LOCAL} --input-format Template --input_format_parall
     --structure 'a UInt64' --format_template_row "$ROW" --format_template_resultset "$RESULTSET" \
     --format_template_rows_between_delimiter ';' -q 'SELECT * FROM table' 2>&1 | grep_diagnostic_lines
 
-# 6. Recording the error must preserve the previous delimiter handling for row 1: the replay of a malformed
-# first row moves the cursor, and skipping the delimiter there makes syncAfterError miss the next valid row.
+# 6. Recording the error of a malformed first row must not change which rows are returned.
 # shellcheck disable=SC2016
 printf '%s' '${a:CSV},${b:CSV}' > "$ERROR_ROW"
 for errors_file in '' "$ERRORS_FILE"
