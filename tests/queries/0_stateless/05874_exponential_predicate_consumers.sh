@@ -62,6 +62,18 @@ run "SELECT count() FROM $(chain 4 6 a0 '' '(SELECT l.x AS a0 FROM (SELECT numbe
 join_chain=$(chain 4 6 r.val '' '(SELECT number AS id, number - 1 AS val FROM numbers(1, 1)) AS r LEFT JOIN (SELECT number AS id FROM numbers(2)) AS l ON l.id = r.id')
 run "SELECT count() FROM $join_chain AS g INNER JOIN (SELECT 0 AS val) AS k ON g.a4_6 = k.val AND g.a4_6 <= k.val"
 
+# Alternating OR / AND under NOT: De Morgan rebuilds the name of every level, which holds all the levels below it.
+nested="a2_6 > 0"
+for i in $(seq 1 60); do
+    nested="a2_6 > $((2 * i - 1)) OR (a2_6 > $((2 * i)) AND ($nested))"
+done
+run "SELECT count() FROM $(chain 2 6 val '' t_final) WHERE NOT ($nested)"
+
+# A stored name has no size limit: a JSON path of 66000 bytes still uses the index.
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_json (json JSON, INDEX i_paths JSONAllPaths(json) TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS replace_long_file_name_to_hash = 1"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO t_json SELECT '{\"' || repeat('p', 66000) || '\": 1}'"
+run "SELECT count() FROM t_json WHERE json.$(printf 'p%.0s' $(seq 1 66000)) = 1" ", force_data_skipping_indices = 'i_paths'"
+
 # A string grows without checking the memory limit, so a query can finish above it: check each query's peak too.
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.query_log WHERE current_database = currentDatabase() AND event_date >= yesterday()
@@ -71,3 +83,4 @@ ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_pad"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_marks"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_final"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_skip"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t_json"

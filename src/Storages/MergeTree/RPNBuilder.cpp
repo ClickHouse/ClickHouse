@@ -565,7 +565,8 @@ std::optional<String> tryGetColumnNameWithoutAlias(const ActionsDAG::Node & node
     WriteBufferFromOwnString out;
     appendColumnNameWithoutAlias(
         node, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ true, /*constants_by_value=*/ false, max_size);
-    if (out.count() > max_size)
+    /// The name of an input is stored, not generated: return it whole, e.g. a JSON subcolumn with a long path.
+    if (out.count() > max_size && node.getWithoutAlias()->type != ActionsDAG::ActionType::INPUT)
         return {};
 
     return std::move(out.str());

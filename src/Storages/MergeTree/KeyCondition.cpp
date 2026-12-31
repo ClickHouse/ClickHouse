@@ -1815,10 +1815,11 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     }
                 }
 
+                auto result_name = ActionsDAG::nameForRebuiltFunction(name, children, node.result_name);
                 if (index_hint_resolver)
-                    res = &inverted_dag.addFunction(index_hint_resolver, children, "");
+                    res = &inverted_dag.addFunction(index_hint_resolver, children, std::move(result_name));
                 else
-                    res = &inverted_dag.addFunction(node.function_base, children, "");
+                    res = &inverted_dag.addFunction(node.function_base, children, std::move(result_name));
                 handled_inversion = true;
             }
             else if (name == "materialize" && !isNothing(removeNullable(node.result_type)))
@@ -1864,9 +1865,12 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     res = tryRemoveRepeatedConjunct(children);
 
                 /// We match columns by name, so it is important to fill name correctly.
-                /// So, use empty string to make it automatically.
                 if (!res)
-                    res = &inverted_dag.addFunction(function_builder, children, "");
+                {
+                    auto result_name = ActionsDAG::nameForRebuiltFunction(
+                        function_builder->getName(), children, "not(" + node.result_name + ")");
+                    res = &inverted_dag.addFunction(function_builder, children, std::move(result_name));
+                }
                 handled_inversion = true;
             }
             else if (const auto * rewritten = !need_inversion && boolean_context
