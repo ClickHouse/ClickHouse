@@ -28,6 +28,9 @@
 -- an expression has the name of its argument: above UNION ALL
 1	2
 2	0
+-- a key of GROUP BY in the branches of UNION ALL
+1	0
+2	2
 -- plan: the same name at all levels
 0
 -- plan: two names are swapped

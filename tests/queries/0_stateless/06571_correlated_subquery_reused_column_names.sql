@@ -68,6 +68,12 @@ SELECT t.k, (SELECT count() FROM (
     SELECT u.w + 1 AS w FROM (SELECT w FROM t2 WHERE v = t.k UNION ALL SELECT w FROM t2 WHERE v = t.k) AS u) AS q WHERE q.w = t.v) AS r
 FROM t3 AS t ORDER BY t.k;
 
+SELECT '-- a key of GROUP BY in the branches of UNION ALL';
+SELECT t.k, (SELECT count() FROM (
+    SELECT w, count() AS c FROM t2 WHERE v = t.k GROUP BY w
+    UNION ALL SELECT w, count() AS c FROM t2 WHERE v = t.k GROUP BY w) AS u WHERE u.w = t.v AND u.c = 1) AS r
+FROM t3 AS t ORDER BY t.k;
+
 -- The plans below have no JOIN with the outer values (`ReadFromCommonBuffer`): a column that is only renamed is still found.
 SET explain_query_plan_default = 'legacy';
 SET enable_parallel_replicas = 0;
