@@ -105,8 +105,8 @@ INSERT INTO events VALUES
     ('2025-01-01 00:00:20', 2);
 
 SELECT x, timeAttribute()
-FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
-ORDER BY x;
+FROM events STREAM WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+LIMIT 2;
         )",
         R"(
 ┌─x─┬─────timeAttribute()─┐

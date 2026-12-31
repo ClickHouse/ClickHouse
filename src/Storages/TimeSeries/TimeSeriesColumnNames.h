@@ -33,6 +33,10 @@ struct TimeSeriesColumnNames
     /// and without the metric name, so reading must be able to handle both cases.)
     static constexpr const char * Tags = "tags";
 
+    /// The columns of `timeSeriesSelector` with the names of the tags of time series and with the values of one tag.
+    static constexpr const char * TagName = "tag_name";
+    static constexpr const char * TagValue = "tag_value";
+
     /// The "time ranges" table contains the time range of each time series (tables of earlier versions kept these columns
     /// in the "tags" table). The "samples" table of a table with buckets of samples contains the time range of each row.
     static constexpr const char * MinTime = "min_time";

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Client/ClientOutputBuffer.h>
+#include <IO/WriteBufferFromFileDescriptorDiscardOnFailure.h>
 #include <Common/Exception.h>
 
 
@@ -17,15 +17,15 @@ namespace DB
 ///   But `exit` and a signal do not destroy it, so every message is flushed as soon as it is complete:
 ///   `out << "Cannot do that\n" << flush;`, see the rule in `ClientBase.h`.
 /// - It is not synchronized. A thread that writes messages on its own makes its own buffer for the descriptor:
-///   a short message that is flushed at once is a single `write`, so the messages of the threads do not mix.
-class MessageWriteBuffer final : public ClientOutputBuffer
+///   a message that is flushed at once is a single `write`, so the messages of the threads do not mix.
+class MessageWriteBuffer final : public WriteBufferFromFileDescriptorDiscardOnFailure
 {
 public:
     /// Enough for a message to be written at once, and small enough for a session of the embedded client.
     static constexpr size_t buffer_size = 64 * 1024;
 
-    explicit MessageWriteBuffer(int fd_, QueryInterruptHandler * interrupt_ = nullptr)
-        : ClientOutputBuffer(fd_, interrupt_, Mode::Message, buffer_size)
+    explicit MessageWriteBuffer(int fd_)
+        : WriteBufferFromFileDescriptorDiscardOnFailure(fd_, buffer_size)
     {
     }
 
