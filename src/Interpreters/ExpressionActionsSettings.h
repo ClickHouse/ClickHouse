@@ -34,6 +34,8 @@ struct ExpressionActionsSettings
     bool short_circuit_function_evaluation_reorder_arguments = false;
 
     bool enable_lazy_columns_replication = false;
+    bool fuse_tensor_functions = false;
+    bool fuse_tensor_functions_of_arrays = false;
 };
 
 }

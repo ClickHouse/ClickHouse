@@ -1,0 +1,127 @@
+Arithmetic keeps the type of the tensors
+[11,22]	FixedArray(2, Float32)
+[10,40]	FixedArray(2, Float32)
+[[11,22],[13,24]]	FixedArray(2, 2, Float32)
+[10,20]	[1.5,2.5]	[0]
+Other arguments are arrays
+[11,22]	Array(UInt16)
+[10,20]	Array(UInt16)
+[11,22]	Array(Float64)
+[11,22]	Array(Float64)
+[-9,-18]	Array(Float64)
+[10,20]	Array(Float64)
+\N
+Known values of einsum
+[4,3]	[2,6]	10	[[2,3],[4,6]]	[2,3]	FixedArray(2, Float32)	FixedArray(2, Float32)	Float32	FixedArray(2, 2, Float32)	FixedArray(2, Float32)
+The numbers of a tensor keep their type in arrayMap
+[2,4]	[1,0.5]	[2,3]	[2,3]	[1,2]	FixedArray(2, Float32)	FixedArray(2, Float32)	FixedArray(2, Float64)	FixedArray(2, UInt16)	FixedArray(2, Float64)	Array(Float64)
+[1,3]	[-1,-4]	[0,-3]	[[20,30],[40,50]]	[[2,12],[4,20]]	[[4,6],[20,25]]
+Whether it is one graph
+graph	(a + f) * i + b
+graph	[a + a * 2, (a * 3) * b]
+graph	arrayMap((x, y) -> x * y - sqrt(exp(y)), a + b, b * 2)
+graph	arrayMap(r -> (r * b) + a, m + a)
+graph	arrayMap(r -> arrayMap((x, y) -> x * y + f, r, r * b), m + a)
+graph	arrayMap(r -> arrayMap(x -> exp(x) * 0.5, r), m + a)
+graph	arrayMap(r -> arrayMap(x -> x * r[1], r), m + a)
+graph	arrayMap(x -> (a * x + a), [1, 2])
+graph	arrayMap(x -> (x * 2 + a) * b, [a, a + 1])
+graph	arrayMap(x -> 1 / (1 + exp(-x)), einsum((j, k) -> a[k] * m[k][j]) + b)
+graph	arrayMap(x -> 1 / (1 + exp(-x)), einsum(k,kj->j, a, m) + b)
+graph	arrayMap(x -> x * (i * i), a + b)
+graph	arrayMap(x -> x * 2 - 1, a + b) * 2
+graph	arrayMap(x -> x * f + i / 3, a + b)
+graph	arrayMap(x -> x * f, d + 1)
+graph	arrayMap(x -> x * x, arrayMap(x -> x * x + x, a + b))
+graph	arrayMap(x -> x > 0 ? x : 0, a + b)
+graph	einsum(bik,bjk->bij, c + a, c)
+graph	einsum(bik,k->bi, c * 0.5, a + 1)
+graph	einsum(i,ij,j->, a + b, m, b)
+graph	einsum(i,j->ij, a * 2, b + 1)
+graph	einsum(ii, m + a)
+graph	einsum(ii->i, m + a) * b
+graph	einsum(ij->, m * m)
+graph	einsum(ij->i, m * m)
+graph	einsum(ij->ji, m + a)
+graph	einsum(ik,kj->ij, einsum(ik,kj->ij, m, m) + a, m + m)
+graph	einsum(k,k->, a + b, a) * b
+graph	einsum(k,kj->j, a * 2, m * 0.5) + einsum(k,kj->j, a, m)
+graph	einsum(k,kj->j, a, m) + einsum(k,kj->j, b, m) * einsum(k,k->, a, b)
+graph	if(i % 3 = 0, (a + a) * b, a * f + a)
+separate	arrayMap((x, r) -> arrayMap(y -> y * x, r), a + b, m + a)
+separate	arrayMap((x, r) -> r * x, a + b, m + a)
+separate	arrayMap((x, y) -> x, a * 2, b * 3)
+separate	arrayMap(x -> f, a + b)
+separate	arrayMap(x -> toFloat64(x), a + b)
+separate	arrayMap(x -> x, a + b)
+separate	einsum(i->i, a + b) + 1
+separate	einsum(i->i, einsum(i->i, a))
+separate	einsum(ij,ij->ij, (x, y) -> x - y, m, m + a)
+separate	einsum(k,k->, a, d) * a
+The same results with and without a graph, except for rounding
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+Constant tensors of a scalar subquery, which can be on a GPU
+1
+JOIN, distributed queries and views
+1	1	[6,5]
+1	2	[8,10]
+2	1	[3,5]
+2	2	[2,10]
+3	1	[2,0]
+3	2	[0,0]
+1	1	[2,4,6]
+2	2	[4,20,0]
+1	1	[6,5]
+1	2	[10,10]
+2	1	[2,10]
+2	2	[4,20]
+1	[3,3,3]	FixedArray(3, Float32)
+1	[3,3,3]	FixedArray(3, Float32)
+2	[3,3,3]	FixedArray(3, Float32)
+2	[3,3,3]	FixedArray(3, Float32)
+3	[3,3,3]	FixedArray(3, Float32)
+3	[3,3,3]	FixedArray(3, Float32)
+1	[6,5]
+2	[3,5]
+3	[2,0]
+Errors

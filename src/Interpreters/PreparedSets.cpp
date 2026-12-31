@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <chrono>
 #include <variant>
 #include <Analyzer/IQueryTreeNode.h>
@@ -12,6 +14,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExplainedTensorFunctions.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/IStorage.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -578,6 +581,12 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     /// They will be decorrelated and executed as part of the outer query instead.
     if (hasCorrelatedExpressions(source->getRootNode()))
         return nullptr;
+
+#if USE_TENSOR_ENGINE
+    /// The index is then not used in what `EXPLAIN` shows.
+    if (context->getExplainedSubqueries() && (callsTensorEngine(*source) || (query_tree && callsTensorEngine(*query_tree))))
+        return nullptr;
+#endif
 
     const auto & settings = context->getSettingsRef();
     SizeLimits network_transfer_limits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], settings[Setting::transfer_overflow_mode]);

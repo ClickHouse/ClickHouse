@@ -19,6 +19,7 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExplainedTensorFunctions.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ServerOwnedMemory.h>
@@ -57,6 +58,9 @@
 
 #include <fmt/ranges.h>
 #include <Common/StackWithMemoryTracking.h>
+#include <Common/UTF8Helpers.h>
+
+#include "config.h"
 
 namespace ProfileEvents
 {
@@ -432,7 +436,23 @@ static void explainStep(const IQueryPlanStep & step, JSONBuilder::JSONMap & map,
     }
 
     if (options.actions)
+    {
         step.describeActions(map);
+#if USE_TENSOR_ENGINE
+        if (const auto calls = getTensorEngineCalls(step); !calls.empty())
+        {
+            auto array = std::make_unique<JSONBuilder::JSONArray>();
+            for (const auto & call : calls)
+            {
+                auto call_map = std::make_unique<JSONBuilder::JSONMap>();
+                call_map->add("Result", call.name);
+                call_map->add("Operators", call.operators);
+                array->add(std::move(call_map));
+            }
+            map.add("Tensor Engine", std::move(array));
+        }
+#endif
+    }
 
     if (options.indexes)
         step.describeIndexes(map);
@@ -682,7 +702,26 @@ void explainStepDetails(
     }
 
     if (options.actions)
+    {
         step.describeActions(settings);
+#if USE_TENSOR_ENGINE
+        for (const auto & call : getTensorEngineCalls(step))
+        {
+            /// The names can have large constants.
+            constexpr size_t max_name_length = 200;
+            String name = settings.pretty ? QueryPlanFormat::trimColumnIdentifier(call.name) : call.name;
+            if (name.size() > max_name_length)
+            {
+                /// Masked before it is cut: the masking of the whole output does not find a cut secret.
+                if (options.mask_secrets)
+                    maskExplainText(name);
+                name = name.substr(0, UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size(), 0, max_name_length)) + "...";
+            }
+            settings.out << prefix << "Tensor Engine: " << name << '\n';
+            settings.out << prefix << "  " << call.operators << '\n';
+        }
+#endif
+    }
 
     if (options.indexes)
         step.describeIndexes(settings);
@@ -826,7 +865,13 @@ void QueryPlan::explainPlan(
             return node;
 
         while (options.actions && settings.compact && node->step->getName() == "Expression" && !node->children.empty())
+        {
+#if USE_TENSOR_ENGINE
+            if (!getTensorEngineCalls(*node->step).empty())
+                break;
+#endif
             node = node->children[0];
+        }
         return node;
     };
 

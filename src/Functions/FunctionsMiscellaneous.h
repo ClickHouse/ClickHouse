@@ -31,7 +31,7 @@ struct LambdaCapture
     String return_name;
     DataTypePtr return_type;
     bool allow_constant_folding = false;
-    /// JIT replaces function nodes in the executing DAG; this keeps the body as built for readers.
+    /// JIT and `fuseTensorFunctions` replace function nodes in the executing DAG; this keeps the body as built for readers.
     std::shared_ptr<const ActionsDAG> uncompiled_actions_dag = nullptr;
 };
 
@@ -46,16 +46,7 @@ inline ExpressionActionsPtr createLambdaExpressionActions(
 
     /// Set only if functions in the body have been replaced.
     if (uncompiled_actions_dag)
-    {
-        for (const auto & node : actions->getActionsDAG().getNodes())
-        {
-            if (node.is_function_compiled)
-            {
-                capture.uncompiled_actions_dag = std::move(uncompiled_actions_dag);
-                break;
-            }
-        }
-    }
+        capture.uncompiled_actions_dag = std::move(uncompiled_actions_dag);
     return actions;
 }
 

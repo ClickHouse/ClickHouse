@@ -1,0 +1,150 @@
+Known values, and the types do not depend on the graph
+arrayAvg(x * 2)	5	Float64
+arrayDotProduct(x * 2, x)	60	Float32
+arrayDifference(x * x)	[0,-15,8,-5]	Array(Float64)
+(x * 2)[2]	2	Float32
+(x * 2)[-1]	4	Float32
+(w * 2)[2]	[8,10,12]	FixedArray(3, Float32)
+(w * 2)[1][3]	6	Float32
+arrayTopK(2, x * 2)	[8,6]	Array(Float32)
+arrayBottomK(2, x * 2)	[2,4]	Array(Float32)
+arrayConcat(x * 2, x, [0.5])	[8,2,6,4,4,1,3,2,0.5]	Array(Float64)
+arrayPushBack(x * 2, 7)	[8,2,6,4,7]	Array(Float32)
+arrayPushFront(x * 2, 1.5)	[1.5,8,2,6,4]	Array(Float64)
+arrayPopBack(x * 2)	[8,2,6]	Array(Float32)
+arrayPopFront(x * 2)	[2,6,4]	Array(Float32)
+arrayResize(x * 2, 5)	[8,2,6,4,0]	Array(Float32)
+arrayResize(x * 2, 5, 9)	[8,2,6,4,9]	Array(Float32)
+arrayResize(x * 2, -5)	[0,8,2,6,4]	Array(Float32)
+arrayResize(x * 2, -2)	[6,4]	Array(Float32)
+arrayShiftLeft(x * 2, 1)	[2,6,4,0]	Array(Float32)
+arrayShiftLeft(x * 2, -1, 7)	[7,8,2,6]	Array(Float32)
+arrayShiftRight(x * 2, 2, 7)	[7,7,8,2]	Array(Float32)
+arrayShiftRight(x * 2, 9)	[0,0,0,0]	Array(Float32)
+arrayRotateLeft(x * 2, 1)	[2,6,4,8]	Array(Float32)
+arrayRotateLeft(x * 2, -1)	[4,8,2,6]	Array(Float32)
+arrayRotateRight(x * 2, 5)	[4,8,2,6]	Array(Float32)
+arrayReverse(x * 2)	[4,6,2,8]	Array(Float32)
+reverse(w * 2)	[[8,10,12],[2,4,6]]	Array(Array(Float32))
+arrayRemoveAt(x * 2, 2)	[8,6,4]	Array(Float32)
+arrayShingles(x * 2, 2)	[[8,2],[2,6],[6,4]]	Array(Array(Float32))
+arrayCombinations(x * 2, 2)	[[8,2],[8,6],[8,4],[2,6],[2,4],[6,4]]	Array(Array(Float32))
+arrayPermutations(arraySlice(x * 2, 1, 3))	[[8,2,6],[8,6,2],[2,8,6],[2,6,8],[6,8,2],[6,2,8]]	Array(Array(Float32))
+arrayPartialPermutations(arraySlice(x * 2, 1, 3), 2)	[[8,2],[8,6],[2,8],[2,6],[6,8],[6,2]]	Array(Array(Float32))
+arrayTranspose(w * 2)	[[2,8],[4,10],[6,12]]	Array(Array(Float32))
+arrayFlatten(w * 2)	[2,4,6,8,10,12]	Array(Float32)
+arrayMap((e, n) -> e * n, x * 2, arrayEnumerate(x))	[8,4,18,16]	Array(Float64)
+arrayMap((e, n) -> e + n, x * 2, arrayWithConstant(4, 3))	[11,5,9,7]	Array(Float64)
+arrayMap(r -> arraySum(r) / length(r), w * 2)	[4,10]	FixedArray(2, Float64)
+arrayMap(r -> arrayReverse(r), w * 2)	[[6,4,2],[12,10,8]]	FixedArray(2, Array(Float32))
+arrayMap(r -> r[2], w * 2)	[4,10]	FixedArray(2, Float32)
+The same without a graph
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+Whether it is one graph
+graph	(a + b)[3]
+graph	L1Normalize(arrayMap(x -> exp(x), arrayDifference(x -> x * 2, a + b)::FixedArray(512, Float32)))
+graph	L1Normalize(arrayMap(x -> exp(x), arrayFlatten(w * 2)))
+graph	L1Normalize(arrayMap(x -> exp(x), arrayPopFront(arrayPopBack(a * 2))))
+graph	L1Normalize(arrayMap(x -> exp(x), arrayResize(a * 2, 600)))
+graph	L2Distance(arrayShiftLeft(a * 2, 3), arrayRotateRight(b, 5))
+graph	arrayAvg(a * 2)
+graph	arrayAvg(x -> x * x, a + b)
+graph	arrayBottomK(5, a * b)
+graph	arrayDotProduct(a + b, b)
+graph	arrayMap(r -> arrayDotProduct(r, b), m * 2)
+graph	arrayMap(r -> arraySum(r), arrayCombinations(s * 2, 2))
+graph	arrayMap(r -> arraySum(r), arrayShingles(a * 2, 3))
+graph	arrayMap(r -> arraySum(r), arrayTranspose(m * 2))
+graph	arrayMap(x -> x * 2, a * [1, 2, 3, 4]::Array(UInt8)[2])
+graph	arrayPermutations(s * 2)
+graph	arrayRemoveAt(a * b, 7)
+graph	arrayReverse(a * b)
+graph	arraySum(arrayConcat(a * 2, b))
+graph	arraySum(arrayDifference(a * b))
+graph	arraySum(arrayMap((x, n) -> x / n, a * b, arrayEnumerate(a)))
+graph	arraySum(arrayPushBack(a * b, f))
+graph	arraySum(r -> arraySum(r) / length(r), m * 2)
+graph	arrayTopK(5, a * b)
+graph	dotProduct(d * 2, d)
+graph	m[2] + a
+separate	(a + b)[i % 5 + 1]
+separate	arrayDifference(a * b)
+separate	arrayDifference(arraySlice(a, 1, 1))
+separate	arrayDotProduct(a, b)
+separate	arrayPopBack(arraySlice(a, 1, 1))
+separate	arraySum(arrayMap(r -> arraySum(r) / length(r), m * 2))
+separate	arraySum(arrayResize(a * 2, i % 5))
+separate	arraySum(arrayRotateLeft(a, i))
+The same results with and without a graph, except for rounding
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1

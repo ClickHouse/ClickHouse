@@ -1,0 +1,164 @@
+Known values with and without a graph, except for rounding
+arrayMax(x * 2)	8	1
+arrayMin(x * 2)	2	1
+arrayMax(n * 2)	inf	1
+arrayMin(n * 2)	-4	1
+arrayMax(e * 2)	nan	1
+arrayMax(v -> v * v, x + 1)	25	1
+arrayProduct(x * 2)	2304	1
+arrayCumSum(x * 2)	[8,10,16,20,26]	1
+arrayCumSum(v -> v * v, x + 1)	[25,29,45,54,70]	1
+arrayCount(v -> v > 2, x * 2)	4	1
+arrayCount(v -> v, arrayMap(v -> v > 2, x * 1))	3	1
+arrayExists(v -> v = 6, x * 2)	1	1
+arrayAll(v -> v >= 2, x * 2)	1	1
+arrayAll(v -> v > 2, x * 2)	0	1
+arrayCount(v -> v != 1, n * 1)	4	1
+arrayCount(v -> not (v <= 1), n * 1)	2	1
+arrayCount(v -> v > 2 AND v < 8 OR v = 2, x * 2)	4	1
+arrayCount(v -> 0.1 < v, x * 2)	5	1
+arrayCount(v -> v > t, x * 2)	5	1
+arrayCount(v -> v > f, x * 2)	4	1
+arrayMap(v -> if(v > 4, v, -v), x * 2)	[8,-2,6,-4,6]	1
+arrayMap(v -> multiIf(v > 6, 1, v > 4, v, 0.5), x * 2)	[1,0.5,6,0.5,6]	1
+arrayMap(v -> greatest(v, 5), x * 2)	[8,5,6,5,6]	1
+arrayMap(v -> least(v, 5, 3), n * 2)	[2,3,-1,3,-4]	1
+arrayMap(v -> abs(v), n * 2)	[2,nan,1,inf,4]	1
+arrayMap(v -> v > 4, x * 2)	[1,0,1,0,1]	1
+has(x * 2, 6)	1	1
+has(x * 2, 5)	0	1
+has(x * 2, 0.1)	0	1
+has(x * 2, f)	0	1
+countEqual(x * 2, 6)	2	1
+indexOf(x * 2, 6)	3	1
+indexOf(x * 2, 7)	0	1
+hasAny(x * 2, [5, 6])	1	1
+hasAny(x * 2, [5, 7])	0	1
+hasAll(x * 2, [2, 6])	1	1
+hasAll(x * 2, [2, 5])	0	1
+arrayMaxIndex(x * 2)	1	1
+arrayMinIndex(x * 2)	2	1
+arrayFirst(v -> v < 8, x * 2)	2	1
+arrayLast(v -> v < 8, x * 2)	6	1
+arrayFirst(v -> v > 80, x * 2)	0	1
+arrayFirstIndex(v -> v < 8, x * 2)	2	1
+arrayLastIndex(v -> v < 8, x * 2)	5	1
+arrayFirstIndex(v -> v > 80, x * 2)	0	1
+arrayFill(v -> v > 5, x * 2)	[8,8,6,6,6]	1
+arrayReverseFill(v -> v > 5, x * 2)	[8,6,6,6,6]	1
+arraySort(x * 2)	[2,4,6,6,8]	1
+arrayReverseSort(x * 2)	[8,6,6,4,2]	1
+arraySort(n * 2)	[-4,-1,2,inf,nan]	1
+arrayReverseSort(n * 2)	[inf,2,-1,-4,nan]	1
+arraySort(v -> -v, x * 2)	[8,6,6,4,2]	1
+arraySort((v, k) -> k, x * 2, n)	[6,6,8,4,2]	1
+arrayReverseSort((v, k) -> k, x * 2, n)	[4,8,6,6,2]	1
+arraySort(r -> r[3], w * 2)	[[8,10,0],[2,4,6]]	1
+arraySum(arrayFilter(v -> v > 2, x * 2))	24	1
+arrayAvg(arrayFilter(v -> v > 2, x * 2))	6	1
+arrayAvg(arrayFilter(v -> v > 20, x * 2))	0	1
+arrayMax(arrayFilter(v -> v < 8, x * 2))	6	1
+arrayMin(arrayFilter(v -> v > 4, x * 2))	6	1
+arrayMax(arrayFilter(v -> v > 80, x * 2))	0	1
+arrayProduct(arrayFilter(v -> v > 4, x * 2))	288	1
+arrayProduct(arrayFilter(v -> v > 40, x * 2))	0	1
+length(arrayFilter(v -> v > 2, x * 2))	4	1
+empty(arrayFilter(v -> v > 2, x * 2))	0	1
+notEmpty(arrayFilter(v -> v > 80, x * 2))	0	1
+arrayMax(arrayFilter((v, k) -> k > 0, x * 2, n))	8	1
+L1Norm(x * 2)	26	1
+L1Distance(x * 2, x)	13	1
+LinfNorm(e * 2)	0	1
+LinfDistance(x * 2, x)	4	1
+L1Normalize(x * 2)	[0.30769232,0.07692308,0.23076923,0.15384616,0.23076923]	1
+LinfNormalize(x * 2)	[1,0.25,0.75,0.5,0.75]	1
+arrayReduce(\'sum\', x * 2)	26	1
+arrayReduce(\'max\', x * 2)	8	1
+arrayReduce(\'avg\', x * 2)	5.2	1
+arrayReduceInRanges(\'sum\', [(1, 2), (2, 4)], x * 2)	[10,18]	1
+arrayReduceInRanges(\'sum\', [(1, 20)], x * 2)	[26]	1
+arrayMap(r -> arrayMax(r), w * 2)	[6,10]	1
+arrayMap(r -> arrayCount(v -> v > 4, r), w * 2)	[1,2]	1
+arrayMap(r -> has(r, 6), w * 2)	[1,0]	1
+arrayMap(r -> arraySum(arrayFilter(v -> v > 3, r)), w * 2)	[10,18]	1
+arrayMap(r -> arrayFirst(v -> v > 3, r), w * 2)	[4,8]	1
+arrayMap(r -> arraySort(r), w * 2)	[[2,4,6],[0,8,10]]	1
+arrayMap(r -> arrayMap(v -> v / arrayMax(r), r), w * 2)	[[0.33333334,0.6666667,1],[0.8,1,0]]	1
+arrayMap(r -> L1Normalize(r), w * 2)	[[0.16666667,0.33333334,0.5],[0.44444445,0.5555556,0]]	1
+arrayMap(v -> exp(v - arrayMax(x)), x)	[1,0.049787067,0.36787945,0.13533528,0.36787945]	1
+arraySort(d * 2)	[2,4,6,6,8]	1
+arrayCount(v -> v > t, d * 2)	5	1
+arrayPartialSort(2, d * 2)	[2,4,6,6,8]	1
+arrayMap(v -> v / arraySum(arrayMap(u -> exp(u - arrayMax(x)), x)), arrayMap(v -> exp(v - arrayMax(x)), x))	[0.5205944,0.025918867,0.19151598,0.07045479,0.19151598]	1
+Whether it is one graph
+graph	L1Distance(a * 2, b)
+graph	LinfNormalize(a * b)
+graph	arrayAll((x, y) -> x > -2 AND y < 2, a * 1, b)
+graph	arrayAvg(arrayFilter(x -> x > 2, a * b))
+graph	arrayCount(x -> x > 0.1, a * b)
+graph	arrayExists(x -> x > 0.999, a * 1)
+graph	arrayFirst(x -> x > 0.5, a * b)
+graph	arrayLastIndex(x -> x > 0.4, a * b)
+graph	arrayMap((x, c) -> if(c - x < 0.8, x, 0), arrayReverseSort(s * s), arrayCumSum(arrayReverseSort(s * s)))
+graph	arrayMap(r -> arrayCount(x -> x > 0, r), m * 2)
+graph	arrayMap(x -> exp(x - arrayMax(s)), s * 1)
+graph	arrayMax(a * 2)
+graph	arrayMax(arrayFilter((x, y) -> y > 0, a * b, b))
+graph	arrayMin(x -> x * x, a + b)
+graph	arrayProduct(x -> 1 + x / 1000, a * b)
+graph	arrayReduce(avg, a * b)
+graph	arrayReverseFill(x -> x > 0, a * b)
+graph	arrayReverseSort((x, y) -> y, a * 1, b)
+graph	arraySort(a * b)
+graph	arraySum(arrayCumSum(a / 100))
+graph	arraySum(arrayFill(x -> x > 0, a * b))
+graph	arraySum(arrayFilter(x -> x > 0, a * b))
+graph	arraySum(arrayMap(r -> arrayCount(x -> x > 0, r), m * 2))
+graph	arraySum(arrayMap(x -> x > 0, a * b))
+graph	arraySum(r -> arrayMax(r) - arrayMin(r), m * 2)
+graph	arraySum(x -> if(x > 0, x, 0), a * b)
+graph	countEqual(a * 0, f)
+graph	has(a * 0, 0)
+graph	hasAny((w * 2)[1], [2, 4])
+graph	indexOf(s * 0, 0)
+graph	length(arrayFilter(x -> x > 0, a * b))
+separate	arrayCount(x -> x > toFloat64(i) / 7, a * b)
+separate	arrayMap(r -> arrayMax(r) / 2, m * 2)
+separate	arraySum(arrayCumSumNonNegative(a * b))
+separate	has(a * b, 0.1)
+The same results with and without a graph, except for rounding
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1
+1	1

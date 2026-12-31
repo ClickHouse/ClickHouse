@@ -713,6 +713,11 @@ protected:
       */
     virtual bool useDefaultImplementationForFixedArray() const { return true; }
 
+    /** A function that is used instead of the default implementation for `FixedArray` for these arguments, or nullptr.
+      * It is for a function that computes some types of `FixedArray` in its own way, and processes others as `Array`.
+      */
+    virtual FunctionOverloadResolverPtr getSpecializationForFixedArray(const ColumnsWithTypeAndName & /*arguments*/) const { return nullptr; }
+
     /** If useDefaultImplementationForDynamic() is true, then special FunctionBaseDynamicAdaptor will be used
      *  if function arguments has Dynamic column. This adaptor will build and execute this function for all
      *  internal types inside Dynamic column separately and construct result based on results for these types.

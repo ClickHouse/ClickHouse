@@ -323,6 +323,7 @@ namespace ServerSetting
     extern const ServerSettingsString index_mark_cache_policy;
     extern const ServerSettingsUInt64 index_mark_cache_size;
     extern const ServerSettingsDouble index_mark_cache_size_ratio;
+    extern const ServerSettingsUInt64 tensor_weight_cache_size;
     extern const ServerSettingsString vector_similarity_index_cache_policy;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_size;
     extern const ServerSettingsUInt64 vector_similarity_index_cache_max_entries;
@@ -2577,6 +2578,14 @@ try
     }
     global_context->setIndexMarkCache(index_mark_cache_policy, index_mark_cache_size, index_mark_cache_size_ratio);
 
+    size_t tensor_weight_cache_size = server_settings[ServerSetting::tensor_weight_cache_size];
+    if (tensor_weight_cache_size > max_cache_size)
+    {
+        tensor_weight_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered tensor weight cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(tensor_weight_cache_size));
+    }
+    global_context->setTensorWeightCache(tensor_weight_cache_size);
+
     String vector_similarity_index_cache_policy = server_settings[ServerSetting::vector_similarity_index_cache_policy];
     size_t vector_similarity_index_cache_size = server_settings[ServerSetting::vector_similarity_index_cache_size];
     size_t vector_similarity_index_cache_max_entries = server_settings[ServerSetting::vector_similarity_index_cache_max_entries];
@@ -3330,6 +3339,7 @@ try
                 global_context->updateStatisticsCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateIndexUncompressedCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateIndexMarkCacheConfiguration(config(), max_cache_size_in_bytes);
+                global_context->updateTensorWeightCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateVectorSimilarityIndexCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateTextIndexTokensCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateTextIndexHeaderCacheConfiguration(config(), max_cache_size_in_bytes);

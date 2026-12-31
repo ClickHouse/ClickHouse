@@ -90,6 +90,11 @@ ExpressionActions::ExpressionActions(
         actions_dag.compileExpressions(settings.min_count_to_compile_expression, lazy_executed_nodes, uncompiled_actions_dag);
 #endif
 
+#if USE_TENSOR_ENGINE
+    if (settings.fuse_tensor_functions)
+        actions_dag.fuseTensorFunctions(settings.fuse_tensor_functions_of_arrays, lazy_executed_nodes, uncompiled_actions_dag);
+#endif
+
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> reorderable_short_circuit_arguments;
     if (settings.short_circuit_function_evaluation_reorder_arguments && !lazy_executed_nodes.empty())
         reorderable_short_circuit_arguments = findReorderableShortCircuitArguments(actions_dag, lazy_executed_nodes);

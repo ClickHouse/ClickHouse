@@ -27,8 +27,10 @@
 #include <Functions/FunctionFactory.h>
 #include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExplainedTensorFunctions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/TensorScalar.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/ProfileEvents.h>
@@ -141,6 +143,13 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         early_short_circuit_type_inference_failed = true;
     }
 
+#if USE_TENSOR_ENGINE
+    const bool is_only_described
+        = !only_analyze_subquery && !execute_for_exists && context->getExplainedSubqueries() && callsTensorEngine(*node);
+#else
+    const bool is_only_described = false;
+#endif
+
     Block scalar_block;
 
     auto node_without_alias = node->clone();
@@ -154,6 +163,16 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     auto & scalars_cache = early_short_circuit_type_inference_in_process
         ? scalar_subquery_to_scalar_value_type_only
         : (can_use_global_scalars ? scalar_subquery_to_scalar_value_global : scalar_subquery_to_scalar_value_local);
+
+    /// The result of a subquery that reads one tensor can be left by another query.
+    std::optional<TensorScalar> tensor_scalar;
+    const auto try_get_tensor = [&]() -> ColumnPtr
+    {
+        if (only_analyze_subquery || !can_use_global_scalars || execute_for_exists)
+            return nullptr;
+        tensor_scalar = TensorScalar::tryCreate(*node_without_alias, context);
+        return tensor_scalar ? tensor_scalar->tryGet(context) : nullptr;
+    };
 
     if (scalars_cache.contains(node_with_hash))
     {
@@ -169,6 +188,13 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         scalar_block = context->getQueryContext()->getScalar(str_hash);
         scalar_subquery_to_scalar_value_global.emplace(node_with_hash, scalar_block);
         ProfileEvents::increment(ProfileEvents::ScalarSubqueriesGlobalCacheHit);
+    }
+    else if (auto tensor = try_get_tensor())
+    {
+        scalar_block.insert({std::move(tensor), tensor_scalar->type, tensor_scalar->name});
+        scalars_cache.emplace(node_with_hash, scalar_block);
+        if (context->hasQueryContext())
+            context->getQueryContext()->addScalar(str_hash, scalar_block);
     }
     else
     {
@@ -272,7 +298,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             }
         };
 
-        if (only_analyze_subquery)
+        if (only_analyze_subquery || is_only_described)
         {
             /// If query is only analyzed, then constants are not correct.
             scalar_block = *interpreter->getSampleBlock();
@@ -293,6 +319,15 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             }
 
             wrap_with_nullable_or_tuple(scalar_block);
+
+#if USE_TENSOR_ENGINE
+            if (is_only_described)
+            {
+                auto plan_context = interpreter->getContext();
+                context->getExplainedSubqueries()->add(
+                    {.hash = str_hash, .name = node->getAlias(), .plan = std::move(*interpreter).extractQueryPlan(), .context = std::move(plan_context)});
+            }
+#endif
         }
         else
         {
@@ -417,6 +452,11 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                     auto block = executor->getHeader().cloneWithColumns(chunk.detachColumns());
                     wrap_with_nullable_or_tuple(block);
                     scalar_block = std::move(block);
+                    if (tensor_scalar)
+                    {
+                        auto & column = scalar_block.getByPosition(0).column;
+                        column = tensor_scalar->add(*column, context);
+                    }
                 }
             }
         }
@@ -442,7 +482,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     }
 
     const auto * scalar_type_name = scalar_block.safeGetByPosition(0).type->getFamilyName();
-    static const std::set<std::string_view> useless_literal_types = {"Array", "Tuple", "AggregateFunction", "Function", "Set", "LowCardinality"};
+    static const std::set<std::string_view> useless_literal_types = {"Array", "FixedArray", "Tuple", "AggregateFunction", "Function", "Set", "LowCardinality"};
     auto * nearest_query_scope = scope.getNearestQueryScope();
 
     /// Always convert to literals when there is no query context, or when resolving a

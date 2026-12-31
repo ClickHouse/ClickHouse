@@ -81,6 +81,7 @@
 #include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <Storages/StorageProxy.h>
+#include <Interpreters/TensorWeightCache.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/CompressionCodecSelector.h>
@@ -822,6 +823,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable ColumnsCachePtr columns_cache TSA_GUARDED_BY(mutex);                      /// Cache of deserialized columns for MergeTree tables.
     mutable UncompressedCachePtr index_uncompressed_cache TSA_GUARDED_BY(mutex);      /// The cache of decompressed blocks for MergeTree indices.
     mutable bool index_uncompressed_cache_enabled TSA_GUARDED_BY(mutex) = false;      /// Whether index_uncompressed_cache should be used.
+    mutable TensorWeightCachePtr tensor_weight_cache TSA_GUARDED_BY(mutex);                           /// Cache of the tensors of scalar subqueries.
     mutable VectorSimilarityIndexCachePtr vector_similarity_index_cache TSA_GUARDED_BY(mutex);         /// Cache of deserialized secondary index granules.
     mutable TextIndexTokensCachePtr text_index_tokens_cache TSA_GUARDED_BY(mutex);  /// Cache of deserialized text index tokens.
     mutable TextIndexHeaderCachePtr text_index_header_cache TSA_GUARDED_BY(mutex);  /// Cache of deserialized text index headers.
@@ -6327,6 +6329,38 @@ void Context::clearIndexMarkCache() const
     JemallocCacheArena::purge();
 }
 
+void Context::setTensorWeightCache(size_t max_size_in_bytes)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->tensor_weight_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Tensor weight cache has been already created.");
+
+    shared->tensor_weight_cache = std::make_shared<TensorWeightCache>(max_size_in_bytes);
+}
+
+void Context::updateTensorWeightCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (!shared->tensor_weight_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Tensor weight cache was not created yet.");
+
+    size_t size = config.getUInt64("tensor_weight_cache_size", DEFAULT_TENSOR_WEIGHT_CACHE_MAX_SIZE);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered tensor weight cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+    shared->tensor_weight_cache->setMaxSizeInBytes(size);
+}
+
+TensorWeightCachePtr Context::getTensorWeightCache() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->tensor_weight_cache;
+}
+
 void Context::setVectorSimilarityIndexCache(const String & cache_policy, size_t max_size_in_bytes, size_t max_entries, double size_ratio)
 {
     std::lock_guard lock(shared->mutex);
@@ -6949,6 +6983,9 @@ void Context::clearCaches() const
 
     if (shared->index_mark_cache)
         shared->index_mark_cache->clear();
+
+    if (shared->tensor_weight_cache)
+        shared->tensor_weight_cache->clear();
 
     if (shared->vector_similarity_index_cache)
         shared->vector_similarity_index_cache->clear();

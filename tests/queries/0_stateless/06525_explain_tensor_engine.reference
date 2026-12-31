@@ -1,0 +1,41 @@
+A chain of operators in one node
+│  Tensor Engine: L2Norm(arraySlice(multiply(a, 2_UInt8), 1_UInt8, 256_UInt16))
+│    mul → slice → mul → reshape → reduce_sum → reshape → sqrt
+The other formats
+Tensor Engine: L2Distance(__table1.a, multiply(__table1.b, 2_UInt8))
+  mul × 2 → add → mul → reshape → reduce_sum → reshape → sqrt
+1
+Without a graph of several functions, and in a filter
+│  Tensor Engine: plus(a, b)
+│    add
+   Tensor Engine: L2Distance(plus(a, b), multiply(b, 2_UInt8))
+     add → mul × 2 → add → mul → reshape → reduce_sum → reshape → sqrt
+No calls
+A constant expression is not computed
+│  Tensor Engine: multiply(x, x)
+│    mul
+│  Tensor Engine: einsum(\'ij,jk->ik\'_String, _CAST([[1., 2.], [3., 4.]]_FixedArray(2, 2, Float32), \'FixedArray(2, 2, Float32)\'_String), _CAST([[1., 2.], [3., 4.]]_FixedArray(2, 2, Float32), \'FixedArray(2, 2, Float32)\'_...
+│    matmul
+A loop with repeated operators
+│  Tensor Engine: arrayFold(acc Tuple(FixedArray(4, Float32), Array(FixedArray(4, Float32))), x UInt32 -> tuple(CAST(arrayMap(z Float32 -> _CAST(exp(z), \'Float32\'_String), multiply(arrayMap(z Float32 -> _CAST(exp(z), \'...
+│    loop((mul → exp) × 3 → reshape → concat)
+A scalar subquery is not executed
+│  Tensor Engine: arrayMap(z Float32 -> _CAST(exp(z), \'Float32\'_String), plus(s, __getScalar(\'HASH\'_String)))
+│    add → exp
+Scalar subquery doubled (not executed by EXPLAIN)
+│  Tensor Engine: multiply(s, 2_UInt8)
+│    mul
+Scalar subquery (not executed by EXPLAIN)
+│  Tensor Engine: arraySum(arrayMap(z Float32 -> _CAST(exp(z), \'Float32\'_String), s))
+│    exp → reshape → reduce_sum → reshape
+Nor are the sets and `EXISTS`
+      │  Tensor Engine: arraySum(arrayMap(z Float32 -> _CAST(exp(z), \'Float32\'_String), s))
+      │    exp → reshape → reduce_sum → reshape
+1
+1
+1
+1
+EXPLAIN ANALYZE runs the query
+1
+06525_analyze	1
+06525_explain	0

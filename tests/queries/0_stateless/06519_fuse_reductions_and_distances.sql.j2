@@ -1,0 +1,125 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs Tensor Engine
+
+-- Sums, norms, distances, slices, and arrays of a known shape are computed as one graph.
+
+SET allow_experimental_fixed_array_type = 1;
+
+DROP TABLE IF EXISTS tensors;
+CREATE TABLE tensors (i Int32, f Float32, a FixedArray(512, Float32), b FixedArray(512, Float32), m FixedArray(3, 512, Float32), d FixedArray(512, Float64), e FixedArray(512, Float64), s FixedArray(4, Float32), v Array(Float64)) ENGINE = Memory;
+INSERT INTO tensors SELECT
+    number,
+    number / 1000,
+    arrayMap(x -> sin(number * 4 + x), range(512)),
+    arrayMap(x -> cos(number * 4 + x), range(512)),
+    arrayMap(x -> arrayMap(y -> sin(number + x * 4 + y), range(512)), range(3)),
+    arrayMap(x -> sin(number * 4 + x), range(512)),
+    arrayMap(x -> cos(number * 4 + x), range(512)),
+    arrayMap(x -> cos(number * 4 + x), range(4)),
+    range(number % 5)
+FROM numbers(500);
+
+SELECT 'Known values, and the types do not depend on the graph';
+{% for fuse in [1, 0] -%}
+WITH materialize([1, 4]::FixedArray(2, Float32)) AS x, materialize([[1, 2], [3, 4]]::FixedArray(2, 2, Float32)) AS w, materialize([1, 4]::FixedArray(2, Float64)) AS y
+SELECT arraySum(x + 1) AS r1, arraySum(e -> e * e, x * 2) AS r2, arraySum((p, q) -> p * q, x + 1, x * 2) AS r3, arrayMap(r -> toFloat32(arraySum(r)), w + 1) AS r4,
+    arrayMap(e -> e * 2, y - (y + 1)) AS r5, arraySum((p, q) -> p * q, y + 1, [10., 20.]) AS r6,
+    toTypeName(r1), toTypeName(r2), toTypeName(r4), toTypeName(r5)
+SETTINGS fuse_tensor_functions = {{ fuse }};
+WITH materialize([0, 3]::FixedArray(2, Float32)) AS x, materialize([3, 7]::FixedArray(2, Float32)) AS y, materialize([[3, 4], [6, 8]]::FixedArray(2, 2, Float64)) AS w
+SELECT L2Distance(x * 2, y + x) AS r1, L2SquaredDistance(x + 0, y) AS r2, L2Norm(x + y) AS r3, L2SquaredNorm(x + y) AS r4, L2Normalize(y - x) AS r5, round(cosineDistance(x + 1, y), 4) AS r6,
+    arrayMap(r -> L2Norm(r), w * 2) AS r7, arrayMap(r -> L2Normalize(r)::FixedArray(2, Float64), w * 5) AS r8, arraySlice(w * 2, 2) AS r9, arraySlice(x + y, -1, 1) AS r10,
+    toTypeName(r1), toTypeName(r3), toTypeName(r5), toTypeName(r9), toTypeName(r10)
+SETTINGS fuse_tensor_functions = {{ fuse }};
+{% endfor %}
+{% set queries = [
+    "arraySum(a + b)",
+    "arraySum(d * e)",
+    "arraySum(x -> x * x, a + b)",
+    "arraySum((x, y) -> x * y, a + b, b * 2)",
+    "arraySum(x -> x * f + i, a + b)",
+    "arraySum(x -> x * x, a - b) + arraySum(a * b)",
+    "arraySum(L1Normalize(arrayMap(x -> exp(x / 100), einsum('k,jk->j', a, m))))",
+    "arraySum(x -> x * x, d - e)",
+    "L1Normalize(arrayMap(x -> exp(x), d - e))",
+    "arrayMap(x -> x * x, d - e)",
+    "einsum('k,k->', d - e, e)",
+    "(d - e) - (d * e)",
+    "arraySum((x, y) -> x * y, s * 2, [1., 2., 3., 4.]::FixedArray(4, Float32))",
+    "L1Normalize(arrayMap(x -> exp(x), (a - b)::FixedArray(512, Float32)))",
+    "a * arraySum(b)",
+    "d * arraySum(a)",
+    "arrayMap(x -> x / arraySum(a * a), a + b)",
+    "arraySum(r -> arraySum(r), m * 2)",
+    "arraySum(r -> arraySum(x -> x * x, r * b), m * 2)",
+    "arraySum(r -> r[1], m * 2)",
+    "(a + b) - b",
+    "arrayMap(x -> toFloat64(x) * 2, a + b)",
+    "arraySum(arrayMap(x -> x * 2, v))",
+    "arraySum(x -> x > 0, a + b)",
+    "(a + b)::FixedArray(512, Float32)",
+    "L2Distance(a + b, b * 2)",
+    "cosineDistance(s * 2, s)",
+    "arraySum(r -> L2Norm(r), m * 2) + L2Norm(s)",
+    "L2SquaredDistance(a - b, b)",
+    "L2Norm(a * b)",
+    "L2SquaredNorm(d - e)",
+    "cosineDistance(a + b, einsum('jk,j->k', m, [1., 2., 3.]::FixedArray(3, Float32)))",
+    "cosineDistance(d - e, e)",
+    "L1Normalize(arrayMap(x -> exp(x), L2Normalize(a + b)::FixedArray(512, Float32)))",
+    "arraySum(L2Normalize(d))",
+    "a * L2Norm(b)",
+    "arrayMap(r -> L2Distance(r, b), m * 2)",
+    "arrayMap(r -> cosineDistance(r, r * b), m * 2)",
+    "arraySum(r -> arraySum(L2Normalize(r)), m * 2)",
+    "L2Distance(arraySlice(a + b, 2, 300), arraySlice(b, -300))",
+    "L1Normalize(arrayMap(x -> exp(x), arraySlice(d * e, 1, 30)))",
+    "arraySum(r -> arraySum(arraySlice(r, 2)), arraySlice(m * 2, -2))",
+    "L2Distance(a, b)",
+    "L2Distance(a + b, d)",
+    "L2Distance(arrayMap(x -> x * 2, v), v)",
+    "arraySum(arraySlice(a + b, i % 3 + 1))",
+    "arraySum(arraySlice(a, 513))",
+    "arraySum(arraySlice(a, 1, NULL))",
+] -%}
+
+SELECT 'Whether it is one graph';
+{% for query in queries -%}
+{% for fuse in [0, 1] -%}
+SELECT ignore({{ query }}) FROM tensors FORMAT Null SETTINGS max_threads = 1, compile_expressions = 0, fuse_tensor_functions = {{ fuse }}, log_comment = 'graph_{{ "%02d" | format(loop.index0) }}_{{ query | replace("'", "") }}';
+{% endfor -%}
+{% endfor -%}
+SYSTEM FLUSH LOGS query_log;
+SELECT if(functions[1] = functions[2], 'separate', 'graph') AS kind, query
+FROM
+(
+    SELECT substring(log_comment, 10) AS query, arrayMap(x -> x.2, arraySort(groupArray((log_comment, ProfileEvents['FunctionExecute'])))) AS functions
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'graph\_%'
+    GROUP BY query
+)
+ORDER BY ALL;
+
+SELECT 'The same results with and without a graph, except for rounding';
+{% for query in queries -%}
+SELECT arrayMax(arrayMap((x, y) -> abs(x - y) / greatest(1, abs(y)), numbers[1], numbers[2])) < 1e-4, length(numbers[1]) = length(numbers[2]) FROM (SELECT [
+    (SELECT groupArrayArray(arrayFlatten([result])::Array(Float64)) FROM (SELECT {{ query }} AS result FROM tensors ORDER BY i) SETTINGS fuse_tensor_functions = 1),
+    (SELECT groupArrayArray(arrayFlatten([result])::Array(Float64)) FROM (SELECT {{ query }} AS result FROM tensors ORDER BY i) SETTINGS fuse_tensor_functions = 0)] AS numbers);
+{% endfor %}
+SELECT 'Slices with all offsets and lengths';
+{% for offset in [-6, -5, -4, -2, -1, 1, 2, 4, 5] -%}
+SELECT {{ offset }}{% for length in ["", ", 1", ", 3", ", 9", ", -1", ", -3", ", -4", ", 0"] -%}
+, (arraySum(arraySlice(a * 2, {{ offset }}{{ length }})) AS x{{ loop.index }}) = arraySum(arraySlice([2, 4, 8, 16]::Array(Float32), {{ offset }}{{ length }})) ? toString(x{{ loop.index }}) : 'wrong'
+{%- endfor %} FROM (SELECT materialize([1, 2, 4, 8]::FixedArray(4, Float32)) AS a);
+{% endfor %}
+SELECT 'Vectors of zeros, and different sizes';
+{% for fuse in [1, 0] -%}
+SELECT cosineDistance(z * 2, z), arrayAll(x -> isNaN(x), L2Normalize(z * 2)), L2Norm(z * 2) FROM (SELECT a * 0 AS z FROM tensors LIMIT 1) SETTINGS fuse_tensor_functions = {{ fuse }};
+{% endfor -%}
+SELECT L2Distance(a + b, [1]::FixedArray(1, Float32)) FROM tensors FORMAT Null; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT cosineDistance(arraySlice(a + b, 2), b) FROM tensors FORMAT Null; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+
+SELECT arraySum((x, y) -> x * y, a + b, [1., 2.]::FixedArray(2, Float32)) FROM tensors FORMAT Null; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT arraySum((x, y) -> x * y, d + e, [1., 2.]) FROM tensors FORMAT Null; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+
+DROP TABLE tensors;

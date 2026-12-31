@@ -63,12 +63,15 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStreamColumnAccessor.h>
 #include <Functions/grouping.h>
+#include <Functions/TensorGraph.h>
+#include <Functions/TensorLayout.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageProxy.h>
 
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/getOrdinaryFunction.h>
+#include <Interpreters/ExplainedTensorFunctions.h>
 
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -127,6 +130,55 @@ void checkFunctionNodeHasEmptyNullsAction(FunctionNode const & node)
             backQuote(node.getFunctionName()),
             node.getNullsAction() == NullsAction::IGNORE_NULLS ? "IGNORE" : "RESPECT");
 }
+
+#if USE_TENSOR_ENGINE
+
+/// All arguments of a higher-order function except for the lambda function.
+bool areFloat32Tensors(const DataTypes & argument_types, size_t lambda_argument_index)
+{
+    for (size_t i = 0; i < argument_types.size(); ++i)
+        if (i != lambda_argument_index
+            && !(isTensorType(argument_types[i]) && tryGetTensorLayout(argument_types[i])->element_type == TypeIndex::Float32))
+            return false;
+    return true;
+}
+
+enum class LambdaExpressionKind
+{
+    IndependentOfArguments,
+    /// Consists of functions like `plus` and `exp`, which Tensor Engine computes, of the arguments and other numbers.
+    TensorArithmetic,
+    Other,
+};
+
+LambdaExpressionKind getLambdaExpressionKind(const QueryTreeNodePtr & node, const LambdaArgumentsNode & lambda_arguments)
+{
+    checkStackSize();
+
+    if (const auto * column = node->as<ColumnNode>())
+        return column->getColumnSourceOrNull().get() == &lambda_arguments ? LambdaExpressionKind::TensorArithmetic
+                                                                        : LambdaExpressionKind::IndependentOfArguments;
+
+    bool is_independent = true;
+    bool is_arithmetic = true;
+    const auto * function = node->as<FunctionNode>();
+    const auto & children = function ? function->getArguments().getNodes() : node->getChildren();
+    for (const auto & child : children)
+    {
+        if (!child)
+            continue;
+        const auto kind = getLambdaExpressionKind(child, lambda_arguments);
+        is_independent &= kind == LambdaExpressionKind::IndependentOfArguments;
+        is_arithmetic &= kind != LambdaExpressionKind::Other;
+    }
+    if (is_independent)
+        return LambdaExpressionKind::IndependentOfArguments;
+    if (is_arithmetic && function && function->getFunction() && !tryGetElementwiseTensorOperation(function->getFunctionName()).empty())
+        return LambdaExpressionKind::TensorArithmetic;
+    return LambdaExpressionKind::Other;
+}
+
+#endif
 
 /** The number of arguments of `function_name` when it is a `groupConcat` alias, possibly with combinators,
   * called with the separator as its second argument. Nothing for any other name.
@@ -2414,8 +2466,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     && !UserDefinedExecutableFunctionFactory::has(name, scope.context);
             };
 
+#if USE_TENSOR_ENGINE
+            const bool is_only_described = scope.context->getExplainedSubqueries() && callsTensorEngine(*new_exists_argument);
+#else
+            const bool is_only_described = false;
+#endif
+
             /// Under a local outer `LIMIT 0` the IN set is never built, while the scalar subquery would run during analysis.
-            if (only_analyze || !scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery]
+            if (only_analyze || is_only_described || !scope.context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery]
                 || isExistsResultDiscardedByLimitZero(scope, function_node_ptr.get(), is_builtin_function))
             {
                 /// Rewrite EXISTS (subquery) into 1 IN (SELECT 1 FROM (subquery) LIMIT 1).
@@ -3697,7 +3755,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & function_lambda_argument_index : function_lambda_arguments_indexes)
         {
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
-            auto lambda_to_resolve = lambda_argument->clone();
+
+            /** A lambda that is written in place and that nothing else refers to is resolved without a copy, because
+              * copies of nested lambdas take quadratic time. The references are this argument and `resolved_expressions`.
+              * A lambda with an alias or from another place can be used again, so its original must not change.
+              */
+            const bool is_used_once = lambda_argument->hasOriginalAST() && !lambda_argument->hasAlias() && lambda_argument.use_count() <= 2;
+            auto lambda_to_resolve = is_used_once ? lambda_argument : lambda_argument->clone();
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
             validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
 
@@ -3770,6 +3834,20 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                 lambda_to_resolve_typed.getExpression() = lambda_list_node_result->getNodes().front();
             }
+
+#if USE_TENSOR_ENGINE
+            /// The numbers of a tensor keep their type, like in arithmetic with a tensor and a number: `arrayMap(x -> x * 2, tensor)`
+            /// has the type of `tensor * 2`, although the product of `Float32` and an integer is `Float64`.
+            if (function->getName() == "arrayMap"
+                && areFloat32Tensors(argument_types, function_lambda_argument_index)
+                && WhichDataType(lambda_to_resolve_typed.getExpression()->getResultType()).isFloat64()
+                && getLambdaExpressionKind(lambda_to_resolve_typed.getExpression(), lambda_to_resolve_typed.getArguments())
+                    == LambdaExpressionKind::TensorArithmetic)
+            {
+                lambda_to_resolve_typed.getExpression()
+                    = createCastFunction(lambda_to_resolve_typed.getExpression(), make_intrusive<DataTypeFloat32>(), scope.context);
+            }
+#endif
 
             if (arguments_projection_names.at(function_lambda_argument_index) == PROJECTION_NAME_PLACEHOLDER)
             {
@@ -3884,6 +3962,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
         else
             function_base = function->build(argument_columns);
+
+#if USE_TENSOR_ENGINE
+        if (scope.context->getExplainedSubqueries())
+            function_base = describeOnly(std::move(function_base), argument_columns);
+#endif
 
         /// Disable constant folding for ASOF JOIN ON expressions.
         /// In ASOF JOIN, comparison functions like >= or <= are not evaluated normally.

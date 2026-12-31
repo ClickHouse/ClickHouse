@@ -1,0 +1,71 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs Tensor Engine
+
+-- A loop of Tensor Engine with `Int8` matrices, matrices selected by the largest elements, given tokens, and names for values.
+
+SET allow_experimental_fixed_array_type = 1;
+
+DROP TABLE IF EXISTS prompts;
+CREATE TABLE prompts (id UInt32, toks Array(UInt32), h FixedArray(32, Float32)) ENGINE = Memory;
+INSERT INTO prompts SELECT number, arrayMap(i -> (number * 5 + i * 3) % 9, range(1 + number % 3)), arrayMap(x -> cos(number + x), range(32)) FROM numbers(7);
+
+{% set constants = "WITH arrayMap(t -> arrayMap(x -> toInt8(cityHash64(t, x) % 255 - 127), range(32)), range(9))::FixedArray(9, 32, Int8) AS emb,
+    arrayMap(x -> arrayMap(t -> toInt8(cityHash64(x, t, 1) % 255 - 127), range(9)), range(32))::FixedArray(32, 9, Int8) AS un,
+    arrayMap(t -> 0.004 + t / 10000, range(9))::FixedArray(9, Float32) AS scale,
+    arrayMap(x -> arrayMap(e -> toInt8(cityHash64(x, e, 2) % 255 - 127), range(5)), range(32))::FixedArray(32, 5, Int8) AS router,
+    arrayMap(e -> arrayMap(x -> arrayMap(f -> toInt8(cityHash64(e, x, f, 3) % 255 - 127), range(4)), range(32)), range(5))::FixedArray(5, 32, 4, Int8) AS up,
+    arrayMap(e -> arrayMap(f -> arrayMap(x -> toInt8(cityHash64(e, x, f, 4) % 255 - 127), range(32)), range(4)), range(5))::FixedArray(5, 4, 32, Int8) AS down,
+    arrayMap(e -> arrayMap(f -> 0.001 + (e + f) / 10000, range(4)), range(5))::FixedArray(5, 4, Float32) AS up_scale" -%}
+
+{# The two chosen experts, weighted by their logits #}
+{% macro experts(x) -%}
+arrayMap(l -> arrayMap(c -> einsum('c,cx->x', arrayMap(z -> 1 / (1 + exp(-z)), arrayMap(i -> l[i], c)),
+        einsum('cf,cfx->cx', einsum('x,cxf->cf', {{ x }}, arrayMap(i -> up[i], c)) * arrayMap(i -> up_scale[i], c), arrayMap(i -> down[i], c)) * 0.01),
+    [arrayTopK((e, v) -> v, 2, range(1, 6), l)::FixedArray(2, UInt32)])[1], [einsum('x,xe->e', {{ x }}, router) * 0.01])[1]
+{%- endmacro -%}
+{% set token = "if(given = 4294967295, s.1, given)::UInt32" -%}
+{% set queries = [
+    ("Int8 matrix", "arrayFold((s, i) -> (arrayMap(z -> 1 / (1 + exp(-z)), einsum('t,xt->x', einsum('x,xt->t', s.1, un) * scale, un::FixedArray(32, 9, Float32)) * 0.01), s.2), range(10), (h, toks))"),
+    ("experts", "arrayFold((s, i) -> (arrayMap(z -> 1 / (1 + exp(-z)), " ~ experts("s.1") ~ "), s.2), range(3), (h, toks))"),
+    ("given tokens", "arrayFold((s, given, following) -> if(has([3, 7]::Array(UInt32), s.1), s,
+        arrayMap(token -> arrayMap(x -> arrayMap(logits -> (if(following = 4294967295, (indexOf(logits, arrayMax(logits)) - 1)::UInt32, 1::UInt32), arrayPushBack(s.2, token)::Array(UInt32), x),
+            [einsum('x,xt->t', x, un) * scale])[1], [arrayMap(z -> 1 / (1 + exp(-z)), emb[token + 1]::FixedArray(32, Float32) * scale[token + 1] + s.3)])[1], [" ~ token ~ "])[1]),
+        arrayConcat(toks, arrayWithConstant(6, 4294967295::UInt32))::Array(UInt32), arrayConcat(arrayPopFront(toks), arrayWithConstant(7, 4294967295::UInt32))::Array(UInt32), (1::UInt32, []::Array(UInt32), h))"),
+] -%}
+SELECT 'The same results as without the loop, except for rounding';
+{% for name, query in queries -%}
+SELECT '{{ name }}', count(), sum(length(numbers[1])), countIf(length(numbers) != 2 OR length(numbers[1]) != length(numbers[2]) OR arrayExists((x, y) -> NOT abs(x - y) < 1e-4, numbers[1], numbers[2]))
+FROM
+(
+    SELECT id, groupArray(arrayMap(x -> toFloat64(x), extractAll(result, '-?[0-9]+(?:\\.[0-9]+)?(?:e-?[0-9]+)?'))) AS numbers
+    FROM
+    (
+{% for fuse in [1, 0] %}        SELECT * FROM ({{ constants }} SELECT id, toString({{ query }}) AS result FROM prompts SETTINGS fuse_tensor_functions = {{ fuse }}){{ " UNION ALL" if not loop.last }}
+{% endfor %}    )
+    GROUP BY id
+);
+{% endfor -%}
+
+SELECT 'What is computed as a loop';
+{% for name, query in queries -%}
+{% for fuse in [0, 1] -%}
+{{ constants }} SELECT ignore({{ query }}) FROM prompts FORMAT Null SETTINGS max_threads = 1, compile_expressions = 0, fuse_tensor_functions = {{ fuse }}, log_comment = 'array_fold_int8_{{ fuse }}_{{ name }}';
+{% endfor -%}
+{% endfor -%}
+SYSTEM FLUSH LOGS query_log;
+SELECT if(functions[2] < functions[1] * 0.8, 'loop', 'fold'), name
+FROM
+(
+    SELECT substring(log_comment, 19) AS name, arrayMap(x -> x.2, arraySort(groupArray((log_comment, ProfileEvents['FunctionExecute'])))) AS functions
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'array\\_fold\\_int8\\_%'
+    GROUP BY name
+)
+ORDER BY ALL;
+
+SELECT 'Elements are not rounded to 8 bits for an Int8 matrix';
+{{ constants }}, arrayMap(t -> arraySum(x -> toFloat64(h[x + 1]) * un[x + 1][t + 1], range(32)), range(9)) AS exact
+SELECT max(arrayMax((a, b) -> abs(a - b), arrayFold((s, i) -> (s.1, einsum('x,xt->t', s.1, un)), [1], (h, materialize([0, 0, 0, 0, 0, 0, 0, 0, 0]::FixedArray(9, Float32)))).2, exact)) < 0.001
+FROM prompts;
+
+DROP TABLE prompts;
