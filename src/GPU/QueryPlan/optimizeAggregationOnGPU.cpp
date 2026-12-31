@@ -88,8 +88,9 @@ const AggregatingStep * aggregationOnDevice(const QueryPlan::Node & node, const 
         || !aggregating->getGroupBySortDescription().empty() || aggregating->explicitSortingRequired())
         return nullptr;
 
-    const Aggregator::Params & params = aggregating->getParams();
-    if (params.aggregates.empty() || params.only_merge || params.overflow_row || params.max_rows_to_group_by != 0)
+    const auto & description = aggregating->getDescription();
+    if (description.aggregates.empty() || description.only_merge || description.overflow_row
+        || aggregating->getSettings().max_rows_to_group_by != 0)
         return nullptr;
 
     return aggregating;
@@ -523,7 +524,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     if (settings.force_use_projection || !settings.force_projection_name.empty())
         GPU_AGGREGATION_REFUSE("the query insists on using a projection");
 
-    const Aggregator::Params & params = aggregating->getParams();
+    const Aggregator::Params params = aggregating->makeAggregatorParams();
     const auto aggregations = gpuAggregationsOf(params);
     if (!aggregations)
         GPU_AGGREGATION_REFUSE("an aggregate the device does not compute on its own");

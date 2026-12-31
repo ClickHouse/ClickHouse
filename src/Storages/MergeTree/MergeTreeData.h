@@ -1408,6 +1408,7 @@ public:
         const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr context) const;
 
     /// A pending `CLEAR COLUMN` is applied when the part is read, so no unfinished mutation ahead of it may read the column.
+    /// The same holds for an ALTER that takes away an array of a `Nested` whose sizes another member may need.
     void checkAlterDoesntReorderInProgressMutationReads(
         const AlterCommands & commands,
         const std::map<std::string, MutationCommands> & unfinished_mutations,
@@ -2418,7 +2419,8 @@ protected:
         bool allow_empty_sorting_key,
         bool allow_nullable_key_,
         ContextPtr local_context,
-        const MergeTreeSettings * alter_effective_settings = nullptr) const;
+        const MergeTreeSettings * alter_effective_settings = nullptr,
+        bool is_projection = false) const;
 
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }
