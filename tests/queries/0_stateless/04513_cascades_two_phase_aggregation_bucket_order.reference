@@ -10,3 +10,4 @@
 0
 6000	6000	6000
 6000	6000	6000
+a task flushes several streams:	1	they are merged by bucket:	1

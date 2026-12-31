@@ -28,18 +28,21 @@ for off in 0 1000000 2000000; do
         SELECT number % 50, number + ${off} FROM numbers(200000)"
 done
 
+# Both windows use one sort. The second one stays above the gather, so the gather has to merge the streams of the
+# partitioned sort.
 WINDOW_QUERY="
-    SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s
+    SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s,
+        sum(v) OVER (PARTITION BY a ORDER BY v ROWS BETWEEN 3 PRECEDING AND CURRENT ROW) AS s_last_rows
     FROM t_window_partition_order ORDER BY a, v"
 
 # Without this check the comparison below passes vacuously if make_distributed_plan ever declines
 # the query (both runs would be local). A substring check, not a plan snapshot, to stay robust against
 # unrelated plan changes.
-plan=$($CLICKHOUSE_CLIENT --max_threads 8 --query "EXPLAIN ${WINDOW_QUERY}" \
+plan=$($CLICKHOUSE_CLIENT --max_threads 12 --max_threads_min_free_memory_per_thread 0 --query "EXPLAIN ${WINDOW_QUERY}" \
     --make_distributed_plan 1 --optimize_read_in_order 0 --enable_parallel_replicas 0 \
     --distributed_plan_execute_locally 1 --distributed_plan_max_rows_to_broadcast 0 \
-    --enable_join_runtime_filters 0 --distributed_plan_default_shuffle_join_bucket_count 8 \
-    --distributed_plan_default_reader_bucket_count 8)
+    --enable_join_runtime_filters 0 --distributed_plan_default_shuffle_join_bucket_count 4 \
+    --distributed_plan_default_reader_bucket_count 4)
 if ! echo "${plan}" | grep -q "GatherExchange"; then
     echo "FAIL: the query did not produce a distributed plan:"
     echo "${plan}"
@@ -50,11 +53,16 @@ distributed_file="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_distributed.t
 
 $CLICKHOUSE_CLIENT --max_threads 8 --query "${WINDOW_QUERY} SETTINGS make_distributed_plan = 0" > "$reference_file"
 
-$CLICKHOUSE_CLIENT --max_threads 8 --query "${WINDOW_QUERY}" \
+# The four local tasks of a stage share `max_threads`, so each of them sorts in three streams. Without
+# `max_threads_min_free_memory_per_thread = 0` a server with little free memory would lower `max_threads`.
+# Small blocks make the streams of a task interleave if they are not merged.
+query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_${RANDOM}${RANDOM}"
+$CLICKHOUSE_CLIENT --max_threads 12 --max_threads_min_free_memory_per_thread 0 --max_block_size 8192 \
+    --query_id "$query_id" --log_processors_profiles 1 --query "${WINDOW_QUERY}" \
     --make_distributed_plan 1 --optimize_read_in_order 0 --enable_parallel_replicas 0 \
     --distributed_plan_execute_locally 1 --distributed_plan_max_rows_to_broadcast 0 \
-    --enable_join_runtime_filters 0 --distributed_plan_default_shuffle_join_bucket_count 8 \
-    --distributed_plan_default_reader_bucket_count 8 --distributed_plan_fallback_to_local_execution 0 > "$distributed_file"
+    --enable_join_runtime_filters 0 --distributed_plan_default_shuffle_join_bucket_count 4 \
+    --distributed_plan_default_reader_bucket_count 4 --distributed_plan_fallback_to_local_execution 0 > "$distributed_file"
 
 if cmp -s "$reference_file" "$distributed_file"; then
     echo "OK"
@@ -67,5 +75,18 @@ else
 fi
 
 rm -f "$reference_file" "$distributed_file"
+
+# The comparison above proves nothing if every task sends the rows of one stream only.
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS processors_profile_log"
+$CLICKHOUSE_CLIENT --query "
+    SELECT if(max(streams_with_rows) > 1, 'OK', 'FAIL: no task merges several streams for the gather')
+    FROM
+    (
+        SELECT countIf(name = 'WindowTransform' AND output_rows > 0) AS streams_with_rows
+        FROM system.processors_profile_log
+        WHERE event_date >= yesterday() AND initial_query_id = '$query_id'
+        GROUP BY query_id
+        HAVING countIf(name = 'MergingSortedTransform' AND plan_step_name = 'GatherSend') > 0
+    )"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE t_window_partition_order"
