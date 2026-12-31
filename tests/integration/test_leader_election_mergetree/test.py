@@ -1006,6 +1006,25 @@ def part_objects(uuid, part_name):
     ]
 
 
+def object_exists(key):
+    return any(
+        obj.object_name == key
+        for obj in cluster.minio_client.list_objects(cluster.minio_bucket, key)
+    )
+
+
+def reader_file_etags(uuid):
+    """The ETags of the reader files of the table, which their nodes rewrite at every heartbeat."""
+    marker = f"{uuid}/leader_election_readers/"
+    return {
+        obj.object_name: obj.etag
+        for obj in cluster.minio_client.list_objects(
+            cluster.minio_bucket, "", recursive=True
+        )
+        if marker in obj.object_name
+    }
+
+
 def test_follower_query_keeps_outdated_parts(started_cluster):
     """
     The leader does not see the queries of the other nodes, so it used to remove the source parts of a
@@ -1092,17 +1111,46 @@ def test_follower_query_keeps_outdated_parts(started_cluster):
             assert _wait_until(lambda: follower_active_parts() == merged_parts), (
                 f"The follower never saw the merged part: {follower_active_parts()}"
             )
-            time.sleep(10)
 
+            # The original keys: the removal renames a part directory before it removes the files, and then
+            # `part_objects` does not find the part anymore.
+            source_objects = {}
             for part in source_parts:
-                assert part_objects(uuid, part), (
+                source_objects[part] = part_objects(uuid, part)
+                assert source_objects[part], (
                     f"Part {part} was removed from the storage while a query on the follower reads it"
                 )
-            kept = leader.query(
-                f"SELECT name, removal_state FROM system.parts WHERE table = '{table}' AND NOT active ORDER BY name"
+
+            def kept_parts():
+                return leader.query(
+                    f"SELECT name, removal_state FROM system.parts WHERE table = '{table}' AND NOT active ORDER BY name"
+                )
+
+            # Wait until the leader keeps the parts for the follower and the reader file of the follower was
+            # rewritten for longer than the session timeout (6 s at a heartbeat of 2 s): the file of a live
+            # node does not expire. The parts must stay on the storage all that time.
+            state = {"etags": reader_file_etags(uuid), "renewals": 0}
+
+            def parts_kept_past_session_timeout():
+                for part, keys in source_objects.items():
+                    assert all(object_exists(key) for key in keys), (
+                        f"Part {part} was removed from the storage while a query on the follower reads it"
+                    )
+                etags = reader_file_etags(uuid)
+                if etags != state["etags"]:
+                    state["renewals"] += 1
+                    state["etags"] = etags
+                kept = kept_parts()
+                return (
+                    state["renewals"] >= 4
+                    and [line.split("\t")[0] for line in kept.splitlines()] == source_parts
+                    and all("other servers" in line for line in kept.splitlines())
+                )
+
+            assert _wait_until(parts_kept_past_session_timeout), (
+                f"The leader did not keep the parts for the follower: {kept_parts()}, "
+                f"{state['renewals']} renewals of the reader files"
             )
-            assert [line.split("\t")[0] for line in kept.splitlines()] == source_parts, kept
-            assert all("other servers" in line for line in kept.splitlines()), kept
         finally:
             follower.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
             thread.join(timeout=300)
@@ -1118,9 +1166,9 @@ def test_follower_query_keeps_outdated_parts(started_cluster):
             == "0"
         ), "The source parts were not removed after the query on the follower had finished"
         # `system.parts` stops showing a part when the cleanup takes it, before its files are removed.
-        for part in source_parts:
+        for part, keys in source_objects.items():
             assert _wait_until(
-                lambda part=part: not part_objects(uuid, part)
+                lambda keys=keys: not any(object_exists(key) for key in keys)
             ), f"The objects of part {part} are left on the storage"
     finally:
         for node in (node1, node2):
