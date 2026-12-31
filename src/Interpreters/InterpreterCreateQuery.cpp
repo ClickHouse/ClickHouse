@@ -3883,9 +3883,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// We should lock UUID on CREATE query (because for ATTACH it must be already locked previously).
     /// But ATTACH without create.attach_short_syntax flag works like CREATE actually, that's why we check it.
-    /// If definitions are read on demand, the UUID of a permanently detached table was not known before this query.
+    /// If definitions are read on demand, the UUID of a permanently detached table was not known before this query,
+    /// and another table can have the same UUID: then taking the lock throws.
     bool need_lock_uuid = !create.attach_short_syntax
-        || (database->readsDefinitionsOnDemand() && create.uuid != UUIDHelpers::Nil && !DatabaseCatalog::instance().hasUUIDMapping(create.uuid));
+        || (database->readsDefinitionsOnDemand() && create.uuid != UUIDHelpers::Nil
+            && (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid) || DatabaseCatalog::instance().tryGetByUUID(create.uuid).second));
     TemporaryLockForUUIDDirectory uuid_lock;
     if (need_lock_uuid)
         uuid_lock = TemporaryLockForUUIDDirectory{create.uuid};

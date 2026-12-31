@@ -50,6 +50,18 @@ definitions read: 9
 definitions read: 0
 t	1	1
 definitions read: 1
+-- a failed load is tried again
+0
+definitions read: 2
+-- a table that cannot be loaded can be detached
+7
+definitions read: 10
+0
+definitions read: 3
+-- system.dictionaries reads only what the filter needs
+definitions read: 0
+dict
+definitions read: 1
 -- a broken definition
 1
 definitions read: 0

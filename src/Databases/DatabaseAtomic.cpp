@@ -162,12 +162,17 @@ void DatabaseAtomic::attachTable(ContextPtr /* context_ */, const String & name,
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::attachTable");
     chassert(relative_table_path != data_path && !relative_table_path.empty());
+    const bool on_demand = readsDefinitionsOnDemand();
     DetachedTables not_in_use;
     std::lock_guard lock(mutex);
     createDirectoriesUnlocked();
     not_in_use = cleanupDetachedTables();
     auto table_id = table->getStorageID();
     assertDetachedTableNotInUse(table_id.uuid);
+    /// If definitions are read on demand, two of them can have the same UUID, and their tables can be attached concurrently.
+    if (on_demand && table_id.hasUUID() && DatabaseCatalog::instance().tryGetByUUID(table_id.uuid).second)
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot attach table {}: its UUID {} is used by another table",
+            table_id.getFullTableName(), table_id.uuid);
     DatabaseOrdinary::attachTableUnlocked(name, table);
     table_name_to_path.emplace(std::make_pair(name, relative_table_path));
 }
@@ -252,15 +257,28 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
 ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name) const
 {
     LoadTaskPtr task;
+    bool on_demand = false;
     {
         std::lock_guard lock(mutex);
-        auto it = load_table.find(name);
-        if (it == load_table.end())
-            return nullptr;
-        task = it->second;
+        if (auto it = load_table.find(name); it != load_table.end())
+        {
+            task = it->second;
+        }
+        else
+        {
+            task = tryGetOnDemandTaskUnlocked(name);
+            on_demand = true;
+        }
     }
 
+    if (!task)
+        return nullptr;
+
     waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw*/ true);
+
+    /// Such a task also ends without a table if the table was permanently detached after the tables were listed.
+    if (on_demand && (*task->goals().begin())->status() != LoadStatus::FAILED)
+        return nullptr;
 
     {
         std::lock_guard lock(mutex);

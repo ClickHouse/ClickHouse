@@ -144,6 +144,10 @@ protected:
     /// Shared by detachTableUnlocked and the Atomic rename detach path (issue #91777).
     void eraseAsyncLoadState(const String & table_name) TSA_REQUIRES(mutex);
 
+    /// If definitions are read on demand, returns the task that loads the table, or nullptr if there is no such table.
+    /// A failed task is returned as it is, the load is not tried again.
+    LoadTaskPtr tryGetOnDemandTaskUnlocked(const String & table_name) const TSA_REQUIRES(mutex);
+
     virtual void commitAlterTable(
         const StorageID & table_id,
         const String & table_metadata_tmp_path,

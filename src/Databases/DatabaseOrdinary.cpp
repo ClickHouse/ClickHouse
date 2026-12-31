@@ -485,7 +485,9 @@ void DatabaseOrdinary::parseTableMetadata(
             {
                 /// A bit tricky way to distinguish ATTACH DATABASE and server startup (actually it's "force_attach" flag).
                 /// When attaching a database with a read-only disk, the UUIDs do not exist, we add them manually.
-                if (is_startup || (db_disk->isReadOnly() && !DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid)))
+                if (is_startup
+                    || ((db_disk->isReadOnly() || readsDefinitionsOnDemand())
+                        && !DatabaseCatalog::instance().hasUUIDMapping(create_query->uuid)))
                 {
                     /// Server is starting up. Lock UUID used by permanently detached table.
                     DatabaseCatalog::instance().addUUIDMapping(create_query->uuid);
@@ -1004,6 +1006,14 @@ LoadTaskPtr DatabaseOrdinary::getStartupTaskUnlocked(const String & table_name, 
         task = makeLoadTask(getContext()->getAsyncLoader(), {job});
     }
     return task;
+}
+
+LoadTaskPtr DatabaseOrdinary::tryGetOnDemandTaskUnlocked(const String & table_name) const
+{
+    auto it = startup_table.find(table_name);
+    if (!on_demand_loading_mode || it == startup_table.end())
+        return nullptr;
+    return it->second ? it->second : getStartupTaskUnlocked(table_name, it->second);
 }
 
 void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStrictnessLevel mode)

@@ -79,8 +79,38 @@ writer "DETACH TABLE db.t PERMANENTLY"
 reader "SHOW TABLES FROM db LIKE 't'"
 reader "SELECT table, is_permanently, uuid != toUUID('00000000-0000-0000-0000-000000000000') FROM system.detached_tables WHERE database = 'db'"
 
+dst_sql=$(find "${work_dir}/meta" -name 'dst.sql')
+cp "${dst_sql}" "${work_dir}/dst.saved"
+
+# The definition can be parsed, but the table cannot be loaded.
+function use_unknown_type_in_dst()
+{
+    sed -i 's/UInt64/UInt65/' "${dst_sql}"
+}
+
+echo '-- a failed load is tried again'
+use_unknown_type_in_dst
+reader "
+SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+SELECT * FROM file('${work_dir}/dst.saved', RawBLOB) INTO OUTFILE '${dst_sql}' TRUNCATE FORMAT RawBLOB;
+SELECT count() FROM db.dst"
+
+echo '-- a table that cannot be loaded can be detached'
+use_unknown_type_in_dst
+reader "
+DETACH TABLE db.dst;
+SELECT uniqExact(table) FROM system.columns WHERE database = 'db'"
+reader "
+SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+DETACH TABLE db.dst;
+EXISTS TABLE db.dst"
+
+echo '-- system.dictionaries reads only what the filter needs'
+reader "SELECT name FROM system.dictionaries WHERE database = 'default'"
+reader "SELECT name FROM system.dictionaries WHERE database = 'db' AND name = 'dict'"
+
 echo '-- a broken definition'
-find "${work_dir}/meta" -name 'dst.sql' -exec sh -c 'echo garbage > "$1"' _ {} \;
+echo garbage > "${dst_sql}"
 reader "SELECT 1"
 reader "SELECT * FROM db.dst"
 reader "DETACH DATABASE db; SELECT count() FROM system.databases WHERE name = 'db'"
