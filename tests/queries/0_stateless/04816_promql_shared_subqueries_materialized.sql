@@ -109,7 +109,31 @@ FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'sum(rate(m[20]))
 SELECT '-- subqueries referenced once stay inlined: a binary operator reads each of its two operands once, nothing is materialized';
 SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
        countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
+FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) / on (dc) count by (dc) (n)', 130));
+
+SELECT '-- an operand repeated in a binary operator is converted once: the samples table is read once, its grid is materialized';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
 FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'sum by (dc) (m) / on (dc) count by (dc) (m)', 130));
+
+SELECT '-- a repeated rate() is converted once: the samples table is read once, its grid is materialized';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20]) + rate(m[20])', 100, 130, 10));
+
+SELECT '-- a rate() repeated under an aggregation, which removes `__name__`, and bare is also read once';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'rate(m[20]) / on (dc) group_left () max by (dc) (rate(m[20])) + rate(m[20])', 100, 130, 10));
+
+SELECT '-- a selector with `@` is read once, both where it is repeated over the range and under max(), which is repeated itself';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
+FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'm @ 130 * time() + m @ 130 + on () group_left () max(m @ 130)', 100, 130, 10));
+
+SELECT '-- a selector repeated in both sides of `or` and in label functions is read once (`or` already materializes its left side)';
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads
+FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus', 'max by (dc, w) (label_replace(m, "w", "$1", "host", "(.*)")) or label_join(m, "w", "/", "host")', 130));
 
 -- The streaming topk plan reads its operand grid twice (the group-selecting aggregation and the join
 -- masking the non-selected values), so the grid is materialized and the samples table is read once.
@@ -117,6 +141,13 @@ SELECT '-- topk: the operand grid is read by two steps, so it is materialized; o
 SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
        countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
 FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus', 'topk(2, last_over_time(m[10]))', 100, 130, 10));
+
+SELECT '-- or, range: the materialized left side is read inside an IN set built at runtime';
+SELECT count() FROM numbers(5) WHERE number IN (SELECT length(samples) FROM prometheusQueryRange('prometheus', 'last_over_time(m[10]) or last_over_time(n[10])', 100, 130, 10));
+SELECT count() FROM system.one WHERE exists((SELECT * FROM prometheusQueryRange('prometheus', 'last_over_time(m[10]) or last_over_time(n[10])', 100, 130, 10))) SETTINGS execute_exists_as_scalar_subquery = 0;
+SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.samples.%') AS samples_table_reads,
+       countIf(explain LIKE '%MaterializingCTEs%') > 0 AS uses_materialized_cte
+FROM (EXPLAIN SELECT count() FROM numbers(5) WHERE number IN (SELECT length(samples) FROM prometheusQueryRange('prometheus', 'last_over_time(m[10]) or last_over_time(n[10])', 100, 130, 10)));
 
 SELECT '-- explicitly disabling the setting restores the inlined plan: the left side of `or` is read twice again';
 SET enable_materialized_cte = 0;

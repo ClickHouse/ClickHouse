@@ -5,4 +5,5 @@
 [[(1,2),(3,4)]]	Polygon
 [(1,2),(3,4)]	Ring
 [(1,2),(3,4)]	MultiPoint
+[(1,2),[(3,4),(5,6)]]	GeometryCollection
 \N	None

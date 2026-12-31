@@ -220,6 +220,16 @@ bool lowCardinalityStringArgumentHasRepeatedValues(const ColumnsWithTypeAndName 
 
 }
 
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs)
+{
+    if (!lhs.dependsOnArgumentNames() && !rhs.dependsOnArgumentNames())
+        return true;
+
+    auto lhs_names = lhs.getUsedArgumentNames();
+    auto rhs_names = rhs.getUsedArgumentNames();
+    return lhs_names && rhs_names && *lhs_names == *rhs_names;
+}
+
 bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) const
 {
     return useDefaultImplementationForNulls() && isNullableOrLowCardinalityNullable(result_type);
@@ -396,7 +406,12 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
         const bool result_is_nullable = result_type->isNullable();
 
-        if (!result_is_nullable)
+        /// A function that declines execution on default arguments can throw for the value behind a NULL, so it is not executed
+        /// on the rows with NULL. Their result is NULL, or the default if the result type cannot be `Nullable`.
+        const bool must_filter_null_rows
+            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
+
+        if (!result_is_nullable && !must_filter_null_rows)
         {
             /// The result type cannot be Nullable (e.g. `Array`, `Tuple`, `Map`).
             /// The framework convention here is `f(default(input))` for null rows: the function
@@ -411,18 +426,6 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
             return executeWithoutLowCardinalityColumns(patched_columns, temporary_result_type, input_rows_count, dry_run);
         }
-
-        /// A function that declines execution on default arguments must not be executed on the rows
-        /// behind a NULL either. `createBlockWithNestedColumns` does not overwrite those rows, so the
-        /// nested column keeps whatever it holds there - for a column that was built as `Nullable`
-        /// from the start that is the type's default value - and a function that throws on it fails
-        /// on entirely valid data, e.g. `parseDateTime` over a `Nullable(String)` containing a NULL.
-        /// The result for those rows is masked out by [[wrapInNullable]] anyway, so filter them out
-        /// before executing instead. This is only needed when the input really contains a NULL: an
-        /// argument that is `Nullable` but has no NULL in it keeps every regular path, including the
-        /// numeric fast path below.
-        const bool must_filter_null_rows
-            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
 
         bool all_columns_constant = true;
         bool all_numeric_types = true;
@@ -537,8 +540,16 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 col.column = col.column->filter(filter_mask, rows_without_nulls);
 
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, rows_without_nulls, dry_run);
+
+            /// Without a null map the filtered out rows are visible, and `ColumnConst::expand` would repeat the constant in them.
+            if (!result_is_nullable)
+                res = res->convertToFullColumnIfConst();
+
             auto mutable_res = IColumn::mutate(std::move(res));
             mutable_res->expand(filter_mask, false);
+
+            if (!result_is_nullable)
+                return mutable_res;
 
             auto new_res = wrapInNullable(std::move(mutable_res), std::move(result_null_map));
             return new_res;
@@ -819,7 +830,10 @@ ColumnPtr IExecutableFunction::execute(
         {
             /// Replace replicated columns to their filtered nested columns.
             if (typeid_cast<const ColumnReplicated *>(argument.column.get()))
-                argument.column = nested_columns[col_idx++];
+            {
+                argument.column = nested_columns[col_idx];
+                ++col_idx;
+            }
             /// Change size for constants.
             else if (const auto * column_const = checkAndGetColumn<ColumnConst>(argument.column.get()))
                 argument.column = ColumnConst::create(column_const->getDataColumnPtr(), nested_column_size);
@@ -1077,7 +1091,7 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     return base;
 }
 
-void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments [[maybe_unused]]) const
+void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments) const
 {
     checkNumberOfArguments(arguments.size());
     getLambdaArgumentTypesImpl(arguments);
@@ -1108,10 +1122,8 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         {
             Block nested_columns = createBlockWithNestedColumns(arguments);
             auto return_type = getReturnTypeImpl(ColumnsWithTypeAndName(nested_columns.begin(), nested_columns.end()));
-            /// If the return type cannot be Nullable (e.g. Array, Tuple, Map),
-            /// return it as-is. For null input rows, the function will be evaluated
-            /// over the default values of the nested column and produce the corresponding default result
-            /// (e.g. an empty array), instead of failing the type check.
+            /// If the return type cannot be Nullable (e.g. Array, Map), return it as-is, instead of failing the type check.
+            /// `defaultImplementationForNulls` defines the result for the rows with NULL.
             return makeNullableSafe(return_type);
         }
     }
@@ -1448,9 +1460,12 @@ bool isConstantArgument(const ColumnWithTypeAndName & argument)
     return argument.column && isColumnConst(*argument.column);
 }
 
+/// A constant of a type with an implicit time zone, e.g. `toDateTime(0)`, has the time zone of the context that created it.
+/// The types are compared by the caller: `hasSameResultFor` allows other `Nullable` and `LowCardinality` wrappers.
 bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
 {
-    return isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
+    return haveSameImplicitTimeZones(*argument.type, *other_argument.type)
+        && isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
 }
 
 /// The same types and the same constants.
