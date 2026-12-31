@@ -56,6 +56,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Parsers/parseQuery.h>
@@ -1895,6 +1896,10 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     }
 
     if (!src_storage)
+        return {};
+
+    const auto * src_table_expression = getTableExpression(select.list_of_selects->children.at(0)->as<ASTSelectQuery &>(), 0);
+    if (src_table_expression && src_table_expression->stream_settings)
         return {};
 
     /// The shards insert into the underlying table, which does not push to the views of this table.
