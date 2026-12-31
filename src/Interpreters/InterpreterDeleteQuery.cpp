@@ -177,6 +177,14 @@ BlockIO InterpreterDeleteQuery::execute()
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DELETE ... IN PARTITION is not supported for table {}", table->getStorageID().getFullTableName());
 
+        /// The deletion is executed here also with `ON CLUSTER`, which is not dispatched to the hosts on this path.
+        /// So the checks that are left above to the dispatch to the hosts are done here.
+        if (!delete_query.cluster.empty())
+        {
+            checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
+            checkNoRowPolicyForMutatedTable(table_id.database_name, table_id.table_name, getContext());
+        }
+
         /// Convert to MutationCommand
         MutationCommands mutation_commands;
         MutationCommand mut_command;

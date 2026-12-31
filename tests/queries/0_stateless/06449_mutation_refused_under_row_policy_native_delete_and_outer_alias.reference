@@ -1,0 +1,14 @@
+--- a table that deletes by itself, with ON CLUSTER
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+1	visible
+2	hidden
+--- a subquery uses an alias defined outside of it
+1	on cluster
+1	replicated alter
+--- a subquery with an alias defined outside of it reads a restricted table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+1	on cluster
+1	replicated alter

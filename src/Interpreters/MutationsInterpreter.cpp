@@ -51,6 +51,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <DataTypes/NestedUtils.h>
@@ -332,12 +333,32 @@ void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const St
     visitor.visit(ast);
 
     /// The outermost subqueries, and the tables on the right side of `IN` as subqueries that read them.
-    ASTs subqueries;
-    const auto collect = [&](const ASTPtr & node, const auto & self) -> void
+    /// A subquery may refer to an alias defined outside of it in the same command, as in
+    /// `WHERE (1 AS a) IN (SELECT number FROM numbers(2) WHERE number = a)`. So the aliases defined outside of the
+    /// subqueries are collected for each command, to give them to its subqueries.
+    struct CommandScope
     {
+        ASTs subqueries;
+        std::map<String, ASTPtr> aliases;
+    };
+    std::vector<CommandScope> scopes(1);
+    ASTs subqueries;
+
+    const auto collect = [&](const ASTPtr & node, size_t scope_index, const auto & self) -> void
+    {
+        /// Each command of `ALTER` is analyzed by itself, so the aliases of one command are not seen in another.
+        if (node->as<ASTAlterCommand>())
+        {
+            scopes.emplace_back();
+            scope_index = scopes.size() - 1;
+        }
+
+        if (const String alias = node->tryGetAlias(); !alias.empty())
+            scopes[scope_index].aliases.emplace(alias, node);
+
         if (node->as<ASTSubquery>())
         {
-            subqueries.push_back(node->children.at(0));
+            scopes[scope_index].subqueries.push_back(node->children.at(0));
             return;
         }
 
@@ -366,10 +387,46 @@ void checkNoRowPolicyForMutationSubqueries(const ASTPtr & mutation_ast, const St
         }
 
         for (const auto & child : node->children)
-            self(child, self);
+            self(child, scope_index, self);
     };
 
-    collect(ast, collect);
+    collect(ast, 0, collect);
+
+    for (auto & scope : scopes)
+    {
+        for (auto & subquery : scope.subqueries)
+        {
+            if (scope.aliases.empty())
+            {
+                subqueries.push_back(std::move(subquery));
+                continue;
+            }
+
+            /// `WITH <the aliases> SELECT * FROM (<subquery>)`: the subquery resolves its identifiers as in the mutation, first
+            /// in its own scope, then with the aliases of the enclosing scope. An alias that is not used is not analyzed, so
+            /// the aliases of the expressions over the columns of the mutated table do not matter here.
+            auto with = make_intrusive<ASTExpressionList>();
+            for (const auto & [_, aliased] : scope.aliases)
+                with->children.push_back(aliased->clone());
+
+            auto subquery_node = make_intrusive<ASTSubquery>(std::move(subquery));
+            auto table_expression = make_intrusive<ASTTableExpression>();
+            table_expression->subquery = subquery_node;
+            table_expression->children.push_back(std::move(subquery_node));
+            auto tables_element = make_intrusive<ASTTablesInSelectQueryElement>();
+            tables_element->table_expression = table_expression;
+            tables_element->children.push_back(std::move(table_expression));
+            auto tables = make_intrusive<ASTTablesInSelectQuery>();
+            tables->children.push_back(std::move(tables_element));
+
+            auto select = make_intrusive<ASTSelectQuery>();
+            select->setExpression(ASTSelectQuery::Expression::WITH, std::move(with));
+            select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+            select->select()->children.push_back(make_intrusive<ASTAsterisk>());
+            select->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
+            subqueries.push_back(std::move(select));
+        }
+    }
 
     if (subqueries.empty())
         return;
