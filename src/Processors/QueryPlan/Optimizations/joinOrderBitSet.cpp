@@ -93,6 +93,46 @@ VectorWithMemoryTracking<JoinActionRef *> getApplicableExpressions(
     return applicable;
 }
 
+namespace
+{
+
+/// Effective NDV of an equivalence class on one side of a join: take `max` across columns of the
+/// same relation (not yet equated), then `min` across distinct relations already joined on `side`.
+std::optional<ColumnDistinctValues> classSideDistinctValues(
+    const QueryGraph & query_graph,
+    const PlanMemo & dp_table,
+    const EquivalenceClasses<JoinActionRef>::Class & equiv_class,
+    const BitSet & side)
+{
+    VectorWithMemoryTracking<std::pair<UInt64, ColumnDistinctValues>> per_relation;
+    for (const auto & member : equiv_class)
+    {
+        auto relation = member.getSourceRelations().getSingleBit();
+        if (!relation || !side.test(*relation))
+            continue;
+        auto stats = getColumnStats(query_graph, dp_table, member.getSourceRelations(), member.getColumnName());
+        auto it = std::ranges::find(per_relation, *relation, &std::pair<UInt64, ColumnDistinctValues>::first);
+        if (it == per_relation.end())
+        {
+            per_relation.emplace_back(*relation, stats);
+        }
+        else
+        {
+            if (stats.ndv)
+                it->second.ndv = std::max(it->second.ndv.value_or(0), *stats.ndv);
+            it->second.upper_bound = std::max(it->second.upper_bound, stats.upper_bound);
+        }
+    }
+    if (per_relation.empty())
+        return std::nullopt;
+    NarrowedDistinctValues narrowed;
+    for (const auto & [_, stats] : per_relation)
+        narrowed.add(stats);
+    return narrowed.result();
+}
+
+}
+
 /// Compute selectivity combining direct edges and transitive equivalence classes.
 /// Direct edges and transitive equivalences may cover different columns between
 /// the two relation sets, so both contribute to the overall selectivity.
@@ -102,28 +142,57 @@ SelectivityEstimate computeSelectivity(
     SelectivityCache & expression_selectivity,
     const VectorWithMemoryTracking<JoinActionRef *> & edges,
     const BitSet & left,
-    const BitSet & right,
-    std::optional<UInt64> left_rows,
-    std::optional<UInt64> right_rows)
+    const BitSet & right)
 {
-    const bool left_multi = left.count() > 1;
-    const bool right_multi = right.count() > 1;
-    auto side = [&](std::optional<UInt64> relation) -> JoinSideStats
-    {
-        if (!relation)
-            return {};
-        if (right.test(*relation))
-            return {.present = true, .on_left = false, .multi_relation = right_multi, .rows = right_rows};
-        if (left.test(*relation))
-            return {.present = true, .on_left = true, .multi_relation = left_multi, .rows = left_rows};
-        return {};
-    };
-    auto estimate = DB::computeDirectSelectivity(query_graph, dp_table, expression_selectivity, edges, side);
-
+    SelectivityEstimate estimate;
+    const auto & equivalences = query_graph.column_equivalences;
     using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
+    auto side_of = [&](std::optional<UInt64> rel) -> const BitSet *
+    {
+        if (!rel)
+            return nullptr;
+        if (left.test(*rel))
+            return &left;
+        if (right.test(*rel))
+            return &right;
+        return nullptr;
+    };
+    auto resolve_side = [&](const JoinActionRef & ref, const ConstClassPtr & cls, const BitSet & side) -> ColumnDistinctValues
+    {
+        if (cls)
+            if (auto narrowed = classSideDistinctValues(query_graph, dp_table, *cls, side))
+                return *narrowed;
+        return getColumnStats(query_graph, dp_table, ref.getSourceRelations(), ref.getColumnName());
+    };
+
+    for (const auto * edge : edges)
+    {
+        auto [op, lhs, rhs] = edge->asBinaryPredicate();
+        if (op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals)
+        {
+            const BitSet * lhs_side = side_of(lhs.getSourceRelations().getSingleBit());
+            const BitSet * rhs_side = side_of(rhs.getSourceRelations().getSingleBit());
+            if (lhs_side && rhs_side && lhs_side != rhs_side)
+            {
+                auto lhs_class = equivalences.getClass(lhs.resolveAliases());
+                auto rhs_class = equivalences.getClass(rhs.resolveAliases());
+                if (lhs_class && lhs_class == rhs_class)
+                    continue;
+                if (lhs_class || rhs_class)
+                {
+                    applyEquiKeyDistinctValues(
+                        estimate, resolve_side(lhs, lhs_class, *lhs_side), resolve_side(rhs, rhs_class, *rhs_side));
+                    continue;
+                }
+            }
+        }
+        mergeSelectivity(estimate, DB::computeSelectivity(query_graph, dp_table, expression_selectivity, *edge));
+    }
+
+    /// Also account for transitively-equivalent columns spanning both sides.
     UnorderedSetWithMemoryTracking<ConstClassPtr> visited;
 
-    for (const auto & [member, equiv_class] : query_graph.column_equivalences.getMembersInOrder())
+    for (const auto & [member, equiv_class] : equivalences.getMembersInOrder())
     {
         auto member_rel = member.getSourceRelations().getSingleBit();
         if (!member_rel || !left.test(*member_rel))
@@ -132,14 +201,10 @@ SelectivityEstimate computeSelectivity(
         if (!equiv_class || !visited.insert(equiv_class).second)
             continue;
 
-        EquivalenceClassSelectivity class_selectivity;
-        for (const auto & equiv_member : *equiv_class)
-        {
-            class_selectivity.add(
-                side(equiv_member.getSourceRelations().getSingleBit()),
-                getColumnStats(query_graph, dp_table, equiv_member.getSourceRelations(), equiv_member.getColumnName()));
-        }
-        class_selectivity.apply(estimate);
+        auto left_ndv = classSideDistinctValues(query_graph, dp_table, *equiv_class, left);
+        auto right_ndv = classSideDistinctValues(query_graph, dp_table, *equiv_class, right);
+        if (left_ndv && right_ndv)
+            applyEquiKeyDistinctValues(estimate, *left_ndv, *right_ndv);
     }
 
     return estimate;
