@@ -305,7 +305,16 @@ bool AllocationLimit::setIncrease(IncreaseRequest * new_increase, bool reapply_c
                 String details;
                 allocation_to_kill = selectAllocationToKill(*new_increase, max_allocated, details);
                 if (allocation_to_kill)
+                {
                     kill(*new_increase, *allocation_to_kill, details);
+                    // A never-admitted request that killed itself holds nothing in `allocated`, so there is
+                    // no release to wait for. Its withdrawal is local to the queue and may publish the next
+                    // queued increase directly, without passing a null increase or a removing decrease
+                    // here, so a kept marker would block that increase without ever killing it.
+                    // Re-evaluating the same request selects it again, and `requestKill` suppresses the duplicate kill.
+                    if (allocation_to_kill == &new_increase->allocation && new_increase->kind == IncreaseRequest::Kind::Initial)
+                        allocation_to_kill = nullptr;
+                }
             }
             // Block until there is enough resource to process child's increase request
             increase = nullptr;
