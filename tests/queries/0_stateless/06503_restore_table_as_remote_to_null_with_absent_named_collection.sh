@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # no-fasttest: BACKUP and RESTORE are not available in the fast test.
+# no-replicated-database: a named collection belongs to one server
 
 # A table restored with `restore_replace_external_table_functions_to_null` or `restore_replace_external_engines_to_null`
 # becomes a `Null` table, which keeps nothing of the arguments of `remote`. So it is restored also when the named
