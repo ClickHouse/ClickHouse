@@ -329,6 +329,7 @@ class Slack:
         return Slack.Message(ok=res.get("ok", False), channel=channel, raw=res)
 
     def _upload_bytes(self, upload_url: str, content: bytes) -> None:
+        import urllib.error
         import urllib.request
 
         req = urllib.request.Request(
@@ -336,8 +337,11 @@ class Slack:
             data=content,
             headers={"Content-Type": "application/octet-stream"},
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            resp.read()
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                resp.read()
+        except (urllib.error.URLError, OSError) as e:
+            raise SlackError(f"Slack file upload failed: {e}") from e
 
     # ------------------------------------------------------------------ #
     #  small formatting helpers for Slack mrkdwn                         #
