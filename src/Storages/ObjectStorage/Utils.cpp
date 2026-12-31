@@ -92,7 +92,10 @@ std::optional<String> checkAndGetNewFileOnInsertIfNeeded(
     /// The starting key is free when the object is not there and no other insert into this table is writing it:
     /// the object appears only when that insert is committed, and until then the reservation is the only thing
     /// that tells the two inserts apart - without it both would write the same key, and one would lose its rows.
-    /// A key committed by a previous insert into this table is taken even if the object storage does not report it yet.
+    /// With `*_create_new_file_on_insert`, a key committed by a previous insert into this table is taken even if the object
+    /// storage does not report it yet, and the insert steps aside from it. A plain insert asks only the object storage:
+    /// the key stays committed for a while after the insert, and the object can be deleted in the meantime, e.g. through
+    /// another table or by an external client - a plain insert would then refuse to write a key that is free.
     ///
     /// The key is reserved before the existence is checked: otherwise another insert could reserve it, write and commit
     /// its object, and release the reservation between the check and the reservation of this insert, which would then
@@ -101,7 +104,8 @@ std::optional<String> checkAndGetNewFileOnInsertIfNeeded(
     bool object_exists = false;
     if (reservations.tryReserveStartingPath(key))
     {
-        object_exists = configuration.isPathCommittedByInsert(key) || object_storage.exists(StoredObject(key));
+        object_exists = (settings.create_new_file_on_insert && configuration.isPathCommittedByInsert(key))
+            || object_storage.exists(StoredObject(key));
         if (!object_exists)
             return std::nullopt;
         reservations.release(key);
