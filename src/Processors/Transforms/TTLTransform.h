@@ -80,6 +80,8 @@ private:
     UnorderedMapWithMemoryTracking<size_t, String> nested_arrays_with_ttl;
     /// The arrays of `Nested` tables that the new part stores or that a key reads. The latter have to keep their value even if not stored.
     NameOrderedSet nested_arrays_of_part;
+    /// The arrays of `Nested` tables that the new part records as missing (`skip_empty_columns_on_insert`): their value is `[]`.
+    NameOrderedSet nested_arrays_stored_as_empty;
     /// The arrays of `Nested` tables with a column TTL that the mutation does not write keep their TTL infos.
     TTLInfoMap ttl_infos_of_kept_arrays;
 

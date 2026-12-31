@@ -171,6 +171,26 @@ INSERT INTO ttl_cleared VALUES (1, '2000-01-01 00:00:00', 2, [1, 2], [3, 4], 1),
 ALTER TABLE ttl_cleared CLEAR COLUMN `n.c`;
 SELECT `n.a`, `n.c` FROM ttl_cleared ORDER BY id;
 
+SELECT 'an array that the part records as missing';
+CREATE TABLE ttl_missing (id UInt64, d DateTime, `n.a` Array(UInt64) DEFAULT [7] TTL d, `n.b` Array(UInt64)) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, merge_with_ttl_timeout = 86400,
+    skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+SYSTEM STOP TTL MERGES ttl_missing;
+INSERT INTO ttl_missing VALUES (1, '2000-01-01 00:00:00', [], []);
+SELECT column FROM system.parts_columns WHERE database = currentDatabase() AND table = 'ttl_missing' AND active AND column LIKE 'n.%';
+SYSTEM START TTL MERGES ttl_missing;
+OPTIMIZE TABLE ttl_missing FINAL; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+ALTER TABLE ttl_missing MATERIALIZE TTL; -- { serverError UNFINISHED }
+KILL MUTATION WHERE database = currentDatabase() AND table = 'ttl_missing' SYNC FORMAT Null;
+SELECT `n.a`, `n.b` FROM ttl_missing;
+ALTER TABLE ttl_missing MODIFY COLUMN `n.b` DEFAULT [9];
+ALTER TABLE ttl_missing MATERIALIZE COLUMN `n.b`; -- { serverError UNFINISHED }
+KILL MUTATION WHERE database = currentDatabase() AND table = 'ttl_missing' SYNC FORMAT Null;
+SELECT `n.a` FROM ttl_missing;
+ALTER TABLE ttl_missing MODIFY COLUMN `n.b` REMOVE DEFAULT;
+ALTER TABLE ttl_missing UPDATE `n.b` = [] WHERE 1;
+SELECT `n.a`, `n.b` FROM ttl_missing;
+
 SELECT 'an array with a TTL of its own that the mutation only reads';
 CREATE TABLE ttl_not_written (id UInt64, k UInt64, d DateTime, z UInt64 TTL toDateTime(k) + INTERVAL 100 YEAR, `n.a` Array(UInt64) TTL d,
     `n.m` Array(UInt64) MATERIALIZED range(k)) ENGINE = MergeTree ORDER BY id
@@ -224,3 +244,7 @@ SYSTEM START MERGES patches;
 ALTER TABLE patches APPLY PATCHES; -- { serverError UNFINISHED }
 KILL MUTATION WHERE database = currentDatabase() AND table = 'patches' SYNC FORMAT Null;
 SELECT `n.a` FROM patches ORDER BY id SETTINGS apply_patch_parts = 0;
+
+DROP TABLE materialize_wide, materialize_compact, clear_source, clear_source_ttl, recalculate, last_stored, last_stored_dropped,
+    last_stored_converted, last_stored_key, update_new, on_fly, on_fly_renamed, stored_as_string, ttl_merge, ttl_mutation, ttl_all,
+    ttl_lone, ttl_cleared, ttl_missing, ttl_not_written, key_not_stored, delete_rows, patches;

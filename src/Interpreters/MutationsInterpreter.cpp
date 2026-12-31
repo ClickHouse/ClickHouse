@@ -2363,12 +2363,12 @@ void MutationsInterpreter::prepare(bool dry_run)
         NameSet tables_to_check;
         for (const auto & [name, _] : members)
         {
+            const auto table = Nested::extractTableName(name);
             if (!is_written(name) || copied_columns.contains(name)
-                || (is_stored_as_empty_arrays(name) && !recomputed_columns.contains(name)))
+                || (is_stored_as_empty_arrays(name) && !recomputed_columns.contains(name) && !references.contains(table)))
                 continue;
 
             /// The reader gives a member that is not in the part and has no default expression the sizes of its table.
-            const auto table = Nested::extractTableName(name);
             const auto column_default = columns_desc.getDefault(name);
             const bool has_value_of_its_own = updated_columns.contains(name) || recomputed_columns.contains(name)
                 || (column_default && column_default->expression)

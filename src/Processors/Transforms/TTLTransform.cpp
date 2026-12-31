@@ -295,6 +295,9 @@ TTLTransform::TTLTransform(
     for (const auto & column : data_part->getColumns())
         if (shares_nested_offsets(column))
             nested_arrays_of_part.insert(column.name);
+    for (const auto & missing : data_part->getSerializationInfos().getMissingColumns())
+        if (auto column = storage_columns.tryGetPhysical(missing.name); column && shares_nested_offsets(*column))
+            nested_arrays_stored_as_empty.insert(missing.name);
     for (const auto & name : key_columns)
         if (auto column = storage_columns.tryGetPhysical(name); column && shares_nested_offsets(*column))
             nested_arrays_of_part.insert(name);
@@ -428,6 +431,12 @@ static bool haveEqualArraySizes(const IColumn & lhs, const IColumn & rhs)
     return assert_cast<const ColumnArray &>(*lhs_array).hasEqualOffsets(assert_cast<const ColumnArray &>(*rhs_array));
 }
 
+static bool hasOnlyEmptyArrays(const IColumn & column)
+{
+    const auto array = column.convertToFullIfWrapped();
+    return assert_cast<const ColumnArray &>(*array).getData().empty();
+}
+
 /// `TTLAggregationAlgorithm` flushes the rows it accumulated from `generate`, and the column TTL
 /// algorithms reset their columns in that block too, so both entrypoints go through here.
 void TTLTransform::executeAlgorithms(Block & block)
@@ -459,27 +468,39 @@ void TTLTransform::executeAlgorithms(Block & block)
 
 void TTLTransform::checkResizedArrays(const Block & block, const Names & resized_arrays) const
 {
+    auto throw_sizes_dont_match = [](const String & name, const String & other)
+    {
+        throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+            "The TTL of column {} resets it to other array sizes than column {} has. Arrays of one Nested structure share their sizes in a "
+            "data part, so the part is not written. Remove the DEFAULT with ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT, "
+            "or use an expression that takes the sizes of another array of the structure",
+            backQuote(name), backQuote(other));
+    };
+
     for (const auto & name : resized_arrays)
     {
         /// The block of a mutation also has the arrays that it clears. The new part does not store them.
         if (!nested_arrays_of_part.contains(name))
             continue;
 
+        const auto table = Nested::extractTableName(name);
+        const auto & column = *block.getByName(name).column;
+
         for (const auto & other : nested_arrays_of_part)
         {
-            if (other == name || Nested::extractTableName(other) != Nested::extractTableName(name))
+            if (other == name || Nested::extractTableName(other) != table)
                 continue;
 
             /// An array that the mutation does not write keeps the old sizes.
             const bool is_written = !rewritten_columns || rewritten_columns->contains(other);
             const auto * other_column = is_written ? block.findByName(other) : nullptr;
-            if (!other_column || !haveEqualArraySizes(*block.getByName(name).column, *other_column->column))
-                throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-                    "The TTL of column {} resets it to other array sizes than column {} has. Arrays of one Nested structure share their sizes in a "
-                    "data part, so the part is not written. Remove the DEFAULT with ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT, "
-                    "or use an expression that takes the sizes of another array of the structure",
-                    backQuote(name), backQuote(other));
+            if (!other_column || !haveEqualArraySizes(column, *other_column->column))
+                throw_sizes_dont_match(name, other);
         }
+
+        for (const auto & other : nested_arrays_stored_as_empty)
+            if (Nested::extractTableName(other) == table && !hasOnlyEmptyArrays(column))
+                throw_sizes_dont_match(name, other);
     }
 }
 
