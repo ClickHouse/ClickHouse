@@ -217,7 +217,6 @@ private:
 /// Build expression analysis result for query tree, join tree input columns and planner context.
 /// `source_constants` (see `JoinTreeQueryPlan::source_constants`) are constant columns the chain
 /// keeps flowing rather than fold-and-drop, so a distributed shard delivers what the initiator expects.
-/// `only_analyze`: only the header of the plan is used, see `SelectQueryOptions::only_analyze`.
 PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & join_tree_input_columns,
     const PlannerContextPtr & planner_context,

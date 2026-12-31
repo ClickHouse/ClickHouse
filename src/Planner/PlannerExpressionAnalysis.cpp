@@ -162,15 +162,12 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
     return true;
 }
 
-/// Whether the value of the expression belongs to the server that computes it: it calls a function like `hostName()`
-/// or reads a constant that a source of this server returned.
 bool isServerSpecificExpression(
     const QueryTreeNodePtr & expression, const PlannerContext & planner_context, const NameSet & source_constants, bool only_analyze)
 {
     std::stack<QueryTreeNodePtr> nodes;
     nodes.push(expression);
 
-    /// Constants share their source expressions, so the number of paths can be exponential in the number of nodes.
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
     while (!nodes.empty())
     {
@@ -183,8 +180,7 @@ bool isServerSpecificExpression(
 
         if (const auto * constant_node = node->as<ConstantNode>())
         {
-            /// A header-only plan describes the result of a query that this server sends to another one.
-            /// The folded constants of such a query are sent as values.
+            /// A header-only plan describes a query that is sent to another server, with its folded constants as values.
             if (const auto & source_expression = constant_node->getSourceExpression(); source_expression && !only_analyze)
                 nodes.push(source_expression);
             continue;
