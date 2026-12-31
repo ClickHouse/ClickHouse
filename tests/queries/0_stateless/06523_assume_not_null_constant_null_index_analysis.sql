@@ -59,6 +59,7 @@ INSERT INTO t_assume_parent VALUES (7, ['b'], [1], 'c');
 SELECT 'function of it, set index', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE assumeNotNull(nullIf(materialize(0), 0)) + 1 = 1;
 SELECT 'function of it, key', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE assumeNotNull(nullIf(materialize(0), 0)) + 1 = 1 SETTINGS analyze_index_match_key_by_structure = 0, use_skip_indexes = 0;
 SELECT 'map with it, text indexes', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE mapContains(map('a', assumeNotNull(nullIf(materialize('d'), 'd'))), 'a');
+SELECT 'element of an unknown map, text index', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE arrayFirst((m, x) -> assumeNotNull(x) = 42, [map('a', toString(arr[1]))], [nullIf(materialize(0), 0) + 42])['a'] = '1';
 SELECT 'lambda with it, text index', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE arrayStringConcat(arrayMap(x -> assumeNotNull(if(x = 0, NULL, toString(x))), arr)) = '1';
 
 -- Two lambdas with an unknown value must not be taken for each other when the key is matched by names.

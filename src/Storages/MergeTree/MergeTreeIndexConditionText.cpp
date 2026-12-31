@@ -2367,6 +2367,8 @@ bool MergeTreeIndexConditionText::traverseMapElementKeyNode(const RPNBuilderFunc
         return false;
 
     auto required_column = required_columns.front();
+    if (required_column.name.empty())
+        return false;
 
     std::optional<String> key_const_value;
 
