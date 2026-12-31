@@ -8,25 +8,38 @@
 #include <Coordination/ReadBufferFromNuraftBuffer.h>
 #include <Coordination/SnapshotableHashTable.h>
 
+#include <Disks/DiskLocal.h>
+#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
+#include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
+#include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/ProfileEvents.h>
+#include <Common/tests/gtest_global_context.h>
+
+#include <Poco/Util/MapConfiguration.h>
 
 #include <fmt/ranges.h>
 
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <city.h>
 
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <optional>
 #include <set>
 #include <thread>
 
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 snapshot_load_read_ahead_chunks;
     extern const CoordinationSettingsUInt64 snapshot_load_threads;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
 }
@@ -34,6 +47,12 @@ namespace DB::CoordinationSetting
 namespace ProfileEvents
 {
     extern const Event KeeperSnapshotWrittenBytes;
+    extern const Event KeeperSnapshotLoadFromFileFailed;
+}
+
+namespace DB::ErrorCodes
+{
+    extern const int CANNOT_READ_ALL_DATA;
 }
 
 namespace
@@ -42,12 +61,14 @@ namespace
 constexpr auto snapshots_dir = "./snapshots_parallel_load";
 
 /// A context that writes snapshots with `nodes_per_chunk` nodes per chunk and loads them on
-/// `load_threads` threads.
-DB::KeeperContextPtr makeLoadContext(bool use_lsmt_storage, uint64_t nodes_per_chunk, uint64_t load_threads, bool digest_enabled)
+/// `load_threads` threads, each reading `read_ahead_chunks` chunks ahead from a file (0: the default).
+DB::KeeperContextPtr makeLoadContext(
+    bool use_lsmt_storage, uint64_t nodes_per_chunk, uint64_t load_threads, bool digest_enabled, uint64_t read_ahead_chunks = 0)
 {
     auto settings = std::make_shared<DB::CoordinationSettings>();
     (*settings)[DB::CoordinationSetting::snapshot_nodes_per_chunk] = nodes_per_chunk;
     (*settings)[DB::CoordinationSetting::snapshot_load_threads] = load_threads;
+    (*settings)[DB::CoordinationSetting::snapshot_load_read_ahead_chunks] = read_ahead_chunks;
     auto ctx = makeKeeperContext(use_lsmt_storage, settings);
     ctx->setLocalLogsPreprocessed();
     ctx->setDigestEnabled(digest_enabled);
@@ -177,6 +198,60 @@ LoadResult loadSnapshot(const nuraft::ptr<nuraft::buffer> & buffer, const DB::Ke
     auto result = manager.deserializeSnapshotFromBuffer(buffer, *restored);
     auto config = result.cluster_config->serialize();
     return {dumpLoadedState(*restored), std::string(reinterpret_cast<const char *>(config->data_begin()), config->size())};
+}
+
+/// Snapshot files for the loads from a disk. A directory of their own: the managers of the tests scan
+/// `snapshots_dir` for snapshots.
+constexpr auto snapshot_files_dir = "./snapshots_parallel_load_files";
+
+/// Writes `buffer` as a file, as a snapshot file is on a disk.
+DB::SnapshotFileInfoPtr writeSnapshotFile(
+    const nuraft::ptr<nuraft::buffer> & buffer, const std::string & name = "snapshot.bin", DB::DiskPtr disk = nullptr)
+{
+    if (!disk)
+        disk = std::make_shared<DB::DiskLocal>("SnapshotFilesDisk", snapshot_files_dir);
+    auto out = disk->writeFile(name);
+    out->write(reinterpret_cast<const char *>(buffer->data_begin()), buffer->size());
+    out->finalize();
+    return std::make_shared<DB::SnapshotFileInfo>(name, disk);
+}
+
+/// Loads the snapshot from its file with `deserializeSnapshotFromDisk`, which never reads the file into
+/// memory as a whole.
+LoadResult loadSnapshotFromFile(const DB::SnapshotFileInfo & file, const DB::KeeperContextPtr & loader_ctx)
+{
+    DB::KeeperSnapshotManager manager(3, loader_ctx, true);
+    auto restored = DB::KeeperStorage::create(500, "", loader_ctx, /*initialize_system_nodes=*/false);
+    auto result = manager.deserializeSnapshotFromDisk(file, *restored);
+    auto config = result.cluster_config->serialize();
+    return {dumpLoadedState(*restored), std::string(reinterpret_cast<const char *>(config->data_begin()), config->size())};
+}
+
+LoadResult loadSnapshotFromFile(const nuraft::ptr<nuraft::buffer> & buffer, const DB::KeeperContextPtr & loader_ctx)
+{
+    return loadSnapshotFromFile(*writeSnapshotFile(buffer), loader_ctx);
+}
+
+/// An object storage disk on local files: its files are read through the read buffers of remote disks.
+/// With `plain_metadata` it is laid out as `s3_plain`, otherwise as `s3` (metadata on a local disk).
+constexpr auto object_meta_dir = "./snapshots_parallel_load_object_meta";
+constexpr auto objects_dir = "./snapshots_parallel_load_objects/";
+
+DB::DiskPtr makeObjectStorageDisk(bool plain_metadata)
+{
+    auto obj_storage = std::make_shared<DB::LocalObjectStorage>(DB::LocalObjectStorageSettings("SnapshotObjectDisk", objects_dir, false));
+    std::unordered_map<DB::Location, DB::LocationInfo> cluster_locations = {{"main", {true, true, ""}}};
+    auto cluster = std::make_shared<DB::ClusterConfiguration>("SnapshotObjectDisk", std::move(cluster_locations));
+    auto router = std::make_shared<DB::ObjectStorageRouter>(std::unordered_map<DB::Location, DB::ObjectStoragePtr>{{"main", obj_storage}});
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
+    DB::MetadataStoragePtr metadata_storage;
+    if (plain_metadata)
+        metadata_storage = std::make_shared<DB::MetadataStorageFromPlainObjectStorage>(obj_storage, "", 0);
+    else
+        metadata_storage = std::make_shared<DB::MetadataStorageFromDisk>(
+            std::make_shared<DB::DiskLocal>("SnapshotObjectMetaDisk", object_meta_dir), "", obj_storage->createKeyGenerator(), *config, "");
+    getContext().context->setConfig(config);
+    return std::make_shared<DB::DiskObjectStorage>("SnapshotObjectDisk", cluster, metadata_storage, router, /*wrapped_disk=*/nullptr, *config, "");
 }
 
 /// The node count of the snapshot and the number of streams that `createStreams(n)` returns.
@@ -329,6 +404,7 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotRoundTrip)
     if (!this->enable_compression)
         GTEST_SKIP() << "Chunked snapshots need ZSTD";
     ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
 
     /// Without a digest in the snapshot, the load computes it, on the load threads.
     auto source_ctx = makeLoadContext(GetParam().use_lsmt_storage, 0, 1, /*digest_enabled=*/false);
@@ -358,12 +434,18 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotRoundTrip)
             const auto loaded = loadSnapshot(chunked, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, /*digest_enabled=*/true));
             EXPECT_EQ(loaded.state, reference.state) << nodes_per_chunk << " nodes per chunk, " << threads << " threads";
             EXPECT_EQ(loaded.cluster_config, reference.cluster_config);
+            const auto from_file = loadSnapshotFromFile(chunked, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true));
+            EXPECT_EQ(from_file.state, reference.state) << nodes_per_chunk << " nodes per chunk, " << threads << " threads, from the file";
+            EXPECT_EQ(from_file.cluster_config, reference.cluster_config);
         }
     }
 
     /// An unchunked snapshot also loads on several threads (one stream; see also LargeChunkedSnapshotRoundTrip).
-    for (uint64_t threads : {4, 16})
+    for (uint64_t threads : {1, 4, 16})
+    {
         EXPECT_EQ(loadSnapshot(unchunked, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true)).state, reference.state);
+        EXPECT_EQ(loadSnapshotFromFile(unchunked, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true)).state, reference.state);
+    }
 }
 
 /// A snapshot big enough for the parallel index build (at least 2^16 cells) and, unchunked, for
@@ -373,6 +455,7 @@ TEST_P(CoordinationTestWithCompression, LargeChunkedSnapshotRoundTrip)
     if (!this->enable_compression)
         GTEST_SKIP() << "Chunked snapshots need ZSTD";
     ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
 
     auto source_ctx = makeLoadContext(GetParam().use_lsmt_storage, 0, 1, /*digest_enabled=*/false);
     auto storage = DB::KeeperStorage::create(500, "", source_ctx);
@@ -390,7 +473,11 @@ TEST_P(CoordinationTestWithCompression, LargeChunkedSnapshotRoundTrip)
     const auto chunked = writeSnapshot(*storage, makeLoadContext(false, 1000, 1, false));
     for (const auto & buffer : {unchunked, chunked})
         for (uint64_t threads : {4, 16})
+        {
             EXPECT_EQ(loadSnapshot(buffer, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true)).state, reference.state) << threads;
+            EXPECT_EQ(loadSnapshotFromFile(buffer, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true)).state, reference.state)
+                << threads;
+        }
 }
 
 /// A chunk index that does not describe the file exactly is ignored: the snapshot is read sequentially.
@@ -399,6 +486,7 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotBrokenIndexFallsBack)
     if (!this->enable_compression)
         GTEST_SKIP() << "Chunked snapshots need ZSTD";
     ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
 
     auto ctx = makeLoadContext(GetParam().use_lsmt_storage, 7, 4, /*digest_enabled=*/true);
     auto storage = DB::KeeperStorage::create(500, "", ctx);
@@ -441,6 +529,15 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotBrokenIndexFallsBack)
         corrupt(broken);
         EXPECT_EQ(countStreams(broken, ctx, 4).second, 1) << name;
         EXPECT_EQ(loadSnapshot(broken, ctx).state, reference.state) << name;
+        /// From the file, the index is checked without reading the chunks: an index that is not laid out
+        /// as the frames must be is ignored as from a buffer. Frames that do not match a well laid out
+        /// index are found only when a stream reads them, and the load fails then
+        /// (`KeeperStateMachine::init` loads such a snapshot again from a buffer, see
+        /// InitLoadsSnapshotFromFileOrAgainFromBuffer).
+        if (name == "chunk boundary moved" && !GetParam().use_lsmt_storage)
+            EXPECT_THROW(loadSnapshotFromFile(broken, ctx), DB::Exception) << name;
+        else
+            EXPECT_EQ(loadSnapshotFromFile(broken, ctx).state, reference.state) << name;
     }
 
     /// An index with a correct checksum and correct frames, but wrong node counts, can only come
@@ -456,9 +553,15 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotBrokenIndexFallsBack)
         broken_index.write(broken);
         EXPECT_EQ(countStreams(broken, ctx, 4).second, 4);
         if (GetParam().use_lsmt_storage)
+        {
             EXPECT_EQ(loadSnapshot(broken, ctx).state, reference.state) << to_first;
+            EXPECT_EQ(loadSnapshotFromFile(broken, ctx).state, reference.state) << to_first;
+        }
         else
+        {
             EXPECT_THROW(loadSnapshot(broken, ctx), DB::Exception) << to_first;
+            EXPECT_THROW(loadSnapshotFromFile(broken, ctx), DB::Exception) << to_first;
+        }
     }
 }
 
@@ -468,6 +571,7 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotCorruptChunkThrows)
     if (!this->enable_compression)
         GTEST_SKIP() << "Chunked snapshots need ZSTD";
     ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
 
     auto ctx = makeLoadContext(GetParam().use_lsmt_storage, 7, 4, /*digest_enabled=*/true);
     auto storage = DB::KeeperStorage::create(500, "", ctx);
@@ -477,7 +581,10 @@ TEST_P(CoordinationTestWithCompression, ChunkedSnapshotCorruptChunkThrows)
     broken->data_begin()[chunk.offset + chunk.compressed_size / 2] ^= 0x55;
 
     for (uint64_t threads : {1, 4})
+    {
         EXPECT_THROW(loadSnapshot(broken, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true)), DB::Exception) << threads;
+        EXPECT_THROW(loadSnapshotFromFile(broken, makeLoadContext(GetParam().use_lsmt_storage, 0, threads, true)), DB::Exception) << threads;
+    }
 }
 
 /// Orphaned nodes and a missing root are handled as in a sequential load.
@@ -600,6 +707,249 @@ TEST_P(CoordinationTest, LZ4SnapshotIsNotChunked)
     const auto lz4 = writeSnapshot(*storage, ctx, /*compress_zstd=*/false);
     EXPECT_NE(std::string_view(reinterpret_cast<const char *>(lz4->data_begin()), 4), "\x28\xB5\x2F\xFD");
     EXPECT_EQ(loadSnapshot(lz4, ctx).state, loadSnapshot(writeSnapshot(*storage, makeLoadContext(GetParam(), 0, 1, true)), ctx).state);
+    ChangelogDirTest files_test(snapshot_files_dir);
+    EXPECT_EQ(loadSnapshotFromFile(lz4, ctx).state, loadSnapshot(lz4, ctx).state);
+}
+
+/// A file cut short loads from its file as from a buffer: both fail, or both load the whole tree (a
+/// snapshot without its index, or with a cut index, is read sequentially).
+TEST_P(CoordinationTestWithCompression, ChunkedSnapshotTruncatedFile)
+{
+    if (!this->enable_compression)
+        GTEST_SKIP() << "Chunked snapshots need ZSTD";
+    ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
+
+    auto ctx = makeLoadContext(GetParam().use_lsmt_storage, 7, 4, /*digest_enabled=*/true);
+    auto storage = DB::KeeperStorage::create(500, "", ctx);
+    fillStorage(*storage);
+    const auto chunked = writeSnapshot(*storage, ctx);
+    const auto reference = loadSnapshot(chunked, ctx);
+    const auto index = ChunkIndex::read(chunked);
+    ASSERT_GT(index.chunks.size(), 4);
+
+    size_t failed = 0;
+    for (const size_t size : std::initializer_list<size_t>{
+             chunked->size() - 1, chunked->size() - 12, index.index_offset + 5, index.index_offset, index.tail_offset + 3,
+             index.tail_offset, index.chunks[3].offset + index.chunks[3].compressed_size / 2, index.chunks[0].offset, 100, 3})
+    {
+        auto cut = nuraft::buffer::alloc(size);
+        memcpy(cut->data_begin(), chunked->data_begin(), size);
+        std::optional<std::string> from_buffer;
+        std::optional<std::string> from_file;
+        try { from_buffer = loadSnapshot(cut, ctx).state; } catch (const DB::Exception &) {} // NOLINT(bugprone-empty-catch)
+        try { from_file = loadSnapshotFromFile(cut, ctx).state; } catch (const DB::Exception &) {} // NOLINT(bugprone-empty-catch)
+        EXPECT_EQ(from_buffer.has_value(), from_file.has_value()) << size;
+        if (from_buffer)
+            EXPECT_EQ(*from_buffer, reference.state) << size;
+        if (from_file)
+            EXPECT_EQ(*from_file, reference.state) << size;
+        failed += !from_file;
+    }
+    /// A file cut in its header, a chunk or the tail cannot load.
+    EXPECT_GE(failed, 5);
+}
+
+/// A read error in the middle of a load from the file fails the load: the file loses its end after the
+/// index was read, before the streams read the chunks.
+TEST_P(CoordinationTestWithCompression, ChunkedSnapshotFileReadErrorThrows)
+{
+    if (!this->enable_compression || GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Chunked snapshots need ZSTD; the LSMT storage reads the whole file at once through one buffer";
+    ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
+
+    auto ctx = makeLoadContext(false, 7, 4, /*digest_enabled=*/true);
+    auto storage = DB::KeeperStorage::create(500, "", ctx);
+    fillStorage(*storage);
+    const auto chunked = writeSnapshot(*storage, ctx);
+    const auto index = ChunkIndex::read(chunked);
+    ASSERT_GT(index.chunks.size(), 4);
+
+    DB::KeeperSnapshotManager manager(3, ctx, true);
+    {
+        const auto file = writeSnapshotFile(chunked);
+        auto reader = manager.makeSnapshotReader(*file);
+        fs::resize_file(fs::path(snapshot_files_dir) / file->path, index.chunks[3].offset + 1);
+        auto restored = DB::KeeperStorage::create(500, "", ctx, /*initialize_system_nodes=*/false);
+        EXPECT_THROW(restored->loadFromSnapshot(*reader), DB::Exception);
+    }
+    {
+        /// Only the read of the last chunk is short (no read starts past the end of the file): the range
+        /// reader's strict read reports it, not the decompression of a partial frame.
+        const auto file = writeSnapshotFile(chunked);
+        auto reader = manager.makeSnapshotReader(*file);
+        fs::resize_file(fs::path(snapshot_files_dir) / file->path, index.chunks.back().offset + 1);
+        auto restored = DB::KeeperStorage::create(500, "", ctx, /*initialize_system_nodes=*/false);
+        try
+        {
+            restored->loadFromSnapshot(*reader);
+            ADD_FAILURE() << "the load of a file without the end of its last chunk did not throw";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CANNOT_READ_ALL_DATA) << e.message();
+        }
+    }
+}
+
+/// A load from a file reads the next chunk of each stream ahead, while the stream decompresses its current
+/// chunk, except near the end, and loads the same state as a load from a buffer, where nothing is read
+/// ahead.
+TEST_P(CoordinationTestWithCompression, ChunkedSnapshotFileLoadReadsAhead)
+{
+    if (!this->enable_compression || GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Chunked snapshots need ZSTD; the LSMT storage reads the whole file at once through one buffer";
+    ChangelogDirTest test(snapshots_dir);
+    ChangelogDirTest files_test(snapshot_files_dir);
+
+    auto writer_ctx = makeLoadContext(false, 7, 1, /*digest_enabled=*/true);
+    auto storage = DB::KeeperStorage::create(500, "", writer_ctx);
+    fillStorage(*storage);
+    const auto chunked = writeSnapshot(*storage, writer_ctx);
+    const auto reference = loadSnapshot(chunked, makeLoadContext(false, 0, 1, /*digest_enabled=*/true));
+    const auto file = writeSnapshotFile(chunked);
+    for (uint64_t threads : {2, 4, 16})
+    {
+        /// 0 is the default: 1 on a local disk.
+        for (uint64_t read_ahead : {0, 3, 64})
+        {
+            auto ctx = makeLoadContext(false, 0, threads, /*digest_enabled=*/true, read_ahead);
+            DB::KeeperSnapshotManager manager(3, ctx, true);
+            for (const bool from_file : {true, false})
+            {
+                auto reader = from_file ? manager.makeSnapshotReader(*file) : manager.makeSnapshotReader(chunked);
+                auto restored = DB::KeeperStorage::create(500, "", ctx, /*initialize_system_nodes=*/false);
+                restored->loadFromSnapshot(*reader);
+                EXPECT_EQ(dumpLoadedState(*restored), reference.state) << threads << " " << read_ahead << " " << from_file;
+                ASSERT_GT(reader->numStreamChunks(), 4 * threads);
+                if (from_file)
+                {
+                    const size_t depth = read_ahead == 0 ? 1 : read_ahead;
+                    EXPECT_EQ(reader->readAheadChunks(), depth) << threads << " " << read_ahead;
+                    EXPECT_GT(reader->numPrefetchedChunks(), 0) << threads << " " << read_ahead;
+                    /// The first chunk of a stream is never read ahead.
+                    EXPECT_LT(reader->numPrefetchedChunks(), reader->numStreamChunks()) << threads << " " << read_ahead;
+                    EXPECT_LE(reader->maxChunksAhead(), depth) << threads << " " << read_ahead;
+                    /// With 2 streams and more than 64 chunks, a stream holds `depth` chunks ahead at its start,
+                    /// up to the half of the chunks that no stream has taken yet.
+                    if (threads == 2)
+                        EXPECT_GE(reader->maxChunksAhead(), std::min<size_t>(depth, 8)) << read_ahead;
+                }
+                else
+                    EXPECT_EQ(reader->numPrefetchedChunks(), 0) << threads << " " << read_ahead;
+            }
+        }
+    }
+}
+
+/// The read-ahead depth that `snapshot_load_read_ahead_chunks` gives: 0 is 1 on a local disk and 4 on a
+/// remote one.
+TEST(CoordinationSnapshotReadAhead, DefaultDepth)
+{
+    EXPECT_EQ(DB::KeeperSnapshotReader::chooseReadAheadChunks(0, /*remote_source=*/false), 1);
+    EXPECT_EQ(DB::KeeperSnapshotReader::chooseReadAheadChunks(0, /*remote_source=*/true), 4);
+    EXPECT_EQ(DB::KeeperSnapshotReader::chooseReadAheadChunks(3, /*remote_source=*/false), 3);
+    EXPECT_EQ(DB::KeeperSnapshotReader::chooseReadAheadChunks(7, /*remote_source=*/true), 7);
+}
+
+/// A file on a remote disk is read through a remote read buffer, which refuses a read bound before the
+/// data that it has read and does not seek past its bound. A range reader reads backwards too: the reader
+/// of the end of the file also reads the header frame before it, and the tail after that. So a chunked
+/// file on an object storage disk (laid out as `s3_plain` and as `s3`) must load from the file, at any
+/// read-ahead depth, to the state of a load from a buffer; and an unchunked file sequentially. The load
+/// is called directly, not through `KeeperStateMachine::init`, whose fallback would hide a failure.
+TEST_P(CoordinationTestWithCompression, SnapshotLoadsFromObjectStorageDisk)
+{
+    if (!this->enable_compression || GetParam().use_lsmt_storage)
+        GTEST_SKIP() << "Chunked snapshots need ZSTD; the LSMT storage reads the whole file at once through one buffer";
+    getContext(); /// needed for `DiskObjectStorage` background threads
+    ChangelogDirTest test(snapshots_dir);
+
+    auto writer_ctx = makeLoadContext(false, 7, 1, /*digest_enabled=*/true);
+    auto storage = DB::KeeperStorage::create(500, "", writer_ctx);
+    fillStorage(*storage);
+    const auto chunked = writeSnapshot(*storage, writer_ctx);
+    const auto unchunked = writeSnapshot(*storage, makeLoadContext(false, 0, 1, /*digest_enabled=*/true));
+    const auto reference = loadSnapshot(chunked, makeLoadContext(false, 0, 1, /*digest_enabled=*/true));
+    ASSERT_EQ(loadSnapshot(unchunked, makeLoadContext(false, 0, 1, /*digest_enabled=*/true)).state, reference.state);
+
+    for (const bool plain_metadata : {true, false})
+    {
+        ChangelogDirTest meta_test(object_meta_dir);
+        ChangelogDirTest objects_test(objects_dir);
+        const auto disk = makeObjectStorageDisk(plain_metadata);
+        SCOPE_EXIT({ disk->shutdown(); });
+        const auto chunked_file = writeSnapshotFile(chunked, "chunked.bin", disk);
+        const auto unchunked_file = writeSnapshotFile(unchunked, "unchunked.bin", disk);
+        for (uint64_t threads : {1, 4})
+        {
+            for (uint64_t read_ahead : {0, 1, 3})
+            {
+                auto ctx = makeLoadContext(false, 0, threads, /*digest_enabled=*/true, read_ahead);
+                DB::KeeperSnapshotManager manager(3, ctx, true);
+                for (const bool is_chunked : {true, false})
+                {
+                    const auto trace = fmt::format("plain {} threads {} read ahead {} chunked {}", plain_metadata, threads, read_ahead, is_chunked);
+                    auto reader = manager.makeSnapshotReader(is_chunked ? *chunked_file : *unchunked_file);
+                    auto restored = DB::KeeperStorage::create(500, "", ctx, /*initialize_system_nodes=*/false);
+                    ASSERT_NO_THROW(restored->loadFromSnapshot(*reader)) << trace;
+                    EXPECT_EQ(dumpLoadedState(*restored), reference.state) << trace;
+                    if (is_chunked && threads > 1)
+                    {
+                        EXPECT_GT(reader->numStreamChunks(), 4 * threads) << trace;
+                        EXPECT_GT(reader->numPrefetchedChunks(), 0) << trace;
+                    }
+                    else
+                        EXPECT_EQ(reader->numStreamChunks(), 0) << trace;
+                }
+            }
+        }
+    }
+}
+
+/// `KeeperStateMachine::init` loads the latest snapshot from its file. If that fails, it loads it again
+/// from a buffer of the whole file, which ignores an index whose frames do not match, and counts the
+/// failure in `KeeperSnapshotLoadFromFileFailed`.
+TEST_P(CoordinationTest, InitLoadsSnapshotFromFileOrAgainFromBuffer)
+{
+    for (const bool broken_frames : {false, true})
+    {
+        ChangelogDirTest test(snapshots_dir);
+        auto ctx = makeLoadContext(GetParam(), 7, 4, /*digest_enabled=*/true);
+        std::string reference;
+        {
+            auto storage = DB::KeeperStorage::create(500, "", ctx);
+            fillStorage(*storage);
+            DB::KeeperSnapshotManager manager(3, ctx, true);
+            DB::KeeperStorageSnapshot snapshot(storage.get(), 50, makeClusterConfig(), DB::SnapshotVersion::V9);
+            auto buffer = manager.serializeSnapshotToBuffer(snapshot);
+            reference = loadSnapshot(buffer, ctx).state;
+            auto index = ChunkIndex::read(buffer);
+            ASSERT_GT(index.chunks.size(), 4);
+            if (broken_frames)
+            {
+                index.chunks[1].compressed_size -= 1;
+                index.chunks[2].offset -= 1;
+                index.chunks[2].compressed_size += 1;
+                index.write(buffer);
+                ChangelogDirTest files_test(snapshot_files_dir);
+                if (!GetParam())
+                    ASSERT_THROW(loadSnapshotFromFile(buffer, ctx), DB::Exception);
+            }
+            manager.writeSnapshotBufferToFile(*buffer, 50);
+        }
+
+        DB::SnapshotsQueue snapshots_queue{1};
+        auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+        const auto failed_before = ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotLoadFromFileFailed];
+        state_machine->init();
+        /// The LSMT storage reads the whole file at once through one buffer, so the broken frames do not fail its load.
+        EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::KeeperSnapshotLoadFromFileFailed] - failed_before, broken_frames && !GetParam() ? 1 : 0)
+            << broken_frames;
+        EXPECT_EQ(state_machine->last_commit_index(), 50) << broken_frames;
+        EXPECT_EQ(dumpLoadedState(state_machine->getStorageUnsafe()), reference) << broken_frames;
+    }
 }
 
 /// `insertBatch` gives the same table as `insertOrReplace` of each element in order.

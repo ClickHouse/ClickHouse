@@ -86,6 +86,7 @@ def setup_consuming_table(
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -197,6 +198,7 @@ def test_refresh_runs_once_while_start_keeps_consuming(rabbitmq_cluster):
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -247,6 +249,7 @@ def test_stop_aborts_inflight_block_pause_commits_it(rabbitmq_cluster):
             CREATE TABLE test.{table} (key UInt64, value UInt64)
                 ENGINE = RabbitMQ
                 SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                          rabbitmq_exchange_name = '{exchange}',
                          rabbitmq_format = 'JSONEachRow',
                          rabbitmq_queue_base = '{exchange}',
@@ -296,6 +299,7 @@ def test_stop_during_insert_does_not_duplicate(rabbitmq_cluster):
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -342,6 +346,7 @@ def test_cancel_during_insert_does_not_duplicate(rabbitmq_cluster):
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -449,6 +454,7 @@ def test_cancel_during_direct_select_does_not_drop_messages(rabbitmq_cluster):
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -569,6 +575,7 @@ def test_direct_select_rejected_when_view_attached_while_stopped(rabbitmq_cluste
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -631,6 +638,7 @@ def test_cancel_wakes_flush_wait_promptly(rabbitmq_cluster):
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
@@ -723,6 +731,7 @@ def test_cancel_requeues_unhandled_messages_on_abort(rabbitmq_cluster):
         CREATE TABLE test.{table} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_queue_base = '{exchange}',
