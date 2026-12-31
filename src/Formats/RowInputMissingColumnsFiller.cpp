@@ -4,7 +4,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -75,7 +75,7 @@ void RowInputMissingColumnsFiller::setNestedGroups(UnorderedMapWithMemoryTrackin
     if (!nested_groups.empty())
     {
         column_infos.resize(num_columns);
-        for (auto & nested_group : nested_groups | boost::adaptors::map_values)
+        for (auto & nested_group : nested_groups | std::views::values)
         {
             if (nested_group.size() <= 1)
                 continue;

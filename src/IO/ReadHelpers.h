@@ -11,7 +11,6 @@
 #include <Common/FramePointers.h>
 #include <Common/formatIPv6.h>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Common/transformEndianness.h>
@@ -200,9 +199,9 @@ inline void readIPv6Binary(IPv6 & ip, ReadBuffer & buf)
     buf.readStrict(reinterpret_cast<char*>(&ip.toUnderType()), size);
 }
 
-/// The element count is read from `buf` and the vector is resized to it before the elements are
-/// read, so where the count comes from an untrusted peer, pass a `max_size` that the data can
-/// plausibly have instead of relying on the default. `max_element_size` bounds the size of a `String` element.
+/// The element count is read from `buf`. A vector of `String` grows as its elements arrive, any other vector
+/// is resized to the count first, so where the count comes from an untrusted peer, pass a `max_size` that the data
+/// can plausibly have instead of relying on the default. `max_element_size` bounds the size of a `String` element.
 template <StdVector V>
 void readVectorBinary(V & v, ReadBuffer & buf, size_t max_size = DEFAULT_MAX_STRING_SIZE, size_t max_element_size = DEFAULT_MAX_STRING_SIZE)
 {
@@ -215,17 +214,23 @@ void readVectorBinary(V & v, ReadBuffer & buf, size_t max_size = DEFAULT_MAX_STR
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                         "Too large array size (maximum: {})", max_size);
 
-    v.resize(size);
-
-    /// std::vector<bool> is bit-packed and has no contiguous element storage, so it cannot use the bulk path.
-    if constexpr (is_trivially_serializable<T> && !std::is_same_v<T, bool>)
-        readNBytes(reinterpret_cast<char *>(v.data()), size * sizeof(T), buf);
-    else if constexpr (std::is_same_v<T, String>)
+    if constexpr (std::is_same_v<T, String>)
+    {
+        v.clear();
         for (size_t i = 0; i < size; ++i)
-            readStringBinary(v[i], buf, max_element_size);
+            readStringBinary(v.emplace_back(), buf, max_element_size);
+    }
     else
-        for (size_t i = 0; i < size; ++i)
-            readBinary(v[i], buf);
+    {
+        v.resize(size);
+
+        /// std::vector<bool> is bit-packed and has no contiguous element storage, so it cannot use the bulk path.
+        if constexpr (is_trivially_serializable<T> && !std::is_same_v<T, bool>)
+            readNBytes(reinterpret_cast<char *>(v.data()), size * sizeof(T), buf);
+        else
+            for (size_t i = 0; i < size; ++i)
+                readBinary(v[i], buf);
+    }
 }
 
 
@@ -576,7 +581,7 @@ inline ReturnType readDateTextImpl(LocalDate & date, ReadBuffer & buf, const cha
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
     /// Optimistic path, when whole value is in buffer.
-    if (!buf.eof() && buf.position() + 10 <= buf.buffer().end())
+    if (!buf.eof() && buf.buffer().end() - buf.position() >= 10)
     {
         char * pos = buf.position();
 
@@ -910,7 +915,7 @@ ReturnType readDateTimeTextFallback(time_t & datetime, ReadBuffer & buf, const D
 
 /// A digit-only timestamp is read as a plain integer, so its range has to be checked separately
 template <typename ReturnType, bool dt64_mode>
-inline ReturnType checkParsedDateTimeRange(time_t datetime [[maybe_unused]], bool saturate_on_overflow [[maybe_unused]])
+inline ReturnType checkParsedDateTimeRange(time_t datetime, bool saturate_on_overflow)
 {
     if constexpr (!dt64_mode)
     {
@@ -954,7 +959,7 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
     static constexpr auto date_time_broken_down_length = 19;
     /// YYYY-MM-DD
     static constexpr auto date_broken_down_length = 10;
-    bool optimistic_path_for_date_time_input = s + date_time_broken_down_length <= buf.buffer().end();
+    bool optimistic_path_for_date_time_input = buf.buffer().end() - s >= date_time_broken_down_length;
 
     if (optimistic_path_for_date_time_input)
     {
@@ -1106,7 +1111,7 @@ NO_INLINE ReturnType readTimeTextSplit(time_t & time, ReadBuffer & buf, int nega
         /// Take the delimiter only if two digits follow it. If they are past the end of the buffer, assume they are digits.
         const char * pos = buf.position();
         const char * end = buf.buffer().end();
-        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (pos + 2 < end && !isNumericASCII(pos[2])))
+        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (end - pos > 2 && !isNumericASCII(pos[2])))
             break;
 
         token[token_size] = *pos;
@@ -1238,7 +1243,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[4] - '0') * 10 + (s[5] - '0');
             second = (s[7] - '0') * 10 + (s[8] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 9;
 
             return ReturnType(true);
@@ -1254,7 +1259,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[3] - '0') * 10 + (s[4] - '0');
             second = (s[6] - '0') * 10 + (s[7] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 8;
 
             return ReturnType(true);
@@ -1270,7 +1275,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[2] - '0') * 10 + (s[3] - '0');
             second = (s[5] - '0') * 10 + (s[6] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 7;
 
             return ReturnType(true);
@@ -1284,7 +1289,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[0] - '0') * 10 + (s[1] - '0');
             second = (s[3] - '0') * 10 + (s[4] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 5;
 
             return ReturnType(true);
@@ -1298,7 +1303,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = s[0] - '0';
             second = (s[2] - '0') * 10 + (s[3] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 4;
 
             return ReturnType(true);
@@ -1310,7 +1315,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = 0;
             second = (s[0] - '0') * 10 + (s[1] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 2;
 
             return ReturnType(true);
@@ -1322,7 +1327,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = 0;
             second = s[0] - '0';
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 1;
 
             return ReturnType(true);
@@ -1351,7 +1356,8 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
             }
             catch (const DB::Exception &)
             {
-                if (buf.eof() || *buf.position() != '.')
+                /// A failed read cancels the buffer, and a canceled buffer cannot be read again.
+                if (buf.isCanceled() || buf.eof() || *buf.position() != '.')
                     throw;
             }
         }
@@ -1477,6 +1483,10 @@ inline ReturnType readTimeTextImpl(Time64 & time64, UInt32 scale, ReadBuffer & b
         }
         catch (const DB::Exception & e)
         {
+            /// A failed read cancels the buffer, and a canceled buffer cannot be read again.
+            if (buf.isCanceled())
+                throw;
+
             // Check if we can continue with fractional part parsing
             if (buf.eof() || *buf.position() != '.')
             {
@@ -2385,6 +2395,7 @@ void readTSVField(String & s, ReadBuffer & buf);
 void readTSVFieldCRLF(String & s, ReadBuffer & buf);
 
 String escapeDotInJSONKey(const String & key);
+void escapeDotInJSONKey(String & out, std::string_view key);
 String unescapeDotInJSONKey(const String & key);
 
 /** Parse the escape sequence, which can be simple (one character after backslash) or more complex (multiple characters).

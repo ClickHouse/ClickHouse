@@ -22,6 +22,8 @@
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -30,7 +32,7 @@ namespace
     constexpr bool debug_logging_enabled = false;
 
     template <typename T>
-    void logDebug(String key, const T & value, const char * separator = " : ")
+    void logDebug(const String & key, const T & value, const char * separator = " : ")
     {
         if constexpr (debug_logging_enabled)
         {
@@ -56,10 +58,11 @@ namespace
         /// find non-const columns in DISTINCT
         const ColumnsWithTypeAndName & distinct_columns = distinct->getOutputHeader()->getColumnsWithTypeAndName();
         SetWithMemoryTracking<std::string_view> non_const_columns;
-        UnorderedSetWithMemoryTracking<std::string_view> column_names(cbegin(distinct->getColumnNames()), cend(distinct->getColumnNames()));
-        for (const auto & column : distinct_columns)
+        const auto & positions = distinct->getColumnPositions();
+        for (const auto position : positions)
         {
-            if (!isColumnConst(*column.column) && column_names.contains(column.name))
+            const auto & column = distinct_columns[position];
+            if (!isColumnConst(*column.column))
                 non_const_columns.emplace(column.name);
         }
         return non_const_columns;
@@ -149,17 +152,14 @@ namespace
         return false;
     }
 
-    bool passTillAggregation(const QueryPlan::Node * distinct_node)
+    bool passTillAggregation(const QueryPlan::Node * start_node, const DistinctColumns & distinct_columns)
     {
-        const DistinctStep * distinct_step = typeid_cast<DistinctStep *>(distinct_node->step.get());
-        chassert(distinct_step);
-
         VectorWithMemoryTracking<const ActionsDAG *> dag_stack;
         VectorWithMemoryTracking<VectorWithMemoryTracking<const ActionsDAG *>> actions_chain;
         const DistinctStep * inner_distinct_step = nullptr;
         const IQueryPlanStep * aggregation_before_distinct = nullptr;
         bool has_cube_or_rollup = false;
-        const QueryPlan::Node * node = distinct_node;
+        const QueryPlan::Node * node = start_node;
         while (!node->children.empty())
         {
             const IQueryPlanStep * current_step = node->step.get();
@@ -210,14 +210,12 @@ namespace
             if (actions_chain.empty())
                 actions_chain.push_back(std::move(dag_stack));
 
-            const auto distinct_columns = getDistinctColumns(distinct_step);
-
             if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(aggregation_before_distinct); aggregating_step)
             {
                 if (aggregating_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    aggregating_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    aggregating_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
             if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(aggregation_before_distinct);
                 merging_aggregated_step)
@@ -225,22 +223,18 @@ namespace
                 if (merging_aggregated_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    merging_aggregated_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    merging_aggregated_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
         }
 
         return false;
     }
 
-    bool passTillDistinct(const QueryPlan::Node * distinct_node)
+    bool passTillDistinct(const QueryPlan::Node * start_node, const DistinctColumns & distinct_columns)
     {
-        const DistinctStep * distinct_step = typeid_cast<DistinctStep *>(distinct_node->step.get());
-        chassert(distinct_step);
-        const auto distinct_columns = getDistinctColumns(distinct_step);
-
         VectorWithMemoryTracking<const ActionsDAG *> dag_stack;
         const DistinctStep * inner_distinct_step = nullptr;
-        const QueryPlan::Node * node = distinct_node;
+        const QueryPlan::Node * node = start_node;
         while (!node->children.empty())
         {
             const IQueryPlanStep * current_step = node->step.get();
@@ -308,14 +302,27 @@ namespace
 
     bool canRemoveDistinct(const QueryPlan::Node * distinct_node)
     {
-        if (passTillAggregation(distinct_node))
+        const DistinctStep * distinct_step = typeid_cast<DistinctStep *>(distinct_node->step.get());
+        const auto distinct_columns = getDistinctColumns(distinct_step);
+
+        if (passTillAggregation(distinct_node, distinct_columns))
             return true;
 
-        if (passTillDistinct(distinct_node))
+        if (passTillDistinct(distinct_node, distinct_columns))
             return true;
 
         return false;
     }
+}
+
+bool areRowsDistinctBy(const QueryPlan::Node & node, const Names & columns)
+{
+    const DistinctColumns distinct_columns(columns.begin(), columns.end());
+
+    if (const auto * distinct_step = typeid_cast<const DistinctStep *>(node.step.get()))
+        return !distinct_step->isPreliminary() && std::ranges::includes(distinct_columns, getDistinctColumns(distinct_step));
+    else
+        return passTillAggregation(&node, distinct_columns) || passTillDistinct(&node, distinct_columns);
 }
 
 ///

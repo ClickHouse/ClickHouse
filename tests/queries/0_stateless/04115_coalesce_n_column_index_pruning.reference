@@ -4,10 +4,10 @@ Skip
 Name: c_idx
 Granules: 1024/1024
 Skip
-Name: b_idx
+Name: a_idx
 Granules: 1024/1024
 Skip
-Name: a_idx
+Name: b_idx
 Granules: 1024/1024
 Skip
 Name: <Combined skip indexes>
@@ -21,10 +21,10 @@ Skip
 Name: c_idx
 Granules: 1024/1024
 Skip
-Name: b_idx
+Name: a_idx
 Granules: 1024/1024
 Skip
-Name: a_idx
+Name: b_idx
 Granules: 1024/1024
 Skip
 Name: <Combined skip indexes>

@@ -72,6 +72,8 @@ String DataSourceDescription::name() const
                     return "gcs";
                 case ObjectStorageType::HDFS:
                     return "hdfs";
+                case ObjectStorageType::SFTP:
+                    return "sftp";
                 case ObjectStorageType::Azure:
                     return "azure_blob_storage";
                 case ObjectStorageType::Local:

@@ -105,14 +105,30 @@ public:
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
 
+    /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
+    /// and as an override of `location_keys` under the engine's `spec` when the backup is opened through a named collection.
+    /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.
+    static void checkSourceAccessForMetadataLocation(
+        const ContextPtr & context,
+        AccessTypeObjects::Source source,
+        const NamedCollectionPtr & collection,
+        const Strings & location_keys,
+        const SecretArgumentsSpec & spec);
+
+    /// Rejects what a locator from a new query may not have, e.g. user information in an S3 URL. A locator stored before
+    /// (a `Backup` database, the base backup named in the metadata of a backup) is not checked: it must still open.
+    void checkNewLocator(const BackupInfo & backup_info, ContextPtr context) const;
+
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;
+    using NewLocatorCheckFn = std::function<void(const BackupInfo & backup_info, ContextPtr context)>;
     void registerBackupEngine(
         const String & engine_name,
         const CreatorFn & creator_fn,
         const DestinationIdentityFn & destination_identity_fn,
         const SourceAccessFn & source_access_fn,
-        SecretArgumentsSpec secret_arguments);
+        SecretArgumentsSpec secret_arguments,
+        const NewLocatorCheckFn & new_locator_check_fn = {});
 
     [[nodiscard]] const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const String & engine_name) const;
 
@@ -123,6 +139,7 @@ private:
         DestinationIdentityFn destination_identity;
         SourceAccessFn source_access;
         SecretArgumentsSpec secret_arguments;
+        NewLocatorCheckFn new_locator_check;
     };
 
     BackupFactory();

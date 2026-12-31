@@ -1,0 +1,42 @@
+<!-- Not for the Iceberg configuration: the test asserts that its tables have one part. -->
+<test iceberg="0">
+    <settings>
+        <enable_time_series_aggregate_functions>1</enable_time_series_aggregate_functions>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <!--
+        10 million samples 15 s apart, one sample per row, stored in time order: consecutive rows belong to different series,
+        so `GROUP BY id` adds every sample to its state on its own. Two scales: 16 series and 10000 series.
+    -->
+    <create_query>CREATE TABLE ts_interleaved_16 (id UInt64, timestamp DateTime64(3, 'UTC'), value Float64) ENGINE = MergeTree ORDER BY (timestamp, id)</create_query>
+    <create_query>CREATE TABLE ts_interleaved_10000 (id UInt64, timestamp DateTime64(3, 'UTC'), value Float64) ENGINE = MergeTree ORDER BY (timestamp, id)</create_query>
+
+    <fill_query>
+        INSERT INTO ts_interleaved_16
+        SELECT number % 16, toDateTime64(1700000000 + intDiv(number, 16) * 15, 3, 'UTC'), toFloat64(number) / 4
+        FROM numbers(10000000)
+    </fill_query>
+    <fill_query>
+        INSERT INTO ts_interleaved_10000
+        SELECT number % 10000, toDateTime64(1700000000 + intDiv(number, 10000) * 15, 3, 'UTC'), toFloat64(number) / 4
+        FROM numbers(10000000)
+    </fill_query>
+
+    <!-- One part per table, so that no background merge runs during the queries. -->
+    <fill_query>OPTIMIZE TABLE ts_interleaved_16 FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>OPTIMIZE TABLE ts_interleaved_10000 FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+    <fill_query>
+        SELECT throwIf(count() != 2, 'timeseries_interleaved_series: expected 1 active part in each table')
+        FROM system.parts
+        WHERE database = currentDatabase() AND table IN ('ts_interleaved_16', 'ts_interleaved_10000') AND active
+    </fill_query>
+
+    <query>SELECT id, timeSeriesGroupArray(timestamp, value) FROM ts_interleaved_16 GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesRateToGrid(1700000000, 1709375000, 60, 300)(timestamp, value) FROM ts_interleaved_16 GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesGroupArray(timestamp, value) FROM ts_interleaved_10000 GROUP BY id FORMAT Null</query>
+    <query>SELECT id, timeSeriesRateToGrid(1700000000, 1700015000, 60, 300)(timestamp, value) FROM ts_interleaved_10000 GROUP BY id FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS ts_interleaved_16</drop_query>
+    <drop_query>DROP TABLE IF EXISTS ts_interleaved_10000</drop_query>
+</test>

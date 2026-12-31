@@ -3,6 +3,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <IO/Deflate/Checksums.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
@@ -10,7 +11,6 @@
 #include <IO/WriteHelpers.h>
 #include <base/unaligned.h>
 
-#include <crc32c/crc32c.h>
 #include <zlib.h>
 
 #include <sys/socket.h>
@@ -178,7 +178,7 @@ UInt32 checksumSize(ChecksumType type)
 static UInt32 checksum(ChecksumType type, const char * data, size_t size)
 {
     if (type == ChecksumType::CRC32C)
-        return crc32c::Crc32c(data, size);
+        return Deflate::crc32c(0, data, size);
     return static_cast<UInt32>(crc32(0, reinterpret_cast<const Bytef *>(data), static_cast<uInt>(size)));
 }
 

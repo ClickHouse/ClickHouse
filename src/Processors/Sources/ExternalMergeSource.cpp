@@ -308,7 +308,8 @@ void ExternalMergeSource::updatePipeline(PipelineUpdate & update)
     auto merger_input = merger->getInputs().begin();
     for (const auto & reader : file_readers)
     {
-        connect(reader->getPort(), *merger_input++);
+        connect(reader->getPort(), *merger_input);
+        ++merger_input;
         inputs.emplace_back(Block(), this);
         connect(reader->getCompletionPort(), inputs.back());
     }
@@ -317,7 +318,8 @@ void ExternalMergeSource::updatePipeline(PipelineUpdate & update)
     {
         if (tail)
         {
-            connect(tail->getPort(), *merger_input++);
+            connect(tail->getPort(), *merger_input);
+            ++merger_input;
             tail.reset();
         }
         inputs.emplace_back(outputs.front().getHeader(), this);

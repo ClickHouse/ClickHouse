@@ -24,7 +24,7 @@ public:
     AggregatingSortedAlgorithm(
         SharedHeader header,
         size_t num_inputs,
-        SortDescription description_,
+        PositionalSortDescription description_,
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_,
         std::optional<size_t> max_dynamic_subcolumns_,
@@ -105,6 +105,8 @@ public:
 
         /// Record the origin header before tuple flattening.
         SharedHeader origin_header;
+        /// The sort columns in `origin_header`.
+        PositionalSortDescription origin_description;
 
         bool allow_tuple_element_aggregation = false;
     };

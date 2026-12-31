@@ -1,6 +1,6 @@
 #include "config.h"
 
-#if USE_AVRO && USE_SSL && USE_AWS_S3
+#if USE_AVRO && USE_AWS_S3
 
 #include <Databases/DataLake/S3TablesCatalog.h>
 #include <Databases/DataLake/AWSV4Signer.h>
@@ -31,7 +31,6 @@
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 
 #include <mutex>
-#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -191,22 +190,14 @@ bool S3TablesCatalog::tryGetTableMetadata(
     /// does not cache the result), so credentials are effectively re-fetched on every use: the
     /// vended path below re-reads them from the catalog via `RestCatalog::tryGetTableMetadata`, and
     /// the IAM fallback calls `credentials_provider->GetAWSCredentials`, which the AWS SDK refreshes
-    /// on expiry.
-    bool need_credentials = true;
-    if (result.hasStorageCredentials())
-    {
-        auto creds = std::dynamic_pointer_cast<S3Credentials>(result.getStorageCredentials());
-        if (creds && !creds->isEmpty())
-            need_credentials = false;
-    }
-
-    if (need_credentials)
+    /// on expiry. If they expire in the middle of a query, they are refreshed from where they came from.
+    if (!result.hasStorageCredentials() || isEmpty(*result.getStorageCredentials()))
     {
         LOG_DEBUG(log, "S3 Tables: no vended credentials for {}.{}, injecting catalog IAM credentials", namespace_name, table_name);
-        auto aws_creds = credentials_provider->GetAWSCredentials();
         result.withStorageCredentials();
-        result.setStorageCredentials(std::make_shared<S3Credentials>(
-            aws_creds.GetAWSAccessKeyId(), aws_creds.GetAWSSecretKey(), aws_creds.GetSessionToken()));
+        result.setStorageCredentials(
+            DB::S3::toAWSKeys(credentials_provider->GetAWSCredentials()),
+            std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
     }
 
     if (result.getEndpoint().empty())
@@ -342,10 +333,7 @@ String S3TablesCatalog::sendRequest(
     bool ignore_result,
     bool allow_retries) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body_str = DB::removeEscapedSlashes(oss.str());
+    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     const auto & context = getContext();
 

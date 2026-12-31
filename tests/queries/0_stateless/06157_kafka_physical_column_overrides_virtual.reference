@@ -1,0 +1,11 @@
+--- direct, brokers_direct ---
+1	physical_1	String
+2	physical_2	String
+--- direct, keeper_direct ---
+1	physical_1	String
+2	physical_2	String
+--- materialized views ---
+brokers	1	physical_1
+brokers	2	physical_2
+keeper	1	physical_1
+keeper	2	physical_2

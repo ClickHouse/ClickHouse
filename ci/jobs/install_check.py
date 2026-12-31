@@ -183,6 +183,19 @@ def test_install_deb(image: DockerImage) -> List[Result]:
     tests = {
         "Install server deb": r"""#!/bin/bash -ex
 apt-get install /packages/clickhouse-{server,client,common}*deb -y
+# A reinstall invokes `postinst configure` with the previously configured version,
+# just like an upgrade. Exercise the packaged script with real systemd state.
+[ "$(systemctl is-enabled clickhouse-server)" = enabled ]
+systemctl disable clickhouse-server
+dpkg -i /packages/clickhouse-server_*.deb
+[ "$(systemctl is-enabled clickhouse-server)" = disabled ]
+systemctl mask clickhouse-server
+dpkg -i /packages/clickhouse-server_*.deb
+[ "$(systemctl is-enabled clickhouse-server)" = masked ]
+systemctl unmask clickhouse-server
+systemctl enable clickhouse-server
+dpkg -i /packages/clickhouse-server_*.deb
+[ "$(systemctl is-enabled clickhouse-server)" = enabled ]
 bash -ex /packages/server_test.sh""",
         "Run server init.d (proxy to systemd)": r"""#!/bin/bash -ex
 apt-get install /packages/clickhouse-{server,client,common-static}_*deb -y
@@ -204,10 +217,22 @@ def test_install_rpm(image: DockerImage) -> List[Result]:
     tests = {
         "Install server rpm": r"""#!/bin/bash -ex
 yum localinstall --disablerepo=* --allowerasing -y /packages/clickhouse-{server,client,common}*rpm
+systemctl is-enabled clickhouse-server
 echo CLICKHOUSE_WATCHDOG_ENABLE=0 > /etc/default/clickhouse-server
-bash -ex /packages/server_test.sh""",
+bash -ex /packages/server_test.sh
+# RPM installs the unit under /usr/lib/systemd/system. The init script must
+# delegate to it instead of starting a second, daemonized server.
+/etc/init.d/clickhouse-server start
+/etc/init.d/clickhouse-server status
+systemctl stop clickhouse-server
+# A stale pid file distinguishes systemctl status from the legacy status command,
+# which exits successfully after reading a stale pid.
+mkdir -p /run/clickhouse-server
+echo "$(( $(cat /proc/sys/kernel/pid_max) + 1 ))" > /run/clickhouse-server/clickhouse-server.pid
+! /etc/init.d/clickhouse-server status""",
         "Install keeper rpm": r"""#!/bin/bash -ex
 yum localinstall --disablerepo=* --allowerasing -y /packages/clickhouse-{common-static,keeper}-[0-9]*rpm
+systemctl is-enabled clickhouse-keeper
 bash -ex /packages/keeper_test.sh""",
     }
     return test_install(image, tests)

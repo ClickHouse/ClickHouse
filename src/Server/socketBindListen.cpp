@@ -20,7 +20,16 @@ Poco::Net::SocketAddress socketBindListen(
     LoggerRawPtr log)
 {
     auto address = makeSocketAddress(host, port, log);
-    socket.bind(address, /* reuseAddress= */ true, /* reusePort= */ server_settings[ServerSetting::listen_reuse_port]);
+#if defined(OS_WINDOWS)
+    /// On Windows `SO_REUSEADDR` is not what it is on the other platforms. With it, a socket can be bound to an
+    /// address that another socket already listens on, so a second server would start on the ports of the first
+    /// one, and each of them would get some of the connections. And it is not needed there for what it is for on
+    /// the other platforms: the address of a listening socket that was closed can be bound again at once.
+    const bool reuse_address = false;
+#else
+    const bool reuse_address = true;
+#endif
+    socket.bind(address, reuse_address, /* reusePort= */ server_settings[ServerSetting::listen_reuse_port]);
     /// If caller requests any available port from the OS, discover it after binding.
     if (port == 0)
     {

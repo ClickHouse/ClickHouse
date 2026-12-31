@@ -264,25 +264,20 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
-    /// a pass over the whole plan, so the local optimizations run again after it
-    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    /// Pruning columns first lets `ARRAY JOIN` request just `size0` for unused arrays.
+    const bool remove_unused_columns = optimization_settings.remove_unused_columns;
+    if (remove_unused_columns && !limit_reached() && removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
     {
         ++total_applied_optimizations;
-        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/true))
             return;
     }
 
-    if (!optimization_settings.remove_unused_columns)
-        return;
-
-    /// Removing unused columns looks at the whole plan at once, so it runs after the local optimizations. Fewer columns
-    /// can let more of them apply, so they run again, and the local mode of removing unused columns with them: a change
-    /// of a step can leave columns below it unread. It counts as one optimization, under the same limit.
-    if (limit_reached() || !removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
-        return;
-
-    ++total_applied_optimizations;
-    apply_local_optimizations(/*remove_unused_columns_locally=*/true);
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        apply_local_optimizations(remove_unused_columns);
+    }
 }
 
 void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
@@ -372,7 +367,7 @@ void optimizeTreeSecondPass(
     while (!stack.empty())
     {
         if (optimization_settings.query_plan_optimize_primary_key)
-            optimizePrimaryKeyConditionAndLimit(stack);
+            optimizePrimaryKeyConditionAndLimit(stack, optimization_settings);
 
         updateQueryConditionCache(stack, optimization_settings);
 
@@ -385,7 +380,8 @@ void optimizeTreeSecondPass(
             optimization_settings.direct_read_from_text_index,
             /*rewrite_read_filters=*/ false,
             optimization_settings.find_single_node_read,
-            extra_settings);
+            extra_settings,
+            /*stream_reads=*/ false);
 
         auto & frame = stack.back();
 
@@ -401,7 +397,10 @@ void optimizeTreeSecondPass(
         stack.pop_back();
     }
 
-    if (!optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    /// Each common subplan is evaluated once and its result is shared, or each reference gets a copy of the subplan.
+    const bool share_common_subplan_results = optimization_settings.correlated_subqueries_use_in_memory_buffer
+        && (!optimization_settings.make_distributed_plan || optimization_settings.distributed_plan_can_share_subplan_results);
+    if (!share_common_subplan_results)
     {
         /// Sets taken out of the referenced subplans before they are cloned; re-attached below.
         PreparedSets::Subqueries materialized_sets;
@@ -450,7 +449,6 @@ void optimizeTreeSecondPass(
         [&](auto & frame_node)
         {
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
-            optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
             markJoinInputsSortedByKey(frame_node);
         },
@@ -465,7 +463,7 @@ void optimizeTreeSecondPass(
 
     /// Only a reference turns a `CommonSubplanStep` into a step that can be executed, so one whose references
     /// were all removed by an optimization, such as an unused join with a decorrelated subquery, is still here.
-    if (optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    if (share_common_subplan_results)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUnusedCommonSubplans(frame_node); });
 
     /// `JoinStepLogical::preCalculateKeys` computes an expression key below the join, after which the join no longer
@@ -478,8 +476,10 @@ void optimizeTreeSecondPass(
     if (join_runtime_filters_were_added || predicates_were_propagated)
     {
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
+        if (join_runtime_filters_were_added)
+            traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
 
-        /// After the __applyFilter conjuncts settled, register them on the reading steps
+        /// After the `__applyFilter` conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
         if (join_runtime_filters_were_added
             && (optimization_settings.enable_join_runtime_filters_index_analysis
@@ -537,7 +537,8 @@ void optimizeTreeSecondPass(
                 optimization_settings.direct_read_from_text_index,
                 /*rewrite_read_filters=*/ true,
                 optimization_settings.find_single_node_read,
-                extra_settings);
+                extra_settings,
+                /*stream_reads=*/ false);
         });
 
     /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down, and after the
@@ -562,6 +563,19 @@ void optimizeTreeSecondPass(
                 trySplitFilter(node, nodes, extra_settings);
     }
 
+    /// After PREWHERE optimization, so the conditions it moves into a stream read reach its read rounds as written.
+    traverseQueryPlan(stack, root, [&](auto &)
+    {
+        processAndOptimizeTextIndexFunctions(
+            stack,
+            nodes,
+            /*direct_read_from_text_index=*/ false,
+            /*rewrite_read_filters=*/ true,
+            optimization_settings.find_single_node_read,
+            extra_settings,
+            /*stream_reads=*/ true);
+    });
+
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,
     /// and before reading in order, which would turn the full sorting it starts from into a partial one.
@@ -578,13 +592,10 @@ void optimizeTreeSecondPass(
         {
             auto & frame = stack.back();
 
+            /// the walk goes on below a rewritten node: a plain limit there bounds rows of its own
             if (frame.next_child == 0
                 && optimizeLazyMaterialization3(*frame.node, query_plan, nodes, optimization_settings))
-            {
                 lazy_materialization_applied = true;
-                stack.pop_back();
-                continue;
-            }
 
             if (frame.next_child < frame.node->children.size())
             {
@@ -745,6 +756,12 @@ void optimizeTreeSecondPass(
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
+            /// The steps below are visited after it, and the optimizations of the steps above do not look through `Window`.
+            /// The expressions are computed above the window sorting, which `optimizeReadInOrder` and
+            /// `optimizeWindowPerPartition` start from, so the shape of the plan they see stays the same.
+            if (optimization_settings.push_down_expressions_below_window && !make_distributed_plan)
+                tryPushDownExpressionsBelowWindow(frame_node, nodes, extra_settings);
+
             /// After the normal projections are chosen, except for parallel replicas (see `optimizeAggregationInOrder`).
             if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
                 optimizeAggregationInOrder(frame_node, nodes, optimization_settings, /*before_projections=*/false);
@@ -825,11 +842,10 @@ void optimizeTreeSecondPass(
             /// `optimizeAggregationInOrder` (`aggregation_in_order`), `optimizeDistinctInOrder`
             /// (`distinct_in_order`) and `optimizeLimitByInOrder` (`limit_by_in_order`; it skips parallel
             /// replicas reads for now, but takes the subquery's value so that this stays correct once it does
-            /// not). Also take `push_limit_by_into_sort`: `pushLimitByIntoSort` does not request reading in
-            /// order, but it decides whether the read opts out of `PrefetchingConcatProcessor`, which should
-            /// follow the same settings as the rest of the read-in-order decision. If a new such optimization
-            /// is added, its gate must be added here too.
+            /// not). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
+            /// It builds a plan of the whole query, while the local plan is only a part of it.
+            local_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
             if (auto local_context = read_from_local->getContext())
             {
                 const QueryPlanOptimizationSettings subquery_optimization_settings(local_context);
@@ -839,7 +855,6 @@ void optimizeTreeSecondPass(
                 local_optimization_settings.aggregation_in_order = subquery_optimization_settings.aggregation_in_order;
                 local_optimization_settings.distinct_in_order = subquery_optimization_settings.distinct_in_order;
                 local_optimization_settings.limit_by_in_order = subquery_optimization_settings.limit_by_in_order;
-                local_optimization_settings.push_limit_by_into_sort = subquery_optimization_settings.push_limit_by_into_sort;
                 local_optimization_settings.reuse_storage_ordering_for_window_functions
                     = subquery_optimization_settings.reuse_storage_ordering_for_window_functions;
                 local_optimization_settings.enable_parallel_replicas = false;
@@ -998,7 +1013,7 @@ void optimizeTreeSecondPass(
             if (frame.next_child == 0 && optimization_settings.optimize_lazy_materialization)
             {
                 if (optimizeLazyMaterialization2(
-                        *frame.node, query_plan, nodes, optimization_settings, optimization_settings.max_limit_for_lazy_materialization))
+                        *frame.node, query_plan, nodes, optimization_settings, extra_settings, optimization_settings.max_limit_for_lazy_materialization))
                 {
                     lazy_materialization_applied = true;
 
@@ -1014,7 +1029,7 @@ void optimizeTreeSecondPass(
                         [&](QueryPlan::Node &)
                         {
                             if (optimization_settings.optimize_lazy_final)
-                                optimizeLazyFinal(sub_stack, query_plan, nodes, optimization_settings);
+                                optimizeLazyFinal(sub_stack, query_plan, optimization_settings);
                         });
 
                     stack.pop_back();
@@ -1032,7 +1047,7 @@ void optimizeTreeSecondPass(
             }
 
             if (optimization_settings.optimize_lazy_final)
-                optimizeLazyFinal(stack, query_plan, nodes, optimization_settings);
+                optimizeLazyFinal(stack, query_plan, optimization_settings);
 
             stack.pop_back();
         }
@@ -1052,6 +1067,10 @@ void optimizeTreeSecondPass(
                     while (tryMergeExpressions(&frame_node, nodes, extra_settings))
                     {
                     }
+
+                /// A merge in this pass can put nested calls into one expression, after the first pass looked for them.
+                if (optimization_settings.simplify_nested_functions)
+                    trySimplifyNestedFunctions(&frame_node, nodes, extra_settings);
             });
     }
 
@@ -1177,6 +1196,13 @@ void optimizeTreeSecondPass(
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useShuffleForOrderByRand(frame_node); });
+
+    /// After every pass that replaces a sorting or a reading step, puts a step between them, or changes what the read reads:
+    /// the index analysis that this pass makes is the one that the read uses for the pipeline.
+    /// A distributed plan gets exchange steps later. The reads of a plan without `query_plan_optimize_primary_key` have
+    /// no index conditions: the pass runs on that plan again when it replaces the single-node plan and gets its analysis.
+    if (!optimization_settings.make_distributed_plan && optimization_settings.query_plan_optimize_primary_key)
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { useConcatForReadInOrderOfSinglePart(frame_node); });
 
     /// After every pass that merges, splits or moves expression steps.
     disableCompilationOverAtMostOneRow(root);

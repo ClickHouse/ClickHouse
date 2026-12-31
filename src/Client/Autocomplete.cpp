@@ -6,6 +6,7 @@
 #include <Client/LocalConnection.h>
 #include <Columns/ColumnString.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
@@ -21,11 +22,26 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/TokenIterator.h>
 #include <Parsers/parseQuery.h>
+#include <base/scope_guard.h>
 
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char autocomplete_pause_before_parsing_history_query[];
+}
+
+namespace Setting
+{
+    extern const SettingsBool allow_settings_after_format_in_insert;
+    extern const SettingsBool implicit_select;
+    extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_parser_depth;
+}
 
 namespace ErrorCodes
 {
@@ -69,13 +85,26 @@ constexpr size_t TYPED_TOKEN_PREDICTIONS = 10;
 constexpr size_t NEXT_TOKEN_PREDICTIONS = 3;
 constexpr double NEXT_TOKEN_MIN_PROBABILITY = 0.02;
 
-/// How often the background loader of the history looks whether the client is leaving, while it
-/// waits for the server.
+/// The model gives more candidates than there are predictions to give, most probable first: the
+/// parser does not read some of them (see `isQueryOrItsBeginning`), and the next ones are given
+/// in their place. The parser is asked about a candidate only until there are enough predictions,
+/// so this is also the most runs of the parser that a keystroke costs.
+constexpr size_t PREDICTION_CANDIDATES = 2 * TYPED_TOKEN_PREDICTIONS;
+
+/// The parser checks the candidates at every keystroke, so nothing is predicted in a text that
+/// is longer than this. The same limit as for the highlighting (see `highlight`), which is not done
+/// for such a text either.
+constexpr size_t MAX_TEXT_SIZE_TO_PREDICT_IN = 10000;
+
+/// How often the loader of the history looks whether it has to stop, while it waits for the server.
 constexpr size_t STOP_CHECK_INTERVAL_MICROSECONDS = 100000;
 
-/// How long the leaving client waits for the server to end the cancelled query of the history.
+/// How long the loader waits for the server to end the cancelled query of the history.
 /// A server looks for the cancellation about ten times a second.
 constexpr UInt64 CANCEL_WAIT_MILLISECONDS = 1000;
+
+/// How long the prompt may wait for the history that is read through the connection of the session.
+constexpr UInt64 HISTORY_READ_TIME_LIMIT_MILLISECONDS = 3000;
 
 /// The model is on by default, so a failure to read the history is reported to users who have
 /// never asked for the model: the message tells how to turn it off.
@@ -167,25 +196,126 @@ String getHistoryQuery()
 /// so the data is cut off here, like it is for the queries of the session.
 std::optional<String> textOfHistoryQueryToLearn(const String & query)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::autocomplete_pause_before_parsing_history_query);
+
     const char * begin = query.data();
     const char * end = query.data() + query.size();
     ParserQuery parser(end, /*allow_settings_after_format_in_insert_=*/ true);
     String error_message;
-    const ASTPtr parsed_query = tryParseQuery(
-        parser,
-        begin,
-        end,
-        error_message,
-        /*hilite=*/ false,
-        "query of the history",
-        /*allow_multi_statements=*/ false,
-        /*max_query_size=*/ 0,
-        DBMS_DEFAULT_MAX_PARSER_DEPTH,
-        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
-        /*skip_insignificant=*/ true);
+    ASTPtr parsed_query;
+    try
+    {
+        parsed_query = tryParseQuery(
+            parser,
+            begin,
+            end,
+            error_message,
+            /*hilite=*/ false,
+            "query of the history",
+            /*allow_multi_statements=*/ false,
+            /*max_query_size=*/ 0,
+            DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+            /*skip_insignificant=*/ true);
+    }
+    catch (const Exception &)
+    {
+        /// E.g. the query is nested deeper than the default `max_parser_depth`, which its session has raised.
+        return {};
+    }
     if (!parsed_query)
         return {};
     return String(Autocomplete::withoutInsertData(query, *parsed_query));
+}
+
+/// The `INSERT` whose data is written in the text right after the query, also when it is under
+/// `EXPLAIN`: the same queries as in `ClientBase::analyzeMultiQueryText`, which finds where the
+/// data ends.
+const ASTInsertQuery * getInsertWithInlineData(const IAST & parsed_query)
+{
+    const auto * insert = parsed_query.as<ASTInsertQuery>();
+    if (const auto * explain = parsed_query.as<ASTExplainQuery>(); !insert && explain && explain->getExplainedQuery())
+        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
+    return insert && insert->data ? insert : nullptr;
+}
+
+/// Whether the parser gets to the end of `text`: the client reads it as queries, one after another,
+/// and the last of them is a query, or the beginning of one, which the parser fails on only at the
+/// end of the text, for the lack of what comes next.
+///
+/// Otherwise the parser stops at a token of the text, and it does so whatever follows that token,
+/// because it has not looked at anything after it: no continuation of the text is a query. And
+/// the other way round, the parser looks at the end of every text that can be continued to
+/// a query, because up to there it reads that query the same way. So the check never rejects
+/// a token that can continue the query. What it compares is the position that a syntax error is
+/// reported at: the rightmost token that the parser has looked at (see `tryParseQuery`).
+///
+/// The check is one-sided. Where a parser looks ahead of a token to choose how to read what is
+/// before it (the comma that may be the last one of a `SELECT` list, the `COMMENT` that may belong
+/// to a view), the tokens that it has looked at count as well, although nothing has read them, so
+/// a few tokens that cannot continue the query pass. `Expected::max_parsed_pos` does not count
+/// such looks, but it cannot be asked instead: the parsers of expressions and of data types do
+/// not record what they expect at the end of the text, so it would reject the beginnings of many
+/// valid queries, inside every expression.
+///
+/// The text is read the way the client reads it (see `ClientBase::analyzeMultiQueryText`): the
+/// queries are separated by semicolons, and the data of an `INSERT` goes on to where the client
+/// finds its end, also over the semicolons inside it. The parser does not read the data: it is not
+/// SQL, and the model does not learn it (see `Autocomplete::withoutInsertData`). A text that ends
+/// inside the data is rejected, so nothing is predicted there.
+///
+/// The text is parsed in ClickHouse SQL, which is all that the model learns, with the settings
+/// that the queries of the session are parsed with (see `ClientBase::parseQuery`).
+bool isQueryOrItsBeginning(const String & text, const Settings & settings)
+{
+    const char * pos = text.data();
+    const char * end = text.data() + text.size();
+
+    try
+    {
+        while (true)
+        {
+            Tokens tokens(pos, end);
+            IParser::Pos token(
+                tokens,
+                static_cast<uint32_t>(settings[Setting::max_parser_depth]),
+                static_cast<uint32_t>(settings[Setting::max_parser_backtracks]));
+
+            /// The semicolons between the queries. With nothing after them, the text is queries.
+            while (token->type == TokenType::Semicolon)
+                ++token;
+            if (token->isEnd())
+                return true;
+
+            ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
+            Expected expected;
+            ASTPtr query;
+            if (parser.parse(token, query, expected))
+            {
+                if (const ASTInsertQuery * insert = getInsertWithInlineData(*query))
+                {
+                    pos = findEndOfInlineInsertData(*insert, end);
+                    if (pos == end)
+                        return false;
+                    continue;
+                }
+
+                if (token->type == TokenType::Semicolon)
+                {
+                    pos = token->begin;
+                    continue;
+                }
+            }
+
+            /// The last query of the text: it is complete, or the parser has stopped inside it.
+            return tokens.max().isEnd();
+        }
+    }
+    catch (const Exception &)
+    {
+        /// The parser refuses the text with an exception: e.g. it is nested too deep.
+        return false;
+    }
 }
 
 /// The history is unavailable for a reason that needs no message: the model stays empty and still
@@ -211,6 +341,9 @@ bool isQuietSeedingFailure(int code)
 std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, std::string_view typed_word)
 {
     if (!loading_finished)
+        return {};
+
+    if (prefix.size() > MAX_TEXT_SIZE_TO_PREDICT_IN)
         return {};
 
     /// A quoted identifier or a string literal that is not closed yet is a part of the token that is
@@ -261,13 +394,13 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     if (unasked && context_is_empty)
         return {};
 
-    std::vector<AutocompleteModel::Prediction> predictions;
+    std::vector<AutocompleteModel::Prediction> candidates;
     {
         Lexer lexer(context_begin, context_end);
         std::lock_guard lock(mutex);
         if (!model)
             return {};
-        predictions = model->predictNextWords(lexer, required_prefix, TYPED_TOKEN_PREDICTIONS);
+        candidates = model->predictNextWords(lexer, required_prefix, PREDICTION_CANDIDATES);
     }
 
     if (unasked)
@@ -278,28 +411,20 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
         /// The hints for a word that is being typed are compared without regard to the case as well.
         /// It is so only for the bare words: a literal or a quoted identifier is what it is.
         std::vector<AutocompleteModel::Prediction> merged;
-        merged.reserve(predictions.size());
-        for (auto & prediction : predictions)
+        merged.reserve(candidates.size());
+        for (auto & candidate : candidates)
         {
             auto same_word = std::find_if(merged.begin(), merged.end(), [&](const auto & other)
             {
-                return isWordCharASCII(prediction.word.front()) && equalsCaseInsensitive(other.word, prediction.word);
+                return isWordCharASCII(candidate.word.front()) && equalsCaseInsensitive(other.word, candidate.word);
             });
             if (same_word == merged.end())
-                merged.push_back(std::move(prediction));
+                merged.push_back(std::move(candidate));
             else
-                same_word->probability += prediction.probability;
+                same_word->probability += candidate.probability;
         }
         std::stable_sort(merged.begin(), merged.end(), [](const auto & lhs, const auto & rhs) { return lhs.probability > rhs.probability; });
-
-        size_t shown = 0;
-        if (!merged.empty() && merged.front().probability >= NEXT_TOKEN_CONFIDENT_PROBABILITY)
-            shown = 1;
-        else
-            while (shown < merged.size() && shown < NEXT_TOKEN_PREDICTIONS && merged[shown].probability >= NEXT_TOKEN_MIN_PROBABILITY)
-                ++shown;
-        merged.resize(shown);
-        predictions = std::move(merged);
+        candidates = std::move(merged);
     }
 
     /// A prediction can be shown right after a punctuation mark, with no whitespace typed after it:
@@ -307,29 +432,61 @@ std::vector<std::string> Autocomplete::predictNextTokens(const String & prefix, 
     /// a space in the first case (`SELECT * FROM`), and with none in the second one (`count(*)`).
     const bool right_after_token = unasked && context_end != context_begin && !isWhitespaceASCII(context_end[-1]);
 
-    std::vector<std::string> result;
-    result.reserve(predictions.size());
-    for (auto & prediction : predictions)
+    /// The model predicts what has followed the last few tokens of the context before, and where it
+    /// has not seen all of them, what has followed fewer of them, in another place of a query. So
+    /// some of its candidates do not belong where the cursor is: `FROM` after `ORDER BY a, b`, from
+    /// `SELECT a, b FROM`. A candidate is given only if the parser reads it: the text is typed up
+    /// to it, with it in place of what is typed of it, and the parser has to get to the end. It is
+    /// the whole text and not only its last query: the client decides where the queries begin, e.g.
+    /// a semicolon inside the data of an `INSERT` does not begin one.
+    const Settings & settings = get_settings();
+    String text(prefix.data(), context_end);
+    const size_t text_size = text.size();
+    auto is_read_by_parser = [&](const AutocompleteModel::Prediction & candidate)
     {
+        text.resize(text_size);
+        if (right_after_token && candidate.after_space)
+            text += ' ';
+        text += candidate.word;
+        return isQueryOrItsBeginning(text, settings);
+    };
+
+    std::vector<std::string> result;
+    for (const auto & candidate : candidates)
+    {
+        if (unasked)
+        {
+            if (result.size() == NEXT_TOKEN_PREDICTIONS || candidate.probability < NEXT_TOKEN_MIN_PROBABILITY)
+                break;
+        }
+        else if (result.size() == TYPED_TOKEN_PREDICTIONS)
+            break;
+
         /// The part of a quoted identifier or of a string literal that is in the text already is not repeated.
-        if (prediction.word.size() <= open_quoted_token.size())
+        if (candidate.word.size() <= open_quoted_token.size())
             continue;
-        if (right_after_token && prediction.after_space)
-            result.push_back(" " + prediction.word);
+
+        if (!is_read_by_parser(candidate))
+            continue;
+
+        /// A token that the model is confident in is shown alone.
+        const bool confident = unasked && result.empty() && candidate.probability >= NEXT_TOKEN_CONFIDENT_PROBABILITY;
+
+        if (right_after_token && candidate.after_space)
+            result.push_back(" " + candidate.word);
         else
-            result.push_back(prediction.word.substr(open_quoted_token.size()));
+            result.push_back(candidate.word.substr(open_quoted_token.size()));
+
+        if (confident)
+            break;
     }
     return result;
 }
 
 std::string_view Autocomplete::withoutInsertData(std::string_view query, const IAST & parsed_query)
 {
-    /// The same queries as in `ClientBase::analyzeMultiQueryText`, which finds where the data ends.
-    const auto * insert = parsed_query.as<ASTInsertQuery>();
-    if (const auto * explain = parsed_query.as<ASTExplainQuery>(); !insert && explain && explain->getExplainedQuery())
-        insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
-
-    if (insert && insert->data && insert->data >= query.data() && insert->data <= query.data() + query.size())
+    const auto * insert = getInsertWithInlineData(parsed_query);
+    if (insert && insert->data >= query.data() && insert->data <= query.data() + query.size())
         return query.substr(0, insert->data - query.data());
     return query;
 }
@@ -361,7 +518,10 @@ void Autocomplete::seed(const std::vector<String> & history, bool final)
         /// The client is leaving: it does not wait for a model that nobody is going to ask.
         if (stop_requested)
             return;
-        Lexer lexer(query.data(), query.data() + query.size());
+        const auto text = textOfHistoryQueryToLearn(query);
+        if (!text)
+            continue;
+        Lexer lexer(text->data(), text->data() + text->size());
         history_model.addQuery(lexer);
     }
 
@@ -385,6 +545,7 @@ bool Autocomplete::fetch(
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
     const Settings & settings,
+    const std::function<bool()> & must_stop,
     std::vector<String> & history)
 {
     /// Like the query of the suggestions (see `Suggest::fetch`), this query of the client itself
@@ -404,33 +565,33 @@ bool Autocomplete::fetch(
         {} /* external_roles */,
         {});
 
-    /// The server can take a while to answer if its query log is large. If the client leaves in the
+    /// The server can take a while to answer if its query log is large. If `must_stop` is true in the
     /// meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
     /// connection is not just closed in the middle of the query: the server reports that as an error
-    /// in its log, while a query cancelled by its client is not an error for it. A server that does
-    /// not end the query in `CANCEL_WAIT_MILLISECONDS` is not waited for any longer: the caller
-    /// closes the connection then, which is used for nothing else (only the background loader, with
-    /// a connection of its own, runs while the model can be destroyed).
+    /// in its log, while a query cancelled by its client is not an error for it. If the client is leaving
+    /// or the connection is local, a query that does not end in `CANCEL_WAIT_MILLISECONDS` is abandoned.
+    /// A network connection of the session is read to the end: a reconnect loses e.g. the temporary tables.
     std::optional<Stopwatch> cancelled;
+    const bool is_local_connection = dynamic_cast<const LocalConnection *>(&connection) != nullptr;
 
     const UInt64 receive_timeout_microseconds = static_cast<UInt64>(timeouts.receive_timeout.totalMicroseconds());
 
     while (true)
     {
-        /// The packet is waited for in short intervals, to notice that the client is leaving. A server
+        /// The packet is waited for in short intervals, to check `must_stop`. A server
         /// that is silent for longer than the receive timeout is left to `receivePacket`, which
         /// reports it.
         Stopwatch silence;
         do
         {
-            if (stop_requested)
+            if (must_stop())
             {
                 if (!cancelled)
                 {
                     connection.sendCancel();
                     cancelled.emplace();
                 }
-                else if (cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
+                else if ((stop_requested || is_local_connection) && cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
                     return false;
             }
         } while (!connection.poll(STOP_CHECK_INTERVAL_MICROSECONDS) && silence.elapsedMicroseconds() < receive_timeout_microseconds);
@@ -451,10 +612,7 @@ bool Autocomplete::fetch(
                 const size_t rows = block.rows();
                 history.reserve(history.size() + rows);
                 for (size_t i = 0; i < rows; ++i)
-                {
-                    if (auto text = textOfHistoryQueryToLearn(String{column.getDataAt(i)}))
-                        history.push_back(std::move(*text));
-                }
+                    history.emplace_back(column.getDataAt(i));
                 continue;
             }
 
@@ -516,7 +674,7 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                     if (stop_requested)
                         return;
                     auto connection = ConnectionType::createConnection(connection_parameters, my_context);
-                    if (!fetch(*connection, connection_parameters.timeouts, my_context->getClientInfo(), my_context->getSettingsRef(), history))
+                    if (!fetch(*connection, connection_parameters.timeouts, my_context->getClientInfo(), my_context->getSettingsRef(), [this] { return stop_requested.load(); }, history))
                         return;
                 }
                 catch (const Exception & e)
@@ -527,8 +685,8 @@ void Autocomplete::load(ContextPtr context, const ConnectionParameters & connect
                         continue;
                     if (!isQuietSeedingFailure(e.code()))
                     {
-                        /// We should not use std::cerr here, because this method works concurrently with the main thread.
-                        /// WriteBufferFromFileDescriptor will write directly to the file descriptor, avoiding data race on std::cerr.
+                        /// This method works concurrently with the main thread, so it does not share a buffer with it:
+                        /// `WriteBufferFromFileDescriptor` writes directly to the file descriptor.
                         WriteBufferFromFileDescriptor out(STDERR_FILENO, 4096);
                         out << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << "\n";
                         out.finalize();
@@ -557,7 +715,7 @@ void Autocomplete::load(
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
     const Settings & settings,
-    std::ostream & error_stream)
+    WriteBuffer & error_stream)
 {
     /// The background thread, if there was one, has ended: its error is what brought the client here.
     if (loading_thread.joinable())
@@ -567,19 +725,43 @@ void Autocomplete::load(
     try
     {
         last_exchange_ended_in_sync = false;
-        /// The model is not being destroyed while its owner calls it, so the reading is not stopped.
-        if (!fetch(connection, timeouts, client_info, settings, history))
+
+        /// Captures nothing by reference: the context of the query keeps a copy, which can outlive the model.
+        const auto must_stop = [watch = Stopwatch()] { return watch.elapsedMilliseconds() >= HISTORY_READ_TIME_LIMIT_MILLISECONDS; };
+
+        /// The scalar subquery of the query of the history runs inside `sendQuery` of a `LocalConnection`.
+        connection.setCancelCallback(must_stop);
+        SCOPE_EXIT({ connection.setCancelCallback({}); });
+
+        if (!fetch(connection, timeouts, client_info, settings, must_stop, history))
+        {
             history.clear();
+            /// Otherwise `clickhouse-client` reads the history again at every prompt.
+            last_error = ErrorCodes::OK;
+        }
     }
     catch (...)
     {
         history.clear();
         last_error = getCurrentExceptionCode();
         if (!isQuietSeedingFailure(last_error))
-            error_stream << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << std::endl;
+            error_stream << SEEDING_FAILURE_MESSAGE << getCurrentExceptionMessage(false, true) << "\n" << flush;
     }
 
-    seed(history, /*final=*/ true);
+    loading_thread = LoadingThread(
+        [my_history = std::move(history), this]
+        {
+            try
+            {
+                ThreadStatus thread_status;
+                setThreadName(ThreadName::AUTOCOMPLETE);
+                seed(my_history, /*final=*/ true);
+            }
+            catch (...)
+            {
+                tryLogCurrentException("Autocomplete");
+            }
+        });
 }
 
 void Autocomplete::startWithoutHistory()

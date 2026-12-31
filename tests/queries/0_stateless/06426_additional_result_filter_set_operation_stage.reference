@@ -1,0 +1,12 @@
+additional_result_filter: ''
+AggregateFunction(count)
+0
+0
+1
+1
+additional_result_filter: 'a = 1'
+AggregateFunction(count)
+0
+0
+1
+1

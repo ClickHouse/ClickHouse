@@ -1,4 +1,5 @@
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <QueryPipeline/RemoteQueryExecutorReadContext.h>
@@ -10,6 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/logger_useful.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
@@ -45,6 +47,7 @@
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <Access/User.h>
 #include <Access/Role.h>
 
@@ -75,6 +78,7 @@ namespace Setting
     extern const SettingsMilliseconds parallel_replicas_connect_timeout_ms;
     extern const SettingsUInt64 max_network_bandwidth;
     extern const SettingsUInt64 max_network_bytes;
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -134,17 +138,17 @@ RemoteQueryExecutor::RemoteQueryExecutor(
     std::shared_ptr<const QueryPlan> query_plan_,
     std::optional<Extension> extension_,
     GetPriorityForLoadBalancing::Func priority_func_)
-    : header(header_)
+    : header(std::move(header_))
     , query(query_)
     , query_plan(std::move(query_plan_))
     , context(context_)
     , scalars(scalars_)
     , external_tables(external_tables_)
     , stage(stage_)
-    , extension(extension_)
+    , extension(std::move(extension_))
     , skip_unavailable_shards(context->getSettingsRef()[Setting::skip_unavailable_shards])
     , skip_unavailable_shards_mode(context->getSettingsRef()[Setting::skip_unavailable_shards_mode])
-    , priority_func(priority_func_)
+    , priority_func(std::move(priority_func_))
     , read_packet_type_separately(context->canUseParallelReplicasOnInitiator() && !context->getSettingsRef()[Setting::use_hedged_requests])
 {
     if (stage == QueryProcessingStage::QueryPlan && !query_plan)
@@ -160,10 +164,10 @@ RemoteQueryExecutor::RemoteQueryExecutor(
     const Scalars & scalars_,
     const Tables & external_tables_,
     QueryProcessingStage::Enum stage_,
-    std::optional<Extension> extension_,
+    const std::optional<Extension> & extension_,
     ConnectionPoolWithFailoverPtr connection_pool_with_failover_,
     std::shared_ptr<const QueryPlan> query_plan_)
-    : RemoteQueryExecutor(query_, header_, context_, scalars_, external_tables_, stage_, query_plan_, extension_)
+    : RemoteQueryExecutor(query_, std::move(header_), context_, scalars_, external_tables_, stage_, query_plan_, extension_)
 {
     create_connections = [this, pool, throttler, extension_, connection_pool_with_failover_](AsyncCallback)
     {
@@ -270,8 +274,8 @@ RemoteQueryExecutor::RemoteQueryExecutor(
     const Scalars & scalars_,
     const Tables & external_tables_,
     QueryProcessingStage::Enum stage_,
-    std::optional<Extension> extension_)
-    : RemoteQueryExecutor(query_, header_, context_, scalars_, external_tables_, stage_, nullptr, extension_)
+    const std::optional<Extension> & extension_)
+    : RemoteQueryExecutor(query_, std::move(header_), context_, scalars_, external_tables_, stage_, nullptr, extension_)
 {
     create_connections = [this, &connection, throttler, extension_](AsyncCallback)
     {
@@ -294,7 +298,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
     std::shared_ptr<const QueryPlan> query_plan_,
     std::optional<Extension> extension_,
     ConnectionPoolWithFailoverPtr pool)
-    : RemoteQueryExecutor(query_, header_, context_, scalars_, external_tables_, stage_, std::move(query_plan_), extension_)
+    : RemoteQueryExecutor(query_, std::move(header_), context_, scalars_, external_tables_, stage_, std::move(query_plan_), extension_)
 {
     /// Capture `pool` in the lambda to prevent the connection pool from being destroyed
     /// while entries are still in use. The Entry objects hold raw references (via PoolEntryHelper)
@@ -321,7 +325,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
     std::shared_ptr<const QueryPlan> query_plan_,
     std::optional<Extension> extension_,
     GetPriorityForLoadBalancing::Func priority_func_)
-    : RemoteQueryExecutor(query_, header_, context_, scalars_, external_tables_, stage_, std::move(query_plan_), extension_, priority_func_)
+    : RemoteQueryExecutor(query_, std::move(header_), context_, scalars_, external_tables_, stage_, std::move(query_plan_), std::move(extension_), std::move(priority_func_))
 {
     create_connections = [this, pool, throttler](AsyncCallback async_callback)->std::unique_ptr<IConnections>
     {
@@ -435,8 +439,10 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
 /** If we receive a block with slightly different column types, or with excessive columns,
   *  we will adapt it to expected structure.
   */
-static Block adaptBlockStructure(Block block, const Block & header)
+static Block adaptBlockStructure(Block block, const Block & header, const ContextPtr & context)
 {
+    const bool accept_lower_cased_names = context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
+
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
     /// The block can have rows and no columns: the columns synthesized below are sized from that number.
     const size_t num_rows = block.rows();
@@ -456,13 +462,23 @@ static Block adaptBlockStructure(Block block, const Block & header)
         UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
         for (const auto & elem : header)
         {
-            const size_t occurrence = occurrences[elem.name]++;
             auto it = block_positions_by_name.find(elem.name);
+            /// A shard applying `enable_case_insensitive_syntax` lower-cases its result names, so a name of
+            /// `header` missing from `block` is taken from the column named by its lower-cased spelling.
+            String lower_cased_name;
+            if (it == block_positions_by_name.end() && accept_lower_cased_names)
+            {
+                lower_cased_name = toLowerCopyASCII(elem.name);
+                it = block_positions_by_name.find(lower_cased_name);
+            }
             if (it == block_positions_by_name.end())
             {
                 source_positions.emplace_back();
                 continue;
             }
+            size_t & num_occurrences = occurrences[it->first];
+            const size_t occurrence = num_occurrences;
+            ++num_occurrences;
             const size_t position = it->second[std::min(occurrence, it->second.size() - 1)];
             source_positions.emplace_back(position);
             ++remaining_uses[position];
@@ -494,7 +510,7 @@ static Block adaptBlockStructure(Block block, const Block & header)
                     col.column = blob->convertFrom();
                 col.column = col.column->cut(0, 1);
 
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
 
                 if (!isColumnConst(*column))
                     column = ColumnConst::create(column, num_rows);
@@ -511,18 +527,19 @@ static Block adaptBlockStructure(Block block, const Block & header)
                 throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {} in block. There are only columns: {}", elem.name, block.dumpNames());
 
             auto & col = block.getByPosition(*source_position);
-            const bool is_last_use = --remaining_uses[*source_position] == 0;
+            --remaining_uses[*source_position];
+            const bool is_last_use = remaining_uses[*source_position] == 0;
             if (typeid_cast<const ColumnBLOB *>(col.column.get()))
             {
                 /// The block is owned here, so move the column out on its last use to let `IColumn::mutate`
                 /// reuse it without a copy when it is not shared with anyone else.
                 ColumnPtr blob = is_last_use ? std::move(col.column) : col.column;
                 auto mutable_blob = IColumn::mutate(std::move(blob));
-                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type);
+                assert_cast<ColumnBLOB &>(*mutable_blob).addCast(col.type, elem.type, context);
                 column = std::move(mutable_blob);
             }
             else
-                column = castColumn(col, elem.type);
+                column = castColumn(col, elem.type, context);
         }
 
         res.insert({column, elem.type, elem.name});
@@ -543,7 +560,7 @@ Block RemoteQueryExecutor::adaptBlock(Block block) const
     if (!header)
         return block;
 
-    return adaptBlockStructure(std::move(block), *header);
+    return adaptBlockStructure(std::move(block), *header, context);
 }
 
 OpenTelemetry::SpanAttributes RemoteQueryExecutor::getFragmentSpanAttributes() const
@@ -715,6 +732,10 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     ClientInfo modified_client_info = context->getClientInfo();
     modified_client_info.query_kind = query_kind;
 
+    /// A secondary query sent by a client has no initial query id: give every query it sends this query's id.
+    if (modified_client_info.initial_query_id.empty())
+        modified_client_info.initial_query_id = modified_client_info.current_query_id;
+
     /// A distributed query must carry a known initiator version: the receiving server uses it for
     /// version-gated compatibility decisions.
     /// A zero version means the initiating query context was not populated as an initial query
@@ -824,6 +845,10 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     if (query_plan)
         connections->sendQueryPlan(*query_plan);
 
+    if (extension && extension->parallel_reading_coordinator)
+        if (const auto statistics = extension->parallel_reading_coordinator->getDataflowStatistics())
+            connections->sendDataflowStatistics(*statistics);
+
     sendExternalTables();
 }
 
@@ -910,7 +935,12 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
         /// below runs. `finish()` takes that mutex itself, which is not held at this point.
         fiu_do_on(FailPoints::remote_query_executor_cancel_and_drain_in_receive_window, { finish(); });
 
-        auto packet = connections->receivePacket();
+        Packet packet;
+        {
+            /// Non-CPU wait for the remote side: park the CPU lease while blocked
+            CPULeaseParkGuard cpu_park;
+            packet = connections->receivePacket();
+        }
 
         LockAndBlocker lock(was_cancelled_mutex);
         if (was_cancelled)
@@ -1016,10 +1046,13 @@ void RemoteQueryExecutor::throwIfColumnLessResultFromOldServer() const
     /// block of each replica and of each `EndOfStream` packet refuses such a query. Only the sender
     /// matters: with hedged requests, a losing replica is cancelled and sends nothing more, so an old one
     /// must not fail the query that a newer replica answers.
+    /// An older server's result can also have no columns where this server expects one, such as a
+    /// marker column it does not plan; such a replica then sends no block with columns.
     ///
     /// Only an intermediate result can have rows and no columns: at `Complete` a result always has columns,
     /// and a statement without a result, such as an `INSERT SELECT` sent to the shards, has no rows to lose.
-    if (header && header->columns() == 0 && stage != QueryProcessingStage::Complete
+    if (header && (header->columns() == 0 || !connections->hasColumnsFromSenderOfLastPacket())
+        && stage != QueryProcessingStage::Complete
         && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
@@ -1686,10 +1719,16 @@ bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)
 {
     LockAndBlocker guard(was_cancelled_mutex);
-    progress_callback = std::move(callback);
 
     if (extension && extension->parallel_reading_coordinator)
-        extension->parallel_reading_coordinator->setProgressCallback(progress_callback);
+    {
+        if (!extension->replica_info)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Replica info is not initialized");
+
+        extension->parallel_reading_coordinator->setProgressCallback(extension->replica_info->number_of_current_replica, callback);
+    }
+
+    progress_callback = std::move(callback);
 }
 
 void RemoteQueryExecutor::setProfileInfoCallback(ProfileInfoCallback callback)
