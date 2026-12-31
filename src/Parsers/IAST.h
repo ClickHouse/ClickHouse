@@ -584,7 +584,7 @@ public:
       *
       * The tree must not be shared: nothing but the tree itself refers to its nodes (the root aside),
       * as it is right after parsing or cloning. Returns the description of a violation, or an empty string
-      * if there is none. For tests and debug builds.
+      * if there is none. For tests and debug builds, and to check that a tree can be modified in place as a whole.
       */
     String validatePointersToChildren() const;
 

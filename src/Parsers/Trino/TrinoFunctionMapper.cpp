@@ -1428,60 +1428,134 @@ void applyToFunction(NodeSlot slot, ASTFunction & function)
         slot.mutableNode().setAlias(alias);
 }
 
-void visit(NodeSlot slot)
+/** Applies the rewrites to every node of a tree, from the leaves up.
+  *
+  * The parser shares some nodes between several parents, such as the subject of `BETWEEN` (`x BETWEEN a AND b`
+  * is `x >= a AND x <= b` with the same `x`), so the tree is a DAG, and nested `BETWEEN` makes the number of paths
+  * to a node exponential in the depth. Every node is rewritten once, and all the references to it get the result:
+  * a node is never copied once per path to it, and a rewrite is never applied to its own result.
+  */
+class FunctionMapper
 {
-    checkStackSize();
+public:
+    /// `in_place`: nothing refers to the nodes of the tree but the tree itself, as it is right after parsing, so a node
+    /// is modified in place even if it has several parents: they all are in the tree and get the same result.
+    /// Otherwise a node that is referenced from somewhere else is copied before it is modified (copy-on-write).
+    explicit FunctionMapper(bool in_place_) : in_place(in_place_) {}
 
-    ASTPtr & node = slot.pointer();
-    if (!node)
-        return;
-
-    IAST & ast = slot.mutableNode();
-    for (size_t i = 0; i < ast.children.size(); ++i)
-        visit(NodeSlot(ast, i));
-
-    if (auto * function = ast.as<ASTFunction>())
+    void visit(NodeSlot slot)
     {
-        applyToFunction(slot, *function);
+        checkStackSize();
 
-        /// ANSI/Trino: sum/avg/min/max over an empty set (or an empty window
-        /// frame) return NULL, while ClickHouse returns the type default.
-        if (auto * final_function = slot.mutableNode().as<ASTFunction>())
+        ASTPtr & node = slot.pointer();
+        if (!node)
+            return;
+
+        /// The nodes are remembered only when they are modified in place: a node that is copied before the modification
+        /// is not shared with the rest of the tree after that, and remembering it would be one more reference to it.
+        ASTPtr original;
+        if (in_place)
         {
-            String lower = Poco::toLower(final_function->name);
-            /// `sum(DISTINCT x)` and friends are parsed into a name carrying the
-            /// `Distinct` combinator; the base name decides, and `OrNull` is
-            /// appended after it (combinators are applied from left to right).
-            std::string_view base = lower;
-            if (base.ends_with("distinct"))
-                base.remove_suffix(std::string_view("distinct").size());
-            bool value_aggregate = base == "sum" || base == "avg"
-                || ((base == "min" || base == "max") && final_function->arguments
-                    && final_function->arguments->children.size() == 1);
-            if (value_aggregate && !final_function->parameters)
-                final_function->name += "OrNull";
-
-            /// Trino count returns bigint; the ClickHouse UInt64 has no common
-            /// supertype with signed integers in set operations.
-            if (lower == "count" || lower == "countif" || lower == "countdistinct")
+            if (auto it = rewritten.find(node.get()); it != rewritten.end())
             {
-                String alias = final_function->tryGetAlias();
-                if (!alias.empty())
-                    final_function->setAlias("");
-                auto converted = makeFunctionWithArguments("toInt64", {node});
-                if (!alias.empty())
-                    converted->setAlias(alias);
-                node = std::move(converted);
+                replace(slot, it->second.result);
+                return;
             }
+
+            /// The original node is kept alive, so its address identifies it until the end.
+            original = node;
+        }
+
+        IAST & ast = in_place ? node->assumeMutableRef() : slot.mutableNode();
+        for (size_t i = 0; i < ast.children.size(); ++i)
+            visit(NodeSlot(ast, i));
+
+        if (auto * function = ast.as<ASTFunction>())
+        {
+            applyToFunction(slot, *function);
+            if (node.get() != &ast && slot.parent)
+                slot.parent->updatePointerToChild(&ast, node);
+
+            /// ANSI/Trino: sum/avg/min/max over an empty set (or an empty window
+            /// frame) return NULL, while ClickHouse returns the type default.
+            IAST & final_node = (in_place && node.get() == &ast) ? ast : slot.mutableNode();
+            if (auto * final_function = final_node.as<ASTFunction>())
+                applyNullSemantics(slot, *final_function);
+        }
+
+        if (in_place)
+        {
+            const IAST * key = original.get();
+            rewritten.emplace(key, Rewritten{std::move(original), node});
         }
     }
-}
+
+private:
+    struct Rewritten
+    {
+        ASTPtr original;
+        ASTPtr result;
+    };
+
+    const bool in_place;
+    UnorderedMapWithMemoryTracking<const IAST *, Rewritten> rewritten;
+
+    /// Makes the slot point to `result` instead of the node it points to.
+    static void replace(NodeSlot slot, const ASTPtr & result)
+    {
+        ASTPtr & node = slot.pointer();
+        if (node == result)
+            return;
+
+        ASTPtr previous = std::exchange(node, result);
+        if (slot.parent)
+            slot.parent->updatePointerToChild(previous.get(), result);
+    }
+
+    static void applyNullSemantics(NodeSlot slot, ASTFunction & final_function)
+    {
+        ASTPtr & node = slot.pointer();
+        String lower = Poco::toLower(final_function.name);
+        /// `sum(DISTINCT x)` and friends are parsed into a name carrying the
+        /// `Distinct` combinator; the base name decides, and `OrNull` is
+        /// appended after it (combinators are applied from left to right).
+        std::string_view base = lower;
+        if (base.ends_with("distinct"))
+            base.remove_suffix(std::string_view("distinct").size());
+        bool value_aggregate = base == "sum" || base == "avg"
+            || ((base == "min" || base == "max") && final_function.arguments
+                && final_function.arguments->children.size() == 1);
+        if (value_aggregate && !final_function.parameters)
+            final_function.name += "OrNull";
+
+        /// Trino count returns bigint; the ClickHouse UInt64 has no common
+        /// supertype with signed integers in set operations.
+        if (lower == "count" || lower == "countif" || lower == "countdistinct")
+        {
+            String alias = final_function.tryGetAlias();
+            if (!alias.empty())
+                final_function.setAlias("");
+            const IAST * previous = node.get();
+            auto converted = makeFunctionWithArguments("toInt64", {node});
+            if (!alias.empty())
+                converted->setAlias(alias);
+            node = std::move(converted);
+            if (slot.parent)
+                slot.parent->updatePointerToChild(previous, node);
+        }
+    }
+};
 
 }
 
 void mapTrinoFunctions(ASTPtr & ast)
 {
-    visit(NodeSlot(ast));
+    if (!ast)
+        return;
+
+    /// The parsed tree refers only to its own nodes. A tree that is shared with something else is modified copy-on-write.
+    bool in_place = ast->use_count() == 1 && ast->validatePointersToChildren().empty();
+    FunctionMapper(in_place).visit(NodeSlot(ast));
 }
 
 }
