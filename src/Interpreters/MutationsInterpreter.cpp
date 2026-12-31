@@ -1148,6 +1148,8 @@ public:
         {
             context = Context::createCopy(query_context);
             context->setAllowCompoundTableIdentifierQualification(false);
+            if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                context->setSetting("enable_case_insensitive_syntax", false);
             markContextForStoredDefinition(context);
             enableAllExperimentalSettings(context);
             table = std::make_shared<TableNode>(std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns), context);
