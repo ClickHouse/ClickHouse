@@ -315,12 +315,6 @@ namespace
             || configuration.partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE;
     }
 
-    String getObjectStorageHash(const IObjectStorage & object_storage)
-    {
-        const String description = object_storage.getDescription();
-        return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
-    }
-
     /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
     /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
     /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
@@ -497,7 +491,7 @@ namespace
         const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
     {
         if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+            return fmt::format("s3:{}:{}:{}", object_storage->getStorageInfoHash(), credentials_identity, object_info.getPath());
         return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
     }
 
@@ -519,11 +513,7 @@ namespace
 
 FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token)
 {
-    SipHash hash;
-    hash.update(getObjectStorageHash(object_storage));
-    hash.update(path);
-    hash.update(content_token);
-    return FileCacheKey::fromKey(hash.get128());
+    return FileCacheKey::fromObject(object_storage.getStorageInfoHash(), path, content_token);
 }
 
 namespace Setting
@@ -3266,7 +3256,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
             if (object_storage->getType() != ObjectStorageType::Web)
                 object_with_metadata->path_for_content_cache
-                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
+                    = object_storage->getStorageInfoHash() + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
             else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
                      !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
                 object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
