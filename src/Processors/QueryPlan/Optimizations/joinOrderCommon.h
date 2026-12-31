@@ -32,6 +32,15 @@ struct SelectivityEstimate
 
     /// An equi join without reliable NDV is estimated by assuming that the key of one side is unique.
     [[nodiscard]] bool assumesUniqueKey() const { return has_equi && !reliable; }
+
+    /// Accounts for one more predicate of the same join.
+    void add(const SelectivityEstimate & other)
+    {
+        value = std::min(value, other.value);
+        reported_value = std::min(reported_value, other.reported_value);
+        reliable |= other.reliable;
+        has_equi |= other.has_equi;
+    }
 };
 
 struct ColumnDistinctValues
@@ -217,13 +226,7 @@ inline SelectivityEstimate computeSelectivity(
 {
     SelectivityEstimate estimate;
     for (const auto & edge : edges)
-    {
-        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge, get_key_input);
-        estimate.value = std::min(estimate.value, edge_estimate.value);
-        estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
-        estimate.reliable |= edge_estimate.reliable;
-        estimate.has_equi |= edge_estimate.has_equi;
-    }
+        estimate.add(computeSelectivity(query_graph, dp_table, expression_selectivity, *edge, get_key_input));
     return estimate;
 }
 
@@ -398,7 +401,7 @@ inline bool isCheaperPlan(double cost, double rows_cost, double stored_cost, dou
 /// A sort-merge join charges its own work, on the scale of a hash join with `computeHashJoinWork`, so plans of different
 /// join trees compare, whichever methods they use. A sharded merge reads `probe_fraction` of the larger input, plus a margin.
 inline double computeMergeJoinCost(
-    const MergeJoinInput & left, const MergeJoinInput & right, const SelectivityEstimate & selectivity, bool sharded, double probe_fraction)
+    const MergeJoinInput & left, const MergeJoinInput & right, double joined_rows, bool sharded, double probe_fraction)
 {
     const double row_cost = sharded ? MERGE_SHARDED_ROW_COST : MERGE_UNSHARDED_ROW_COST;
     const double probe_read = sharded ? std::min(1.0, probe_fraction + MERGE_PROBE_READ_MARGIN) : 1.0;
@@ -415,7 +418,7 @@ inline double computeMergeJoinCost(
     };
     const double merge_join = MERGE_JOIN_FIXED_COST + input_cost(left, left_probes ? probe_read : 1.0)
         + input_cost(right, left_probes ? 1.0 : probe_read);
-    return left.cost + right.cost + estimateJoinedRows(selectivity, left.rows, right.rows) + merge_join;
+    return left.cost + right.cost + joined_rows + merge_join;
 }
 
 }
