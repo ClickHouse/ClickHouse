@@ -13,7 +13,7 @@ OPTIMIZE TABLE t_read_in_order_task_size FINAL;
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, parallel_replicas_local_plan = 1,
     parallel_replicas_index_analysis_only_on_coordinator = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
-SET max_threads = 4, optimize_aggregation_in_order = 1;
+SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, optimize_aggregation_in_order = 1;
 -- The table has 4096 marks, 1024 for each of the 4 streams, and a stream reads 1024 marks at a time. The bound is
 -- 4096 / 3^2 marks for a request of all the streams of a replica, 113 marks for a stream.
 SET merge_tree_min_read_task_size = 8;
