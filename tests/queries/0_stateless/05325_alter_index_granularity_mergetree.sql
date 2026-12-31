@@ -4,7 +4,7 @@
 -- index_granularity and index_granularity_bytes are alterable on a non-replicated, fully adaptive
 -- MergeTree: the change only sets the write-time granule size of newly written parts, while existing
 -- parts keep reading their own granularity from their marks. They stay readonly when the change would
--- switch the table away from adaptive granularity, and on ReplicatedMergeTree.
+-- switch the table away from adaptive granularity, and on ReplicatedMergeTree (see 06572).
 
 DROP TABLE IF EXISTS t_alter_granularity;
 
@@ -85,14 +85,3 @@ SELECT 'import_after_change', count() FROM t_alter_granularity_import;
 
 DROP TABLE t_alter_granularity_import;
 DROP TABLE t_alter_granularity_fixed;
-
--- On ReplicatedMergeTree both settings stay readonly: they are immutable table-identity fields stored
--- in Keeper that every replica must match. A non-default index_granularity makes RESET an actual change.
-DROP TABLE IF EXISTS t_alter_granularity_repl;
-CREATE TABLE t_alter_granularity_repl (a UInt64)
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_alter_granularity_repl', 'r1') ORDER BY a
-SETTINGS index_granularity = 4096;
-ALTER TABLE t_alter_granularity_repl MODIFY SETTING index_granularity = 2048; -- { serverError READONLY_SETTING }
-ALTER TABLE t_alter_granularity_repl MODIFY SETTING index_granularity_bytes = 1000000; -- { serverError READONLY_SETTING }
-ALTER TABLE t_alter_granularity_repl RESET SETTING index_granularity; -- { serverError READONLY_SETTING }
-DROP TABLE t_alter_granularity_repl;
