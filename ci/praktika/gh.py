@@ -13,8 +13,6 @@ import traceback
 from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Union
 
-import requests
-
 from praktika._environment import _Environment
 from praktika.info import Info
 from praktika.result import Result
@@ -699,6 +697,9 @@ class GH:
         most ``API_GET_MAX_BUDGET_RESETS`` times; past that the status is handled as an
         ordinary error. It is not forwarded to ``requests.get``.
         """
+        # Imported here so that `GH` and `Runner` can be imported without `requests`.
+        import requests
+
         exc = None
         attempt = 0
         resets = 0
