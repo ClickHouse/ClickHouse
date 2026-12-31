@@ -2507,13 +2507,17 @@ void RadixUniqExactGrouping::merge(UInt64 total)
     position = merged.begin();
 
     /// A query can keep the same cache key while its data changes. Ask the ordinary aggregation
-    /// to measure its tables again if the groups have grown numerous or the sets have become small.
-    if (merged.size() > RadixUniqExactGroupParams::MAX_GROUPS || !total || total < 128 * merged.size())
+    /// to measure its tables again if the sets have become small. Too many groups are remembered:
+    /// the per-producer tables of the ordinary aggregation do not show them when every producer
+    /// sees only a part of the groups, so the next ordinary run would choose this plan again.
+    const bool too_many_groups = merged.size() > RadixUniqExactGroupParams::MAX_GROUPS;
+    if (too_many_groups || !total || total < 128 * merged.size())
     {
         auto & statistics = getHashTablesStatistics<AggregationEntry>();
         if (auto hint = statistics.getSizeHint(params.stats))
         {
             hint->large_aggregate_states = false;
+            hint->grouped_radix_too_many_groups |= too_many_groups;
             statistics.update(*hint, params.stats);
         }
     }

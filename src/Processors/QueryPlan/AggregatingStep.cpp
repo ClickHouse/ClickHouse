@@ -619,7 +619,7 @@ static std::optional<size_t> groupedRadixUniqExact(
         return {};
 
     const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.settings.stats_collecting_params);
-    if (!hint || !hint->large_aggregate_states || hint->median_size < 16 || hint->median_size > RadixUniqExactGroupParams::MAX_GROUPS)
+    if (!hint || !hint->large_aggregate_states || hint->grouped_radix_too_many_groups || hint->median_size < 16 || hint->median_size > RadixUniqExactGroupParams::MAX_GROUPS)
         return {};
     return index;
 }

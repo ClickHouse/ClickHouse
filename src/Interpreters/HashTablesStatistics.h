@@ -51,6 +51,7 @@ struct AggregationEntry
             || median_size < new_entry.median_size || new_entry.sum_of_sizes_with_empty_string < sum_of_sizes_with_empty_string / 2
             || sum_of_sizes_with_empty_string < new_entry.sum_of_sizes_with_empty_string
             || large_aggregate_states != new_entry.large_aggregate_states
+            || grouped_radix_too_many_groups != new_entry.grouped_radix_too_many_groups
             || new_entry.adaptive_several_producers_staging_repeat_dominated != adaptive_several_producers_staging_repeat_dominated
             || new_entry.adaptive_lone_producer_staging_repeat_dominated != adaptive_lone_producer_staging_repeat_dominated;
     }
@@ -59,13 +60,15 @@ struct AggregationEntry
     {
         return fmt::format(
             "sum_of_sizes={}, median_size={}, sum_of_sizes_with_empty_string={}, "
-            "adaptive_several_producers_staging_repeat_dominated={}, adaptive_lone_producer_staging_repeat_dominated={}, large_aggregate_states={}",
+            "adaptive_several_producers_staging_repeat_dominated={}, adaptive_lone_producer_staging_repeat_dominated={}, large_aggregate_states={}, "
+            "grouped_radix_too_many_groups={}",
             sum_of_sizes,
             median_size,
             sum_of_sizes_with_empty_string,
             adaptive_several_producers_staging_repeat_dominated,
             adaptive_lone_producer_staging_repeat_dominated,
-            large_aggregate_states);
+            large_aggregate_states,
+            grouped_radix_too_many_groups);
     }
 
     /// The adaptive verdict that holds for a run with one producer (`lone_producer`) or for a run with
@@ -110,6 +113,10 @@ struct AggregationEntry
     /// The states were large both per producer and per group, so partitioning the pairs of a
     /// grouped `uniqExact` may pay for itself (see `groupedRadixUniqExact`).
     bool large_aggregate_states = false;
+    /// A partitioned run of a grouped `uniqExact` found more groups than it supports. The ordinary runs
+    /// carry this over (they measure per-producer tables, which can underestimate the number of groups),
+    /// so the plan does not switch between the two from run to run. It is reset only with the entry.
+    bool grouped_radix_too_many_groups = false;
 };
 
 struct HashJoinEntry
