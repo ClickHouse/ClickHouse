@@ -3,6 +3,7 @@
 #include <thread>
 #include <memory>
 
+#include <Access/ContextAccess.h>
 #include <Core/Defines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -41,6 +42,7 @@
 #include <Storages/StorageTableProxy.h>
 #include <Storages/TableZnodeInfo.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/PoolId.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -80,6 +82,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int ASYNC_LOAD_CANCELED;
+    extern const int ASYNC_LOAD_WAIT_FAILED;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
@@ -556,8 +559,8 @@ void DatabaseOrdinary::parseTableMetadata(
     }
     catch (Exception & e)
     {
-        /// If definitions are read on demand, any query can start the load, also one of a user who may not see the definition,
-        /// so the errors must not quote it.
+        /// If definitions are read on demand, any query can start the load. A syntax error quotes the file without hiding secrets,
+        /// so only the server log gets it.
         if (e.code() == ErrorCodes::SYNTAX_ERROR && readsDefinitionsOnDemand())
         {
             tryLogCurrentException(log);
@@ -691,6 +694,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
     const ASTPtr & ast,
     LoadingStrictnessLevel mode)
 {
+    chassert(name.database == TSA_SUPPRESS_WARNING_FOR_READ(database_name));
     const auto & query = ast->as<const ASTCreateQuery &>();
 
     if (shouldLazyLoad(query, name, mode))
@@ -700,14 +704,6 @@ void DatabaseOrdinary::loadTableFromMetadata(
     }
 
     LOG_TRACE(log, "Loading table {}", name.getFullName());
-
-    auto get_error_message = [&]
-    {
-        String message = "Cannot attach table " + backQuote(name.database) + "." + backQuote(query.getTable()) + " from metadata file " + file_path;
-        if (!readsDefinitionsOnDemand())
-            message += " from query " + query.formatForErrorMessage();
-        return message;
-    };
 
     constexpr size_t max_tries = 3;
     size_t tries = 0;
@@ -729,7 +725,9 @@ void DatabaseOrdinary::loadTableFromMetadata(
         }
         catch (Coordination::Exception & e)
         {
-            e.addMessage(get_error_message());
+            e.addMessage(
+                "Cannot attach table " + backQuote(name.database) + "." + backQuote(query.getTable()) + " from metadata file " + file_path
+                + " from query " + query.formatForErrorMessage());
 
             if (!Coordination::isHardwareError(e.code))
                 throw;
@@ -742,7 +740,9 @@ void DatabaseOrdinary::loadTableFromMetadata(
         }
         catch (Exception & e)
         {
-            e.addMessage(get_error_message());
+            e.addMessage(
+                "Cannot attach table " + backQuote(name.database) + "." + backQuote(query.getTable()) + " from metadata file " + file_path
+                + " from query " + query.formatForErrorMessage());
             throw;
         }
     }
@@ -1160,18 +1160,48 @@ LoadTaskPtr DatabaseOrdinary::startupDatabaseAsync(
     return startup_database_task = makeLoadTask(async_loader, {job});
 }
 
+/// The user of the current query has the right that `SHOW CREATE TABLE` needs.
+static bool canSeeDefinition(const String & database_name, const String & table_name)
+{
+    auto query_context = CurrentThread::tryGetQueryContext();
+    return query_context && query_context->getUserID()
+        && query_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name);
+}
+
+void DatabaseOrdinary::throwIfLoadOnDemandFailed(const String & table_name, const LoadTaskPtr & task) const
+{
+    const auto status = (*task->goals().begin())->status();
+    if (status != LoadStatus::FAILED && status != LoadStatus::CANCELED)
+        return;
+
+    /// Any query can start the load, also one of a user who may not see the definition, and the reason can contain parts of it.
+    const String current_database_name = getDatabaseName();
+    if (!canSeeDefinition(current_database_name, table_name))
+        throw Exception(ErrorCodes::ASYNC_LOAD_WAIT_FAILED, "Cannot load table {}.{}. The reason is in the server log",
+            backQuote(current_database_name), backQuote(table_name));
+
+    /// The job is finished, so this only throws its error.
+    waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task);
+}
+
 void DatabaseOrdinary::waitTableStarted(const String & name) const
 {
     /// Prioritize jobs (load and startup the table) to be executed in foreground pool and wait for them synchronously
     LoadTaskPtr task;
+    bool on_demand = false;
     {
         std::scoped_lock lock(mutex);
+        on_demand = on_demand_loading_mode.has_value();
         if (auto it = startup_table.find(name); it != startup_table.end())
             task = getStartupTaskUnlocked(name, it->second);
     }
 
-    if (task)
-        waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task);
+    if (!task)
+        return;
+
+    waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), task, /*no_throw=*/ on_demand);
+    if (on_demand)
+        throwIfLoadOnDemandFailed(name, task);
 }
 
 void DatabaseOrdinary::waitDatabaseStarted() const
@@ -1223,15 +1253,26 @@ DatabaseTablesIteratorPtr DatabaseOrdinary::getTablesIterator(ContextPtr local_c
         //  - not attached and thus will be missed in the snapshot;
         //  - not started, which is not good for DDL operations.
         LoadTaskPtrs tasks_to_wait;
+        /// The names of the tables of `tasks_to_wait`, only if definitions are read on demand.
+        Strings on_demand_tables;
+        bool on_demand = false;
         {
             std::lock_guard lock(mutex);
+            on_demand = on_demand_loading_mode.has_value();
             if (!filter_by_table_name)
                 tasks_to_wait.reserve(startup_table.size());
             for (auto & [table_name, task] : startup_table)
-                if (!filter_by_table_name || filter_by_table_name(table_name))
-                    tasks_to_wait.emplace_back(getStartupTaskUnlocked(table_name, task));
+            {
+                if (filter_by_table_name && !filter_by_table_name(table_name))
+                    continue;
+                tasks_to_wait.emplace_back(getStartupTaskUnlocked(table_name, task));
+                if (on_demand)
+                    on_demand_tables.push_back(table_name);
+            }
         }
-        waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), tasks_to_wait);
+        waitLoad(currentPoolOr(TablesLoaderForegroundPoolId), tasks_to_wait, /*no_throw=*/ on_demand);
+        for (size_t i = 0; i < on_demand_tables.size(); ++i)
+            throwIfLoadOnDemandFailed(on_demand_tables[i], tasks_to_wait[i]);
     }
     return DatabaseWithOwnTablesBase::getTablesIterator(local_context, filter_by_table_name, skip_not_loaded);
 }

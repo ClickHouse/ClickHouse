@@ -58,11 +58,20 @@ definitions read: 1
 -- a failed load is tried again
 0
 definitions read: 2
--- the error of a failed load does not quote the definition
+-- only a user who may see the definition gets the reason of a failed load
 (UNKNOWN_TYPE)
 (ASYNC_LOAD_WAIT_FAILED)
 definitions read: 1
-0
+reason: yes
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 8
+reason: no
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 8
+reason: no
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 8
+reason: no
 -- a table that cannot be loaded can be detached
 7
 definitions read: 10

@@ -200,6 +200,8 @@ private:
     /// Returns the task to wait for before using the table. If definitions are read on demand, creates it when needed.
     LoadTaskPtr getStartupTaskUnlocked(const String & table_name, LoadTaskPtr & task) const TSA_REQUIRES(mutex);
     void loadTableOnDemand(const String & table_name, LoadingStrictnessLevel mode);
+    /// Throws the error of a finished task that loads a table on demand. The reason is given only to a user who may see the definition.
+    void throwIfLoadOnDemandFailed(const String & table_name, const LoadTaskPtr & task) const;
     void startupTable(const QualifiedTableName & name);
 
     bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;

@@ -2144,8 +2144,8 @@ Applies to database engines that store table metadata on disk (e.g. `Atomic`, `O
 - `SHOW TABLES`, autocomplete, and shutdown do not read definitions.
 - Queries about all tables, such as `SELECT * FROM system.tables`, read all definitions. An `INSERT` into a table of the database also does, to find the materialized views of the table. `RENAME DATABASE` also reads all definitions, to check that every table allows it.
 - Views, dictionaries, and streaming tables start at their first access. Until then, a materialized view does not receive rows inserted into a table of another database.
-- An invalid definition is reported when the table is accessed, not when the database is attached. The error names the metadata file and does not quote it.
-- Dependency checks of `DROP` and `RENAME TABLE` know only the definitions that were read.
+- An invalid definition is reported when the table is accessed, not when the database is attached. Only users with the `SHOW COLUMNS` privilege on the table see the reason; it is also in the server log.
+- `DROP` and `RENAME` check only dependencies from definitions that were read. The dependency and owner columns of `system.tables` also use only these definitions.
 
 **Limitations:**
 

@@ -27,7 +27,7 @@ function reader()
     local log="${work_dir}/reader.log"
     rm -f "${log}"
     ${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --log-level=test --server_logs_file="${log}" --query "$1" \
-        -- --custom_local_disks_base_directory="${work_dir}/" < /dev/null 2> "${work_dir}/stderr"
+        -- --custom_local_disks_base_directory="${work_dir}/" "${@:2}" < /dev/null 2> "${work_dir}/stderr"
     grep -o -E '\([A-Z]+(_[A-Z]+)+\)' "${work_dir}/stderr"
     echo "definitions read: $(grep -c 'Read object: .*\.sql$' "${log}")"
 }
@@ -103,10 +103,43 @@ SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
 SELECT * FROM file('${work_dir}/dst.saved', RawBLOB) INTO OUTFILE '${dst_sql}' TRUNCATE FORMAT RawBLOB;
 SELECT count() FROM db.dst"
 
-echo '-- the error of a failed load does not quote the definition'
+echo '-- only a user who may see the definition gets the reason of a failed load'
 use_unknown_type_in_dst
+cat > "${work_dir}/users.xml" <<'EOF'
+<clickhouse>
+    <profiles><default></default></profiles>
+    <quotas><default></default></quotas>
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>::/0</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT INSERT ON db.src</query>
+                <query>GRANT SHOW DICTIONARIES ON db.*</query>
+                <query>GRANT SELECT ON system.dictionaries</query>
+            </grants>
+        </default>
+    </users>
+</clickhouse>
+EOF
+
+function print_if_reason_is_shown()
+{
+    if grep -q 'UInt65' "${work_dir}/stderr"; then echo 'reason: yes'; else echo 'reason: no'; fi
+}
+
 reader "SELECT count() FROM db.dst"
-grep -c 'ENGINE' "${work_dir}/stderr"
+print_if_reason_is_shown
+for query in \
+    "INSERT INTO db.src VALUES (1)" \
+    "SELECT name FROM system.dictionaries WHERE database = 'db'" \
+    "SELECT count() FROM system.columns WHERE database = 'db'"
+do
+    reader "${query}" --users_config="${work_dir}/users.xml"
+    print_if_reason_is_shown
+done
 
 echo '-- a table that cannot be loaded can be detached'
 use_unknown_type_in_dst
