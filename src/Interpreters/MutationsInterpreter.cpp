@@ -927,7 +927,6 @@ MutationsInterpreter::MutationsInterpreter(
 namespace
 {
 
-/// The settings of every mutation, whatever the session or the server profile has.
 void setMutationSettings(const ContextMutablePtr & mutation_context)
 {
     /// Mutation source reads build a synthetic `SELECT` without a table expression,
@@ -2397,7 +2396,6 @@ QueryTreeNodePtr makeDeletingCommandIndexNode(
     return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
 }
 
-/// A text index over the argument of such a function changes its result.
 bool isTextSearchFunction(const QueryTreeNodePtr & node)
 {
     const auto * function = node->as<FunctionNode>();
@@ -2413,8 +2411,7 @@ bool hasTextSearchFunction(const QueryTreeNodePtr & query)
     return found;
 }
 
-/// A SELECT matches a text-search function with a text index by the name of its argument, which the optimization passes can change.
-/// Runs the same passes on an expression of a mutation, so that it changes the rows that the SELECT returns.
+/// A text index changes the result of a text-search function. A `SELECT` matches the two by the argument name that the passes leave.
 void optimizeExpressionWithTextSearch(QueryTreeNodePtr & expression, const TableExpressionNodePtr & table_expression, const ContextPtr & context)
 {
     auto query_context = Context::createCopy(context);
@@ -2422,13 +2419,12 @@ void optimizeExpressionWithTextSearch(QueryTreeNodePtr & expression, const Table
     query_context->setSetting("optimize_functions_to_subcolumns", false);
     query_context->setSetting("optimize_qbit_distance_function_reads", false);
 
-    /// Some passes expect a query around an expression.
     auto query = std::make_shared<QueryNode>(std::move(query_context));
     query->getJoinTreeNode() = table_expression;
     query->getProjection().getNodes().push_back(expression);
     query->resolveProjectionColumns({{"expression", expression->getResultType()}});
 
-    /// Not the root: a pass can wrap a root query (`inject_random_order_for_select_without_order_by`).
+    /// Some passes expect a query, and `inject_random_order_for_select_without_order_by` wraps the root one.
     QueryTreeNodePtr root = std::make_shared<ListNode>(QueryTreeNodes{std::move(query)});
     QueryTreePassManager query_tree_pass_manager(context);
     addQueryTreeOptimizationPasses(query_tree_pass_manager, nullptr);
@@ -2571,12 +2567,11 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         /// The default expressions of a recalculation stage stay as `INSERT` computes them.
         if ((!stage.filters.empty() || stage.has_command_assignments) && hasTextSearchFunction(expression))
         {
-            /// The passes depend on settings, and the mutation of a MergeTree table runs with those of the background context.
-            /// Its validation and a read that applies it on the fly have to use the same ones.
+            /// A mutation of a MergeTree table runs with the settings of the background context.
             if (text_index_table && (!settings.can_execute || settings.apply_on_fly_for_read))
             {
                 auto background_settings = context->getBackgroundContext()->getSettingsCopy();
-                /// The settings that restrict the access of the user do not restrict the mutation, which has no user.
+                /// These settings restrict a user, and the mutation has none.
                 for (const auto & name : ContextAccessParams::setting_names)
                     background_settings.set(name, context->getSettingsRef().get(name));
                 execution_context->setSettings(background_settings);
