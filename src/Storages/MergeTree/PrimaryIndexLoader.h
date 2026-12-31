@@ -16,10 +16,12 @@ struct ReadSettings;
 String getPrimaryIndexFileName(const IDataPartStorage & data_part_storage);
 
 /// Drops the key columns after the first prefix that changes between at least `ratio_to_drop_suffix_columns` of the
-/// adjacent marks. Returns false without looking at the columns when there are no marks, one key column, or the
+/// adjacent marks. The columns right after that prefix stay as long as they take at most `max_suffix_bytes_to_keep`
+/// bytes together. Returns false without looking at the columns when there are no marks, one key column, or the
 /// ratio is outside (0, 1).
 template <typename Columns>
-bool dropPrimaryIndexSuffixColumns(size_t marks_count, Columns & index_columns, Float64 ratio_to_drop_suffix_columns);
+bool dropPrimaryIndexSuffixColumns(
+    size_t marks_count, Columns & index_columns, Float64 ratio_to_drop_suffix_columns, UInt64 max_suffix_bytes_to_keep);
 
 /// Reads `marks_count` rows of the primary index from the part storage alone, so it works without an `IMergeTreeDataPart`.
 /// `optimize_columns` runs on the read columns before their memory is counted, so it can drop columns.

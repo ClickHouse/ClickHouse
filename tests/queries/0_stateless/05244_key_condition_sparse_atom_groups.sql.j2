@@ -18,7 +18,7 @@ FORMAT TSVRaw;
 -- The first part retains only `id` in its primary index. The second retains `id` and `x`.
 -- The same condition must preserve pruning through `x` wherever that column is available.
 CREATE TABLE sparse_atom_parts (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY (id, x, x + 1, x % 3)
-SETTINGS index_granularity = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, primary_key_max_suffix_bytes_to_keep_in_memory = 0, add_minmax_index_for_numeric_columns = 0;
 SYSTEM STOP MERGES sparse_atom_parts;
 INSERT INTO sparse_atom_parts SELECT number, number % 8 FROM numbers(64);
 INSERT INTO sparse_atom_parts SELECT 100, number FROM numbers(64);
@@ -46,7 +46,7 @@ INSERT INTO sparse_atom_retained SELECT 0, number FROM numbers(512);
 -- The disjunction keeps both parts, so primary-key analysis must apply the bound of each part.
 -- Partition pruning is disabled so that only primary-key analysis can use the bound.
 CREATE TABLE sparse_atom_partition (id UInt64, x UInt16) ENGINE = MergeTree PARTITION BY x ORDER BY (id, toUInt8(x), x)
-SETTINGS index_granularity = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, primary_key_max_suffix_bytes_to_keep_in_memory = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO sparse_atom_partition SELECT number, 1 FROM numbers(32);
 INSERT INTO sparse_atom_partition SELECT number, 257 FROM numbers(32);
 SET use_partition_pruning = 0;

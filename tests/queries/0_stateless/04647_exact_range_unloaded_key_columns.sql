@@ -22,7 +22,7 @@ SETTINGS index_granularity = 4, primary_key_lazy_load = 0, use_primary_key_cache
 
 CREATE TABLE t_exact_unloaded (a UInt16, b UInt16, c UInt16)
 ENGINE = MergeTree ORDER BY (a, b, c)
-SETTINGS index_granularity = 4, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01,
+SETTINGS index_granularity = 4, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, primary_key_max_suffix_bytes_to_keep_in_memory = 0,
          primary_key_lazy_load = 0, use_primary_key_cache = 0;
 
 INSERT INTO t_exact_loaded SELECT intDiv(number, 100), intDiv(number % 100, 10), number % 10 FROM numbers(1000);
@@ -68,7 +68,7 @@ DROP TABLE t_exact_unloaded;
 DROP TABLE IF EXISTS t_exact_unloaded_rev;
 CREATE TABLE t_exact_unloaded_rev (a UInt16, b UInt16, c UInt16)
 ENGINE = MergeTree ORDER BY (a, b DESC, c)
-SETTINGS index_granularity = 4, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01;
+SETTINGS index_granularity = 4, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
 INSERT INTO t_exact_unloaded_rev SELECT intDiv(number, 100), 9 - intDiv(number % 100, 10), number % 10 FROM numbers(1000);
 OPTIMIZE TABLE t_exact_unloaded_rev FINAL;
 

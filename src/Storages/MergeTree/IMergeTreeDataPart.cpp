@@ -150,6 +150,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool fsync_part_directory;
     extern const MergeTreeSettingsBool load_existing_rows_count_for_old_parts;
     extern const MergeTreeSettingsBool primary_key_lazy_load;
+    extern const MergeTreeSettingsUInt64 primary_key_max_suffix_bytes_to_keep_in_memory;
     extern const MergeTreeSettingsFloat primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsBool columns_and_secondary_indices_sizes_lazy_calculation;
@@ -2288,10 +2289,12 @@ void IMergeTreeDataPart::optimizeIndexColumns(size_t marks_count, Columns & inde
     if (info.isPatch())
         return;
 
+    const auto storage_settings = storage.getSettings();
     if (dropPrimaryIndexSuffixColumns(
             marks_count,
             index_columns,
-            static_cast<Float64>((*storage.getSettings())[MergeTreeSetting::primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns])))
+            static_cast<Float64>((*storage_settings)[MergeTreeSetting::primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns]),
+            (*storage_settings)[MergeTreeSetting::primary_key_max_suffix_bytes_to_keep_in_memory]))
         LOG_TEST(storage.log, "Loaded primary key index for part {}, {} columns are kept in memory", name, index_columns.size());
 }
 

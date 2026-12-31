@@ -1,7 +1,7 @@
 DROP TABLE IF EXISTS test;
 
 CREATE TABLE test (a UInt8, b UInt8) ENGINE = MergeTree ORDER BY (a, b)
-SETTINGS index_granularity = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01;
+SETTINGS index_granularity = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
 
 SET optimize_move_to_prewhere = 0;
 

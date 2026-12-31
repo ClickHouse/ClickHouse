@@ -15,7 +15,7 @@ DROP TABLE IF EXISTS t_unloaded_lc_nullable_key;
 DROP TABLE IF EXISTS t_unloaded_nullable_key_partitioned;
 
 CREATE TABLE t_unloaded_nullable_key (a UInt64, b Nullable(UInt64)) ENGINE = MergeTree ORDER BY (a, b)
-SETTINGS index_granularity = 1, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SETTINGS index_granularity = 1, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
 INSERT INTO t_unloaded_nullable_key SELECT number, if(number % 7 = 0, NULL, number) FROM numbers(100);
 
 CREATE TABLE t_unloaded_nullable_key_empty (b Nullable(UInt64)) ENGINE = Null;
@@ -33,7 +33,7 @@ SELECT count() FROM t_unloaded_nullable_key WHERE (a >= 10 OR a < 3) AND NOT (b 
 SELECT count() FROM t_unloaded_nullable_key WHERE (a >= 10 OR a < 3) AND NOT (b IN (NULL)) SETTINGS optimize_use_implicit_projections = 0;
 
 CREATE TABLE t_unloaded_lc_nullable_key (a UInt64, s LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY (a, s)
-SETTINGS index_granularity = 1, allow_nullable_key = 1, allow_suspicious_low_cardinality_types = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SETTINGS index_granularity = 1, allow_nullable_key = 1, allow_suspicious_low_cardinality_types = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
 INSERT INTO t_unloaded_lc_nullable_key SELECT number, if(number % 5 = 0, NULL, toString(number)) FROM numbers(100);
 
 SELECT 'LowCardinality(Nullable(String))';
@@ -42,7 +42,7 @@ SELECT count() FROM t_unloaded_lc_nullable_key WHERE a >= 10 AND s NOT IN (NULL)
 
 -- `c` is bounded by the partition, so it is analysed, while `b` between `a` and `c` is not.
 CREATE TABLE t_unloaded_nullable_key_partitioned (a UInt64, b Nullable(UInt64), c UInt8) ENGINE = MergeTree PARTITION BY c ORDER BY (a, b, c)
-SETTINGS index_granularity = 1, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9;
+SETTINGS index_granularity = 1, allow_nullable_key = 1, primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.9, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
 INSERT INTO t_unloaded_nullable_key_partitioned SELECT number, if(number % 7 = 0, NULL, number), 1 FROM numbers(100);
 
 SELECT 'partition-bounded key column after the unloaded one';

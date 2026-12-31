@@ -18,7 +18,7 @@ DROP TABLE IF EXISTS t_virtual_row_sparse_pk;
 CREATE TABLE t_virtual_row_sparse_pk (a UInt64, b UInt64, c String)
 ENGINE = MergeTree()
 ORDER BY (a, b)
-SETTINGS index_granularity = 8192;
+SETTINGS index_granularity = 8192, primary_key_max_suffix_bytes_to_keep_in_memory = 0;
 
 -- Insert enough data to have multiple marks (10 marks = 81920 rows with granularity 8192)
 -- Use sequential numbers so column 'a' has 100% unique values at mark boundaries,

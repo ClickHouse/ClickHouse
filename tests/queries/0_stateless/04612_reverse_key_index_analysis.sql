@@ -169,7 +169,7 @@ DROP TABLE IF EXISTS t_unloaded;
 CREATE TABLE t_unloaded (a UInt16, b UInt16, c UInt16)
 ENGINE = MergeTree ORDER BY (a, b DESC, c)
 SETTINGS index_granularity = 4,
-         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, add_minmax_index_for_numeric_columns = 0;
+         primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 0.01, primary_key_max_suffix_bytes_to_keep_in_memory = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_unloaded SELECT intDiv(number, 100), 9 - intDiv(number % 100, 10), number % 10 FROM numbers(1000);
 SELECT count() FROM t_unloaded WHERE (a = 5 AND b = 3) OR a >= 100 SETTINGS use_lightweight_primary_key_index_analysis = 1;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1, actions = 0, pretty = 0 SELECT count() FROM t_unloaded WHERE (a = 5 AND b = 3) OR a >= 100 SETTINGS use_lightweight_primary_key_index_analysis = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Condition%' OR explain LIKE '%Parts%' OR explain LIKE '%Granules%' OR explain LIKE '%Search Algorithm%';
