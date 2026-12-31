@@ -64,10 +64,11 @@ NameSet getColumnsReadByDefault(
 /// missing members without a default, also through the default of a column in `block` that `null_as_default` evaluates.
 /// A structure that any default reads as a whole gets no source.
 NameToNameMap getNestedSizesSources(
-    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default,
+    ContextPtr context);
 
 /// Adds a default to `Nested` members in `header` without one, sized by a member that has one, see `getNestedSizesSources`.
-void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header);
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header, ContextPtr context);
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,

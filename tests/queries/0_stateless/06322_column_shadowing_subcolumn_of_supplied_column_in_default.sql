@@ -245,3 +245,72 @@ CREATE TABLE t_shadow_alias_no_cycle (id UInt64, p Tuple(x UInt64) DEFAULT tuple
 INSERT INTO t_shadow_alias_no_cycle VALUES (1, DEFAULT, 77), (2, DEFAULT, DEFAULT);
 SELECT id, p.x, d FROM t_shadow_alias_no_cycle ORDER BY id;
 DROP TABLE t_shadow_alias_no_cycle;
+
+SELECT '-- an alias of a value has the name of the subcolumn, so the omitted EPHEMERAL column with the alias s is not calculated';
+DROP TABLE IF EXISTS t_shadow_alias_unused_ephemeral;
+CREATE TABLE t_shadow_alias_unused_ephemeral
+(
+    id UInt64,
+    s UInt64,
+    p Tuple(x UInt64) EPHEMERAL tuple((99 AS s) + throwIf(id = 4)),
+    function UInt64 DEFAULT (toUInt64(42) AS `p.x`) + `p.x` + s,
+    literal_in_lambda UInt64 DEFAULT arrayMap(z -> `p.x` + (42 AS `p.x`), [1])[1] + s,
+    outer_alias UInt64 DEFAULT arrayMap(y -> (toUInt64(42) AS `p.x`) + arrayMap(z -> (`p.x` + 1 AS `p.x`), [1])[1], [1])[1] + s
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_unused_ephemeral (id, s, p) VALUES (1, 7, tuple(1));
+INSERT INTO t_shadow_alias_unused_ephemeral (id, s) VALUES (2, 7);
+SET prefer_column_name_to_alias = 1;
+-- Only the alias in the body of a lambda is preferred to the column.
+INSERT INTO t_shadow_alias_unused_ephemeral (id, s, function) VALUES (3, 7, 0);
+SET prefer_column_name_to_alias = 0;
+INSERT INTO t_shadow_alias_unused_ephemeral (id, s, function, literal_in_lambda, outer_alias) VALUES (4, 7, DEFAULT, DEFAULT, DEFAULT);
+SELECT id, function, literal_in_lambda, outer_alias FROM t_shadow_alias_unused_ephemeral ORDER BY id;
+DROP TABLE t_shadow_alias_unused_ephemeral;
+
+SELECT '-- the expression of such an alias reads the subcolumn of the omitted EPHEMERAL column';
+DROP TABLE IF EXISTS t_shadow_alias_itself;
+CREATE TABLE t_shadow_alias_itself (id UInt64, p Tuple(x UInt64) EPHEMERAL tuple(44), d UInt64 DEFAULT (`p.x` + 1 AS `p.x`) + `p.x`) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_itself (id, p) VALUES (1, tuple(44));
+INSERT INTO t_shadow_alias_itself (id) VALUES (2);
+INSERT INTO t_shadow_alias_itself (id, p, d) VALUES (3, tuple(45), DEFAULT), (4, DEFAULT, DEFAULT);
+SELECT id, d FROM t_shadow_alias_itself ORDER BY id;
+DROP TABLE t_shadow_alias_itself;
+
+SELECT '-- the alias of an identifier that is a lambda does not bind the name';
+DROP TABLE IF EXISTS t_shadow_alias_of_lambda_identifier;
+CREATE TABLE t_shadow_alias_of_lambda_identifier
+(
+    id UInt64,
+    p Tuple(x UInt64) EPHEMERAL tuple(44),
+    d UInt64 DEFAULT arrayMap((x -> 1) AS f, [1])[1] + arrayMap(f AS g, [1])[1] + arrayMap(g AS `p.x`, [1])[1] + `p.x`
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_of_lambda_identifier (id) VALUES (1);
+INSERT INTO t_shadow_alias_of_lambda_identifier (id, p, d) VALUES (2, tuple(7), DEFAULT), (3, DEFAULT, DEFAULT);
+SELECT id, d FROM t_shadow_alias_of_lambda_identifier ORDER BY id;
+DROP TABLE t_shadow_alias_of_lambda_identifier;
+
+SELECT '-- the alias of a parameter with the name of a lambda binds the name, so the parent can read the column';
+DROP TABLE IF EXISTS t_shadow_alias_of_parameter;
+CREATE TABLE t_shadow_alias_of_parameter
+(
+    id UInt64,
+    p Tuple(x UInt64) DEFAULT tuple(d),
+    d UInt64 DEFAULT arrayMap((x -> 1) AS f, [1])[1] + arrayMap(f -> (f AS `p.x`) + `p.x`, [toUInt64(42)])[1]
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_of_parameter VALUES (1, DEFAULT, 77), (2, DEFAULT, DEFAULT);
+SELECT id, p.x, d FROM t_shadow_alias_of_parameter ORDER BY id;
+DROP TABLE t_shadow_alias_of_parameter;
+
+SELECT '-- the sizes of a Nested column with prefer_column_name_to_alias';
+DROP TABLE IF EXISTS t_shadow_alias_nested_sizes;
+CREATE TABLE t_shadow_alias_nested_sizes (id UInt64, `n.a` Array(UInt64) DEFAULT range((toUInt64(0) AS `n.b.size0`) + `n.b.size0`), `n.b` Array(UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_nested_sizes (id) VALUES (1);
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_shadow_alias_nested_sizes (id) VALUES (2);
+INSERT INTO t_shadow_alias_nested_sizes (id, `n.b`) VALUES (3, [5, 6]);
+SET prefer_column_name_to_alias = 0;
+SELECT * FROM t_shadow_alias_nested_sizes ORDER BY id;
+DROP TABLE t_shadow_alias_nested_sizes;

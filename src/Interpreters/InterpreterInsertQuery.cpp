@@ -1336,7 +1336,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
         auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
         if (insert_dependencies->destinationSharesNestedOffsets())
-            addNestedSizesDefaults(*insertion_columns, *query_sample_block);
+            addNestedSizesDefaults(*insertion_columns, *query_sample_block, context);
 
         auto insertion_context = getContext();
         insertion_context->setInsertionTable(

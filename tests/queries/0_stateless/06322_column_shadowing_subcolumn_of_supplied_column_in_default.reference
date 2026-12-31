@@ -56,3 +56,24 @@ parameter:                      2002
 -- an alias of a value binds the name, so the parent can read the column
 1	77	77
 2	84	84
+-- an alias of a value has the name of the subcolumn, so the omitted EPHEMERAL column with the alias s is not calculated
+1	91	91	92
+2	91	91	92
+3	0	91	92
+4	91	91	92
+-- the expression of such an alias reads the subcolumn of the omitted EPHEMERAL column
+1	90
+2	90
+3	92
+4	90
+-- the alias of an identifier that is a lambda does not bind the name
+1	47
+2	10
+3	47
+-- the alias of a parameter with the name of a lambda binds the name, so the parent can read the column
+1	77	77
+2	85	85
+-- the sizes of a Nested column with prefer_column_name_to_alias
+1	[]	[]
+2	[]	[]
+3	[0,1]	[5,6]
