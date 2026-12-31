@@ -194,3 +194,45 @@ def test_gcp_auth_stored_tables_with_forbidden_authorization(started_cluster):
         node.query("DROP TABLE IF EXISTS gcp_forbidden_format")
         node.query("DROP TABLE IF EXISTS gcp_forbidden_auto")
         node.query("DROP NAMED COLLECTION IF EXISTS gcs_conn_auto")
+
+
+def test_gcp_auth_stored_tables_load_anonymously_when_restricted(started_cluster):
+    # A stored table that may not use the server's Google identity is loaded with an anonymous client,
+    # also when its named collection has an S3 key pair or a role that `gcp_oauth` leaves unused.
+    node = started_cluster.instances["node"]
+    # Sorted after `users.xml`, which allows the server's credentials.
+    restrict_config = "/etc/clickhouse-server/users.d/zz_restrict_server_credentials.xml"
+    tables = {"gcp_restricted_keys": "gcs_conn_keys", "gcp_restricted_role": "gcs_conn_role"}
+
+    # The key pair is accepted by the server, so only an unsigned request is refused below.
+    assert (
+        node.query("SELECT * FROM s3('http://resolver:22234/test/test.txt', 'unused-key', 'unused-secret', 'LineAsString')")
+        == "OK\n"
+    )
+
+    try:
+        for table, collection in tables.items():
+            node.query(f"DROP TABLE IF EXISTS {table}")
+            create = f"CREATE TABLE {table} (line String) ENGINE = S3({collection}, filename = 'test.txt', format = 'LineAsString')"
+            error = node.query_and_get_error(create, settings={"s3_allow_server_credentials_in_user_queries": 0})
+            assert "(ACCESS_DENIED)" in error, error
+            node.query(create)
+
+        node.replace_config(
+            restrict_config,
+            "<clickhouse><profiles><default><s3_allow_server_credentials_in_user_queries>0"
+            "</s3_allow_server_credentials_in_user_queries></default></profiles></clickhouse>",
+        )
+        node.restart_clickhouse()
+
+        for table in tables:
+            error = node.query_and_get_error(f"SELECT * FROM {table}")
+            assert "HTTP response code: 403" in error and "(S3_ERROR)" in error, error
+
+        assert not node.contains_in_log("attempting to renew with AssumeRole")
+        assert node.contains_in_log("Loading this table with an anonymous S3 client: its")
+    finally:
+        node.exec_in_container(["rm", "-f", restrict_config])
+        node.query("SYSTEM RELOAD CONFIG")
+        for table in tables:
+            node.query(f"DROP TABLE IF EXISTS {table}")

@@ -12,5 +12,20 @@
             <service_account>non-existing-account</service_account>
             <metadata_service>resolver</metadata_service>
         </gcs_conn_bad>
+        <gcs_conn_keys>
+            <url>http://resolver:22234/test/</url>
+            <http_client>gcp_oauth</http_client>
+            <service_account>my-account</service_account>
+            <metadata_service>resolver</metadata_service>
+            <access_key_id>unused-key</access_key_id>
+            <secret_access_key>unused-secret</secret_access_key>
+        </gcs_conn_keys>
+        <gcs_conn_role>
+            <url>http://resolver:22234/test/</url>
+            <http_client>gcp_oauth</http_client>
+            <service_account>my-account</service_account>
+            <metadata_service>resolver</metadata_service>
+            <role_arn>arn:aws:iam::1:role/unused</role_arn>
+        </gcs_conn_role>
     </named_collections>
 </clickhouse>
