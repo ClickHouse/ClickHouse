@@ -108,7 +108,7 @@ public:
         /// The engine consumes data in the background and parses it as the `DEFINER` of the table, see `StreamingSQLSecurity`.
         /// `StorageFactory::get` stores the `SQL SECURITY` clause in the metadata of the table. Implies `supports_sql_security`.
         bool parses_background_data_as_definer = false;
-        /// IStorage::copyHasOwnData() of a table that is not created yet. For `Buffer` it depends on the arguments.
+        /// See copyHasOwnData(). For `Buffer` it depends on the arguments.
         bool copy_has_own_data = true;
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
         /// The first argument of the engine, if it is an identifier, names a named collection.
@@ -236,6 +236,9 @@ public:
     [[nodiscard]] std::optional<AccessTypeObjects::Source> getSourceAccessObject(const String & table_engine) const;
 
     [[nodiscard]] const StorageFeatures & getStorageFeatures(const String & storage_name) const;
+
+    /// IStorage::copyHasOwnData() of a table with this `engine` that is not created yet.
+    [[nodiscard]] bool copyHasOwnData(const ASTFunction & engine, const ContextPtr & context) const;
 
     /// Whether `storage_name` is a registered engine with `parses_background_data_as_definer`. Unlike
     /// `getStorageFeatures`, an unknown name is not an error: it is, for example, the storage of a view.

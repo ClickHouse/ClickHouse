@@ -30,7 +30,6 @@
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/executeQuery.h>
@@ -45,7 +44,6 @@
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -281,17 +279,6 @@ namespace
             target_engine);
     }
 
-    /// IStorage::copyHasOwnData() of an inner table that is not created yet.
-    bool copyOfInnerTableHasOwnData(const ASTFunction & engine, const ContextPtr & context)
-    {
-        if (engine.name == "Buffer" && engine.arguments && engine.arguments->children.size() > 1)
-        {
-            auto destination_table = evaluateConstantExpressionOrIdentifierAsLiteral(engine.arguments->children[1], context);
-            return checkAndGetLiteralArgument<String>(destination_table, "destination_table").empty();
-        }
-        return StorageFactory::instance().getStorageFeatures(engine.name).copy_has_own_data;
-    }
-
     void checkRefreshCanReplaceRows(const StoragePtr & target)
     {
         if (const auto * target_view = dynamic_cast<const StorageMaterializedView *>(target.get()); target_view && target_view->isRefreshable())
@@ -449,7 +436,7 @@ StorageMaterializedView::StorageMaterializedView(
 
                     /// Checked before the inner table is created, so that a refused `CREATE` has nothing to drop: a concurrent
                     /// `EXCHANGE TABLES` can give its name to another table, and `DROP` of a `RabbitMQ` table deletes the queue.
-                    if (check_target_keeps_own_rows && !copyOfInnerTableHasOwnData(*storage->engine, local_context))
+                    if (check_target_keeps_own_rows && !StorageFactory::instance().copyHasOwnData(*storage->engine, local_context))
                         throwRefreshCannotReplaceRows(inner_engine);
                 }
             }
@@ -1513,8 +1500,12 @@ bool StorageMaterializedView::copyHasOwnData() const
     /// A copy of a view with `TO` writes to the same table.
     if (!has_inner_table)
         return false;
-    auto inner_table = tryGetTargetTable();
-    return !inner_table || inner_table->copyHasOwnData();
+
+    /// A copy creates its inner table from the definition of this view, also when the inner table of this view is detached.
+    auto view_id = getStorageID();
+    auto create_query = DatabaseCatalog::instance().getDatabase(view_id.database_name)->getCreateTableQuery(view_id.table_name, getContext());
+    const auto * storage = create_query->as<const ASTCreateQuery &>().getTargetInnerEngine(ViewTarget::To);
+    return storage && storage->engine && StorageFactory::instance().copyHasOwnData(*storage->engine, getContext());
 }
 
 StoragePtr StorageMaterializedView::getTargetTable() const

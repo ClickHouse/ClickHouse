@@ -385,13 +385,17 @@ bool StorageTimeSeries::hasTarget(ViewTarget::Kind target_kind) const
 
 bool StorageTimeSeries::copyHasOwnData() const
 {
-    /// A copy gets its own inner tables, but it writes to the same external ones.
+    /// A copy writes to the same external tables. It creates its inner tables from the definition of this table, also when
+    /// the inner tables of this table are detached.
+    auto table_id = getStorageID();
+    auto create_query = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, getContext());
     return std::ranges::all_of(targets, [&](const Target & target)
     {
         if (!target.is_inner_table)
             return false;
-        auto inner_table = tryGetTargetTable(target.kind, getContext());
-        return !inner_table || inner_table->copyHasOwnData();
+        /// The default engine is of the MergeTree family.
+        const auto * storage = create_query->as<const ASTCreateQuery &>().getTargetInnerEngine(target.kind);
+        return !storage || !storage->engine || StorageFactory::instance().copyHasOwnData(*storage->engine, getContext());
     });
 }
 

@@ -75,6 +75,9 @@ SYSTEM WAIT VIEW v_inner;
 SYSTEM REFRESH VIEW v_inner;
 SYSTEM WAIT VIEW v_inner;
 SELECT 'two refreshes', a FROM v_inner ORDER BY a;
+-- The view that replaces another one is checked too, and the old view stays.
+CREATE OR REPLACE MATERIALIZED VIEW v_inner REFRESH AFTER 1 YEAR TO t_alias EMPTY AS SELECT a FROM src; -- { serverError BAD_ARGUMENTS }
+SELECT 'after CREATE OR REPLACE', a FROM v_inner ORDER BY a;
 
 -- A copy of a TimeSeries table has its own inner tables, but it writes to the same external ones.
 SET enable_time_series_table = 1;

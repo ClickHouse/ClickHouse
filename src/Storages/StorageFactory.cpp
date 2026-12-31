@@ -15,7 +15,9 @@
 #include <Storages/StreamingSQLSecurity.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/VirtualColumnsDescription.h>
+#include <Storages/checkAndGetLiteralArgument.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Disks/DiskFromAST.h>
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -925,6 +927,16 @@ const StorageFactory::StorageFeatures & StorageFactory::getStorageFeatures(const
     if (it == storages.end())
         throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}", storage_name);
     return it->second.features;
+}
+
+bool StorageFactory::copyHasOwnData(const ASTFunction & engine, const ContextPtr & context) const
+{
+    if (engine.name == "Buffer" && engine.arguments && engine.arguments->children.size() > 1)
+    {
+        auto destination_table = evaluateConstantExpressionOrIdentifierAsLiteral(engine.arguments->children[1], context);
+        return checkAndGetLiteralArgument<String>(destination_table, "destination_table").empty();
+    }
+    return getStorageFeatures(engine.name).copy_has_own_data;
 }
 
 bool StorageFactory::parsesBackgroundDataAsDefiner(const String & storage_name) const
