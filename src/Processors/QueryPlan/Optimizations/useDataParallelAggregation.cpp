@@ -108,7 +108,7 @@ bool isPartitionKeyFunctionOfKeys(
     /// of `ARRAY JOIN arr`, the arrays `[1]` and `[1, 2]` lie in different partitions but both produce
     /// the value `1`. The other key columns remain usable: with `PARTITION BY k % 8` and keys `(k, x)`
     /// where `x` is exploded, equal key tuples still imply equal `k` and hence one partition.
-    std::erase_if(irreducible_nodes, [](const ActionsDAG::Node * node) { return node->type == ActionsDAG::ActionType::ARRAY_JOIN; });
+    std::erase_if(irreducible_nodes, [](const ActionsDAG::Node * node) { return node->isArrayJoin(); });
 
     const auto matches = matchTrees(key_dag.getOutputs(), partition_actions);
 
