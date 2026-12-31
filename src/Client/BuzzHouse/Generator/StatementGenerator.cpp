@@ -3726,7 +3726,16 @@ void StatementGenerator::generateNextQuery(RandomGenerator & rg, const bool in_p
     SQLMask[static_cast<size_t>(SQLOp::CreateHypotheticalProjection)]
         = totalHypotheticalProjections() < this->fc.max_hypothetical_projections
         && collectionHas<SQLTable>(attached_tables_for_create_hypotheticals);
-    SQLGen.setEnabled(SQLMask);
+    /// The distributed shapes go into SELECTs only, and read rows inserted before: keep a share of both statements
+    /// whatever distribution was drawn, disabling the other statements now and then
+    if (!in_parallel && !fc.parallel_replicas_clusters.empty() && rg.nextMediumNumber() < 36)
+    {
+        SQLGen.setEnabled(maskOnly(SQLMask, {SQLOp::SelectQuery, SQLOp::Insert}));
+    }
+    else
+    {
+        SQLGen.setEnabled(SQLMask);
+    }
 
     switch (static_cast<SQLOp>(SQLGen.nextOp())) /// drifts over time
     {
@@ -3924,6 +3933,8 @@ void StatementGenerator::generateNextExplain(RandomGenerator & rg, bool in_paral
 
 void StatementGenerator::generateNextStatement(RandomGenerator & rg, SQLQuery & sq)
 {
+    /// A request left by a query generated elsewhere, e.g. by an oracle, is not for this statement
+    this->shapes.repeat_statement = false;
     const uint32_t nqueries = rg.randomInt<uint32_t>(1, fc.max_parallel_queries);
     const uint32_t start_transaction = 2 * static_cast<uint32_t>(fc.allow_transactions && nqueries == 1 && !this->in_transaction);
     const uint32_t commit = 50 * static_cast<uint32_t>(fc.allow_transactions && nqueries == 1 && this->in_transaction);
@@ -4955,6 +4966,20 @@ void StatementGenerator::updateGeneratorFromSingleQuery(const SingleSQLQuery & s
     else if ((ssq.has_commit_trans() || ssq.has_rollback_trans()) && success)
     {
         this->in_transaction = false;
+    }
+    else if (ssq.has_explain() && query.has_setting_values() && !ssq.explain().is_explain() && success)
+    {
+        const SettingValues & svs = query.setting_values();
+
+        for (int i = -1; i < svs.other_values_size(); i++)
+        {
+            const SetValue & sv = i == -1 ? svs.set_value() : svs.other_values(i);
+
+            if (sv.property() == "implicit_transaction")
+            {
+                this->implicit_transaction = sv.value() != "0";
+            }
+        }
     }
 
     ei.resetExternalStatus();

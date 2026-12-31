@@ -1994,6 +1994,28 @@ void QueryOracle::replaceQueryWithTablePeers(
     }
 }
 
+bool QueryOracle::generateDistributedShapeQueries(RandomGenerator & rg, StatementGenerator & gen, DB::Strings & setup, String & query)
+{
+    setup = gen.generateShapeSetup(rg);
+    query = gen.generateShapedQuery(rg, qcfile);
+    /// Only with `allow_query_oracles`, see `generateShapedQuery`. The runs are compared even when `compare_success_results`
+    /// is off: they are the same query over tables whose rows do not change in between
+    can_test_oracle_result = gen.takeCompareShapeRuns();
+    /// Only the rows are compared: a run may fail on a limit or a timeout the other one did not reach
+    can_test_success = false;
+    return gen.takeRepeatStatement();
+}
+
+void QueryOracle::processDistributedShapeSetupResult(StatementGenerator & gen, const bool had_setup) const
+{
+    if (had_setup)
+    {
+        /// A failed statement may leave a write unfinished, such as a mutation queued by a `DELETE` that timed out,
+        /// so the tables are dropped and created again on the next shaped query, and no runs are compared until then
+        gen.setShapeTablesCreated(other_steps_success);
+    }
+}
+
 void QueryOracle::resetOracleValues()
 {
     peer_query = PeerQuery::AllPeers;
