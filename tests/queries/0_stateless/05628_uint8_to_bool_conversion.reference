@@ -46,7 +46,6 @@ ATTACH PARTITION FROM
 Variant
 1	1	0
 Projection
-true	3
 1
 Set operations
 0	1

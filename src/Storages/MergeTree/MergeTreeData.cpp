@@ -7347,6 +7347,16 @@ bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
     return false;
 }
 
+/// Whether one of `names` is the column `column_name` or its subcolumn.
+bool readsColumn(const Names & names, const String & column_name, const ColumnsDescription & columns)
+{
+    return std::ranges::any_of(names, [&](const String & name)
+    {
+        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        return column && column->getNameInStorage() == column_name;
+    });
+}
+
 /// Comma-separated list of backquoted identifiers, for exception messages.
 String backQuotedList(const std::vector<String> & identifiers)
 {
@@ -8803,33 +8813,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "ALTER of key column {} is forbidden",
                     backQuoteIfNeed(command.column_name));
 
-            /// The mutation keeps the parts of a projection it does not rebuild. Only a normal projection without `WHERE`
-            /// stores the column as is, to be converted on read, as long as its sorting key does not read the column.
+            /// Until the mutation runs, a projection keeps the order and the results made from the old values, and the mutation
+            /// rebuilds only a projection that has the column in its primary key.
             if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
             {
                 const auto old_type = old_types.find(command.column_name);
                 if (old_type != old_types.end() && convertsToBool(*old_type->second, *command.data_type))
                 {
-                    auto reads_column = [&](const Names & names)
-                    {
-                        return std::ranges::any_of(names, [&](const String & name)
-                        {
-                            const auto column = old_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-                            return column && column->getNameInStorage() == command.column_name;
-                        });
-                    };
-
                     for (const auto & projection : old_metadata.getProjections())
                     {
-                        /// The mutation rebuilds a projection keyed on the column itself, and this ALTER may drop one.
-                        const auto pk_columns = projection.metadata->getPrimaryKeyColumns();
-                        if (!new_metadata.getProjections().has(projection.name)
-                            || std::ranges::find(pk_columns, command.column_name) != pk_columns.end())
-                            continue;
-
-                        const bool stores_column_as_is = projection.type == ProjectionDescription::Type::Normal
-                            && !projection.where_clause_ast && !reads_column(projection.metadata->getColumnsRequiredForSortingKey());
-                        if (!stores_column_as_is && reads_column(projection.required_columns))
+                        if (new_metadata.getProjections().has(projection.name)
+                            && isProjectionComputedFromColumn(projection, command.column_name, old_columns))
                             throw Exception(
                                 ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                                 "ALTER of column {} from {} to {} is forbidden because projection {} is computed from its values",
@@ -8845,7 +8839,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         const auto & index_columns = index.expression->getRequiredColumns();
                         if (new_metadata.getSecondaryIndices().has(index.name)
                             && std::ranges::find(index_columns, command.column_name) == index_columns.end()
-                            && reads_column(index_columns))
+                            && readsColumn(index_columns, command.column_name, old_columns))
                             throw Exception(
                                 ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                                 "ALTER of column {} from {} to {} is forbidden because skip index {} is computed from its values",
@@ -15350,6 +15344,36 @@ bool MergeTreeData::assertNoPatchesForParts(const DataPartsVector & parts, const
     return true;
 }
 
+bool MergeTreeData::isProjectionComputedFromColumn(
+    const ProjectionDescription & projection, const String & column_name, const ColumnsDescription & table_columns)
+{
+    const bool stores_only_copies = projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast;
+    return readsColumn(
+        stores_only_copies ? projection.metadata->getColumnsRequiredForSortingKey() : projection.required_columns, column_name, table_columns);
+}
+
+bool MergeTreeData::dependsOnStoredValues(const IMergeTreeDataPart & part, const String & column_name) const
+{
+    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto & columns = metadata_snapshot->getColumns();
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+
+    /// A column that only the projection has, such as `any(b)`, is computed from the values stored in the parent part.
+    if (const auto * parent_part = part.getParentPart())
+        return !column || dependsOnStoredValues(*parent_part, column_name);
+    if (!column)
+        return false;
+
+    const String & name = column->getNameInStorage();
+    return readsColumn(metadata_snapshot->getColumnsRequiredForSortingKey(), name, columns)
+        || readsColumn(metadata_snapshot->getColumnsRequiredForPartitionKey(), name, columns)
+        || readsColumn({merging_params.version_column}, name, columns)
+        || std::ranges::any_of(metadata_snapshot->getProjections(), [&](const auto & projection)
+           {
+               return part.hasProjection(projection.name) && isProjectionComputedFromColumn(projection, name, columns);
+           });
+}
+
 void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
     const DataPartsVector & parts,
     const StorageMetadataPtr & metadata_snapshot,
@@ -15370,7 +15394,7 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
             const auto column = columns.tryGetPhysical(part_column.name);
             const auto dest_column = dest_columns.tryGetPhysical(part_column.name);
             if (!column || !dest_column || !convertsToBool(*part_column.type, *column->type)
-                || isIdentityConversion(*dest_column->type, *column->type))
+                || isIdentityConversion(*dest_column->type, *column->type) || dependsOnStoredValues(*part, part_column.name))
                 continue;
 
             auto table_name = getStorageID().getFullTableName();

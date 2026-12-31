@@ -1318,6 +1318,12 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
             const auto & column_in_part = columns_to_read[pos];
             if (isIdentityConversion(*column_in_part.type, *name_and_type->type))
                 continue;
+
+            /// Values converted to `Bool` would contradict the order, the versions or the projections made from the stored ones.
+            if (const auto part = data_part_info_for_read->getDataPart();
+                part && column_in_part.type->equals(*name_and_type->type) && part->storage.dependsOnStoredValues(*part, name_and_type->name))
+                continue;
+
             copy_block.insert({res_columns[pos], column_in_part.type, name_and_type->name});
         }
 

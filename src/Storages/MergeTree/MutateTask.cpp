@@ -5654,6 +5654,34 @@ bool MutateTask::prepare()
         });
     }
 
+    /// A projection is built from the values converted to `Bool` on read. Once the part has it, `dependsOnStoredValues` holds
+    /// and readers stop converting, so the mutation has to store the converted values too.
+    const auto & table_columns = ctx->metadata_snapshot->getColumns();
+    for (const auto & projection : ctx->metadata_snapshot->getProjections())
+    {
+        const bool is_built = projection.with_block_number || projection.with_block_offset
+            || std::ranges::any_of(ctx->commands_for_part, [&](const auto & command)
+               {
+                   return command.type == MutationCommand::MATERIALIZE_PROJECTION && command.projection_name == projection.name;
+               });
+        if (!is_built || ctx->source_part->hasProjection(projection.name))
+            continue;
+
+        for (const auto & part_column : ctx->source_part->getColumns())
+        {
+            const auto column = table_columns.tryGetPhysical(part_column.name);
+            if (column && part_column.type->equals(*column->type) && convertsToBool(*part_column.type, *column->type)
+                && MergeTreeData::isProjectionComputedFromColumn(projection, column->name, table_columns)
+                && !ctx->data->dependsOnStoredValues(*ctx->source_part, column->name))
+                ctx->commands_for_part.push_back(MutationCommand
+                {
+                    .type = MutationCommand::READ_COLUMN,
+                    .column_name = column->name,
+                    .data_type = column->type,
+                });
+        }
+    }
+
     /// Coalesce before splitting so a `DROP` or `RENAME` that the split omits
     /// remains a grouping barrier. Keep file-rename planning based on the
     /// original commands, including one `UPDATE` entry per original command.

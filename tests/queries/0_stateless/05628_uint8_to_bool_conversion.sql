@@ -154,9 +154,7 @@ CREATE TABLE idx_sub (id UInt32, p Tuple(x UInt8), INDEX ix toString(p.x) TYPE s
 ALTER TABLE idx_sub MODIFY COLUMN p Tuple(x Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE idx_sub MODIFY COLUMN p Nullable(Tuple(x Bool)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE proj_key (id UInt32, active UInt8, PROJECTION p (SELECT active, count() GROUP BY active)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO proj_key VALUES (1, 2), (2, 255), (3, 1);
-ALTER TABLE proj_key MODIFY COLUMN active Bool SETTINGS mutations_sync = 2;
-SELECT active, count() FROM proj_key GROUP BY active ORDER BY active SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+ALTER TABLE proj_key MODIFY COLUMN active Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE proj_where (id UInt32, active UInt8, PROJECTION p (SELECT id, active WHERE active = 1 ORDER BY id)) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE proj_where MODIFY COLUMN active Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE proj_order (id UInt32, active UInt8, PROJECTION p (SELECT id, active ORDER BY toString(active))) ENGINE = MergeTree ORDER BY id;

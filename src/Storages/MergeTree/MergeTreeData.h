@@ -1068,6 +1068,15 @@ public:
 
     bool assertNoPatchesForParts(const DataPartsVector & parts, const DataPartsVector & patches, std::string_view command, bool throw_on_error = true) const;
 
+    /// Whether `projection` is sorted, filtered or aggregated by the values of the table's column rather than only stores a copy of them.
+    static bool isProjectionComputedFromColumn(
+        const ProjectionDescription & projection, const String & column_name, const ColumnsDescription & table_columns);
+
+    /// Whether the partition or the row order of `part`, the versions of its rows or one of its projections comes from the
+    /// values it stores for `column_name`. `ALTER` refuses to convert such a column from `UInt8` to `Bool`, so a part has
+    /// `UInt8` under `Bool` there only if an older server altered the table or the part was restored from a backup.
+    bool dependsOnStoredValues(const IMergeTreeDataPart & part, const String & column_name) const;
+
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a
     /// cross-table clone. Refuses a part only if a column the table has would read through a lost conversion, or through

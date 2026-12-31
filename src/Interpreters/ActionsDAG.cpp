@@ -57,7 +57,6 @@
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeSet.h>
-#include <DataTypes/Utils.h>
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslFlatHashSet.h>
