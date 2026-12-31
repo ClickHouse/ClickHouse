@@ -44,6 +44,7 @@ NO_THROW="SET throw_on_unsupported_query_inside_transaction = 0;"
 # A fail point lives in the server process, so clear it on every path out of the test.
 cleanup() {
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_PAUSE; SYSTEM DISABLE FAILPOINT $FP_FORCE" > /dev/null 2>&1
+    tx_rollback_all
 }
 trap cleanup EXIT
 
