@@ -31,7 +31,11 @@ void GatherReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, cons
     pipeline
         = receiveExchangeStreams(output_header, exchange_id, stream_ids, settings, /*spread_over_max_threads=*/ false, /*advisory=*/ false);
 
-    if (maintain_sort_description && pipeline.getNumStreams() > 1)
+    if (maintain_sort_description && maintain_sort_description->empty())
+    {
+        pipeline.resize(1);
+    }
+    else if (maintain_sort_description && pipeline.getNumStreams() > 1)
     {
         pipeline.addTransform(
             std::make_shared<MergingSortedTransform>(

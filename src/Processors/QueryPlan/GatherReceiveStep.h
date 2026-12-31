@@ -34,6 +34,7 @@ public:
 private:
     const String exchange_id;
     const size_t num_buckets;
+    /// Set but empty: the output is one stream in any order.
     const std::optional<SortDescription> maintain_sort_description;
 };
 
