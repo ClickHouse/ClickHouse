@@ -2835,6 +2835,15 @@ public:
                 return true;
         }
 
+        /// The product of a `Decimal` throws for the rows where it does not fit into the result type, also for the wide types.
+        if constexpr (IsOperation<Op>::multiply)
+        {
+            const auto left = removeLowCardinalityAndNullable(arguments[0].type);
+            const auto right = removeLowCardinalityAndNullable(arguments[1].type);
+            if (check_decimal_overflow && !isFloat(left) && !isFloat(right) && (isDecimal(left) || isDecimal(right)))
+                return true;
+        }
+
         /// An integer division of a floating-point value throws for an infinite or too large value or quotient.
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
         {
