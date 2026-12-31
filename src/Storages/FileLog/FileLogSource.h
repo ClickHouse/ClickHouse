@@ -12,6 +12,10 @@ namespace Poco
 }
 namespace DB
 {
+
+class ExpressionActions;
+using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
+
 class FileLogSource final : public ISource
 {
 public:
@@ -46,6 +50,9 @@ protected:
 private:
     Chunk generateImpl();
 
+    /// Returns null if no `MATERIALIZED` column is requested.
+    ExpressionActionsPtr createMaterializedColumnsActions() const;
+
     struct ReadPosition
     {
         UInt64 offset;
@@ -75,6 +82,9 @@ private:
 
     Block non_virtual_header;
     Block virtual_header;
+
+    /// Created for the first chunk that has rows.
+    std::optional<ExpressionActionsPtr> materialized_columns_actions;
 
     /// The start pos and end pos of files responsible by this stream,
     /// does not include end.

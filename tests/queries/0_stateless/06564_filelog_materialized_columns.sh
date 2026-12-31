@@ -28,7 +28,16 @@ ${CLICKHOUSE_CLIENT} --stream_like_engine_allow_direct_select=1 -q "
     SELECT k, m FROM throwing ORDER BY k; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
     SELECT k FROM throwing ORDER BY k;
 
-    DROP TABLE like_virtual, chained, only_count, throwing;
+    -- With max_block_size = 1 every record is a chunk of its own. The expressions are prepared once for all chunks.
+    CREATE TABLE chunks (k UInt64, n UInt64 MATERIALIZED rowNumberInAllBlocks()) ${engine} SETTINGS max_block_size = 1;
+    SELECT k, n FROM chunks ORDER BY k;
+
+    -- Only the chunk that failed is read again.
+    CREATE TABLE throwing_later (k UInt64, m UInt8 MATERIALIZED throwIf(k = 2)) ${engine} SETTINGS max_block_size = 1;
+    SELECT k, m FROM throwing_later ORDER BY k; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
+    SELECT k FROM throwing_later ORDER BY k;
+
+    DROP TABLE like_virtual, chained, only_count, throwing, chunks, throwing_later;
 "
 
 rm -rf "${logs_dir:?}"

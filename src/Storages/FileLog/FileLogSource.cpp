@@ -123,6 +123,20 @@ Chunk FileLogSource::generate()
     }
 }
 
+ExpressionActionsPtr FileLogSource::createMaterializedColumnsActions() const
+{
+    const auto & columns = storage_snapshot->metadata->getColumns();
+    const auto materialized_columns = columns.getMaterialized().filter(column_names);
+    auto defaults_dag = evaluateMissingDefaults(non_virtual_header, materialized_columns, columns, context);
+    if (!defaults_dag)
+        return nullptr;
+
+    defaults_dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
+    auto subcolumns_dag = createSubcolumnsExtractionActions(non_virtual_header, defaults_dag->getRequiredColumnsNames(), context, &columns);
+    return std::make_shared<ExpressionActions>(
+        ActionsDAG::merge(std::move(subcolumns_dag), std::move(*defaults_dag)), ExpressionActionsSettings(context));
+}
+
 Chunk FileLogSource::generateImpl()
 {
     if (!consumer || consumer->noRecords())
@@ -266,17 +280,12 @@ Chunk FileLogSource::generateImpl()
 
     auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
 
+    if (!materialized_columns_actions)
+        materialized_columns_actions = createMaterializedColumnsActions();
+
     /// Before the virtual columns are added: a declared column overrides the virtual one, also inside the expressions.
-    const auto & columns = storage_snapshot->metadata->getColumns();
-    const auto materialized_columns = columns.getMaterialized().filter(column_names);
-    if (auto defaults_dag = evaluateMissingDefaults(non_virtual_header, materialized_columns, columns, context))
-    {
-        defaults_dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
-        auto subcolumns_dag = createSubcolumnsExtractionActions(non_virtual_header, defaults_dag->getRequiredColumnsNames(), context, &columns);
-        ExpressionActions defaults_actions(
-            ActionsDAG::merge(std::move(subcolumns_dag), std::move(*defaults_dag)), ExpressionActionsSettings(context));
-        defaults_actions.execute(result_block);
-    }
+    if (*materialized_columns_actions)
+        (*materialized_columns_actions)->execute(result_block);
 
     auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
 
