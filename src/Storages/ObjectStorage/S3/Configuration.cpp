@@ -207,7 +207,7 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
-ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
+ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr credentials_provider) /// NOLINT
 {
     assertInitialized();
 
@@ -215,21 +215,10 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
     auto client = getClient(
-        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
+        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, credentials_provider,
         is_loading_from_existing_metadata, force_anonymous_load_fallback,
         is_replayed_definition || arguments_from_stored_definition);
 
-    S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (refresh_credentials_callback)
-    {
-        client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
-        {
-            return getClient(
-                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback,
-                is_replayed_definition || arguments_from_stored_definition);
-        };
-    }
     return std::make_shared<S3ObjectStorage>(
         std::move(client),
         std::make_unique<S3Settings>(*s3_settings),
@@ -238,7 +227,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         /*key_generator=*/nullptr,
         "StorageS3",
         false,
-        client_refresher,
+        std::move(credentials_provider),
         /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials());
 }
 
@@ -279,8 +268,8 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
         if (Poco::toLower(origin.getScheme()) == "https" && (port == 0 || port == 443)
             && host.size() > default_host_suffix.size() && host.ends_with(default_host_suffix))
         {
-            if (!origin.getUserInfo().empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in a GCS URL");
+            /// Also an empty user information, which `Poco::URI` does not keep: any '@' in the authority.
+            const bool has_user_info = std::string_view(mapped_url).substr(scheme_end + 3, path_begin - scheme_end - 3).contains('@');
 
             const String bucket = host.substr(0, host.size() - default_host_suffix.size());
             S3::URI uri(
@@ -289,13 +278,16 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
                 keep_presigned_query_parameters,
                 S3UriStyle::PATH,
                 /* validate_bucket_name */ false);
+            uri.user_info_ignored = has_user_info;
             S3::URI::validateGCSBucket(uri.bucket, uri.uri);
 
             /// The `<s3>` endpoint sections are matched by URL prefix against the URL as the user wrote it, as on
             /// the S3-compatibility path: a section for `https://<bucket>.storage.googleapis.com/` must keep
             /// applying, and one for the canonical endpoint must not take its place.
             const String original_url = allow_archive_path_syntax ? getURIAndArchivePattern(mapped_url).first : mapped_url;
-            endpoint_settings_url = Poco::URI(original_url).toString();
+            Poco::URI settings_uri(original_url);
+            settings_uri.setUserInfo("");
+            endpoint_settings_url = settings_uri.toString();
             return uri;
         }
     }
