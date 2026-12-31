@@ -7339,10 +7339,10 @@ bool isSafeForKeyConversion(const IDataType * from, const IDataType * to)
     }
 
     if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from))
-        return from_lc->getDictionaryType()->equals(*to);
+        return isIdentityConversion(*from_lc->getDictionaryType(), *to);
 
     if (const auto * to_lc = typeid_cast<const DataTypeLowCardinality *>(to))
-        return to_lc->getDictionaryType()->equals(*from);
+        return isIdentityConversion(*from, *to_lc->getDictionaryType());
 
     return false;
 }
@@ -15352,23 +15352,29 @@ bool MergeTreeData::isProjectionComputedFromColumn(
         stores_only_copies ? projection.metadata->getColumnsRequiredForSortingKey() : projection.required_columns, column_name, table_columns);
 }
 
-bool MergeTreeData::dependsOnStoredValues(const IMergeTreeDataPart & part, const String & column_name) const
+bool MergeTreeData::dependsOnStoredValues(
+    const IMergeTreeDataPart & part, const String & column_name, const StorageInMemoryMetadata & metadata) const
 {
-    const auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
-    const auto & columns = metadata_snapshot->getColumns();
+    const auto & columns = metadata.getColumns();
     const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-
-    /// A column that only the projection has, such as `any(b)`, is computed from the values stored in the parent part.
-    if (const auto * parent_part = part.getParentPart())
-        return !column || dependsOnStoredValues(*parent_part, column_name);
     if (!column)
         return false;
 
     const String & name = column->getNameInStorage();
-    return readsColumn(metadata_snapshot->getColumnsRequiredForSortingKey(), name, columns)
-        || readsColumn(metadata_snapshot->getColumnsRequiredForPartitionKey(), name, columns)
+    if (readsColumn(metadata.getColumnsRequiredForSortingKey(), name, columns))
+        return true;
+
+    /// A column that only the projection has, such as `any(b)`, is computed from the values stored in the parent part.
+    if (const auto * parent_part = part.getParentPart())
+    {
+        const auto table_metadata = getInMemoryMetadataPtr(getContext(), false);
+        return !table_metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name)
+            || dependsOnStoredValues(*parent_part, column_name, *table_metadata);
+    }
+
+    return readsColumn(metadata.getColumnsRequiredForPartitionKey(), name, columns)
         || readsColumn({merging_params.version_column}, name, columns)
-        || std::ranges::any_of(metadata_snapshot->getProjections(), [&](const auto & projection)
+        || std::ranges::any_of(metadata.getProjections(), [&](const auto & projection)
            {
                return part.hasProjection(projection.name) && isProjectionComputedFromColumn(projection, name, columns);
            });
@@ -15394,7 +15400,7 @@ void MergeTreeData::assertNoUnappliedMetadataMutationsForParts(
             const auto column = columns.tryGetPhysical(part_column.name);
             const auto dest_column = dest_columns.tryGetPhysical(part_column.name);
             if (!column || !dest_column || !convertsToBool(*part_column.type, *column->type)
-                || isIdentityConversion(*dest_column->type, *column->type) || dependsOnStoredValues(*part, part_column.name))
+                || isIdentityConversion(*dest_column->type, *column->type) || dependsOnStoredValues(*part, part_column.name, *metadata_snapshot))
                 continue;
 
             auto table_name = getStorageID().getFullTableName();

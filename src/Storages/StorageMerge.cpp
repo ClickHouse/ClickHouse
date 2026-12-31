@@ -1057,7 +1057,9 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
                 for (const auto & child_column : table_metadata->getColumns().get(order_relevant_columns))
                 {
                     auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, child_column.name);
-                    if (declared_column && !conversionPreservesOrder(*child_column.type, *declared_column->type))
+                    if (declared_column
+                        && (convertsToBool(*child_column.type, *declared_column->type)
+                            || !conversionPreservesOrder(*child_column.type, *declared_column->type)))
                         any_child_conversion_breaks_order = true;
                 }
             }
@@ -1733,7 +1735,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 for (const auto & child_column : storage_metadata_snapshot->getColumns().get(order_relevant_columns))
                 {
                     auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, child_column.name);
-                    if (declared_column && !conversionPreservesOrder(*child_column.type, *declared_column->type))
+                    if (declared_column
+                        && (convertsToBool(*child_column.type, *declared_column->type)
+                            || !conversionPreservesOrder(*child_column.type, *declared_column->type)))
                         throw Exception(
                             ErrorCodes::INCOMPATIBLE_COLUMNS,
                             "Column {} of table {} has type {}, which does not preserve the order when converted to "

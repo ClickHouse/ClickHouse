@@ -1075,7 +1075,8 @@ public:
     /// Whether the partition or the row order of `part`, the versions of its rows or one of its projections comes from the
     /// values it stores for `column_name`. `ALTER` refuses to convert such a column from `UInt8` to `Bool`, so a part has
     /// `UInt8` under `Bool` there only if an older server altered the table or the part was restored from a backup.
-    bool dependsOnStoredValues(const IMergeTreeDataPart & part, const String & column_name) const;
+    /// `metadata` is that of the table, or that of the projection for a projection part.
+    bool dependsOnStoredValues(const IMergeTreeDataPart & part, const String & column_name, const StorageInMemoryMetadata & metadata) const;
 
     /// Metadata mutations (RENAME/DROP COLUMN) are applied to a part on read, as alter conversions derived from the
     /// table's own mutation history, which a clone into another table leaves behind. Call on the SOURCE table of a

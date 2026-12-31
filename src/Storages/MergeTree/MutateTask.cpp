@@ -5672,7 +5672,7 @@ bool MutateTask::prepare()
             const auto column = table_columns.tryGetPhysical(part_column.name);
             if (column && part_column.type->equals(*column->type) && convertsToBool(*part_column.type, *column->type)
                 && MergeTreeData::isProjectionComputedFromColumn(projection, column->name, table_columns)
-                && !ctx->data->dependsOnStoredValues(*ctx->source_part, column->name))
+                && !ctx->data->dependsOnStoredValues(*ctx->source_part, column->name, *ctx->metadata_snapshot))
                 ctx->commands_for_part.push_back(MutationCommand
                 {
                     .type = MutationCommand::READ_COLUMN,

@@ -27,6 +27,8 @@ Distributed INSERT
 Merge
 3
 3
+false	1
+true	3
 MODIFY COLUMN, pending mutation
 1
 [0,1,1,1]

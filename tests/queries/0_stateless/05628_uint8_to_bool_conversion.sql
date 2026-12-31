@@ -66,6 +66,8 @@ CREATE TABLE m (id UInt32, active Bool) ENGINE = Merge(currentDatabase(), '^lega
 SELECT count() FROM m WHERE active = true SETTINGS optimize_move_to_prewhere = 0;
 SELECT count() FROM m WHERE active = true SETTINGS optimize_move_to_prewhere = 1;
 SELECT count() FROM m PREWHERE active = true; -- { serverError ILLEGAL_PREWHERE }
+CREATE TABLE m_dist (id UInt32, active Bool) ENGINE = Merge(currentDatabase(), '^dist$');
+SELECT active, count() FROM m_dist GROUP BY active ORDER BY active SETTINGS prefer_localhost_replica = 1;
 
 SELECT 'MODIFY COLUMN, pending mutation';
 CREATE TABLE pending (id UInt32, active UInt8, INDEX ix active TYPE set(0) GRANULARITY 1)
@@ -94,6 +96,9 @@ ALTER TABLE flags_saf MODIFY COLUMN v SimpleAggregateFunction(any, Bool) SETTING
 SELECT toUInt8(v) FROM flags_saf;
 CREATE TABLE keyed (k UInt8) ENGINE = MergeTree ORDER BY k;
 ALTER TABLE keyed MODIFY COLUMN k Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE keyed_lc (k LowCardinality(UInt8)) ENGINE = MergeTree ORDER BY k SETTINGS allow_suspicious_low_cardinality_types = 1;
+ALTER TABLE keyed_lc MODIFY COLUMN k Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE keyed MODIFY COLUMN k LowCardinality(Bool) SETTINGS allow_suspicious_low_cardinality_types = 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE pkeyed (k UInt8) ENGINE = MergeTree PARTITION BY k ORDER BY tuple();
 ALTER TABLE pkeyed MODIFY COLUMN k Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE ver (k UInt32, v UInt8) ENGINE = ReplacingMergeTree(v) ORDER BY k;
@@ -170,6 +175,6 @@ SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT material
 SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT materialize(2::UInt8))), (SELECT count() FROM (SELECT true AS x EXCEPT DISTINCT SELECT materialize(2::UInt8))) SETTINGS rewrite_intersect_except_distinct_to_join = 0;
 
 DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
-DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, legacy;
-DROP TABLE pending, flags, flags_saf, keyed, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, vsrc, vdst;
+DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, m_dist, legacy;
+DROP TABLE pending, flags, flags_saf, keyed, keyed_lc, pkeyed, ver, ver_sub, ver_vc, back, src, src_pending, dst, dst_saf, vsrc, vdst;
 DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;
