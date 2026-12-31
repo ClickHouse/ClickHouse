@@ -453,6 +453,7 @@ metadata files. Instead, metadata is stored in S3.
 Unlike the `s3_plain` disk type, `s3_plain_rewritable` allows executing merges
 and supports `INSERT` operations.
 Replication of tables is not supported.
+Every server that writes needs [its own path](/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#s3-one-path-per-server), except for tables with [leader election](/reference/engines/table-engines/mergetree-family/mergetree#leader-election-on-shared-storage).
 [Mutations](/reference/statements/alter/index#mutations) and `ALTER` operations
 are supported unless hard links are disabled with `enable_hard_links`, see below.
 

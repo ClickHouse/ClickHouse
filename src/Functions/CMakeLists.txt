@@ -20,6 +20,8 @@ set(DBMS_FUNCTIONS
     checkHyperscanRegexp.cpp # checkHyperscanRegexp (Used by MultiMatchAnyImpl.h, multiMatchAny.cpp)
     CastOverloadResolver.cpp # createInternalCast (Used by WindowTransform.cpp, KeyCondition.cpp...)
     FunctionsConversion.cpp # createFunctionBaseCast (Used by CastOverloadResolver.cpp)
+    FunctionsConversionCastToDateTime.cpp
+    FunctionsConversionCastToNumber.cpp
     FunctionsConversion_impl00.cpp
     FunctionsConversion_impl01.cpp
     FunctionsConversion_impl02.cpp
@@ -102,9 +104,7 @@ list (APPEND PRIVATE_LIBS
         ch_contrib::xxHash
 )
 
-if (TARGET OpenSSL::Crypto)
-    list (APPEND PUBLIC_LIBS OpenSSL::Crypto)
-endif()
+list (APPEND PUBLIC_LIBS OpenSSL::Crypto)
 
 if (TARGET ch_contrib::icu)
     list (APPEND PRIVATE_LIBS ch_contrib::icu)
