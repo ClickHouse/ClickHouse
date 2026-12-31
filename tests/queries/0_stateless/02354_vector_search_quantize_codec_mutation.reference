@@ -15,3 +15,23 @@ update dependency	1
 1
 1
 16	1	16
+lwu	t_lwu_compact	Compact
+lwu	t_lwu_wide	Wide
+lwu compact	1	1	1	1	1
+lwu wide	1	1	1	1	1
+lwu prewhere	1
+1
+lwu compact	50
+lwu wide	50
+lwu v1	t_lwu_v1_join	1	1
+lwu v1	t_lwu_v1_merge	1	1
+lwu v1 join	1
+lwu v1 merge	1
+lwu v1 join	50
+lwu v1 merge	50
+lwu product	Wide
+100	200	100
+5
+lwu superseded	t_lwu_superseded	2
+lwu superseded	t_lwu_superseded_v1	2
+lwu superseded	1	1	1	1

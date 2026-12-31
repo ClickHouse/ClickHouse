@@ -78,7 +78,6 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/Kusto/parseKQLQuery.h>
-#include <Parsers/PRQL/ParserPRQLQuery.h>
 #include <Parsers/Polyglot/ParserPolyglotQuery.h>
 #include <Parsers/Trino/ParserTrinoQuery.h>
 #include <Parsers/Prometheus/ParserPrometheusQuery.h>
@@ -159,6 +158,7 @@ namespace Setting
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
+    extern const SettingsString database;
     extern const SettingsDialect dialect;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
@@ -890,7 +890,8 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         if (is_set_escape)
             parser = std::make_unique<ParserQuery>(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
         else if (dialect == Dialect::prql)
-            parser = std::make_unique<ParserPRQLQuery>(max_length, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The PRQL dialect was removed. Use `SET dialect = 'clickhouse'` to switch to ClickHouse SQL, which has pipe operators (`|>`)");
         else if (dialect == Dialect::promql)
             parser = std::make_unique<ParserPrometheusQuery>(settings[Setting::promql_database], settings[Setting::promql_table], Field{settings[Setting::promql_evaluation_time]});
         else if (dialect == Dialect::polyglot)
@@ -2408,7 +2409,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             if (!out_file_if_truncated.empty())
             {
-                if (have_error)
+                /// The first Ctrl+C with `partial_result_on_first_cancel` does not set `cancelled`: that partial result is wanted.
+                if (have_error || cancelled)
                     cleanupTempFile(parsed_query, out_file);
                 else
                     performAtomicRename(parsed_query, out_file_if_truncated);
@@ -3201,6 +3203,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             [&](const Progress & progress) { onProgress(progress); });
     }, settings_pinned_for_running_query);
 
+    bool receive_returning_result = false;
     try
     {
         if (send_external_tables)
@@ -3228,7 +3231,10 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             setInsertionTable(parsed_insert_query);
 
             sendData(sample, columns_description, parsed_query);
-            receiveEndOfQueryForInsert(parsed_query);
+            if (parsed_insert_query.returning)
+                receive_returning_result = true;
+            else
+                receiveEndOfQueryForInsert(parsed_query);
         }
     }
     catch (...)
@@ -3245,6 +3251,15 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
         {
         }
         throw;
+    }
+
+    /// `receiveResult` rethrows a local error after it has received all packets, so the `catch` above must not handle it.
+    if (receive_returning_result)
+    {
+        receiveResult(parsed_query, /*signals_before_stop=*/ 1, /*partial_result_on_first_cancel=*/ false);
+        /// The server may have failed before it received all the data, see `receiveEndOfQueryForInsert`.
+        if (server_exception)
+            connection->disconnect();
     }
 }
 
@@ -3505,15 +3520,16 @@ void ClientBase::sendDataFromPipe(Pipe && pipe, ASTPtr parsed_query, bool have_m
     Block block;
     while (executor.pull(block))
     {
-        if (!cancelled && query_interrupt_handler.cancelled())
+        /// Check if server send Log packet
+        receiveLogsAndProfileEvents(parsed_query);
+
+        if (query_interrupt_handler.cancelled())
         {
-            cancelQuery();
+            if (!cancelled)
+                cancelQuery();
             executor.cancel();
             return;
         }
-
-        /// Check if server send Log packet
-        receiveLogsAndProfileEvents(parsed_query);
 
         /// Check if server send Exception packet
         auto packet_type = connection->checkPacket(0);
@@ -3566,7 +3582,7 @@ void ClientBase::receiveLogsAndProfileEvents(ASTPtr parsed_query)
 {
     auto packet_type = connection->checkPacket(0);
 
-    while (packet_type && (*packet_type == Protocol::Server::Log
+    while (!query_interrupt_handler.cancelled() && packet_type && (*packet_type == Protocol::Server::Log
             || *packet_type == Protocol::Server::ProfileEvents
             || *packet_type == Protocol::Server::TimezoneUpdate
             || *packet_type == Protocol::Server::Data
@@ -3870,32 +3886,21 @@ void ClientBase::processParsedSingleQuery(
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
             && insert && insert->hasInlinedData() && !is_inline_insert_data;
 
-        if (is_async_insert_with_inlined_data)
+        if (is_async_insert_with_inlined_data || is_inline_insert_data)
         {
             auto stdin_state = StdinState::EndOfFile;
             if (!is_interactive && !stdin_is_a_tty)
                 stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
 
             const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
+            if (have_data_in_stdin || insert->infile)
+            {
+                if (is_async_insert_with_inlined_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
         }
 
         String query;
@@ -4001,6 +4006,9 @@ void ClientBase::processParsedSingleQuery(
                 query_parameters.insert_or_assign(name, value);
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
+
+            if (changes_setting("database"))
+                has_database_override = !client_context->getSettingsRef()[Setting::database].value.empty();
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -4016,6 +4024,7 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
+            has_database_override = false;
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4965,7 +4974,9 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
+    const auto & database = has_database_override ? client_context->getSettingsRef()[Setting::database].value : default_database;
     boost::replace_all(pattern, "{display_name}", display_name);
+    boost::replace_all(pattern, "{database}", database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -5127,7 +5138,17 @@ void ClientBase::initAIAgent()
 
         /// Show the query the agent wants to run before asking, as if the user typed it.
         echoQueryForAI(query);
-        return ask("Run this query? [Y/n] ", *std_in, *std_out, /*default_yes=*/ true);
+        if (ai_run_queries_without_asking)
+            return true;
+
+        const auto answer = askOneOf("Run this query? [Y/n/yolo] ", {"y", "n", "yolo"}, *std_in, *std_out);
+        if (answer == "yolo")
+        {
+            ai_run_queries_without_asking = true;
+            writeString("The AI agent will run queries without asking until the session ends.\n", *std_out);
+            std_out->next();
+        }
+        return answer && *answer != "n";
     };
     hooks.check_query = [this](const String & query) { return checkAIQuery(query); };
     hooks.session_restrictions = [this] { return aiSessionRestrictions(); };
@@ -5451,8 +5472,9 @@ bool ClientBase::processAIChat(const String & text_)
                          "\n"
                          "The AI agent sees your recent queries with their results and errors, can explore\n"
                          "the schema and the documentation, runs read-only queries on its own (with a 30 second\n"
-                         "and 10 GiB limit) and asks for confirmation before anything else. The conversation\n"
-                         "keeps its context between questions; type `? clear` to start over.\n"
+                         "and 10 GiB limit) and asks for confirmation before anything else. Answer `yolo` to let it\n"
+                         "run every query, writes and DDL included, without asking until the session ends.\n"
+                         "The conversation keeps its context between questions; type `? clear` to start over.\n"
                          "\n"
                          "After a query has failed, type `? fix` to have the agent fix it.\n"
                          "\n" << flush;
@@ -5462,7 +5484,8 @@ bool ClientBase::processAIChat(const String & text_)
         if (const UInt64 readonly = aiSessionReadonly(); readonly == 1)
             output_stream << "Your session is read-only (readonly = 1): the read-only tool cannot enforce its\n"
                              "execution-time and memory limits, so the agent asks for your confirmation even for\n"
-                             "read-only queries. Writes, DDL and setting changes are refused instead of being confirmed.\n"
+                             "read-only queries, unless you answered `yolo`. Writes, DDL and setting changes are refused\n"
+                             "instead of being confirmed.\n"
                              "\n" << flush;
         else if (readonly != 0)
             output_stream << "Your session is read-only (readonly = " << readonly << "): writes and DDL are refused\n"
@@ -5828,8 +5851,8 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
     });
 
     /// The agent always emits ClickHouse SQL, so its queries are pinned to the ClickHouse
-    /// dialect even when the session was switched to another one (`SET dialect = 'prql'`,
-    /// `'kusto'`, ...) - the validation above also parsed the query as ClickHouse SQL.
+    /// dialect even when the session was switched to another one (`SET dialect = 'kusto'`,
+    /// `'promql'`, ...) - the validation above also parsed the query as ClickHouse SQL.
     /// For run_query the pin is undone afterwards unless the confirmed query changed the
     /// dialect itself. This is tracked from its successfully applied `SET`, rather than by
     /// comparing the final value: setting the dialect to `clickhouse` is a real change too.
@@ -6397,10 +6420,18 @@ bool ClientBase::aiQueryLogMarkerAllowed()
 
 String ClientBase::aiSessionRestrictions()
 {
-    const UInt64 readonly = aiSessionReadonly();
-    if (readonly == 0)
-        return {};
-    return readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+    String restrictions;
+    if (const UInt64 readonly = aiSessionReadonly(); readonly != 0)
+        restrictions = readonly == 1 ? AIPrompts::SESSION_READONLY_NOTE : AIPrompts::SESSION_READ_ONLY_QUERIES_NOTE;
+
+    if (ai_run_queries_without_asking)
+    {
+        if (!restrictions.empty())
+            restrictions += "\n\n";
+        restrictions += AIPrompts::SESSION_RUNS_WITHOUT_ASKING_NOTE;
+    }
+
+    return restrictions;
 }
 
 void ClientBase::checkFunctionsForAIReadOnlyTool(const Strings & functions)
@@ -6946,6 +6977,7 @@ void ClientBase::resetServerSessionCaches()
         ai_query_context->dropEntriesOfPreviousSession(/*keep_open_entry=*/ ai_query_context_entry_is_running);
     if (ai_agent)
         ai_agent_reset_pending = true;
+    ai_run_queries_without_asking = false;
 #endif
 }
 

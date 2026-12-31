@@ -48,6 +48,7 @@ public:
     }
     void setBytesPerRowAddedAfterReading(size_t bytes) override { underlying->setBytesPerRowAddedAfterReading(bytes); }
     size_t getApproxBytesReadForChunk() const override { return underlying->getApproxBytesReadForChunk(); }
+    size_t getNumSkippedRowsWithErrors() const override { return underlying->getNumSkippedRowsWithErrors(); }
     size_t getApproxRowsReadForChunk() const override { return underlying->getApproxRowsReadForChunk(); }
     std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override
     {

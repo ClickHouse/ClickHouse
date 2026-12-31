@@ -155,8 +155,19 @@ public:
                 alias_column_actions_dag.getOutputs() = std::move(outputs);
                 table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
             }
-            else if (select_added_columns)
-                table_expression_data.markSelectedColumn(column_node->getColumn().name);
+            else
+            {
+                if (!keep_alias_columns)
+                {
+                    /// The actions compute the expression of this node, and it can read other columns than the expression that
+                    /// registered the column: for `length(arr)` a query reads `arr.size0` where a row policy reads `arr`.
+                    CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
+                    visitor_for_alias_column.visit(column_node->getExpression());
+                }
+
+                if (select_added_columns)
+                    table_expression_data.markSelectedColumn(column_node->getColumn().name);
+            }
 
             return;
         }
@@ -290,9 +301,12 @@ private:
 class CollectPrewhereTableExpressionVisitor : public ConstInDepthQueryTreeVisitor<CollectPrewhereTableExpressionVisitor>
 {
 public:
-    explicit CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_)
+    CollectPrewhereTableExpressionVisitor(const QueryTreeNodePtr & query_node_, const TableExpressionNodes & query_table_expressions)
         : query_node(query_node_)
-    {}
+    {
+        for (const auto & query_table_expression : query_table_expressions)
+            query_table_expressions_set.insert(query_table_expression.get());
+    }
 
     [[nodiscard]] const QueryTreeNodePtr & getPrewhereTableExpression() const
     {
@@ -324,6 +338,14 @@ public:
                 "Invalid column {} in PREWHERE. Expected column source to be table or table function. Actual {}. In query {}",
                 column_node->formatASTForErrorMessage(),
                 column_source->formatASTForErrorMessage(),
+                query_node->formatASTForErrorMessage());
+
+        /// A column of a table of an outer query is a correlated column. It is not a column of the table the `PREWHERE`
+        /// is applied to, so it cannot be read with it, and binding `PREWHERE` to the outer table would filter the outer query.
+        if (!query_table_expressions_set.contains(column_source.get()))
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "Invalid column {} in PREWHERE. Correlated columns are not supported in PREWHERE, use WHERE instead. In query {}",
+                column_node->formatASTForErrorMessage(),
                 query_node->formatASTForErrorMessage());
 
         if (table_expression && table_expression.get() != column_source.get())
@@ -374,6 +396,7 @@ public:
 
 private:
     QueryTreeNodePtr query_node;
+    std::unordered_set<const IQueryTreeNode *> query_table_expressions_set;
     QueryTreeNodePtr table_expression;
     StorageSnapshotPtr table_storage_snapshot;
     std::optional<NameSet> table_supported_prewhere_columns;
@@ -414,7 +437,7 @@ bool hasWatermarkClause(const TableNode & table_node)
     if (!modifiers || !modifiers->hasStream())
         return false;
 
-    return modifiers->getStreamSettings()->time != nullptr;
+    return isEventTimeStream(*modifiers->getStreamSettings());
 }
 
 void markWatermarkColumnsForAccessCheck(const TableNode & table_node, TableExpressionData & table_expression_data, const ContextPtr & context)
@@ -470,7 +493,7 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
 
     if (query_node_typed.hasPrewhere())
     {
-        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node);
+        CollectPrewhereTableExpressionVisitor collect_prewhere_table_expression_visitor(query_node, table_expressions_nodes);
         collect_prewhere_table_expression_visitor.visit(query_node_typed.getPrewhere());
 
         auto prewhere_table_expression = collect_prewhere_table_expression_visitor.getPrewhereTableExpression();

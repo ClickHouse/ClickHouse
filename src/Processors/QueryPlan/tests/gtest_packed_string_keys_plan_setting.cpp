@@ -20,19 +20,26 @@ namespace
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 constexpr UInt64 pre_hash_version_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION - 1;
 
-Aggregator::Params makeParams(const Names & keys, bool enable_packed_string_keys, size_t group_by_two_level_threshold = 100000)
+AggregationDescription makeDescription(
+    const Block & header, const Names & keys, bool enable_packed_string_keys, bool only_merge, bool final = true)
 {
-    Aggregator::Params params(
+    return AggregationDescription(
+        std::make_shared<const Block>(header),
         keys,
         AggregateDescriptions{},
-        /*overflow_row=*/false,
-        /*max_threads=*/1,
-        /*max_block_size=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization=*/0.5f,
-        enable_packed_string_keys,
-        /*enable_fixed_and_packed_string_keys=*/true);
-    params.group_by_two_level_threshold = group_by_two_level_threshold;
-    return params;
+        /*grouping_sets=*/{},
+        {.final = final, .only_merge = only_merge},
+        {.enable_packed_string_keys = enable_packed_string_keys});
+}
+
+AggregationSettings makeSettings(size_t group_by_two_level_threshold)
+{
+    return {
+        .max_block_size = 65536,
+        .group_by_two_level_threshold = group_by_two_level_threshold,
+        .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+        .max_threads = 1,
+    };
 }
 
 /// The name as it appears in the settings stream written by `QueryPlanSerializationSettings::write`.
@@ -51,16 +58,12 @@ bool aggregatingStepCarriesSetting(
     size_t group_by_two_level_threshold = 100000)
 {
     AggregatingStep step(
-        std::make_shared<const Block>(header),
-        makeParams(keys, enable_packed_string_keys, group_by_two_level_threshold),
-        GroupingSetsParamsList{},
-        /*final=*/true,
-        /*max_block_size=*/65536,
+        makeDescription(header, keys, enable_packed_string_keys, /*only_merge=*/false),
+        makeSettings(group_by_two_level_threshold),
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
         /*sort_description_for_merging=*/SortDescription{},
         /*group_by_sort_description=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number=*/false,
@@ -75,16 +78,13 @@ bool aggregatingStepCarriesSetting(
 bool mergingAggregatedStepCarriesSetting(const Block & header, const Names & keys, bool enable_packed_string_keys, UInt64 version)
 {
     MergingAggregatedStep step(
-        std::make_shared<const Block>(header),
-        /// The planner builds merge params with the short `Params` constructor, which leaves both two-level
-        /// thresholds at `0` - the bucket layout of this step's input is not knowable from them.
-        makeParams(keys, enable_packed_string_keys, /*group_by_two_level_threshold=*/0),
-        GroupingSetsParamsList{},
-        /*final=*/true,
+        makeDescription(header, keys, enable_packed_string_keys, /*only_merge=*/true),
+        /// The planner leaves both two-level thresholds of the merge at `0`: they say nothing about the bucket layout of
+        /// the input of this step.
+        makeSettings(/*group_by_two_level_threshold=*/0),
         /*memory_efficient_aggregation=*/false,
         /*memory_efficient_merge_threads=*/1,
         /*should_produce_results_in_order_of_bucket_number=*/false,
-        /*max_block_size=*/65536,
         /*memory_bound_merging_max_block_bytes=*/0,
         /*memory_bound_merging_of_aggregation_results_enabled=*/false);
 

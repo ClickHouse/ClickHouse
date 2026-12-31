@@ -611,8 +611,8 @@ Search tokens that the postprocessor maps to an empty string are ignored, i.e. t
 | [positionCaseInsensitive](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper` only² | `splitByNonAlpha`, `array`² | no² |
 | [mapContainsKey](/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)               | yes | all | yes |
 | [mapContainsValue](/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)           | yes | all | yes |
-| [mapContainsKeyLike](/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)       | yes | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK` | yes |
-| [mapContainsValueLike](/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike)   | yes | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK` | yes |
+| [mapContainsKeyLike](/reference/functions/regular-functions/tuple-map-functions#mapContainsKeyLike)       | yes¹ | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹ | yes¹ |
+| [mapContainsValueLike](/reference/functions/regular-functions/tuple-map-functions#mapContainsValueLike)   | yes¹ | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹ | yes¹ |
 | [has](/reference/functions/regular-functions/array-functions#has)                                     | yes | `array` | yes |
 | [hasAny](/reference/functions/regular-functions/array-functions#hasAny)                               | yes | `array` | yes |
 | [hasAll](/reference/functions/regular-functions/array-functions#hasAll)                               | yes | `array` | yes |
@@ -620,6 +620,7 @@ Search tokens that the postprocessor maps to an empty string are ignored, i.e. t
 ¹ `LIKE` and `match` use direct read as a hint for the listed tokenizers, otherwise they fall back to brute-force scan.
 `LIKE` additionally supports evaluation by a dictionary scan (enabled via `use_text_index_like_evaluation_by_dictionary_scan`) for the `splitByNonAlpha` and `array` tokenizers without preprocessor or postprocessor, see section [LIKE/ILIKE queries](#like-ilike-queries-perf) below.
 The dictionary scan also serves the [`position` and `countSubstrings` checks](#functions-example-position) as `LIKE '%needle%'`, including with the `array` tokenizer.
+`mapContainsKeyLike` and `mapContainsValueLike` use the index in the same way as `LIKE`.
 
 ² `ILIKE` is only supported via evaluation by a dictionary scan (`use_text_index_like_evaluation_by_dictionary_scan = 1`, `splitByNonAlpha` or `array` tokenizer).
 There is no fallback to using the index as a hint for patterns the dictionary scan does not support: if the setting is disabled or the tokenizer is not in the supported set, the index is not used for `ILIKE`.
@@ -1055,6 +1056,9 @@ SELECT count() FROM table WHERE mapContainsKeyLike(map, '% clickhouse %');
 SELECT count() FROM table WHERE mapContainsValueLike(map, '% clickhouse %');
 ```
 
+The text index is only used if it was created on a `mapKeys(map)` (for `mapContainsKeyLike`) or `mapValues(map)` (for `mapContainsValueLike`) expression.
+Patterns without a complete token, such as `'%clickhouse%'`, and all patterns with the `array` tokenizer are evaluated by a dictionary scan, see [LIKE/ILIKE queries](#like-ilike-queries-perf).
+
 #### `operator[]` {#functions-example-access-operator}
 
 Access [operator[]](/reference/operators/index#access-operators) can be used with the text index to filter out keys and values.
@@ -1394,7 +1398,17 @@ ORDER BY id;
 
 ##### Supported query patterns {#json-all-values-supported-query-patterns}
 
-Once the index is created, it can speed up queries on JSON subcolumns using the same functions as for `String` columns and function `equals` for all columns.
+Once the index is created, it can speed up queries on JSON subcolumns using the same functions as for `String` columns.
+
+A path without a type hint has type `Dynamic`, and its values keep their own types.
+Function `equals` converts a string constant to the type of each value, so `data.id = '01'` also matches a stored number `1`, whose text in the index is `1`.
+On such paths, and on paths with a `Variant` type hint, the index is used:
+
+- for `equals` with a string constant, unless the constant converts to a value whose text does not have its tokens, such as `'01'` for `1` or `'1'` for `true`,
+- for a cast to `String`, if the path type has no `FixedString` or `JSON` and the settings that change the text of a value have their default values. These include `bool_true_representation`, `output_format_float_precision`, `date_time_output_format`, `json_type_escape_dots_in_keys` and the `output_format_json_*` settings that change how an object is written, such as `output_format_json_quote_64bit_integers`, because a value can be an array of objects,
+- for the functions that take only a string haystack: `LIKE`, `ILIKE` (also as the [`position` comparisons](#functions-example-position)), `match`, `fullMatch`, `startsWith`, `endsWith`, `hasToken` and `hasTokenOrNull`.
+
+Other comparisons on such paths, such as with a number or after a cast to another type, do not use the index.
 
 Subcolumn access:
 
@@ -1409,14 +1423,13 @@ Subcolumn access with explicit `CAST`:
 
 ```sql
 SELECT * FROM events WHERE hasAllTokens(data.message::String, 'connection timeout');
-SELECT * FROM events WHERE data.status_code::UInt64 = 404;
-SELECT * FROM events WHERE has(data.tags::Array(String), 'bug')
+SELECT * FROM events WHERE data.status_code::String = '404';
 ```
 
 `IN` operator:
 
 ```sql
-SELECT * FROM events WHERE data.level IN ('error', 'critical');
+SELECT * FROM events WHERE data.level::String IN ('error', 'critical');
 ```
 
 ### Phrase search {#text-index-phrase-search}
@@ -1640,7 +1653,7 @@ The fallback mechanism is controlled by two settings:
 - [text_index_like_min_pattern_length](/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 - [text_index_like_max_postings_to_read](/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-This optimization supports only functions `like`, `ilike`, `startsWith`, `endsWith`, the [`position` and `countSubstrings` checks](#functions-example-position), and the functions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` and `multiSearchAnyCaseInsensitiveUTF8` with one needle.
+This optimization supports only functions `like`, `ilike`, `startsWith`, `endsWith`, `mapContainsKeyLike`, `mapContainsValueLike`, the [`position` and `countSubstrings` checks](#functions-example-position), and the functions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` and `multiSearchAnyCaseInsensitiveUTF8` with one needle.
 It generally requires an index without a preprocessor or postprocessor (`ilike` also accepts the `lower` or `upper` as the preprocessor function).
 
 For `ilike`, the search falls back to full-table scan in one special case, for both the `splitByNonAlpha` and the `array` tokenizer:
