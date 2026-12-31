@@ -5,6 +5,7 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key
 from helpers.blobs import wait_blobs_count_synchronization
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -37,6 +38,8 @@ def start_cluster():
             "node2",
             main_configs=[
                 "configs/config.d/storage_configuration.xml",
+                "configs/config.d/include_from_path.xml",
+                "configs/config.d/include_from.xml",
                 "configs/config.d/remote_servers.xml",
             ],
             with_zookeeper=True,
@@ -619,5 +622,51 @@ def test_merge_tree_custom_disk_include(start_cluster):
         node.query("ATTACH TABLE IF NOT EXISTS test_include_encrypted", settings=allow_include, ignore_error=True)
         node.query("DROP TABLE IF EXISTS test_include_encrypted SYNC")
         node.query("DROP TABLE IF EXISTS test_include_s3 SYNC")
+
+    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
+
+
+def test_include_in_recreated_definition(start_cluster):
+    """A new replica of a `Replicated` database and `SYSTEM RESTART REPLICA` create a table from its stored definition,
+    without the setting `dynamic_disk_allow_include` that its `CREATE` query needed.
+    """
+    node1 = cluster.instances["node1"]
+    node2 = cluster.instances["node2"]
+    minio = cluster.minio_client
+    db = "test_disk_include_recovery"
+    create_database = f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', '{{shard}}', '{{replica}}')"
+
+    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
+
+    try:
+        node1.query(create_database)
+        node1.query(
+            f"""
+            CREATE TABLE {db}.t (x Int32) ENGINE = ReplicatedMergeTree ORDER BY x
+            SETTINGS disk = disk(
+                type = encrypted,
+                disk = disk(
+                    type = s3,
+                    endpoint = 'http://minio1:9001/root/data/',
+                    access_key_id = 'minio',
+                    secret_access_key = '{minio_secret_key}'),
+                path = 'encrypted_test/',
+                include = 'disk_encrypted_keys',
+                algorithm = 'AES_256_CTR')
+            """,
+            settings={"dynamic_disk_allow_include": 1},
+        )
+        node1.query(f"INSERT INTO {db}.t VALUES (1)")
+
+        node2.query(create_database)
+        assert_eq_with_retry(node2, f"SELECT name FROM system.tables WHERE database = '{db}'", "t", retry_count=60)
+        node2.query(f"SYSTEM SYNC REPLICA {db}.t")
+        assert node2.query(f"SELECT x FROM {db}.t") == "1\n"
+
+        node2.query(f"SYSTEM RESTART REPLICA {db}.t")
+        assert node2.query(f"SELECT x FROM {db}.t") == "1\n"
+    finally:
+        node1.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+        node2.query(f"DROP DATABASE IF EXISTS {db} SYNC")
 
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")

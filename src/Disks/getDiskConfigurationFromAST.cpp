@@ -234,7 +234,9 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         if (key == "include")
         {
             has_include = true;
-            if (!is_loading_from_existing_metadata && !settings[Setting::dynamic_disk_allow_include])
+            /// Recovery re-creates a table from a definition that passed this check when it was created or altered.
+            if (!is_loading_from_existing_metadata && !context->isRecoveryFromStoredMetadata()
+                && !settings[Setting::dynamic_disk_allow_include])
                 throw Exception(
                     ErrorCodes::ACCESS_DENIED,
                     "Using `include` in dynamic disk configuration is disabled by the setting `dynamic_disk_allow_include`");

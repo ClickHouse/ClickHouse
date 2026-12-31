@@ -92,8 +92,9 @@ struct DynamicS3DiskCredentialInfo
 /// The same as above function, but return XML::Document for easier modification of result configuration.
 /// When `is_loading_from_existing_metadata` is true (loading from existing metadata — server restart,
 /// force-restore, or `UNDROP TABLE`), the `dynamic_disk_allow_include` restriction is skipped because the disk
-/// configuration was already validated when the object was originally created. User-initiated `ATTACH TABLE`
-/// / `ATTACH DATABASE` queries pass false so the restriction applies.
+/// configuration was already validated when the object was originally created. It is skipped for a recovery context
+/// (`Context::isRecoveryFromStoredMetadata`) too. User-initiated `ATTACH TABLE` / `ATTACH DATABASE` queries pass false
+/// so the restriction applies.
 ///
 /// The server-managed S3 credential restriction is applied even on metadata load. The pre-resolution outcome
 /// is reported through `*info`; after resolving `include`, the caller must call `forceAnonymousS3DiskConfig`
