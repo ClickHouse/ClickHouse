@@ -274,21 +274,12 @@ StorageFileLog::StorageFileLog(
         }
 
         loadMetaFiles(expectsExistingState(mode));
-        loadFiles();
 
-        chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
-        chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
-
-        if (path_is_directory)
-        {
-            std::unordered_map<UInt64, String> read_files;
-            for (const auto & [inode, meta] : file_infos.meta_by_inode)
-                read_files.emplace(inode, meta.file_name);
-            directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
-        }
-
+        /// Must exist before `loadPath`, which it retries if it throws at the server start.
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
+
+        loadPath();
     }
     catch (...)
     {
@@ -336,6 +327,55 @@ void StorageFileLog::loadMetaFiles(bool attach)
     }
 }
 
+void StorageFileLog::loadPath()
+{
+    /// Readers must not see the files of an attempt that failed half-way.
+    SCOPE_EXIT({
+        if (!path_loaded)
+        {
+            file_infos.context_by_name.clear();
+            file_infos.file_names.clear();
+        }
+    });
+
+    loadFiles();
+
+    chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
+    chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
+
+    if (path_is_directory)
+    {
+        std::unordered_map<UInt64, String> read_files;
+        for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            read_files.emplace(inode, meta.file_name);
+        directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
+    }
+
+    path_loaded = true;
+}
+
+bool StorageFileLog::tryLoadPath()
+{
+    try
+    {
+        std::lock_guard lock(file_infos_mutex);
+        loadPath();
+    }
+    catch (...)
+    {
+        /// The path is still missing, which the constructor has reported.
+        if (getCurrentExceptionCode() == ErrorCodes::BAD_ARGUMENTS)
+            LOG_DEBUG(log, "Will retry: {}", getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        else
+            tryLogCurrentException(log, "Cannot load the files of the table, will retry");
+        return false;
+    }
+
+    LOG_INFO(log, "Found {}, reading it", path);
+    milliseconds_to_wait = (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds();
+    return true;
+}
+
 void StorageFileLog::loadFiles()
 {
     auto absolute_path = std::filesystem::absolute(path);
@@ -354,6 +394,8 @@ void StorageFileLog::loadFiles()
     }
     else
     {
+        path_is_directory = true;
+        file_name_matcher.reset();
         if (std::filesystem::is_directory(absolute_path))
         {
             root_data_path = absolute_path;
@@ -924,8 +966,23 @@ size_t StorageFileLog::getTableDependentCount() const
     return DatabaseCatalog::instance().getDependentViews(table_id).size();
 }
 
+void StorageFileLog::increaseWaitTime()
+{
+    if (milliseconds_to_wait
+        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
+        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+}
+
 void StorageFileLog::threadFunc()
 {
+    if (!path_loaded && !tryLoadPath())
+    {
+        increaseWaitTime();
+        if (!task->stream_cancelled)
+            task->holder->scheduleAfter(milliseconds_to_wait);
+        return;
+    }
+
     bool reschedule = false;
     try
     {
@@ -953,9 +1010,7 @@ void StorageFileLog::threadFunc()
                 if (streamToViews())
                 {
                     LOG_TRACE(log, "Stream stalled. Reschedule.");
-                    if (milliseconds_to_wait
-                        < static_cast<uint64_t>((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds()))
-                        milliseconds_to_wait *= (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_factor].value;
+                    increaseWaitTime();
                     break;
                 }
 
@@ -1259,7 +1314,7 @@ The delivered records are tracked automatically, so each record in a log file is
 
 Since version 27.1, a new file that gets the inode number of a deleted file is read from the beginning, even if the old file was deleted while the table was not loaded. The same holds for the file of a single-file table that is deleted and created again between two reads. This works on Linux file systems that keep inode generations, such as ext4, XFS and btrfs.
 
-A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
+A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it. Since version 27.1, a table whose file or directory does not exist when the server starts waits for it, and starts reading once it appears. A file that is found at that moment and that the table has read before continues from its saved offset.
 
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
@@ -1597,6 +1652,17 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
             throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot reset table {} while a SELECT query reads from it", getStorageID().getNameForLogs());
 
         updateFileInfos();
+
+        /// The path is not found yet, so there are only the saved offsets of the files to forget.
+        if (!path_loaded && !file_name)
+        {
+            for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            {
+                disk->removeFileIfExists(getFullMetaPath(meta.file_name));
+                LOG_INFO(log, "File {} will be read from offset 0", meta.file_name);
+            }
+            file_infos.meta_by_inode.clear();
+        }
 
         struct Target
         {
