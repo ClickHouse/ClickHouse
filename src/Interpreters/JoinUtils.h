@@ -3,11 +3,9 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/PODArray.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
 #include <Interpreters/IJoin.h>
-#include <base/FnTraits.h>
 
 #include <optional>
 
@@ -80,6 +78,7 @@ public:
         return kind == Kind::Unknown ? assert_cast<const ColumnUInt8 &>(*column).getData().data() : nullptr;
     }
 
+    [[nodiscard]] const ColumnPtr & getColumn() const { return column; }
     [[nodiscard]] Kind getKind() const { return kind; }
 
 private:
@@ -127,11 +126,10 @@ void convertColumnToNullable(ColumnWithTypeAndName & column);
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
-Columns materializeColumns(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
-/// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
-/// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
-Columns materializeColumnsKeepLowCardinality(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions);
-ColumnRawPtrs getRawPointers(const Columns & columns);
+/// The key column that the join hash tables read, the same on the build and the probe side: full, without special
+/// representations or `LowCardinality` (with `keep_low_cardinality` only `LowCardinality(Nullable(T))` is expanded),
+/// and with `-0.` replaced by `0.`.
+ColumnPtr prepareJoinKey(const ColumnPtr & column, bool keep_low_cardinality);
 
 /// The key columns without their `Nullable` and sparse wrappers. The pointers are valid while `columns` hold the columns.
 ColumnRawPtrs extractKeysForJoin(const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions);
@@ -188,22 +186,21 @@ void splitAdditionalColumns(
     Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
     VectorWithMemoryTracking<size_t> & others_positions);
 
-template <Fn<size_t(size_t)> Sharder>
-IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)
-{
-    size_t num_rows = hashes.size();
-
-    IColumn::Selector selector(num_rows);
-    for (size_t i = 0; i < num_rows; ++i)
-        selector[i] = sharder(intHashCRC32(hashes[i]));
-    return selector;
-}
-
-/// Splits the rows of `chunk` by the hash of the keys. The result has `num_shards` chunks.
-Chunks scatterChunkByHash(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t num_shards);
-
 /// The bucket among `std::bit_floor(max_buckets)` that every row of `chunk` hashes to, if all rows agree. `chunk` has rows.
 std::optional<size_t> singleScatterBucket(const VectorWithMemoryTracking<size_t> & key_positions, const Chunk & chunk, size_t max_buckets);
+
+/// `singleScatterBucket` of the rows that `scatterChunkByHash` puts in shard `shard`, if it has rows.
+struct ShardDestination
+{
+    size_t shard = 0;
+    size_t max_buckets = 0;
+    std::optional<size_t> bucket;
+};
+
+/// Splits the rows of `chunk` by the hash of the keys into `num_shards` chunks, a power of two. Releases each column once
+/// scattered if `chunk` held the last reference. With `destination`, also sets its `bucket`.
+Chunks scatterChunkByHash(
+    const VectorWithMemoryTracking<size_t> & key_positions, Chunk chunk, size_t num_shards, ShardDestination * destination = nullptr);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {

@@ -34,6 +34,7 @@
 #include <Interpreters/AggregatedData.h>
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/AggregationMethod.h>
+#include <Interpreters/AggregationSettings.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Common/PaddedSpan.h>
 
@@ -67,6 +68,9 @@ struct GroupingSetsParams
 };
 
 using GroupingSetsParamsList = std::vector<GroupingSetsParams>;
+
+/// The keys of each grouping set, as indexes in the list of all keys.
+using GroupingSetsKeys = VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>>;
 
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
@@ -112,22 +116,6 @@ struct UntruncatedAggregationKeys
 
 /** Aggregates the source of the blocks.
   */
-/// The version of the hashes of the aggregation methods. The hash of a key numbers the two-level buckets, so all
-/// processes of a distributed query must use the same version. A serialized `Aggregating` or `MergingAggregated` step
-/// carries it (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`). A new version is a
-/// change of a method choice, of a hash function or of the bits that make the bucket number. The values are written
-/// in serialized query plans: never change them.
-enum class AggregationHashVersion : UInt8
-{
-    /// The methods of fixed-width keys and one `String` key do not take nullable keys. A nullable key uses a serialized
-    /// method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`).
-    Initial = 0,
-    /// These methods take nullable keys, with a byte of null flags.
-    NullableKeysAndPackedString = 1,
-
-    Latest = NullableKeysAndPackedString,
-};
-
 class Aggregator final
 {
 public:
@@ -148,57 +136,26 @@ public:
 
     struct Params
     {
-        /// What to count.
-        Names keys;
+        /// The positions of the keys in the input.
+        ColumnNumbers keys;
         size_t keys_size = 0;
-        AggregateDescriptions aggregates;
+        BoundAggregates aggregates;
         size_t aggregates_size = 0;
+        /// The columns that the aggregation returns before the finalization: the keys and then the states.
+        Block states_header;
 
-        ///
-        /// The settings of approximate calculation of GROUP BY.
-        ///
         /// Do we need to put into AggregatedDataVariants::without_key aggregates for keys that are not in max_rows_to_group_by.
-        const bool overflow_row = false;
-        size_t max_rows_to_group_by = 0;
-        OverflowMode group_by_overflow_mode = OverflowMode::THROW;
+        bool overflow_row = false;
+        /// The input has the states of the aggregates, not their arguments: the keys are its first columns, then the states.
+        bool only_merge = false;
 
-        /// Two-level aggregation settings (used for a large number of keys).
-        /// With how many keys or the size of the aggregation state in bytes,
-        /// two-level aggregation begins to be used. Enough to reach of at least one of the thresholds.
-        /// 0 - the corresponding threshold is not specified.
-        size_t group_by_two_level_threshold = 0;
-        size_t group_by_two_level_threshold_bytes = 0;
+        /// How to aggregate. The step that executes the aggregation can change the settings for its pipeline.
+        AggregationSettings settings;
+        AggregationMethods methods;
+
         /// A partial aggregation whose settings disable two-level aggregation: another server merges the partial results
         /// by bucket number and may number buckets differently, so a memory scheduler does not spill a single-level table.
         bool spill_keeps_single_level = false;
-
-        /// Settings to flush temporary data to the filesystem (external aggregation).
-        /// 0 - do not use external aggregation.
-        size_t max_bytes_before_external_group_by = 0;
-        size_t min_bytes_before_external_group_by = 0;
-        /// Return empty result when aggregating without keys on empty set.
-        bool empty_result_for_aggregation_by_empty_set = false;
-        TemporaryDataOnDiskScopePtr tmp_data_scope;
-        size_t max_threads = 0;
-        const size_t min_free_disk_space = 0;
-        bool compile_aggregate_expressions = false;
-        size_t min_count_to_compile_aggregate_expression = 0;
-        size_t max_block_size = 0;
-        bool only_merge = false;
-        bool enable_prefetch = false;
-        bool optimize_group_by_constant_keys = false;
-        const float min_hit_rate_to_use_consecutive_keys_optimization = 0.;
-        StatsCollectingParams stats_collecting_params;
-
-        bool enable_adaptive_aggregator = false;
-        UInt64 adaptive_aggregator_freeze_threshold = 0;
-        UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
-        bool adaptive_aggregator_disable_thaw = false;
-        /// Whether a frozen producer combines the misses of a key into one record when every aggregate
-        /// depends on only some rows of its group (see `AdaptiveRowSelection`).
-        bool adaptive_aggregator_combine_rows = false;
-
-        bool use_aggregation_memory_tracker = true;
 
         /// The final conversion selects the best groups of each bucket for `ORDER BY <aggregate> [, ...] LIMIT n`.
         /// The plan optimization derives this from the plan shape, so the selection stays off the wire.
@@ -217,8 +174,8 @@ public:
         /// only one thread (see `AggregatingStep::transformPipeline`).
         [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
         {
-            return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
-                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
+            return (settings.group_by_two_level_threshold && groups >= settings.group_by_two_level_threshold)
+                || (settings.group_by_two_level_threshold_bytes && bytes >= settings.group_by_two_level_threshold_bytes);
         }
 
         /// Whether a frozen producer of the adaptive aggregation may thaw: not with
@@ -226,13 +183,13 @@ public:
         /// froze counts the groups of its table into its bins at its finish. Under the pruning, a lone
         /// `count()` also weighs what the pruning would free (see
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
-        [[nodiscard]] bool adaptiveMayThaw() const { return !adaptive_aggregator_disable_thaw; }
+        [[nodiscard]] bool adaptiveMayThaw() const { return !settings.adaptive_aggregator_disable_thaw; }
 
         /// With a zero key threshold each new table would freeze immediately. A top-K heap keeps
         /// its ordering boundary in the current table.
         [[nodiscard]] bool adaptiveMayRelearn() const
         {
-            return enable_adaptive_aggregator && adaptive_aggregator_freeze_threshold && !top_k;
+            return settings.enable_adaptive_aggregator && settings.adaptive_aggregator_freeze_threshold && !top_k;
         }
 
         /// The plan can also use Fagin's Threshold Algorithm when the first sort key is an
@@ -266,17 +223,6 @@ public:
         UInt64 having_prefilter_threshold = 0;
         size_t having_prefilter_count_index = 0;
 
-        bool enable_producing_buckets_out_of_order_in_aggregation = true;
-
-        /// Merge the per-thread single-level hash tables in parallel, partitioned by the key hash,
-        /// instead of the serial merge.
-        bool enable_parallel_single_level_merge = false;
-
-        /// Let the parallel single-level merge read the tables through their cell indexes when every table
-        /// has one (see `Aggregator::mergesByCellIndex`), instead of scanning every cell of every table for
-        /// each partition.
-        bool enable_parallel_single_level_merge_by_index = true;
-
         struct TopKParams
         {
             /// LIMIT values above this never get the optimization; keeps the heap
@@ -298,23 +244,6 @@ public:
         };
         std::optional<TopKParams> top_k;
 
-        /// Use the `PackedStringRef`-based hash table for a single non-nullable `String` key
-        /// (`key_packed_string`); if false, fall back to the legacy `StringHashTable`-based method
-        /// (`key_string`). The two methods hash keys differently, so all participants of a
-        /// distributed query must agree on this value for two-level bucket exchange to be correct;
-        /// that is why it also matters for merge-only aggregators (`convertBlockToTwoLevel`).
-        bool enable_packed_string_keys = true;
-
-        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one `String` key
-        /// (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall back to
-        /// a serialized method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`). As for
-        /// `enable_packed_string_keys`, the methods hash keys differently, so all participants of a
-        /// distributed query must agree on this value.
-        bool enable_fixed_and_packed_string_keys = true;
-
-        /// See `AggregationHashVersion`.
-        AggregationHashVersion hash_version = AggregationHashVersion::Latest;
-
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
         /// values (via `executeOnBlockSmall` / `mergeOnBlockSmall`), so a method whose state
@@ -326,19 +255,6 @@ public:
         /// whole-block merge stage (`mergeBlocks` in `MergingAggregatedBucketTransform`) keeps
         /// `prealloc_serialized`, where it is a win.
         bool aggregation_in_order = false;
-
-        /// With `group_by_overflow_mode = ANY`: once any aggregation stream exceeds
-        /// `max_rows_to_group_by`, freeze a single shared set of exactly `max_rows_to_group_by`
-        /// kept keys and restrict every parallel stream to that set, so that the aggregate values
-        /// of the returned keys stay exact. Without it the cutoff is per-stream: a key kept by one
-        /// stream and rejected by another loses the other stream's rows and comes out of the merge
-        /// with an undercounted value. Set by the trivial `GROUP BY ... LIMIT` optimization for
-        /// local single-stage aggregation (see `addAggregationStep` in the planner); requires
-        /// `ANY` overflow mode without an overflow row.
-        /// For the fixed hash map methods (8/16-bit keys) the cutoff stays inert and the
-        /// aggregation is exact and complete — see `Aggregator::shared_kept_keys_cutoff_inert`.
-        /// See `ManyAggregatedData::SharedKeptKeys` for the protocol.
-        bool shared_kept_keys_for_overflow_any = false;
 
         /// Runtime arbitration between the kept-keys cutoff and external aggregation, shared by
         /// every stream (and every `Aggregator`) of one aggregation step. Spilled buckets would
@@ -397,77 +313,22 @@ public:
         static size_t getMaxBytesBeforeExternalGroupBy(size_t max_bytes_before_external_group_by, double max_bytes_ratio_before_external_group_by);
 
         Params(
-            const Names & keys_,
-            const AggregateDescriptions & aggregates_,
+            ColumnNumbers keys_,
+            BoundAggregates aggregates_,
+            Block states_header_,
             bool overflow_row_,
-            size_t max_rows_to_group_by_,
-            OverflowMode group_by_overflow_mode_,
-            size_t group_by_two_level_threshold_,
-            size_t group_by_two_level_threshold_bytes_,
-            size_t max_bytes_before_external_group_by_,
-            size_t min_bytes_before_external_group_by_,
-            bool empty_result_for_aggregation_by_empty_set_,
-            TemporaryDataOnDiskScopePtr tmp_data_scope_,
-            size_t max_threads_,
-            size_t min_free_disk_space_,
-            bool compile_aggregate_expressions_,
-            size_t min_count_to_compile_aggregate_expression_,
-            size_t max_block_size_,
-            bool enable_prefetch_,
-            bool only_merge_, // true for projections
-            bool optimize_group_by_constant_keys_,
-            float min_hit_rate_to_use_consecutive_keys_optimization_,
-            const StatsCollectingParams & stats_collecting_params_,
-            bool enable_producing_buckets_out_of_order_in_aggregation_,
-            bool enable_parallel_single_level_merge_,
-            bool enable_parallel_single_level_merge_by_index_,
-            bool enable_packed_string_keys_,
-            bool enable_fixed_and_packed_string_keys_,
-            bool enable_adaptive_aggregator_,
-            UInt64 adaptive_aggregator_freeze_threshold_,
-            UInt64 adaptive_aggregator_freeze_threshold_bytes_,
-            bool adaptive_aggregator_disable_thaw_,
-            bool adaptive_aggregator_combine_rows_,
-            bool use_aggregation_memory_tracker_);
+            bool only_merge_,
+            const AggregationSettings & settings_,
+            const AggregationMethods & methods_);
 
-        /// Only parameters that matter during merge.
-        Params(
-            const Names & keys_,
-            const AggregateDescriptions & aggregates_,
-            bool overflow_row_,
-            size_t max_threads_,
-            size_t max_block_size_,
-            float min_hit_rate_to_use_consecutive_keys_optimization_,
-            bool enable_packed_string_keys_,
-            bool enable_fixed_and_packed_string_keys_);
+        /// The parameters of the aggregation of one grouping set, which has only some of the keys.
+        [[nodiscard]] Params forGroupingSet(const VectorWithMemoryTracking<size_t> & used_keys) const;
 
-        [[nodiscard]] Params cloneWithKeys(const Names & keys_, bool only_merge_ = false) const
-        {
-            Params new_params = *this;
-            new_params.keys = keys_;
-            new_params.keys_size = keys_.size();
-            new_params.only_merge = only_merge_;
-            return new_params;
-        }
-
-        [[nodiscard]] Params cloneWithKeysAndAggregates(const Names & keys_, const AggregateDescriptions & aggregates_, bool only_merge_ = false) const
-        {
-            Params new_params = cloneWithKeys(keys_, only_merge_);
-            new_params.aggregates = aggregates_;
-            new_params.aggregates_size = aggregates_.size();
-            return new_params;
-        }
-
-        static Block
-        getHeader(const Block & header, bool only_merge, const Names & keys, const AggregateDescriptions & aggregates, bool final);
-
-        [[nodiscard]] Block getHeader(const Block & header_, bool final) const { return getHeader(header_, only_merge, keys, aggregates, final); }
-
-        /// Returns keys and aggregated for EXPLAIN query
-        void explain(ExplainFormatSettings & settings) const;
-        void explain(JSONBuilder::JSONMap & map) const;
+        /// The columns that the aggregation returns. With `final`, the results of the aggregates instead of their states.
+        [[nodiscard]] Block getHeader(bool final) const;
     };
 
+    /// `header_` is the input: the positions in `params_` are its columns.
     explicit Aggregator(const Block & header_, const Params & params_);
     ~Aggregator();
 
@@ -828,9 +689,9 @@ private:
 
     /// Positions of aggregation key columns in the header.
     const ColumnNumbers keys_positions;
-    /// Positions of aggregate function argument columns in the header.
+    /// Positions of aggregate function argument columns in the header. Empty if the aggregation only merges.
     const ColumnNumbersList aggregates_positions;
-    /// Types of key columns from the input header.
+    /// Types of key columns.
     const DataTypes key_types;
     /// Whether a key column is nullable, also as `LowCardinality(Nullable)`. The methods of fixed-width keys
     /// and one `String` key serve nullable and other keys alike, so their serialized replacement and the
@@ -1712,7 +1573,7 @@ private:
 
     /// True if the query can benefit from deferring large state merges: some aggregate function
     /// can parallelize its merge and there is a thread pool to run it on.
-    bool worthDeferringLargeMerges() const { return has_function_with_parallelizable_merge && params.max_threads > 1; }
+    bool worthDeferringLargeMerges() const { return has_function_with_parallelizable_merge && params.settings.max_threads > 1; }
 
     /// Merge the pairs deferred by `mergeDataImpl` / `mergeSingleLevelPartitionsImpl` / `mergeStreamsImplCase`,
     /// using the thread pool. With `destroy_sources` the source states are destroyed afterwards (they were
@@ -2256,7 +2117,7 @@ private:
     /// at each flush, and it bounds what is retained. The shared cutoff manages its own set.
     bool keepsKeysAcrossSpills() const
     {
-        return params.max_rows_to_group_by != 0 && params.group_by_overflow_mode == OverflowMode::ANY
+        return params.settings.max_rows_to_group_by != 0 && params.settings.group_by_overflow_mode == OverflowMode::ANY
             && !params.shared_kept_keys_control;
     }
 
