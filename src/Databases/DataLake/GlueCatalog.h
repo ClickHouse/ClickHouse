@@ -10,6 +10,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Poco/JSON/Object.h>
 
+#include <Common/Logger.h>
 #include <Common/SecretString.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
@@ -82,13 +83,6 @@ public:
         Int32 previous_schema_id) const override;
 
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
-
-    /// Returns a callback that re-vends fresh AWS credentials from the configured
-    /// credentials provider chain. Invoked by `ReadBufferFromS3` when an S3 call
-    /// fails with `ExpiredToken`, so that a long-running read can recover without
-    /// the user having to restart the query.
-    ICatalog::CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & storage_id, const TableMetadata & table_metadata) override;
 
     /// Converts top-level Iceberg fields to Glue columns with Hive types and `iceberg.field.*` parameters.
     static Glue::Columns glueColumnsFromIcebergSchema(const Poco::JSON::Object::Ptr & schema);

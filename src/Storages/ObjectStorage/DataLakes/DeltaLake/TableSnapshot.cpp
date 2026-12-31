@@ -71,6 +71,44 @@ namespace DeltaLake
 namespace
 {
 
+/// Whether the kernel failed because the storage does not accept its credentials any more. The kernel gives only a message.
+bool isStaleCredentialsError(const DB::Exception & e)
+{
+    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
+        return false;
+    const auto & msg = e.message();
+    return msg.contains("ExpiredToken") || msg.contains("InvalidToken") || msg.contains("TokenRefreshRequired");
+}
+
+/// Returns whether there are newer credentials than those of `rejected_fingerprint`, which a kernel engine was built with, so
+/// the caller should build a new engine and repeat `operation`. There are two origins of the newer credentials:
+///   1. They have changed already: another request refreshed them, or a rotating provider did so automatically
+///      (assume-role, web-identity, IMDS).
+///   2. The data lake catalog that vended the rejected ones gives new ones.
+bool renewRejectedCredentials(
+    IKernelHelper & helper, const DB::Exception & e, DB::UInt128 rejected_fingerprint, std::string_view operation, const LoggerPtr & log)
+{
+    const bool fingerprint_drifted = helper.getCredentialsFingerprint() != rejected_fingerprint;
+    const bool refreshed_by_provider = !fingerprint_drifted && helper.refreshCredentials();
+
+    if (!fingerprint_drifted && !refreshed_by_provider)
+    {
+        LOG_INFO(
+            log,
+            "Delta kernel reported stale credentials during {}, but neither a catalog credentials provider "
+            "nor automatic credential rotation produced fresh credentials. Propagating exception.",
+            operation);
+        return false;
+    }
+
+    LOG_INFO(
+        log,
+        "Delta kernel reported stale credentials during {}; rebuilding "
+        "(refreshed by the catalog provider: {}, fingerprint drifted: {}). Original error: {}",
+        operation, refreshed_by_provider, fingerprint_drifted, e.message());
+    return true;
+}
+
 /// A file's `numRecords` statistic counts rows that a deletion vector still logically removes,
 /// so it is not a row count for such a file.
 bool hasDeletionVector(::SharedDvInfo * dv_info_ptr)
@@ -261,14 +299,7 @@ public:
     /// enqueued yet — replaying would emit duplicates to the consumer.
     bool tryRefreshAndRetryScanState(const DB::Exception & e)
     {
-        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
-            return false;
-        const auto & msg = e.message();
-        const bool stale_credentials_error =
-            msg.contains("ExpiredToken")
-            || msg.contains("InvalidToken")
-            || msg.contains("TokenRefreshRequired");
-        if (!stale_credentials_error)
+        if (!isStaleCredentialsError(e))
             return false;
 
         {
@@ -284,37 +315,13 @@ public:
             }
         }
 
-        /// Two paths can yield fresh credentials:
-        ///   1. Catalog-vended providers (Glue / Unity / REST) — `refreshCredentials`
-        ///      explicitly swaps the underlying S3 client.
-        ///   2. Rotating S3 providers (assume-role, web-identity, IMDS) — the C++ SDK
-        ///      auto-refreshes its cached session on `getCredentials` when the cached
-        ///      session expiry has passed. In that case the fingerprint changes versus
-        ///      what we captured at engine-build time, without any callback firing.
-        const bool refreshed_via_callback = helper->refreshCredentials();
-        const DB::UInt128 post_fingerprint = helper->getCredentialsFingerprint();
-        const bool fingerprint_drifted = post_fingerprint != captured_credentials_fingerprint;
-
-        if (!refreshed_via_callback && !fingerprint_drifted)
-        {
-            LOG_INFO(
-                log,
-                "Delta kernel reported stale credentials during scan iteration, but neither "
-                "a catalog refresh callback nor SDK-side credential rotation produced fresh "
-                "credentials. Propagating exception.");
+        if (!renewRejectedCredentials(*helper, e, captured_credentials_fingerprint, "scan iteration", log))
             return false;
-        }
 
-        LOG_INFO(
-            log,
-            "Delta kernel reported stale credentials during scan iteration; rebuilding "
-            "scan state (refreshed via callback: {}, fingerprint drifted: {}). Original error: {}",
-            refreshed_via_callback, fingerprint_drifted, msg);
-
+        captured_credentials_fingerprint = helper->getCredentialsFingerprint();
         kernel_snapshot_state = std::make_shared<KernelSnapshotState>(
             *helper,
             std::optional<size_t>(kernel_snapshot_state->snapshot_version));
-        captured_credentials_fingerprint = post_fingerprint;
         scan = KernelScan();
         scan_data_iterator = KernelScanDataIterator();
         return true;
@@ -929,8 +936,8 @@ private:
     std::shared_ptr<KernelSnapshotState> kernel_snapshot_state;
     /// Fingerprint of the credentials embedded in `kernel_snapshot_state` at build time.
     /// Used by the retry path to detect the automatic refresh of rotating S3 credentials providers
-    /// (assume-role, web-identity, IMDS) — those have no `credentials_refresh_callback`,
-    /// but `helper->getCredentialsFingerprint()` re-reads from the live S3 client and
+    /// (assume-role, web-identity, IMDS) — `helper->refreshCredentials` does nothing for those,
+    /// but `helper->getCredentialsFingerprint` re-reads from the live S3 client and
     /// reflects any refresh the providers performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
     KernelExternEngine query_engine;
@@ -1033,7 +1040,7 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStats() const
     }
     catch (const DB::Exception & e)
     {
-        if (!tryRefreshAfterStaleTokenError(e, pre_fingerprint, "stats scan"))
+        if (!isStaleCredentialsError(e) || !renewRejectedCredentials(*helper, e, pre_fingerprint, "stats scan", log))
             throw;
         /// Invalidate the cached engine so `initOrUpdateSnapshot` rebuilds with the
         /// freshened credentials, then re-run the stats scan against the new engine.
@@ -1181,35 +1188,6 @@ std::optional<size_t> TableSnapshot::getTotalBytes(DB::ContextPtr) const
     return getSnapshotStats().total_bytes;
 }
 
-bool TableSnapshot::tryRefreshAfterStaleTokenError(
-    const DB::Exception & e,
-    DB::UInt128 pre_fingerprint,
-    const char * context_for_log) const
-{
-    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
-        return false;
-    const auto & msg = e.message();
-    const bool stale_credentials_error =
-        msg.contains("ExpiredToken")
-        || msg.contains("InvalidToken")
-        || msg.contains("TokenRefreshRequired");
-    if (!stale_credentials_error)
-        return false;
-
-    const bool refreshed_via_callback = helper->refreshCredentials();
-    const auto post_fingerprint = helper->getCredentialsFingerprint();
-    const bool fingerprint_drifted = post_fingerprint != pre_fingerprint;
-    if (!refreshed_via_callback && !fingerprint_drifted)
-        return false;
-
-    LOG_INFO(
-        log,
-        "Delta kernel reported stale credentials during {}; rebuilding "
-        "(refreshed via callback: {}, fingerprint drifted: {}). Original error: {}",
-        context_for_log, refreshed_via_callback, fingerprint_drifted, msg);
-    return true;
-}
-
 void TableSnapshot::initOrUpdateSnapshot() const
 {
     /// Rebuild when credentials rotate so the engine never outlives its embedded STS token.
@@ -1234,7 +1212,7 @@ void TableSnapshot::initOrUpdateSnapshot() const
     }
     catch (const DB::Exception & e)
     {
-        if (!tryRefreshAfterStaleTokenError(e, current_credentials_fingerprint, "snapshot init"))
+        if (!isStaleCredentialsError(e) || !renewRejectedCredentials(*helper, e, current_credentials_fingerprint, "snapshot init", log))
             throw;
         kernel_snapshot_state = std::make_shared<KernelSnapshotState>(*helper, version_to_build);
     }

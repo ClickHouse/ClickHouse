@@ -27,6 +27,7 @@
 #include <IO/GCPOAuth.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <IO/copyData.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -281,6 +282,7 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , publish_connection_info(client_configuration.publish_connection_info)
     , request_throttler(client_configuration.request_throttler)
     , extra_headers(client_configuration.extra_headers)
+    , bearer_token_provider(client_configuration.bearer_token_provider)
     , http_header_filter(client_configuration.http_header_filter)
     , headers_to_check(client_configuration.headers_to_check)
 {
@@ -492,6 +494,12 @@ ConnectionTimeouts PocoHTTPClient::getTimeouts(const String & method, bool first
 
 void PocoHTTPClient::makeRequestInternal(AWS::HTTPRequest & request, AWS::HTTPResponse & response) const
 {
+    if (bearer_token_provider)
+    {
+        const auto token = std::get<BearerToken>(bearer_token_provider->get()).token;
+        checkGCPOAuthAccessToken(token);
+        request.headers["authorization"] = fmt::format("Bearer {}", token);
+    }
     makeRequestInternalImpl(request, response);
 }
 

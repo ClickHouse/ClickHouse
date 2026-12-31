@@ -64,6 +64,30 @@ bool isSlowDownError(S3::ErrorType code, int http_status)
     }
 }
 
+bool isCredentialsRejectedError(const S3::Error & error)
+{
+    switch (error.type)
+    {
+        case S3::ErrorType::ACCESS_DENIED:
+        case S3::ErrorType::INVALID_ACCESS_KEY_ID:
+        case S3::ErrorType::INVALID_SIGNATURE:
+        case S3::ErrorType::SIGNATURE_DOES_NOT_MATCH:
+            return true;
+        default:
+            break;
+    }
+
+    if (error.http_status == 401)
+        return true;
+
+    /// The error response to `HEAD` has no body, so there is only the status, which is 400 for an expired token.
+    if (error.code.empty())
+        return error.http_status == 400;
+
+    /// `InvalidClientTokenId` is the error of STS for an unknown access key.
+    return error.code == "ExpiredToken" || error.code == "InvalidToken" || error.code == "TokenRefreshRequired" || error.code == "InvalidClientTokenId";
+}
+
 bool isTransientCompleteMultipartUploadError(const S3::Error & error)
 {
     return error.type == S3::ErrorType::NO_SUCH_KEY

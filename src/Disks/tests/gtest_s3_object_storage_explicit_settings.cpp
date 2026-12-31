@@ -101,7 +101,7 @@ S3Settings applyNewSettings(const std::map<String, String> & explicit_request_se
         /* key_generator_= */ nullptr,
         "StorageS3",
         /* for_disk_s3_= */ false,
-        /* credentials_refresh_callback_= */ S3ObjectStorage::S3CredentialsRefreshCallback{},
+        /* credentials_provider_= */ nullptr,
         context->shouldRestrictUserQueryS3Credentials());
 
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = false};
@@ -144,7 +144,7 @@ TEST(S3ObjectStorage, WriteWithoutQueryContextValidatesStoredSettings)
         /* key_generator_= */ nullptr,
         "StorageS3",
         /* for_disk_s3_= */ false,
-        /* credentials_refresh_callback_= */ S3ObjectStorage::S3CredentialsRefreshCallback{},
+        /* credentials_provider_= */ nullptr,
         context->shouldRestrictUserQueryS3Credentials());
 
     try

@@ -25,7 +25,7 @@ using BlobStorageLogWriterPtr = std::shared_ptr<BlobStorageLogWriter>;
 class ReadBufferFromS3 : public ReadBufferFromFileBase
 {
 private:
-    mutable std::shared_ptr<const S3::Client> client_ptr;
+    const std::shared_ptr<const S3::Client> client_ptr;
     String bucket;
     String key;
     String version_id;
@@ -55,8 +55,6 @@ private:
     LoggerPtr log = getLogger("ReadBufferFromS3");
 
 public:
-    using S3CredentialsRefreshCallback = std::function<std::unique_ptr<const S3::Client>()>;
-
     ReadBufferFromS3(
         std::shared_ptr<const S3::Client> client_ptr_,
         const String & bucket_,
@@ -69,7 +67,6 @@ public:
         size_t read_until_position_ = 0,
         bool restricted_seek_ = false,
         std::optional<size_t> file_size = std::nullopt,
-        const S3CredentialsRefreshCallback & credentials_refresh_callback_ = [] {return nullptr;},
         BlobStorageLogWriterPtr blob_storage_log_ = {},
         const String & expected_etag_ = {},
         UInt64 expected_etag_hash_ = 0
@@ -141,8 +138,6 @@ private:
     bool restricted_seek;
 
     bool read_all_range_successfully = false;
-
-    const S3CredentialsRefreshCallback credentials_refresh_callback;
 
     mutable BlobStorageLogWriterPtr blob_storage_log;
 };

@@ -3,6 +3,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3/getAvailabilityZone.h>
+#include <IO/S3Common.h>
 #include <Common/Exception.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/NoDumpAllocator.h>
@@ -2183,12 +2184,20 @@ AWS::CredentialsProviderPtr AwsAuthSTSAssumeRoleCredentialsProvider::create(
     uint64_t expiration_window_seconds_,
     AWS::CredentialsProviderPtr credentials_provider,
     const DB::S3::PocoHTTPClientConfiguration & client_configuration,
-    std::string_view sts_endpoint_override)
+    std::string_view sts_endpoint_override,
+    StorageCredentialsProviderPtr base_credentials)
 {
     auto client = AWSAssumeRoleClient::create(credentials_provider, client_configuration, sts_endpoint_override);
     String role_arn(role_arn_);
     String session_name(session_name_.empty() ? "ClickHouseSession" : session_name_);
     String external_id(external_id_);
+
+    /// Not cached: the base credentials change, and the cache would keep their source (e.g. a catalog) alive.
+    if (base_credentials)
+        return std::make_shared<AwsAuthSTSAssumeRoleCredentialsProvider>(
+            std::move(role_arn), std::move(session_name), std::move(external_id), expiration_window_seconds_, std::move(client),
+            std::move(base_credentials));
+
     return CredentialsProviderCache::instance().getOrSet(
         AwsAuthSTSAssumeRoleCredentialsProvider::CacheKey{
             role_arn, session_name, external_id, client->getEndpoint(), credentials_provider->getCredentials()},
@@ -2204,18 +2213,22 @@ AwsAuthSTSAssumeRoleCredentialsProvider::AwsAuthSTSAssumeRoleCredentialsProvider
     String session_name_,
     String external_id_,
     uint64_t expiration_window_seconds_,
-    std::shared_ptr<AWSAssumeRoleClient> client_)
+    std::shared_ptr<AWSAssumeRoleClient> client_,
+    StorageCredentialsProviderPtr base_credentials_)
     : role_arn(std::move(role_arn_))
     , session_name(session_name_.empty() ? "ClickHouseSession" : std::move(session_name_))
     , external_id(std::move(external_id_))
     , expiration_window_seconds(expiration_window_seconds_)
     , client(std::move(client_))
+    , base_credentials(std::move(base_credentials_))
     , logger(getLogger("AwsAuthSTSAssumeRoleCredentialsProvider"))
 {}
 
 AWS::Credentials AwsAuthSTSAssumeRoleCredentialsProvider::getCredentials()
 {
     std::lock_guard lock(get_aws_credentials_mutex);
+    if (base_credentials && base_credentials->getGeneration() != base_credentials_generation)
+        refresh_state.setNeedRefresh();
     if (!refresh_state.isSetNeedRefresh() && !areCredentialsEmptyOrExpired(credentials, expiration_window_seconds))
         return credentials;
 
@@ -2235,7 +2248,21 @@ void AwsAuthSTSAssumeRoleCredentialsProvider::reload()
     LOG_INFO(logger, "Credentials are empty or expired, attempting to renew with AssumeRole");
 
     AssumeRoleRequest request(role_arn, session_name, external_id, /* policy_ */ "", /* web_identity_token_ */ std::nullopt);
+    UInt64 generation = base_credentials ? base_credentials->getGeneration() : 0;
     auto outcome = client->assumeRole(request);
+    /// The base credentials can expire before the role session, e.g. the keys of a catalog. In a fiber nothing else
+    /// refreshes them, because the request fails before S3 can reject it. So refresh them and repeat the request once.
+    if (!outcome && base_credentials && isCredentialsRejectedError(outcome.error()))
+    {
+        LOG_INFO(logger, "STS rejected the base credentials (HTTP status {}, error '{}'), refreshing them",
+            outcome.error().http_status, outcome.error().code);
+        if (base_credentials->refreshRejected(generation))
+        {
+            generation = base_credentials->getGeneration();
+            outcome = client->assumeRole(request);
+        }
+    }
+
     if (!outcome)
     {
         /// Keep the refresh state and cached `credentials` so the next call retries STS.
@@ -2251,9 +2278,53 @@ void AwsAuthSTSAssumeRoleCredentialsProvider::reload()
     }
 
     credentials = outcome->getCredentials();
+    base_credentials_generation = generation;
     refresh_state.setLoaded();
 
     LOG_TRACE(logger, "Successfully retrieved credentials");
+}
+
+namespace
+{
+
+/// Supplies the current keys of a `StorageCredentialsProvider` to the AWS signer.
+class StorageKeysCredentialsProvider final : public AWS::ICredentialsProvider
+{
+public:
+    explicit StorageKeysCredentialsProvider(StorageCredentialsProviderPtr provider_)
+        : provider(std::move(provider_))
+    {
+    }
+
+    AWS::Credentials getCredentials() override
+    {
+        auto keys = std::get<AWSKeys>(provider->get());
+        AWS::Credentials credentials;
+        credentials.access_key_id = std::move(keys.access_key_id);
+        credentials.secret_access_key = std::move(keys.secret_access_key);
+        credentials.session_token = std::move(keys.session_token);
+        return credentials;
+    }
+
+private:
+    const StorageCredentialsProviderPtr provider;
+};
+
+}
+
+AWSKeys toAWSKeys(AWS::Credentials credentials)
+{
+    return AWSKeys{
+        .access_key_id = std::move(credentials.access_key_id),
+        .secret_access_key = std::move(credentials.secret_access_key),
+        .session_token = std::move(credentials.session_token)};
+}
+
+std::optional<StorageCredentials> AWSCredentialsSource::fetch()
+{
+    LOG_DEBUG(getLogger("AWSCredentialsSource"), "Refreshing AWS credentials after expired token");
+    provider->setNeedRefresh();
+    return toAWSKeys(provider->getCredentials());
 }
 
 /// Actionable tail of the "server-managed credentials refused" messages. In ClickHouse Cloud the
@@ -2371,10 +2442,18 @@ AWS::CredentialsProviderPtr getCredentialsProvider(
             credentials_configuration.use_environment_credentials = false;
     }
 
+    /// `PocoHTTPClient` sends the token, so the requests are not signed.
+    if (usesBearerToken(credentials_configuration.credentials_provider))
+        return std::make_shared<AWS::AnonymousCredentialsProvider>();
+
     AWS::CredentialsProviderPtr credentials_provider;
+    if (credentials_configuration.credentials_provider)
+    {
+        credentials_provider = std::make_shared<StorageKeysCredentialsProvider>(credentials_configuration.credentials_provider);
+    }
     /// Match `gcp_oauth` case-insensitively (as the HTTP layer does), so a differently-cased value
     /// cannot build the AWS provider chain here while the HTTP layer still sends a GCP OAuth token.
-    if (credentials_configuration.no_sign_request || force_anonymous_fallback || boost::iequals(configuration.http_client, "gcp_oauth"))
+    else if (credentials_configuration.no_sign_request || force_anonymous_fallback || boost::iequals(configuration.http_client, "gcp_oauth"))
     {
         credentials_provider = std::make_shared<AWS::AnonymousCredentialsProvider>();
     }
@@ -2397,7 +2476,8 @@ AWS::CredentialsProviderPtr getCredentialsProvider(
             credentials_configuration.expiration_window_seconds,
             std::move(credentials_provider),
             configuration,
-            credentials_configuration.sts_endpoint_override);
+            credentials_configuration.sts_endpoint_override,
+            credentials_configuration.credentials_provider);
     }
 
     return credentials_provider;

@@ -185,7 +185,7 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
         /*key_generator*/ nullptr,
         /*disk_name*/ "IcebergRESTCatalog",
         /*for_disk_s3*/ false,
-        /*credentials_refresh_callback*/ S3ObjectStorage::S3CredentialsRefreshCallback{},
+        /*credentials_provider*/ nullptr,
         /*client_restricts_server_credentials*/ context->shouldRestrictUserQueryS3Credentials());
 
     auto credential_vendor = std::make_shared<const IcebergRESTCatalog::CredentialVendor>(

@@ -435,7 +435,6 @@ TEST_F(ReadBufferFromS3Test, MissingResponseETagIsNotRejected)
         /*read_until_position_=*/0,
         /*restricted_seek_=*/false,
         /*file_size=*/std::nullopt,
-        /*credentials_refresh_callback_=*/[] { return nullptr; },
         /*blob_storage_log_=*/{},
         /*expected_etag_=*/"expected-tag-1");
 

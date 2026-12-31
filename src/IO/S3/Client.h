@@ -26,6 +26,7 @@ struct ServerSideEncryptionKMSConfig
 #if USE_AWS_S3
 
 #include <Common/assert_cast.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/scope_guard.h>
@@ -162,7 +163,8 @@ public:
             const AWS::CredentialsProviderPtr & credentials_provider,
             const PocoHTTPClientConfiguration & client_configuration,
             const ClientSettings & client_settings,
-            const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+            const std::shared_ptr<ClientCache> & shared_cache = nullptr,
+            StorageCredentialsProviderPtr storage_credentials_provider = nullptr);
 
     std::unique_ptr<Client> clone() const;
 
@@ -235,6 +237,9 @@ public:
 
     AWS::CredentialsProviderPtr getCredentialsProvider() const { return credentials_provider; }
 
+    /// A hash of everything that authenticates the requests of the client. `std::nullopt` if it is not known.
+    std::optional<String> getCredentialsIdentityForCacheKey() const;
+
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
 
@@ -248,7 +253,8 @@ protected:
            const AWS::CredentialsProviderPtr & credentials_provider_,
            const PocoHTTPClientConfiguration & client_configuration,
            const ClientSettings & client_settings_,
-           const std::shared_ptr<ClientCache> & shared_cache = nullptr);
+           const std::shared_ptr<ClientCache> & shared_cache = nullptr,
+           StorageCredentialsProviderPtr storage_credentials_provider_ = nullptr);
 
     /// One request to the service and its parsed result, without what the public functions do around it:
     /// the choice of the endpoint and of the region, the retries of the network errors, the checks of
@@ -345,6 +351,10 @@ private:
 
     /// Returns true if a specified error means that the credentials used are expired or may have changed.
     bool checkIfCredentialsChanged(const Error & error) const;
+    /// The generation of the credentials with which the next request is made, see `StorageCredentialsProvider`.
+    UInt64 getStorageCredentialsGeneration() const;
+    /// Returns whether to repeat the request because there are new credentials after S3 rejected the ones of `generation`.
+    bool refreshCredentialsIfRejected(const Error & error, UInt64 generation) const;
 
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;
@@ -367,6 +377,8 @@ private:
 
     String initial_endpoint;
     AWS::CredentialsProviderPtr credentials_provider;
+    /// If set, the credentials of the client come from it, and the client refreshes them when S3 rejects them.
+    const StorageCredentialsProviderPtr storage_credentials_provider;
     PocoHTTPClientConfiguration client_configuration;
     ClientSettings client_settings;
 

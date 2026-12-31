@@ -48,6 +48,9 @@ bool isTransientCompleteMultipartUploadError(const S3::Error & error);
 /// so `503` and `429` count too.
 bool isSlowDownError(S3::ErrorType code, int http_status);
 
+/// Whether the error of S3 or STS may mean that it rejected the credentials, so the request can succeed with new ones.
+bool isCredentialsRejectedError(const S3::Error & error);
+
 class S3Exception : public Exception
 {
 public:
