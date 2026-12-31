@@ -14,6 +14,14 @@ many blocks = one block, a key repeated in the group by list	1
 many blocks = one block, array and map keys	1
 many blocks = one block, independently aggregated partitions	1
 many blocks = one block, adaptive aggregation	1
+rollup in a distributed plan, two keys	0	0	5840835	390	0	390
+rollup in a distributed plan, two keys	0	0	11673501	779	0	779
+rollup in a distributed plan, two keys	0	0	23364141	1559	0	1559
+rollup in a distributed plan, two keys	0	1	5832666	389	0	389
+rollup in a distributed plan, two keys	1	0	5849415	390	1	390
+rollup in a distributed plan, two keys	1	0	11690640	780	1	780
+rollup in a distributed plan, two keys	1	1	5841225	390	1	390
+rollup in a subquery of a distributed plan	85	90000	1349955000
 rollup with totals, two keys	0	0	5840835
 rollup with totals, two keys	0	0	11673501
 rollup with totals, two keys	0	0	23364141

@@ -226,9 +226,9 @@ void GroupByModifierTransform::finalize(Chunk & chunk) const
     finalizeChunk(chunk, aggregates_mask, finalized_header);
 }
 
-RollupTransform::RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_)
+RollupTransform::RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_, bool input_keys_are_unique)
     : GroupByModifierTransform(std::move(header), std::move(params_), use_nulls_)
-    , input_merge_is_redundant(allMergesAreExactlyCommutative(params->params.aggregates))
+    , input_merge_is_redundant(input_keys_are_unique && allMergesAreExactlyCommutative(params->params.aggregates))
 {}
 
 Chunk RollupTransform::generate()
@@ -240,8 +240,8 @@ Chunk RollupTransform::generate()
     {
         if (input_merge_is_redundant)
         {
-            /// The input comes from an aggregating step, so each group key is in exactly one chunk and
-            /// merging would only copy it. The coarser levels' merges are exact in any order.
+            /// Each group key is in exactly one chunk, so merging would only copy it. The coarser levels'
+            /// merges are exact in any order.
             if (consumed_chunks.size() > 1)
                 ProfileEvents::increment(ProfileEvents::AggregationRollupSkippedInputMerges);
 

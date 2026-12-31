@@ -51,7 +51,7 @@ protected:
 class RollupTransform final : public GroupByModifierTransform
 {
 public:
-    RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_);
+    RollupTransform(SharedHeader header, AggregatingTransformParamsPtr params, bool use_nulls_, bool input_keys_are_unique);
     String getName() const override { return "RollupTransform"; }
 
 protected:

@@ -54,10 +54,11 @@ static ITransformingStep::Traits getTraits()
     };
 }
 
-RollupStep::RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_)
+RollupStep::RollupStep(AggregationDescription description_, AggregationSettings aggregation_settings_, bool input_keys_are_unique_)
     : ITransformingStep(description_.input_header, /*output_header=*/nullptr, getTraits()) /// The output header is made from the description below.
     , description(std::move(description_))
     , aggregation_settings(std::move(aggregation_settings_))
+    , input_keys_are_unique(input_keys_are_unique_)
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `ROLLUP` levels (see
@@ -84,7 +85,7 @@ void RollupStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(
             header, makeAggregatorParams(description, aggregation_settings, /*hints=*/ {}), true);
-        return std::make_shared<RollupTransform>(header, std::move(transform_params), description.group_by_use_nulls);
+        return std::make_shared<RollupTransform>(header, std::move(transform_params), description.group_by_use_nulls, input_keys_are_unique);
     });
 }
 

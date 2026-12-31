@@ -159,6 +159,25 @@ SELECT 'many blocks = one block, adaptive aggregation', (
         SETTINGS max_threads = 1, max_block_size = 1000000, group_by_two_level_threshold = 0)
 ) SETTINGS allow_aggregate_partitions_independently = 0;
 
+-- A distributed plan can aggregate on each node and leave the merge of the partial states to the
+-- rollup, so a group key arrives once per node and the input merge must stay. The second query turns
+-- the distributed plan off for the subquery only, which is still a part of the distributed plan. The
+-- merges are stopped because the plan names the parts that the nodes read.
+SYSTEM STOP MERGES rollup_blocks;
+SET param__internal_cascades_cluster_node_count = 4;
+
+SELECT 'rollup in a distributed plan, two keys', a, b, sum(v), count(), min(a), uniqExact(v)
+FROM rollup_blocks WHERE a < 2 AND b < 2 GROUP BY a, b WITH ROLLUP ORDER BY ALL
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0;
+
+SELECT 'rollup in a subquery of a distributed plan', count(), sum(n), sum(s) FROM (
+    SELECT a, b, sum(v) AS s, count() AS n FROM rollup_blocks GROUP BY a, b WITH ROLLUP
+    SETTINGS make_distributed_plan = 0
+)
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0;
+
 SELECT 'rollup with totals, two keys', a, b, sum(v) FROM rollup_blocks
 WHERE a < 2 AND b < 2 GROUP BY a, b WITH ROLLUP WITH TOTALS ORDER BY ALL
 SETTINGS max_block_size = 100, group_by_two_level_threshold = 1;
