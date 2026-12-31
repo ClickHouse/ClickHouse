@@ -1,0 +1,29 @@
+--- the user has SELECT on the source, the TO table does not exist yet
+accepted
+--- the user has no SELECT on the source, the TO table does not exist yet
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+--- the source does not exist yet, the grant is checked by its name
+grant SELECT ON default.later
+accepted
+--- the query cannot be analyzed
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+grant SELECT ON default.secret
+--- a grant on a column is enough when the query can be analyzed, else the grant on the table is needed
+accepted
+grant SELECT ON default.cols
+--- refreshable views
+grant SELECT ON default.secret
+accepted
+--- without the setting
+UNKNOWN_TABLE
+--- the views that exist
+mv_cols
+mv_future
+mv_ok
+rmv_ok
+--- the rows that are inserted into secret and later do not reach the tables of the user
+0	0	0	0

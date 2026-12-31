@@ -305,8 +305,8 @@ inf
 
 도입 버전: v22.12.0
 
-두 개의 Decimal 값에 대해 나눗셈을 수행합니다. 결과 값은 [Decimal256](/ko/reference/data-types/decimal) 타입입니다.
-결과 스케일은 `result_scale` 인수(const Integer, 범위 `[0, 76]`)로 명시적으로 지정할 수 있습니다. 지정하지 않으면 결과 스케일은 주어진 인수 중 최댓값이 됩니다.
+두 개의 Decimal 값에 대해 나눗셈을 수행합니다. 결과 값은 [Decimal256](/ko/reference/data-types/decimal) 타입이며, 인수 중 하나가 `Decimal512`이면 [Decimal512](/ko/reference/data-types/decimal) 타입입니다.
+결과 소수 자릿수(scale)는 `result_scale` 인수(const Integer, 범위 `[0, 76]`, 결과가 `Decimal512`이면 `[0, 153]`)로 명시적으로 지정할 수 있습니다. 지정하지 않으면 결과 소수 자릿수(scale)는 주어진 인수 중 최댓값이 됩니다.
 
 <Note>
   이 함수는 일반적인 `divide`보다 훨씬 느리게 동작합니다.
@@ -321,11 +321,11 @@ divideDecimal(x, y[, result_scale])
 
 **인수**
 
-* `x` — 첫 번째 값: [Decimal](/ko/reference/data-types/decimal). - `y` — 두 번째 값: [Decimal](/ko/reference/data-types/decimal). - `result_scale` — 결과의 스케일입니다. 유형은 [Int/UInt](/ko/reference/data-types/int-uint)입니다.
+* `x` — 첫 번째 값: [Decimal](/ko/reference/data-types/decimal). - `y` — 두 번째 값: [Decimal](/ko/reference/data-types/decimal). - `result_scale` — 결과의 소수 자릿수(scale)입니다. 유형은 [Int/UInt](/ko/reference/data-types/int-uint)입니다.
 
 **반환 값**
 
-지정된 스케일이 적용된 나눗셈 결과입니다. [`Decimal256`](/ko/reference/data-types/decimal)
+지정된 소수 자릿수(scale)가 적용된 나눗셈 결과입니다. [`Decimal256`](/ko/reference/data-types/decimal) 또는 [`Decimal512`](/ko/reference/data-types/decimal)
 
 **예시**
 
@@ -1475,8 +1475,8 @@ SELECT multiply(5,5)
 
 도입 버전: v22.12.0
 
-두 개의 Decimal 값에 대해 곱셈을 수행합니다. 결과 값의 유형은 [Decimal256](/ko/reference/data-types/decimal)입니다.
-결과 스케일은 `result_scale` 인수(범위 `[0, 76]`의 상수 Integer)로 명시적으로 지정할 수 있습니다. 지정하지 않으면 결과 스케일은 주어진 인수 중 최대 스케일이 됩니다.
+두 개의 Decimal 값에 대해 곱셈을 수행합니다. 결과 값의 유형은 [Decimal256](/ko/reference/data-types/decimal)이며, 인수 중 하나가 `Decimal512`이면 [Decimal512](/ko/reference/data-types/decimal)입니다.
+결과 소수 자릿수(scale)는 `result_scale` 인수(범위 `[0, 76]`의 상수 Integer, `Decimal512` 결과이면 `[0, 153]`)로 명시적으로 지정할 수 있습니다. 지정하지 않으면 결과 소수 자릿수(scale)는 주어진 인수 중 최대 소수 자릿수(scale)가 됩니다.
 
 <Note>
   이 함수들은 일반적인 `multiply`보다 훨씬 느리게 동작합니다.
@@ -1493,11 +1493,11 @@ multiplyDecimal(a, b[, result_scale])
 
 * `a` — 첫 번째 값입니다. [`Decimal`](/ko/reference/data-types/decimal)
 * `b` — 두 번째 값입니다. [`Decimal`](/ko/reference/data-types/decimal)
-* `result_scale` — 결과의 scale입니다. [`(U)Int*`](/ko/reference/data-types/int-uint)
+* `result_scale` — 결과의 소수 자릿수(scale)입니다. [`(U)Int*`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
-지정된 scale로 곱셈한 결과입니다. 유형: [`Decimal256`](/ko/reference/data-types/decimal)
+지정된 소수 자릿수(scale)로 곱셈한 결과입니다. 유형: [`Decimal256`](/ko/reference/data-types/decimal) 또는 [`Decimal512`](/ko/reference/data-types/decimal)
 
 **예시**
 

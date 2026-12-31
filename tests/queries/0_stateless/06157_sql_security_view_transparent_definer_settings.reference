@@ -1,0 +1,31 @@
+--- compatibility in a settings profile of the definer
+transparent
+2
+--- compatibility in a default role of the definer
+transparent
+2
+--- a range condition on the key reaches into a transparent view
+10
+--- key_lookup of the definer wins over its compatibility: only the key lookups reach into the view
+key_lookup
+2
+--- the definer has no settings yet
+opaque
+--- ALTER USER definer SETTINGS compatibility = '26.9'
+transparent
+2
+--- ALTER USER definer SETTINGS compatibility = '26.10'
+opaque
+TOO_MANY_ROWS
+--- ALTER USER definer SETTINGS sql_security_view_isolation = 'transparent'
+transparent
+2
+--- ALTER USER definer SETTINGS compatibility = '26.8', sql_security_view_isolation = 'opaque'
+opaque
+TOO_MANY_ROWS
+--- ALTER USER definer SETTINGS compatibility = '26.8'
+transparent
+2
+--- ALTER USER definer SETTINGS NONE
+opaque
+TOO_MANY_ROWS

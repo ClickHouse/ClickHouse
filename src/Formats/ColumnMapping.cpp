@@ -119,7 +119,7 @@ void ColumnMapping::addColumns(std::span<const String> column_names, const Block
         });
 }
 
-void ColumnMapping::insertDefaultsForNotSeenColumns(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns)
+void ColumnMapping::insertDefaultsForNotSeenColumnsImpl(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns)
 {
     for (auto index : not_presented_columns)
     {

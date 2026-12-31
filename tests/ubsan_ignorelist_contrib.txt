@@ -1,0 +1,7 @@
+# Ignorelist for third-party libraries, applied only in fuzzer builds (`ENABLE_FUZZING`), where
+# `contrib/CMakeLists.txt` compiles them with UBSan. See `tests/ubsan_ignorelist.txt` for the format.
+#
+# Add an entry only for undefined behavior that a library has on purpose, such as unaligned loads,
+# and put it under the section of the check that reports it, e.g. `[alignment]`, so that other checks
+# still cover the same code. Prefer `fun:` over `src:`, and a file over a directory, and give the reason.
+# A real bug that a fuzzer input can reach is fixed instead, and its input is added to the seed corpus.

@@ -171,24 +171,6 @@ inline bool isPrintableASCII(char c)
     return uc >= 32 && uc <= 126;   /// 127 is ASCII DEL.
 }
 
-inline bool isCSIParameterByte(char c)
-{
-    uint8_t uc = c;
-    return uc >= 0x30 && uc <= 0x3F; /// ASCII 0–9:;<=>?
-}
-
-inline bool isCSIIntermediateByte(char c)
-{
-    uint8_t uc = c;
-    return uc >= 0x20 && uc <= 0x2F; /// ASCII !"#$%&'()*+,-./
-}
-
-inline bool isCSIFinalByte(char c)
-{
-    uint8_t uc = c;
-    return uc >= 0x40 && uc <= 0x7E; /// ASCII @A–Z[\]^_`a–z{|}~
-}
-
 inline bool isPunctuationASCII(char c)
 {
     uint8_t uc = c;
@@ -269,7 +251,7 @@ inline const char * skipWhitespacesUTF8(const char * pos, const char * end)
             {
                 pos += 2;
             }
-            else if (pos + 2 < end
+            else if (end - pos > 2
                 &&    ((upos[0] == 0xE1 && upos[1] == 0xA0 && upos[2] == 0x8E)
                     || (upos[0] == 0xE2
                         &&    ((upos[1] == 0x80

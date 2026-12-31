@@ -9,6 +9,8 @@ GDeflate	161	1	1	0	0	Experimental	GDeflate, a Deflate that a GPU can expand in p
 Gorilla	149	1	0	0	1	Production	Calculates XOR between current and previous value; suitable for slowly changing numbers.
 LZ4	130	1	1	0	0	Production	Extremely fast; good compression; balanced speed and efficiency.
 LZ4HC	130	1	1	0	0	Production	LZ4 High Compression algorithm with configurable level; slower but better compression than LZ4, but decompression is still fast.
+MISA77	164	1	1	0	0	Experimental	LZ codec (misa77) for data that is written once and read many times: slow compression, very fast decompression. Levels 1..6 are pure LZ, like LZ4 and LZ4HC; levels 11..13 add entropy coding, like ZSTD.
+MinLZ	163	1	1	0	0	Experimental	LZ codec (MinLZ): very fast compression, fast decompression. Levels -1, 1 and 2 are of the same class as LZ4; levels 4 to 7 add Huffman coding, in blocks that are decoded with SIMD.
 Multiple	145	0	0	0	0	Production	Apply multiple codecs consecutively defined by user.
 NONE	2	0	0	0	0	Production	No compression. Can be used on columns that can not be compressed anyway.
 PCO	160	1	0	0	0	Beta	Lossless compression of numeric sequences (pcodec); excellent on numeric columns.
@@ -18,7 +20,7 @@ T64	147	1	0	0	0	Production	Preprocessor. Crops unused high bits; puts them into 
 Wallaby	162	1	0	0	1	Experimental	Lossless compression of floating-point columns: integerization (decimals and other rational grids), prediction, and entropy coding with an alphabet fitted to the block.
 ZSTD	144	1	1	0	0	Production	Good compression; pretty fast; best for high compression needs. Don’t use levels higher than 6.
 ZXC	159	1	1	0	0	Beta	Asymmetric LZ codec (zxc): slow compression, very fast decompression, ratio between LZ4 and ZSTD. Levels 1..7.
-20
+22
 name
 method_byte
 is_compression

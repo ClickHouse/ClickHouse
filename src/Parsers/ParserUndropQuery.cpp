@@ -6,6 +6,7 @@
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Core/UUID.h>
 #include <IO/ReadHelpers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -72,9 +73,9 @@ bool ParserUndropQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return false;
 }
 
-std::map<String, Documentation> ParserUndropQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserUndropQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["UNDROP"] =
     {

@@ -1,0 +1,7 @@
+0	0	1	1
+0	0	2	1
+0	1	0	1
+0	1	2	1
+1	0	0	1
+1	0	1	1
+    __groupingForGroupingSets(__grouping_set, __table1.x, __table3.x, _CAST([0, 1], \'Array(UInt64)\'), _CAST([[0, 1], [0], [1]], \'Array(Array(UInt64))\'), 1) AS g,

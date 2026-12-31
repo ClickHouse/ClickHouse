@@ -62,14 +62,16 @@ SETTINGS log_comment = 'exists_limit_zero_totals';
 SELECT * FROM (WITH s AS (SELECT c2 AS k, count() AS c FROM t GROUP BY k HAVING c > 1) SELECT k, c FROM s UNION ALL SELECT 0 AS k, 0 AS c WHERE NOT exists((SELECT 1 FROM s))) LIMIT 0
 SETTINGS log_comment = 'exists_limit_zero_exact_rows', exact_rows_before_limit = 1;
 
+-- A remote shard of t_dist that notices the Cancel sent once the EXISTS has its row does not report the rows it read:
+-- interactive_delay (here and in exists_limit_zero_distributed_subquery) keeps the shards from checking before they finish.
 SELECT * FROM (SELECT c1 FROM t_dist WHERE NOT exists((SELECT 1 FROM t_dist))) LIMIT 0
-SETTINGS log_comment = 'exists_limit_zero_distributed', distributed_product_mode = 'deny';
+SETTINGS log_comment = 'exists_limit_zero_distributed', distributed_product_mode = 'deny', interactive_delay = 3600000000;
 
 SELECT * FROM (SELECT c1 FROM t_dist WHERE NOT exists((SELECT 1 FROM (SELECT c2 AS k, count() AS c FROM t GROUP BY k HAVING c > 1)))) LIMIT 0
 SETTINGS log_comment = 'exists_limit_zero_distributed_outer', prefer_localhost_replica = 0;
 
 SELECT * FROM (SELECT c1 FROM t WHERE NOT exists((SELECT 1 FROM t_dist))) LIMIT 0
-SETTINGS log_comment = 'exists_limit_zero_distributed_subquery';
+SETTINGS log_comment = 'exists_limit_zero_distributed_subquery', interactive_delay = 3600000000;
 
 SELECT * FROM (SELECT c1 FROM t WHERE NOT exists((SELECT 1 FROM (SELECT c2 AS k, count() AS c FROM t GROUP BY k HAVING c > 1)))) LIMIT 0
 SETTINGS log_comment = 'exists_limit_zero_parallel_replicas', enable_parallel_replicas = 2, parallel_replicas_allow_in_with_subquery = 0,

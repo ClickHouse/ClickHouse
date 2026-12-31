@@ -9,8 +9,6 @@ SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET query_plan_join_shard_by_pk_ranges = 0;
 -- The order of the sides of a join depends on randomized settings (`query_plan_join_swap_table`,
 -- `query_plan_optimize_join_order_randomize`), so the plan checks print the keys of `Sharding` sorted.
--- A join which may spill to disk (`SpillingHashJoin`) is not sharded.
-SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 
 DROP TABLE IF EXISTS jbp_l;
 DROP TABLE IF EXISTS jbp_r;

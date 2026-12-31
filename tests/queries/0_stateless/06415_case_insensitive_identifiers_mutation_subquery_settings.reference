@@ -1,0 +1,11 @@
+-- rejected
+-- rejected with any value, also if the setting is on in the session
+0
+1	7	a
+-- accepted
+e
+f
+-- a view keeps its own SETTINGS
+g
+-- a storage that runs the mutation in the query
+1	1

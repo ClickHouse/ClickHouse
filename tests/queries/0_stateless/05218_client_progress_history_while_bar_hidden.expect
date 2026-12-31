@@ -27,7 +27,7 @@ file delete -force -- $local_path
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 # A wide terminal, so that a cell of the bar is a small fraction of it.
 set stty_init "rows 25 cols 300"
 

@@ -1,4 +1,4 @@
-//! Generates `include/vortex_ffi.h` from `src/lib.rs` and fails the build when the committed
+//! Generates `include/vortex_ffi.h` from `src` and fails the build when the committed
 //! header is not the one it generates.
 //!
 //! The two halves of this FFI are separate translation units linked by symbol name, so a signature
@@ -45,14 +45,14 @@ fn main() {
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", config_path.display()));
 
     // The file rather than the crate: `with_crate` shells out to `cargo metadata`, which does not
-    // inherit the `--config` that points cargo at the vendored sources. Everything the header
-    // exposes is defined here anyway.
+    // inherit the `--config` that points cargo at the vendored sources. cbindgen follows the `mod`
+    // declarations of the file to the other files in `src`.
     let mut generated = Vec::new();
     cbindgen::Builder::new()
         .with_config(config)
         .with_src(crate_dir.join("src/lib.rs"))
         .generate()
-        .unwrap_or_else(|error| panic!("cannot generate the header from src/lib.rs: {error}"))
+        .unwrap_or_else(|error| panic!("cannot generate the header from src: {error}"))
         .write(&mut generated);
 
     // A missing header counts as out of date.
@@ -66,9 +66,9 @@ fn main() {
         return;
     }
 
-    // Not a panic: nothing here is broken, this is a message to whoever changed `src/lib.rs`.
+    // Not a panic: nothing here is broken, this is a message to whoever changed `src`.
     println!(
-        "cargo::error=include/vortex_ffi.h is not what src/lib.rs generates. \
+        "cargo::error=include/vortex_ffi.h is not what src generates. \
          Run `{UPDATE_VAR}=1 cargo check -p _ch_rust_vortex` and commit the result."
     );
 }

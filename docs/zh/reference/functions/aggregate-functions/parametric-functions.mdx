@@ -690,7 +690,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 返回与某个事件链匹配的下一个事件的值。
 
-*Experimental 函数，设置 `SET allow_experimental_funnel_functions = 1` 以启用该函数。*
+*Experimental 函数，设置 `SET enable_funnel_functions = 1` 以启用该函数。*
+
+<Note>
+  在 21.7 至 26.8 版本中，请使用 `SET allow_experimental_funnel_functions = 1;` 启用 `sequenceNextNode`。
+</Note>
 
 **语法**
 

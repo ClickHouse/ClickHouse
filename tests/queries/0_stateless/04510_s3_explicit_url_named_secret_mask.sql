@@ -7,15 +7,13 @@
 -- so the final assertion can prove none of them leaks. They used to leak in plaintext in SHOW CREATE
 -- and logged query text.
 
--- Engine form: SHOW CREATE hides every secret; the non-secret extra_credentials identifier
--- (role_arn) stays visible while external_id is hidden.
+-- Engine form: SHOW CREATE hides every secret, external_id included. No role_arn here: it makes the
+-- CREATE call STS AssumeRole on sts.amazonaws.com, and this test must not depend on network access.
 DROP TABLE IF EXISTS t_04510;
 CREATE TABLE t_04510 (x UInt8)
 ENGINE = S3('http://localhost:11111/test/04510', 'ak', 'SEKRIT_SAK',
             session_token = 'SEKRIT_ST',
-            google_adc_client_secret = 'SEKRIT_ADCCS',
-            google_adc_refresh_token = 'SEKRIT_ADCRT',
-            extra_credentials(role_arn = 'visible_role_arn', external_id = 'SEKRIT_EID'),
+            extra_credentials(external_id = 'SEKRIT_EID'),
             format = 'TSV');
 SHOW CREATE TABLE t_04510 SETTINGS format_display_secrets_in_show_and_select = 0;
 DROP TABLE t_04510;
@@ -74,12 +72,13 @@ DROP TABLE t_04510_gcs;
 -- The forms below all fail at analysis (empty host / missing collection) before any network access,
 -- and are logged with secrets replaced. Each carries a unique marker checked by the final assertion.
 
--- Explicit-url function form.
+-- Explicit-url function form. The non-secret extra_credentials identifier (role_arn) stays visible
+-- while external_id is hidden.
 SELECT * FROM s3('url_basic', 'ak', 'SEKRIT_SAK',
                  session_token = 'SEKRIT_ST',
                  google_adc_client_secret = 'SEKRIT_ADCCS',
                  google_adc_refresh_token = 'SEKRIT_ADCRT',
-                 extra_credentials(external_id = 'SEKRIT_EID'),
+                 extra_credentials(role_arn = 'visible_role_arn', external_id = 'SEKRIT_EID'),
                  format = 'TSV', structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- extra_credentials placed between two named secret overrides must be masked as a nested map,
@@ -115,10 +114,11 @@ SELECT * FROM s3('url_dup', 'ak', 'sk',
                  structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- A nested map with a malformed child (not `key = value`) must fail closed in formatting.
--- The analyzer rejects `extra_credentials` as an unknown function.
+-- The analyzer passes `extra_credentials(...)` to the table function as it is written, and the table function
+-- refuses the url.
 SELECT * FROM s3('url_badmap', 'ak', 'SEKRIT_SAK',
                  extra_credentials('SEKRIT_RAWCRED'),
-                 format = 'TSV', structure = 'x UInt8'); -- { serverError UNKNOWN_FUNCTION, BAD_ARGUMENTS }
+                 format = 'TSV', structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- The parser rejects a positional after the first key = value argument, but the query is logged
 -- first and the intended slot is unknowable, so the positional must be masked.
@@ -272,11 +272,9 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('DefaultEndpointsProtocol=htt
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/acct', 'visible_04510_cont', 'visible_04510_dir/b.zip'); -- { serverError BAD_ARGUMENTS }
 
 -- A named collection can be overridden per statement, and the destination evaluates those overrides as
--- constant expressions. An override this rule cannot read may hold either credential, and hiding a
--- connection string replaces the whole argument, which cannot be combined with hiding account_key, so
--- both shapes hide the locator whole. The last three statements are the controls: a connection string
--- alone still hides only its AccountKey, account_key alone is hidden by itself, and an account url
--- override does not take the replacement path, so it stays visible next to a hidden account_key.
+-- constant expressions. An override this rule cannot read may hold either credential, so its value is
+-- hidden. A connection string hides only its AccountKey, also beside a hidden account_key, and a plain
+-- account url stays visible.
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  connection_string = concat('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=',
                  'SEKRIT_AZNCEXPR')); -- { serverError BAD_ARGUMENTS }
@@ -295,8 +293,7 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  account_key = 'SEKRIT_AZNCURLKEY'); -- { serverError BAD_ARGUMENTS }
 
 -- An override key can be an expression too, and one this rule cannot read hides which credential the
--- value is: both the computed key and a malformed override hide the locator whole, as the S3 form above
--- already does for a key it cannot read.
+-- value is: both the computed key and a malformed override are hidden whole.
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  concat('account_', 'key') = 'SEKRIT_AZNCKEYEXPR'); -- { serverError BAD_ARGUMENTS }
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
@@ -311,8 +308,8 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  blob_path = concat('SEKRIT_AZNCPATHEXPR', '/b.zip')); -- { serverError BAD_ARGUMENTS }
 
 -- connection_string and storage_account_url are mutually exclusive, and the destination reads at most
--- one of them, so an override it never reads holds whatever was written there. The last statement is
--- the control: a key that carries no credential stays visible however often it is repeated.
+-- one of them, but each one hides its secrets. The last statement is the control: a key that carries no
+-- credential stays visible however often it is repeated.
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  connection_string = 'http://localhost:11111/acct',
                  storage_account_url = 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=SEKRIT_AZNCPAIR==;'); -- { serverError BAD_ARGUMENTS }
@@ -343,8 +340,8 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/visib
 -- The AzureBlobStorage table engine reads its arguments the same way: an override whose value or key
 -- this rule cannot read may hold a credential the engine does read (the parser evaluates both as
 -- constant expressions), an account url is shown only when it is a plain storage account url, and a
--- connection value that is no string is read by neither. A connection string is hidden by replacing
--- its whole argument, which cannot be combined with hiding a following account_key. The last two
+-- connection value that is no string is hidden. A connection string hides its AccountKey beside a
+-- hidden account_key too. The last two
 -- statements are the controls: the connection string alone still hides only its AccountKey, and a
 -- plain account url keeps url, container, path and account name visible beside a hidden account_key.
 CREATE TABLE t_04510_azte1 (x UInt8) ENGINE = AzureBlobStorage(nc_04510_missing,

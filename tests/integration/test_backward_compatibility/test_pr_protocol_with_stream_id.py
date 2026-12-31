@@ -84,6 +84,8 @@ def test_parallel_replicas_with_view(start_cluster, parallel_replicas_plan_based
         "cluster_for_parallel_replicas": "parallel_replicas",
         "max_parallel_replicas": 3,
         "parallel_replicas_plan_based": parallel_replicas_plan_based,
+        # The test checks which replicas are used, so the automatic mode must not decide against parallel replicas.
+        "automatic_parallel_replicas_mode": 0,
     }
 
     # t1: sum(n*10, n=0..99999) = 49999500000

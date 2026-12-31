@@ -9,17 +9,13 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 يدعم ClickHouse التكامل مع عدة catalogs ‏(Unity وGlue وPolaris
 وغيرها). في هذا الدليل، سنرشدك إلى خطوات الاستعلام عن بياناتك
 باستخدام ClickHouse و[Apache Polaris Catalog](https://polaris.apache.org/releases/1.1.0/getting-started/using-polaris/#setup).
 يدعم Apache Polaris جداول Iceberg وDelta Tables ‏(عبر Generic Tables). ولا يدعم هذا التكامل حاليًا سوى جداول Iceberg.
 
 <Note>
-  هذه الميزة في مرحلة تجريبية (Beta). فعّلها باستخدام:
+  هذا الكتالوج مفعّل افتراضيًا بدءًا من الإصدار 26.12. أما في الإصدارات الأقدم، أو عند ضبط الإعداد `compatibility` على إصدار أقدم من 26.12، ففعّله باستخدام:
   `SET allow_database_iceberg = 1;`
 
   في الإصدارات السابقة للإصدار 25.8، حيث كانت الميزة تجريبية (Experimental)، استخدم `SET allow_experimental_database_iceberg = 1;` بدلًا من ذلك.

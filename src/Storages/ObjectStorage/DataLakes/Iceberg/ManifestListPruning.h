@@ -20,6 +20,7 @@ class ManifestListPruner
 public:
     /// A condition is built only for the specs of `manifest_list_entries` that can be pruned: `partition_specs`
     /// keeps every spec the table ever had, most of them unused by the snapshot.
+    /// `name_mapping` is the table property `schema.name-mapping.default`, nullptr when absent.
     /// `require_ready_sets` makes `IN` conditions whose sets are not built yet unknown instead of building them.
     ManifestListPruner(
         const IcebergSchemaProcessor & schema_processor_,
@@ -28,6 +29,7 @@ public:
         const Poco::JSON::Array::Ptr & partition_specs,
         const DB::ManifestFileCacheKeys & manifest_list_entries,
         const DB::ActionsDAG * filter_dag,
+        const DB::IcebergNameMapping * name_mapping,
         DB::ContextPtr context,
         bool require_ready_sets = false);
 
@@ -39,6 +41,8 @@ private:
         DB::KeyDescription partition_key;
         DB::KeyCondition condition;
         std::vector<Int32TruncateWraparound> int32_truncate_wraparounds;
+        /// Index-aligned with the spec fields: the source column is one the name mapping leaves unbound.
+        std::vector<bool> unbound_fields;
     };
 
     std::unordered_map<Int32, SpecCondition> conditions_by_spec_id;

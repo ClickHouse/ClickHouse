@@ -568,13 +568,12 @@ void checkNoExternalAccess(const IAST & ast)
     }
     else if (ast.as<ASTColumnsApplyTransformer>())
     {
-        /// `* APPLY(f)` and `* APPLY(x -> f(x))` keep what they apply - the name of the function
-        /// with its parameters, or the lambda - in members that are not children, so no traversal
-        /// of this validation sees them, and the server builds a call of that function for every
-        /// column: `SELECT * APPLY(file) FROM (SELECT 'fixture.txt' AS path)` reads the file. The
-        /// transformer is refused as a whole rather than having each of its members checked here
-        /// and in the passes that collect the tables and the functions: writing the call out is
-        /// always possible, and then all of them see it.
+        /// `* APPLY(f)` keeps the name of the function it applies in a member that is not a node
+        /// of the AST, so no traversal of this validation sees the function, and the server builds
+        /// a call of it for every column: `SELECT * APPLY(file) FROM (SELECT 'fixture.txt' AS path)`
+        /// reads the file. The transformer is refused as a whole, `* APPLY(x -> f(x))` included,
+        /// rather than having the name checked here and in the passes that collect the tables and
+        /// the functions: writing the call out is always possible, and then all of them see it.
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "The `APPLY` column transformer is not allowed for the read-only tool, because the function it applies "
@@ -1207,13 +1206,12 @@ bool isAllowedDatabaseEngineForAIAgent(const String & engine)
 namespace
 {
 
-/// `SHOW TABLES` (and `SHOW DATABASES`, `SHOW DICTIONARIES`, ...), `SHOW COLUMNS` and `SHOW INDEXES`
-/// keep their `WHERE` and `LIMIT` expressions in members that are not children, so none of the
-/// traversals of the validation sees them, and the interpreters copy them into a `SELECT` from a
-/// `system` table. A `WHERE` can call any function and read any column of that table (also the ones
-/// denied to the read-only tool, like `create_table_query`), so it is refused. A `LIMIT` is kept when it
-/// is a literal, which is all it is used for.
-void checkNoExpressionsOutsideOfChildren(const IAST & ast)
+/// The interpreters of `SHOW TABLES` (and `SHOW DATABASES`, `SHOW DICTIONARIES`, ...), `SHOW COLUMNS`
+/// and `SHOW INDEXES` copy the `WHERE` and `LIMIT` expressions into a `SELECT` from a `system` table.
+/// A `WHERE` can read any column of that table (also the ones denied to the read-only tool, like
+/// `create_table_query`), so it is refused. A `LIMIT` is kept when it is a literal, which is all it
+/// is used for.
+void checkExpressionsOfShowStatement(const IAST & ast)
 {
     const IAST * where_expression = nullptr;
     const IAST * limit_length = nullptr;
@@ -1333,7 +1331,7 @@ void validateReadOnlyQueryForAIAgent(const IAST & ast, bool allow_schema_access)
             "INTO OUTFILE is not allowed for the read-only tool because it writes to the user's files. "
             "Use the run_query tool for this query");
 
-    checkNoExpressionsOutsideOfChildren(ast);
+    checkExpressionsOfShowStatement(ast);
     checkNoQueryParameters(ast);
     checkNoProtectedSettingChanges(ast);
     checkNoExternalAccess(ast);

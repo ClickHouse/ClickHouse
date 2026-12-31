@@ -71,24 +71,25 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하는 대신 기존 VPC를 사용
 
 #### Terraform 모듈 {#terraform-module-aws}
 
-    CloudFormation 대신 Terraform을 사용하려면 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) 모듈을 사용하십시오:
+    CloudFormation 대신 Terraform을 사용하려면 [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 모듈을 사용하십시오:
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_vpc_write_permissions = false
     }
     ```
 
-    `<version>`을 모듈의 [릴리스 페이지](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)에 있는 최신 태그로 대체하십시오. 항상 최신 릴리스를 사용하십시오.
+    `<version>`을 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 또는 모듈의 [릴리스 페이지](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)에 있는 최신 버전으로 대체하십시오. 항상 최신 릴리스를 사용하십시오.
 
     모듈은 `clickhouse_management_role_arn`을 출력합니다. 표준 흐름에서는 별도의 조치가 필요하지 않으며 온보딩은 ClickHouse Cloud 콘솔에서 계속 진행됩니다. 다만 기본값과 다른 설정을 사용하는 경우(예: 조율된 사용자 지정 역할 이름) ClickHouse에서 이를 요청할 수 있으므로 준비해 두십시오.
 
     `external_id` 값은 ClickHouse Cloud 콘솔에서 생성되며 동일한 AWS 계정의 모든 BYOC 인프라에서 공유됩니다. 레거시 `emptyid` 플레이스홀더를 포함한 자세한 내용은 [AWS 외부 ID](/ko/products/bring-your-own-cloud/onboarding/standard#aws-external-id)를 참조하십시오.
 
     <Note>
-      이 모듈은 이전에 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`에서 tarball 형태로 배포되었습니다. 해당 URL은 계속 사용할 수 있지만 더 이상 사용되지 않으므로 위의 GitHub 모듈을 사용하십시오.
+      이 모듈은 이전에 `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`에서 tarball 형태로 배포되었습니다. 해당 URL은 계속 사용할 수 있지만 더 이상 사용되지 않으므로 위의 Terraform Registry 모듈을 사용하십시오.
     </Note>
   </Step>
 
@@ -144,25 +145,27 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하는 대신 기존 VPC를 사용
 
 <Steps>
   <Step title="IAM 쓰기 권한 없이 관리 역할 구성" id="byo-iam-management-role">
-    [초기 BYOC 설정](/ko/cloud/reference/byoc/onboarding/standard)을 수행할 때 관리 역할의 IAM 쓰기 권한을 비활성화하십시오. CloudFormation 템플릿을 사용하는 경우 `IncludeIAMWritePermissions` 매개변수를 `false`로 설정하십시오. Terraform 모듈을 사용하는 경우:
+    [초기 BYOC 설정](/ko/products/bring-your-own-cloud/onboarding/standard)을 수행할 때 관리 역할의 IAM 쓰기 권한을 비활성화하십시오. CloudFormation 템플릿을 사용하는 경우 `IncludeIAMWritePermissions` 매개변수를 `false`로 설정하십시오. Terraform 모듈을 사용하는 경우:
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_iam_write_permissions = false
     }
     ```
 
-    `<version>`은 module의 [releases page](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)에서 최신 태그로 바꾸십시오. 항상 최신 release를 사용하십시오.
+    `<version>`은 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 또는 모듈의 [releases page](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)에서 확인한 최신 버전으로 바꾸십시오. 항상 최신 release를 사용하십시오.
   </Step>
 
   <Step title="인프라별 IAM 역할 생성" id="byo-iam-per-infra-roles">
-    각 BYOC 인프라가 Provisioning되기 전에 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding) per-infra module을 사용하여 필요한 IAM 역할(EKS 파드 아이덴티티 역할, ClickHouse S3 액세스 역할, 데이터 플레인 관리 역할)을 생성하십시오.
+    각 BYOC 인프라가 프로비저닝되기 전에 [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws)의 `per-infra-iam` 서브모듈을 사용하여 필요한 IAM 역할(EKS 파드 아이덴티티 역할, ClickHouse S3 액세스 역할, 데이터 플레인 관리 역할)을 생성하십시오.
 
     ```hcl
     module "clickhouse_per_infra_iam" {
-      source = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws-per-infra-iam?ref=<version>"
+      source  = "ClickHouse/byoc-onboarding/aws//modules/per-infra-iam"
+      version = "<version>"
 
       spoken_name = "<spoken-name-provided-by-clickhouse>"
       region      = "<aws-region-of-the-infrastructure>"
@@ -170,14 +173,14 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하는 대신 기존 VPC를 사용
     }
     ```
 
-    `<version>`은 module의 [releases page](https://github.com/ClickHouse/terraform-byoc-onboarding/releases)에서 최신 태그로 바꾸십시오. 항상 최신 release를 사용하십시오.
+    `<version>`은 [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) 또는 모듈의 [releases page](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases)에서 확인한 최신 버전으로 바꾸십시오. 항상 최신 release를 사용하되, 위의 관리 역할 모듈과 동일한 버전을 사용하십시오. `v3.0.0` 이전에는 이 서브모듈이 [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding)의 `modules/aws-per-infra-iam`으로 배포되었습니다.
   </Step>
 
   <Step title="인프라별 역할을 최신 상태로 유지" id="byo-iam-keep-up-to-date">
     <Warning>
-      ClickHouse는 새로운 플랫폼 기능에 필요한 역할과 권한을 주기적으로 추가합니다. ClickHouse에서 업데이트를 안내하면 최신 release의 per-infra module을 다시 적용하십시오. 오래된 버전을 사용하면 BYOC 인프라의 Provisioning 및 upgrade가 실패할 수 있습니다.
+      ClickHouse는 새로운 플랫폼 기능에 필요한 역할과 권한을 주기적으로 추가합니다. ClickHouse에서 업데이트를 안내하면 최신 release의 per-infra 모듈을 다시 적용하십시오. 오래된 버전을 사용하면 BYOC 인프라의 프로비저닝 및 upgrade가 실패할 수 있습니다.
     </Warning>
   </Step>
 </Steps>
 
-ClickHouse Cloud가 기본적으로 생성하는 IAM 역할에 대한 자세한 내용은 [BYOC Privilege Reference](/ko/products/bring-your-own-cloud/reference/privilege)를 참조하십시오.
+ClickHouse Cloud가 기본적으로 생성하는 IAM 역할에 대한 자세한 내용은 [AWS의 BYOC 권한](/ko/products/bring-your-own-cloud/reference/privilege-aws#additional-iam-roles-created-by-the-controller)을 참조하십시오.

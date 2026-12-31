@@ -119,8 +119,8 @@ TEST(AIQueryValidation, AllowsReadOnlyStatements)
 
 TEST(AIQueryValidation, RejectsExpressionsOfShowStatements)
 {
-    /// The `WHERE` and `LIMIT` of these statements are not children of the AST, so the traversals of
-    /// the validation do not see them, and the interpreters evaluate them over a `system` table.
+    /// The interpreters evaluate the `WHERE` and `LIMIT` of these statements over a `system` table,
+    /// whose columns the validation does not check.
     EXPECT_FALSE(isAllowed("SHOW TABLES FROM system WHERE generateSerialID('ai-counter') >= 0"));
     EXPECT_FALSE(isAllowed("SHOW TABLES WHERE toUInt64(create_table_query)"));
     EXPECT_FALSE(isAllowed("SHOW TABLES WHERE name IN (SELECT name FROM system.named_collections)"));
@@ -759,8 +759,8 @@ TEST(AIQueryValidation, MatchesTableFunctionNamesLikeTheFactory)
 
 TEST(AIQueryValidation, RejectsApplyTransformers)
 {
-    /// `APPLY` keeps the function it applies outside of the children of the AST, so the function
-    /// is not seen by the checks, and the server calls it on every column.
+    /// `APPLY(f)` keeps the name of the function it applies outside of the nodes of the AST, so the
+    /// function is not seen by the checks, and the server calls it on every column.
     EXPECT_FALSE(isAllowed("SELECT * APPLY(file) FROM (SELECT 'fixture.txt' AS path)"));
     EXPECT_FALSE(isAllowed("SELECT * APPLY(x -> file(x)) FROM (SELECT 'fixture.txt' AS path)"));
     EXPECT_FALSE(isAllowed("SELECT * APPLY(x -> (SELECT count() FROM url('http://x', 'CSV', 'x String'))) FROM numbers(1)"));

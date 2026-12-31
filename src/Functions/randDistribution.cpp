@@ -324,7 +324,19 @@ private:
         if (!isColumnConst(*col))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Parameter number {} of function {} must be constant.", parameter_number, getName());
 
-        auto parameter = applyVisitor(FieldVisitorConvertToNumber<ResultType>(), assert_cast<const ColumnConst &>(*col).getField());
+        const Field field = assert_cast<const ColumnConst &>(*col).getField();
+
+        /// FieldVisitorConvertToNumber wraps a negative Int64 around when converting it to an unsigned type.
+        if constexpr (std::is_unsigned_v<ResultType>)
+        {
+            if (field.getType() == Field::Types::Int64 && field.safeGet<Int64>() < 0)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Parameter number {} of function {} cannot be negative, got {}",
+                    parameter_number, getName(), field.safeGet<Int64>());
+        }
+
+        auto parameter = applyVisitor(FieldVisitorConvertToNumber<ResultType>(), field);
 
         if (isNaN(parameter) || !std::isfinite(parameter))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter number {} of function {} cannot be NaN of infinite", parameter_number, getName());
@@ -360,7 +372,7 @@ public:
         for (size_t i = 0; i < Distribution::getNumberOfArguments(); ++i)
         {
             if (i) args += ", ";
-            args += "Float | NativeUInt";
+            args += "Float | NativeInteger";
         }
         return "(" + args + ", [Any]) -> " + return_type;
     }

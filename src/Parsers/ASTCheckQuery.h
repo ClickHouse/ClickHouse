@@ -21,13 +21,13 @@ struct ASTCheckTableQuery : public ASTQueryWithTableAndOutput
     {
         auto res = make_intrusive<ASTCheckTableQuery>(*this);
         res->children.clear();
-        /// `partition` is not a child: the parser puts it into the member only. Do not leave it
-        /// shared with the source.
-        if (partition)
-            res->partition = partition->clone();
-        /// The parser adds the database/table children first and `ParserQueryWithOutput` appends
-        /// the output options last; reproduce that order so the clone has the same tree hash.
+        res->partition.reset();
+        /// The parser adds the database/table children first, then the partition, and
+        /// `ParserQueryWithOutput` appends the output options last; reproduce that order so the
+        /// clone has the same tree hash.
         cloneTableOptions(*res);
+        if (partition)
+            res->set(res->partition, partition->clone());
         cloneOutputOptions(*res);
         return res;
     }
@@ -36,22 +36,24 @@ struct ASTCheckTableQuery : public ASTQueryWithTableAndOutput
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override
     {
-        /// Neither `partition` nor `part_name` is a child, so without hashing them
-        /// `CHECK TABLE t PARTITION 1` and `CHECK TABLE t PART 'all_1_1_0'` would both hash the same
-        /// as a plain `CHECK TABLE t`.
+        /// `part_name` is not a child, so without hashing it `CHECK TABLE t PART 'all_1_1_0'` would
+        /// hash the same as a plain `CHECK TABLE t`. The partition is a child and is hashed as one;
+        /// its presence is hashed here to tell it from the other optional children.
         hash_state.update(part_name.size());
         hash_state.update(part_name);
         hash_state.update(partition != nullptr);
-        if (partition)
-            partition->updateTreeHash(hash_state, ignore_aliases);
         ASTQueryWithTableAndOutput::updateTreeHashImpl(hash_state, ignore_aliases);
     }
 
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// `partition` is not in `children`, so it is checked here.
-    bool hasSecretParts() const override { return (partition && partition->hasSecretParts()) || childrenHaveSecretParts(); }
+    /// `partition` is a separate pointer to a node that `children` holds too, so a visitor that
+    /// replaces a child has to be able to repair it.
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &partition);
+    }
 
     std::variant<std::monostate, ASTPtr, String> getPartitionOrPartitionID() const
     {
