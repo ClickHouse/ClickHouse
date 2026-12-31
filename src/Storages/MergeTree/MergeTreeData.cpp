@@ -316,6 +316,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_drop_detached;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
@@ -7403,6 +7404,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     auto analysis_context = Context::createCopy(context);
     /// Column and TTL expressions are stored SQL: read table names in them as written.
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
+    if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        analysis_context->setSetting("enable_case_insensitive_syntax", false);
     auto expression = buildQueryTree(ast, analysis_context);
 
     /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
@@ -14165,6 +14168,8 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     }
     /// Read table names as written, like `MutationsInterpreter` does for the commands.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     /// The predicate comes from a serialized mutation command that was re-parsed, so its set
     /// operations (`UNION`/`INTERSECT`/`EXCEPT`) are not normalized yet and the analyzer would
@@ -17763,7 +17768,7 @@ void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const Col
         else
         {
             for (const auto & column : columns)
-                if (matcher_node->isMatchingColumn(column.name))
+                if (matcher_node->isMatchingColumn(column.name, column.name))
                     names.insert(column.name);
         }
     }
@@ -17780,6 +17785,15 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
 {
     if (!command.isDropOrRename() || unfinished_mutations.empty())
         return;
+
+    /// The dropped column name is compared with the real identifier names of the mutation command: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
 
     const auto throw_exception = throwAffectedByUnfinishedMutation;
 
@@ -17813,7 +17827,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     ASTPtr predicate(alter->predicate);
                     normalizeSetOperations(predicate, local_context);
 
-                    auto query_tree = buildQueryTree(predicate, local_context);
+                    auto query_tree = buildQueryTree(predicate, build_context);
                     auto identifiers = collectIdentifiersFullNames(query_tree);
 
                     if (identifiers.contains(command.column_name))
@@ -17831,7 +17845,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         ASTPtr assignment_expression = assignment.expression();
                         normalizeSetOperations(assignment_expression, local_context);
 
-                        auto query_tree = buildQueryTree(assignment_expression, local_context);
+                        auto query_tree = buildQueryTree(assignment_expression, build_context);
                         auto identifiers = collectIdentifiersFullNames(query_tree);
                         if (identifiers.contains(command.column_name))
                             throw_exception(mutation_name, action, "column", command.column_name);
@@ -17856,29 +17870,32 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     const auto & columns = metadata.getColumns();
     const auto table_id = getStorageID();
 
-    auto to_storage_name = [&](const String & name) -> String
+    auto to_storage_names = [&](const String & name) -> NameSet
     {
-        auto storage_name_of = [&](const String & column_name) -> std::optional<String>
-        {
-            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-                return column->getNameInStorage();
-            return std::nullopt;
-        };
-
-        if (auto storage_name = storage_name_of(name))
-            return *storage_name;
-
+        Names candidates{name};
         for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
             if (name.starts_with(qualifier))
-                if (auto storage_name = storage_name_of(name.substr(qualifier.size())))
-                    return *storage_name;
+                candidates.push_back(name.substr(qualifier.size()));
 
-        /// A dynamic subcolumn, such as `json.a.b`, is not in the description.
-        auto dot = name.find('.');
-        if (dot != String::npos && columns.hasPhysical(name.substr(0, dot)))
-            return name.substr(0, dot);
+        for (const auto & candidate : candidates)
+            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, candidate))
+                return {column->getNameInStorage()};
 
-        return name;
+        NameSet result{name};
+        for (const auto & candidate : candidates)
+        {
+            /// The name of a flattened `Nested` reads all its members.
+            const String nested_prefix = candidate + ".";
+            for (const auto & column : columns)
+                if (column.name.starts_with(nested_prefix))
+                    result.insert(column.name);
+
+            /// A dynamic subcolumn, such as `json.a.b`, or a subcolumn of an `ALIAS` column is not in the description.
+            for (auto dot = candidate.find('.'); dot != String::npos; dot = candidate.find('.', dot + 1))
+                if (columns.has(candidate.substr(0, dot)))
+                    result.insert(candidate.substr(0, dot));
+        }
+        return result;
     };
 
     auto default_sources_of = [&](const String & column_name, const ASTPtr & expression) -> const NameSet &
@@ -17888,7 +17905,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
         {
             NameSet sources;
             for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context))
-                sources.insert(to_storage_name(name));
+                sources.merge(to_storage_names(name));
             it = default_sources.emplace(column_name, std::move(sources)).first;
         }
         return it->second;
@@ -17897,22 +17914,33 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet read;
     NameSet updated;
 
+    /// The names are compared with real column names: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     auto add_identifiers = [&](ASTPtr expression)
     {
         normalizeSetOperations(expression, local_context);
-        collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
+        collectReadNames(buildQueryTree(expression, build_context), /*in_subquery=*/ false, columns, read);
     };
 
     /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.
     auto add_defaulted = [&](const String & name)
     {
-        auto storage_name = to_storage_name(name);
-        if (recalculated_columns.contains(storage_name))
-            return;
-        auto default_desc = columns.getDefault(storage_name);
-        if (default_desc && default_desc->expression
-            && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
-            read.insert(storage_name);
+        for (const auto & storage_name : to_storage_names(name))
+        {
+            if (recalculated_columns.contains(storage_name))
+                continue;
+            auto default_desc = columns.getDefault(storage_name);
+            if (default_desc && default_desc->expression
+                && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
+                read.insert(storage_name);
+        }
     };
 
     auto alter = command.ast();
@@ -18043,7 +18071,7 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet result;
     std::vector<String> to_expand;
     for (const auto & name : read)
-        to_expand.push_back(to_storage_name(name));
+        std::ranges::copy(to_storage_names(name), std::back_inserter(to_expand));
 
     while (!to_expand.empty())
     {
@@ -18072,11 +18100,23 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     if (unfinished_mutations.empty())
         return;
 
+    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    auto is_array = [](const StorageInMemoryMetadata & metadata, const String & name)
+    {
+        auto column = metadata.getColumns().tryGetPhysical(name);
+        return column && isArray(column->type);
+    };
+
     NameSet dropped_columns;
     NameSet cleared_columns;
+    NameSet converted_arrays;
     const AlterCommand * read_set_change = nullptr;
     for (const AlterCommand & command : commands)
     {
+        if (command.type == AlterCommand::MODIFY_COLUMN && share_nested_offsets
+            && is_array(old_metadata, command.column_name) && !is_array(new_metadata, command.column_name))
+            converted_arrays.insert(command.column_name);
+
         if (command.type == AlterCommand::DROP_COLUMN)
         {
             dropped_columns.insert(command.column_name);
@@ -18097,13 +18137,21 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
                 if (mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear)
                     pending_cleared_columns.insert(mutation_command.column_name);
 
-    if (dropped_columns.empty() && pending_cleared_columns.empty())
+    if (dropped_columns.empty() && converted_arrays.empty() && pending_cleared_columns.empty())
         return;
 
-    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    /// A part that does not store a member of a `Nested` reads it with the array sizes of another member.
+    auto gives_sizes_to = [&](const String & column, const String & read_column)
+    {
+        return share_nested_offsets && read_column != column
+            && Nested::extractTableName(read_column) == Nested::extractTableName(column)
+            && is_array(old_metadata, column)
+            && (is_array(old_metadata, read_column) || is_array(new_metadata, read_column));
+    };
+
     auto affects = [&](const String & read_column, const String & column)
     {
-        if (read_column == column)
+        if (read_column == column || gives_sizes_to(column, read_column))
             return true;
 
         /// Dropping a `Nested` group drops its members, as in `AlterConversions::isColumnDropped`.
@@ -18139,18 +18187,26 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     {
         for (const MutationCommand & mutation_command : mutation_commands)
         {
-            if (!dropped_columns.empty())
+            if (!dropped_columns.empty() || !converted_arrays.empty())
             {
                 auto old_read = getColumnsReadByMutationCommand(
                     mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
                 auto new_read = getColumnsReadByMutationCommand(
                     mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
 
-                for (const auto & column : dropped_columns)
-                    for (const auto * read : {&old_read, &new_read})
-                        for (const auto & read_column : *read)
+                for (const auto * read : {&old_read, &new_read})
+                {
+                    for (const auto & read_column : *read)
+                    {
+                        for (const auto & column : dropped_columns)
                             if (affects(read_column, column))
                                 throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+
+                        for (const auto & column : converted_arrays)
+                            if (gives_sizes_to(column, read_column))
+                                throwAffectedByUnfinishedMutation(mutation_name, "modify", "column", column);
+                    }
+                }
             }
 
             if (pending_cleared_columns.empty())

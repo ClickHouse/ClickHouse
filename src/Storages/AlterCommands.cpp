@@ -71,6 +71,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_json_lazy_type_hints;
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
     extern const SettingsBool allow_default_expressions_that_always_fail;
@@ -1631,10 +1632,7 @@ bool isJSONTypeHintOnlyChange(const IDataType * from_type, const IDataType * to_
     if (from_json->getMaxDynamicTypes() != to_json->getMaxDynamicTypes())
         return false;
 
-    if (from_json->getPathsToSkip() != to_json->getPathsToSkip())
-        return false;
-
-    if (from_json->getPathRegexpsToSkip() != to_json->getPathRegexpsToSkip())
+    if (*from_json->getPathsToSkip() != *to_json->getPathsToSkip())
         return false;
 
     return true;
@@ -2919,6 +2917,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         auto execution_context = Context::createCopy(context);
                         /// Column defaults are stored SQL: read table names in them as written.
                         execution_context->setAllowCompoundTableIdentifierQualification(false);
+                        if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                            execution_context->setSetting("enable_case_insensitive_syntax", false);
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
