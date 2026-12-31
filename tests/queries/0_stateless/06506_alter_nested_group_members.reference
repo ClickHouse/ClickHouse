@@ -56,16 +56,16 @@ n.a	n.b	p	n.s	n.c
 (CLEAR COLUMN `n.b`)
 (CLEAR COLUMN `n.c`)
 Wide: CLEAR rebuilds an index, a projection and a MATERIALIZED column
-1	[]	5	[]	0
+1	[1]	5	[9]	9
 2	[7]	6	[8]	8
-1	[]
+1	[9]
 2	[8]
-0
-1	[]	5	[]	0
-2	[]	6	[]	0
-1	[]
-2	[]
-0
+1
+1	[1]	5	[9]	9
+2	[1]	6	[9]	9
+1	[9]
+2	[9]
+2
 Wide: CLEAR after RENAME in the same ALTER
 p	n.d	n.b	x
 1	[]	[]	3
@@ -140,16 +140,16 @@ n.a	n.b	p	n.s	n.c
 (CLEAR COLUMN `n.b`)
 (CLEAR COLUMN `n.c`)
 Compact: CLEAR rebuilds an index, a projection and a MATERIALIZED column
-1	[]	5	[]	0
+1	[1]	5	[9]	9
 2	[7]	6	[8]	8
-1	[]
+1	[9]
 2	[8]
-0
-1	[]	5	[]	0
-2	[]	6	[]	0
-1	[]
-2	[]
-0
+1
+1	[1]	5	[9]	9
+2	[1]	6	[9]	9
+1	[9]
+2	[9]
+2
 Compact: CLEAR after RENAME in the same ALTER
 p	n.d	n.b	x
 1	[]	[]	3

@@ -134,18 +134,19 @@ SELECT command FROM system.mutations WHERE database = currentDatabase() AND tabl
 DROP TABLE t;
 
 SELECT '{{ part_type }}: CLEAR rebuilds an index, a projection and a MATERIALIZED column';
-CREATE TABLE t (p UInt8, `n.a` Array(UInt8), x UInt8, `n.b` Array(UInt8), m UInt64 MATERIALIZED arraySum(`n.b`),
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8) DEFAULT [1], x UInt8, `n.b` Array(UInt8) DEFAULT [9], m UInt64 MATERIALIZED arraySum(`n.b`),
     INDEX i `n.b` TYPE bloom_filter GRANULARITY 1, PROJECTION pr (SELECT p, `n.b` ORDER BY `n.b`))
 ENGINE = MergeTree PARTITION BY p ORDER BY p SETTINGS {{ settings }}, alter_column_secondary_index_mode = 'rebuild';
 INSERT INTO t VALUES (1, [1, 2], 5, [3, 4]), (2, [7], 6, [8]);
 ALTER TABLE t CLEAR COLUMN n IN PARTITION 1;
 SELECT p, `n.a`, x, `n.b`, m FROM t ORDER BY p;
 SELECT p, `n.b` FROM mergeTreeProjection(currentDatabase(), t, 'pr') ORDER BY p;
-SELECT count() FROM t WHERE has(`n.b`, 3);
+-- The old index does not have 9.
+SELECT count() FROM t WHERE has(`n.b`, 9) SETTINGS force_data_skipping_indices = 'i', optimize_use_projections = 0;
 ALTER TABLE t CLEAR COLUMN n;
 SELECT p, `n.a`, x, `n.b`, m FROM t ORDER BY p;
 SELECT p, `n.b` FROM mergeTreeProjection(currentDatabase(), t, 'pr') ORDER BY p;
-SELECT count() FROM t WHERE has(`n.b`, 8);
+SELECT count() FROM t WHERE has(`n.b`, 9) SETTINGS force_data_skipping_indices = 'i', optimize_use_projections = 0;
 DROP TABLE t;
 
 SELECT '{{ part_type }}: CLEAR after RENAME in the same ALTER';
