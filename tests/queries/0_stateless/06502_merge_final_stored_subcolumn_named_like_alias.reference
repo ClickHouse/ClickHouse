@@ -58,5 +58,11 @@ only_alias	8	7
 only_alias	8	7
 only_alias: default	33
 only_alias: default with PREWHERE	33
+size_alias	18	32
+size_alias: PREWHERE	18	32
+size_alias: PREWHERE with a default	18	32
+size_alias_ttl	18	32
+size_alias_ttl: PREWHERE	18	32
+size_alias_ttl: PREWHERE with a default	18	32
 version_default: FINAL	new	1
 version_default: merged	new	1

@@ -78,6 +78,24 @@ SELECT 'only_alias', a, b FROM only_alias;
 SELECT 'only_alias: default', sum(c) FROM only_alias;
 SELECT 'only_alias: default with PREWHERE', sum(c) FROM only_alias PREWHERE b = 7;
 
+-- The part stores a column that is an ALIAS by now and has the name of a subcolumn. `PREWHERE` reads it for the number of rows or for `b`.
+-- It is not the subcolumn, so `PREWHERE` does not change the values of `b` and `c`.
+{% for table in ['size_alias', 'size_alias_ttl'] -%}
+
+CREATE TABLE {{ table }} (a Array(UInt64), `a.size0` UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO {{ table }} VALUES ([4], 7), ([4], 9);
+{% if table == 'size_alias_ttl' -%}
+ALTER TABLE size_alias_ttl MODIFY COLUMN a Array(UInt64) TTL toDateTime(length(a)) SETTINGS mutations_sync = 2;
+{% endif -%}
+ALTER TABLE {{ table }} ADD COLUMN f UInt8 DEFAULT 1, ADD COLUMN b UInt64 DEFAULT `a.size0` + 1, ADD COLUMN c UInt64 DEFAULT `a.size0` * 2;
+ALTER TABLE {{ table }} MODIFY COLUMN `a.size0` UInt64 ALIAS 100;
+SELECT '{{ table }}', sum(b), sum(c) FROM {{ table }};
+SELECT '{{ table }}: PREWHERE', sum(b), sum(c) FROM {{ table }} PREWHERE f = 1;
+SELECT '{{ table }}: PREWHERE with a default', sum(b), sum(c) FROM {{ table }} PREWHERE f = 1 AND b > 0;
+
+{% endfor -%}
+
 -- The part does not store the parent of the version (a TTL removed it), so the version comes from its DEFAULT. `d` still means the ALIAS.
 CREATE TABLE version_default (id UInt64, v UInt64, public UInt64, s String, tup Tuple(f UInt64) DEFAULT tuple(v))
 ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 1,
@@ -91,4 +109,4 @@ OPTIMIZE TABLE version_default FINAL;
 SELECT 'version_default: merged', s, d FROM version_default;
 
 DROP TABLE version_uint64_compact, version_uint64_wide, version_string_compact, version_string_wide, sign_compact, sign_wide,
-    is_deleted_compact, is_deleted_wide, sorting_and_sampling_key, added_key, only_alias, version_default;
+    is_deleted_compact, is_deleted_wide, sorting_and_sampling_key, added_key, only_alias, size_alias, size_alias_ttl, version_default;

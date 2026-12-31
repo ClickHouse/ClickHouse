@@ -519,6 +519,23 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
     return actions;
 }
 
+bool IMergeTreeReader::isSubcolumnNamedAsNotStored(const NameAndTypePair & column) const
+{
+    if (!column.isSubcolumn())
+        return false;
+    /// `EPHEMERAL` and `ALIAS` columns are only among the columns of the table, not among the virtual columns.
+    const auto * description = storage_snapshot->metadata->getColumns().tryGet(column.name);
+    return description
+        && (description->default_desc.kind == ColumnDefaultKind::Ephemeral || description->default_desc.kind == ColumnDefaultKind::Alias);
+}
+
+void IMergeTreeReader::eraseSubcolumnsNamedAsNotStored(Block & block) const
+{
+    for (const auto & column : original_requested_columns)
+        if (isSubcolumnNamedAsNotStored(column) && block.has(column.name))
+            block.erase(column.name);
+}
+
 void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const
 {
     try
@@ -532,32 +549,6 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
 
-        /// `EPHEMERAL` and `ALIAS` columns are only among the columns of the table, not among the virtual columns.
-        const auto & combined_columns = storage_snapshot->metadata->getColumns();
-
-        /// A subcolumn with the name of an `EPHEMERAL` or `ALIAS` column (`a.size0` of an array `a` next to `a.size0 EPHEMERAL`)
-        /// is not that column. In the default expressions the name means the `EPHEMERAL` or `ALIAS` column, as on insert, so the
-        /// subcolumn is kept out of the block they are evaluated on, and is extracted from its column, not taken by its name.
-        auto is_not_stored = [](const ColumnDescription & column)
-        {
-            return column.default_desc.kind == ColumnDefaultKind::Ephemeral || column.default_desc.kind == ColumnDefaultKind::Alias;
-        };
-        auto is_subcolumn_named_as_not_stored = [&](const NameAndTypePair & column)
-        {
-            if (!column.isSubcolumn())
-                return false;
-            const auto * description = combined_columns.tryGet(column.name);
-            return description && is_not_stored(*description);
-        };
-
-        /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`). If the table has no such
-        /// subcolumn, the name is of the `ALIAS` column itself, which can be read to know the number of rows.
-        /// The block may become empty, the number of rows is passed to the expressions separately.
-        for (const auto & column : combined_columns)
-            if (is_not_stored(column) && additional_columns.has(column.name)
-                && combined_columns.hasSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, column.name))
-                additional_columns.erase(column.name);
-
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
@@ -565,9 +556,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (res_columns[pos] && is_subcolumn_named_as_not_stored(*it))
+            if (res_columns[pos] && isSubcolumnNamedAsNotStored(*it))
             {
-                /// Already read, it is returned as is.
+                /// Already read, it is returned as is, and kept out of the block, see `eraseSubcolumnsNamedAsNotStored`.
                 continue;
             }
 
@@ -596,7 +587,7 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            bool named_as_not_stored = is_subcolumn_named_as_not_stored(*it);
+            bool named_as_not_stored = isSubcolumnNamedAsNotStored(*it);
             if (named_as_not_stored && res_columns[pos])
                 continue;
 
