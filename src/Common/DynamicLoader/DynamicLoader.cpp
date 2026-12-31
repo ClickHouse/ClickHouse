@@ -177,11 +177,14 @@ namespace
         };
         for (LoadedLibrary * library : libraries)
             add_node(library);
-        for (size_t i = 0; i < nodes.size(); ++i)
+        /// A worklist: `add_node` appends to `nodes`, so it cannot be iterated with a range-based loop.
+        size_t next_node = 0;
+        while (next_node < nodes.size())
         {
-            for (LoadedLibrary * dependency : nodes[i]->dependencyList())
+            const LoadedLibrary * node = nodes[next_node++];
+            for (LoadedLibrary * dependency : node->dependencyList())
                 add_node(dependency);
-            for (const LoadedLibrary * dependency : nodes[i]->relocationDependencies())
+            for (const LoadedLibrary * dependency : node->relocationDependencies())
                 add_node(dependency);
         }
 
