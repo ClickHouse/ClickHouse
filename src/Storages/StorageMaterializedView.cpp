@@ -1497,14 +1497,18 @@ StoragePtr StorageMaterializedView::getTargetTable() const
 {
     checkStackSize();
     if (isTargetInExternalDatabase())
-        checkTargetIsNotHidden(getQueryContextOr(getContext()), AccessType::SELECT);
+    {
+        const auto context = getQueryContextOr(getContext());
+        if (isTargetHiddenFromInsert(context))
+            getContextForTarget(context)->checkAccess(AccessType::SELECT, getTargetTableId());
+    }
     return DatabaseCatalog::instance().getTable(getTargetTableId(), getContext());
 }
 
 StoragePtr StorageMaterializedView::tryGetTargetTable() const
 {
     checkStackSize();
-    if (isTargetInExternalDatabase() && isTargetHidden(getQueryContextOr(getContext())))
+    if (isTargetInExternalDatabase() && isTargetHiddenFromInsert(getQueryContextOr(getContext())))
         return nullptr;
     return DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
 }
@@ -1593,7 +1597,7 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
 
     const auto rights = access->getAccessRightsWithImplicit();
     const auto target_id = getTargetTableId();
-    /// A read and a write use the columns of the target by the names of the columns of this view.
+    /// A read uses the columns of the target by the names of the columns of this view.
     if (!isAnyColumnVisible(*rights, target_id))
         return true;
     if (isTargetInExternalDatabase())
@@ -1601,6 +1605,30 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
     /// The target can be another view, with other columns than this one.
     const auto target = DatabaseCatalog::instance().tryGetTable(target_id, getContext());
     return target && !target->isAnyColumnVisible(*rights, target_id);
+}
+
+bool StorageMaterializedView::isTargetHiddenFromInsert(const ContextPtr & local_context) const
+{
+    if (!isTargetHidden(local_context))
+        return false;
+
+    /// The query of the view can return columns with other names than the columns of the view.
+    const auto target_id = getTargetTableId();
+    try
+    {
+        const auto context = getContextForTarget(local_context);
+        const auto rights = context->getAccess()->getAccessRightsWithImplicit();
+        if (!rights->isGrantedOnAnyColumn(AccessType::INSERT, target_id.database_name, target_id.table_name))
+            return true;
+        const auto target = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(target_id, context));
+        return !target || !target->isGrantedOnAnyColumn(AccessType::INSERT, target_id, context);
+    }
+    catch (...)
+    {
+        /// Ok: the caller reports a missing right. The error, also in the logs that a client asks for, can tell the address
+        /// of a server, and the grant can name a column that does not exist.
+        return true;
+    }
 }
 
 bool StorageMaterializedView::isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const
@@ -1617,15 +1645,10 @@ bool StorageMaterializedView::isAnyVirtualColumnVisible(const AccessRights & rig
     return target && target->isAnyVirtualColumnVisible(rights, id);
 }
 
-void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const
-{
-    if (isTargetHidden(local_context))
-        getContextForTarget(local_context)->checkAccess(access_if_hidden, getTargetTableId());
-}
-
 void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
 {
-    checkTargetIsNotHidden(local_context, AccessType::INSERT);
+    if (isTargetHiddenFromInsert(local_context))
+        getContextForTarget(local_context)->checkAccess(AccessType::INSERT, getTargetTableId());
     /// A lookup that fails is reported here, because the write of an asynchronous insert can come after the query has returned.
     if (isTargetInExternalDatabase())
         tryGetTargetTable();
@@ -1639,7 +1662,8 @@ void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_
 
     if (isTargetAccessChecked(local_context))
     {
-        checkTargetIsNotHidden(local_context, AccessType::SELECT);
+        if (isTargetHidden(local_context))
+            getContextForTarget(local_context)->checkAccess(AccessType::SELECT, getTargetTableId());
         if (const auto target = tryGetTargetTable())
             checkAccessToReadSourcesOf(target, getContextForTarget(local_context));
     }

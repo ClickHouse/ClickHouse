@@ -214,7 +214,8 @@ private:
     bool isTargetAccessChecked(const ContextPtr & local_context) const;
     /// The user as whom `read` reads the target can see no column of it.
     bool isTargetHidden(const ContextPtr & local_context) const;
-    void checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const;
+    /// The same for an insert, which can write other columns of the target than the ones a read of this view uses.
+    bool isTargetHiddenFromInsert(const ContextPtr & local_context) const;
 
     /// The context that `read` uses for the target.
     ContextPtr getContextForTarget(const ContextPtr & local_context) const;

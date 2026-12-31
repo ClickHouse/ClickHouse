@@ -40,6 +40,7 @@ using StorageActionBlockType = size_t;
 using PartitionedWriteAccessCheck = std::function<void(const ContextPtr & context, const String & uri)>;
 
 class AccessRights;
+enum class AccessType : uint16_t;
 class ASTCreateQuery;
 class ASTInsertQuery;
 
@@ -647,6 +648,8 @@ public:
     /// The same for virtual columns. A table that takes them from another one counts only the ones of tables on this server.
     virtual bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const;
 
+    /// Whether the user of `context` has the right on a column that this table really has. `id` is the name on which it is granted.
+    bool isGrantedOnAnyColumn(AccessType access_type, const StorageID & id, const ContextPtr & context) const;
     bool hasSelectOnAnyColumn(const ContextPtr & context) const;
 
     /** Writes the data to a table in distributed manner.

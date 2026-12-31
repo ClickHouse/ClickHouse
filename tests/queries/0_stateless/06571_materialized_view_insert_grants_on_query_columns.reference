@@ -1,0 +1,9 @@
+No right
+A right on a column that no target has
+The right on the column that the query of the view returns
+table	1
+table	2
+behind_alias	3
+behind_remote	4
+two_columns	0
+A read uses the declared columns

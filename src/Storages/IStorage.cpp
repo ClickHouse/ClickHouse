@@ -122,16 +122,20 @@ bool IStorage::isAnyVirtualColumnVisible(const AccessRights & rights, const Stor
     });
 }
 
-bool IStorage::hasSelectOnAnyColumn(const ContextPtr & context) const
+bool IStorage::isGrantedOnAnyColumn(AccessType access_type, const StorageID & id, const ContextPtr & context) const
 {
-    const auto id = getStorageID();
     const auto rights = context->getAccess()->getAccessRightsWithImplicit();
-    if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name))
+    if (rights->isGranted(access_type, id.database_name, id.table_name))
         return true;
-    if (!rights->isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name) || !isAnyColumnVisible(*rights, id))
+    if (!rights->isGrantedOnAnyColumn(access_type, id.database_name, id.table_name) || !isAnyColumnVisible(*rights, id))
         return false;
     const auto metadata_snapshot = getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-    return isGrantedOnAnyColumnOf(*metadata_snapshot, *rights, AccessType::SELECT, id);
+    return isGrantedOnAnyColumnOf(*metadata_snapshot, *rights, access_type, id);
+}
+
+bool IStorage::hasSelectOnAnyColumn(const ContextPtr & context) const
+{
+    return isGrantedOnAnyColumn(AccessType::SELECT, getStorageID(), context);
 }
 
 void IStorage::checkSourceNamesCanBeTold(const ContextPtr & query_context) const
