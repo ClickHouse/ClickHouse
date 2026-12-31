@@ -93,3 +93,34 @@ SETTINGS optimize_if_chain_to_multiif = 1, optimize_if_transform_strings_to_enum
 SELECT countIf(explain LIKE '%function_name: multiIf%'), countIf(explain LIKE '%function_name: if,%')
 FROM (EXPLAIN QUERY TREE SELECT if(number = 0, 300, if(number = 1, 1, if(number = 2, 2, 3))) FROM numbers(4))
 SETTINGS optimize_if_chain_to_multiif = 1;
+
+-- Only the innermost `if` needs a conversion: it stays the last argument of the `multiIf`.
+SELECT countIf(explain LIKE '%function_name: multiIf%'), countIf(explain LIKE '%function_name: if,%')
+FROM (EXPLAIN QUERY TREE SELECT if(number = 0, [toUInt16(0)], if(number = 1, [toUInt16(1)], if(number = 2, [toUInt16(2)], [toUInt8(3)]))) FROM numbers(4))
+SETTINGS optimize_if_chain_to_multiif = 1;
+
+SELECT countIf(explain LIKE '%function_name: multiIf%'), countIf(explain LIKE '%function_name: if,%')
+FROM (EXPLAIN QUERY TREE SELECT if(number = 0, materialize('a'), if(number = 1, materialize('b'), if(number = 2, materialize(toFixedString('c', 2)), materialize('d')))) FROM numbers(4))
+SETTINGS optimize_if_chain_to_multiif = 1;
+
+SELECT
+    number,
+    hex(if(number = 0, materialize('a'), if(number = 1, materialize('b'), if(number = 2, materialize(toFixedString('c', 2)), materialize('d'))))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, true, if(number = 2, toNullable(true), toUInt8(200))))),
+    toUInt8(if(number = 0, true, if(number = 1, toNullable(true), if(number = 2, true, toUInt8(200))))),
+    toString(if(number = 0, toDateTime('2020-01-01 00:00:00', 'Asia/Tokyo'), if(number = 1, toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo'), if(number = 2, toDate('2020-01-03'), toDateTime('2020-01-04 00:00:00', 'Asia/Tokyo'))))),
+    toString(if(number = 0, toDateTime('2020-01-01 00:00:00', 'Europe/Berlin'), if(number = 1, toDateTime('2020-01-02 00:00:00', 'Europe/Berlin'), if(number = 2, toDate('2020-01-03'), toDateTime('2020-01-04 00:00:00', 'Asia/Tokyo')))))
+FROM numbers(4)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 1, compile_expressions = 0;
+
+SELECT
+    number,
+    hex(if(number = 0, materialize('a'), if(number = 1, materialize('b'), if(number = 2, materialize(toFixedString('c', 2)), materialize('d'))))),
+    toUInt8(if(number = 0, toNullable(true), if(number = 1, true, if(number = 2, toNullable(true), toUInt8(200))))),
+    toUInt8(if(number = 0, true, if(number = 1, toNullable(true), if(number = 2, true, toUInt8(200))))),
+    toString(if(number = 0, toDateTime('2020-01-01 00:00:00', 'Asia/Tokyo'), if(number = 1, toDateTime('2020-01-02 00:00:00', 'Asia/Tokyo'), if(number = 2, toDate('2020-01-03'), toDateTime('2020-01-04 00:00:00', 'Asia/Tokyo'))))),
+    toString(if(number = 0, toDateTime('2020-01-01 00:00:00', 'Europe/Berlin'), if(number = 1, toDateTime('2020-01-02 00:00:00', 'Europe/Berlin'), if(number = 2, toDate('2020-01-03'), toDateTime('2020-01-04 00:00:00', 'Asia/Tokyo')))))
+FROM numbers(4)
+ORDER BY number
+SETTINGS optimize_if_chain_to_multiif = 0, compile_expressions = 0;

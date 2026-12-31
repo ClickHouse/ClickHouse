@@ -87,12 +87,29 @@ public:
         if (!function_node || function_node->getFunctionName() != "if" || function_node->getArguments().getNodes().size() != 3)
             return;
 
-        std::vector<QueryTreeNodePtr> multi_if_arguments;
-
         auto & function_node_arguments = function_node->getArguments().getNodes();
+
+        /// `if` and `multiIf` convert branches in different ways, and an inner `if` first converts its branches to its own type.
+        /// So only the `if` functions whose branches do not need a conversion are flattened.
+        const auto result_type = function_node->getFunctionOrThrow()->getResultType();
+        const auto value_type = removeLowCardinalityAndNullable(result_type);
+        auto needs_conversion = [&](const QueryTreeNodePtr & branch)
+        {
+            const auto type = branch->getResultType();
+            return !type->onlyNull() && !isSameType(*removeLowCardinalityAndNullable(type), *value_type);
+        };
+
+        if (needs_conversion(function_node_arguments[1]) || needs_conversion(function_node_arguments[2]))
+            return;
+
+        std::vector<QueryTreeNodePtr> multi_if_arguments;
         multi_if_arguments.insert(multi_if_arguments.end(), function_node_arguments.begin(), function_node_arguments.end());
 
         QueryTreeNodePtr if_chain_node = multi_if_arguments.back();
+
+        /// The last `if` of the chain with exactly the result type, and its position in the `multiIf` arguments.
+        QueryTreeNodePtr last_same_type_if;
+        size_t last_same_type_if_position = 0;
 
         while (true)
         {
@@ -105,11 +122,29 @@ public:
             if (if_chain_function_node->isConvertedToNullable() || group_by_key_if_nodes_stack.back().contains(if_chain_node))
                 break;
 
+            if (isSameType(*if_chain_node->getResultType(), *result_type))
+            {
+                last_same_type_if = if_chain_node;
+                last_same_type_if_position = multi_if_arguments.size() - 1;
+            }
+
+            /// An `if` that converts a branch stays in the last `multiIf` argument, which must have exactly the result type:
+            /// a cast from `Bool` to `Nullable(Bool)` would change a value that the `if` took from a `UInt8` branch.
+            auto & if_chain_function_node_arguments = if_chain_function_node->getArguments().getNodes();
+            if (needs_conversion(if_chain_function_node_arguments[1]) || needs_conversion(if_chain_function_node_arguments[2]))
+            {
+                if (!last_same_type_if)
+                    return;
+
+                multi_if_arguments.resize(last_same_type_if_position);
+                multi_if_arguments.push_back(std::move(last_same_type_if));
+                break;
+            }
+
             /// Replace last `multiIf` argument with `if` function arguments
 
             multi_if_arguments.pop_back();
 
-            auto & if_chain_function_node_arguments = if_chain_function_node->getArguments().getNodes();
             multi_if_arguments.insert(multi_if_arguments.end(), if_chain_function_node_arguments.begin(), if_chain_function_node_arguments.end());
 
             /// Use last `multiIf` argument for next check
@@ -119,18 +154,6 @@ public:
         /// Do not replace `if` with 3 arguments to `multiIf`
         if (multi_if_arguments.size() <= 3)
             return;
-
-        /// `if` and `multiIf` convert branches in different ways, and an inner `if` first converts its branches to its own type.
-        /// So the chain is rewritten only if no branch needs a conversion.
-        const auto result_type = function_node->getFunctionOrThrow()->getResultType();
-        const auto value_type = removeLowCardinalityAndNullable(result_type);
-        for (size_t i = 1; i < multi_if_arguments.size(); ++i)
-        {
-            const bool is_condition = i % 2 == 0 && i + 1 != multi_if_arguments.size();
-            const auto type = multi_if_arguments[i]->getResultType();
-            if (!is_condition && !type->onlyNull() && !isSameType(*removeLowCardinalityAndNullable(type), *value_type))
-                return;
-        }
 
         auto multi_if_function = std::make_shared<FunctionNode>("multiIf");
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
