@@ -264,14 +264,15 @@ TEST(SocketTimeout, EarlyZeroIsNotTheTimeout)
 {
     Poco::Timespan remaining(300, 0);
     int calls = 0;
-    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int) { return ++calls == 1 ? 0 : 1; }), 1);
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int) { ++calls; return calls == 1 ? 0 : 1; }), 1);
     EXPECT_EQ(calls, 2);
 
     /// The same after an interrupted wait.
     calls = 0;
     EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int)
     {
-        if (++calls > 1)
+        ++calls;
+        if (calls > 1)
             return 1;
         errno = EINTR;
         return -1;
@@ -286,7 +287,7 @@ TEST(SocketTimeout, EarlyZerosEndAtTheDeadline)
     Poco::Timespan remaining(0, 20000);
     int calls = 0;
     const auto start = std::chrono::steady_clock::now();
-    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms) { return ++calls == 1 ? 0 : ::poll(nullptr, 0, timeout_ms); }), 0);
+    EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms) { ++calls; return calls == 1 ? 0 : ::poll(nullptr, 0, timeout_ms); }), 0);
     EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::microseconds(20000));
     EXPECT_EQ(remaining.totalMicroseconds(), 0);
 }
@@ -300,8 +301,9 @@ TEST(SocketTimeout, RepeatedInterruptsEndAtTheDeadline)
     const auto start = std::chrono::steady_clock::now();
     EXPECT_EQ(Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms)
     {
+        ++calls;
         /// A wait whose deadline never comes reports ready instead of hanging the test.
-        if (++calls > 100)
+        if (calls > 100)
             return 1;
         (void)::poll(nullptr, 0, std::min(timeout_ms, 5));
         errno = EINTR;
