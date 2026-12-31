@@ -1,5 +1,5 @@
 <test>
-    <!-- The keys are unique on both sides, so the matching rows come in long runs of aligned rows. -->
+    <!-- Matching rows with unique keys come in runs that the join takes at once. The last three queries have no long runs. -->
     <create_query>CREATE TABLE fsm_unique_left (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <create_query>CREATE TABLE fsm_unique_right (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <fill_query>INSERT INTO fsm_unique_left SELECT number FROM numbers_mt(10000000)</fill_query>
@@ -12,6 +12,11 @@
     <fill_query>INSERT INTO fsm_unique_gaps SELECT number FROM numbers_mt(10000000) WHERE number % 10 != 0</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_gaps FINAL</fill_query>
 
+    <!-- Every fourth key is missing: runs of 3 rows. -->
+    <create_query>CREATE TABLE fsm_unique_short_runs (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <fill_query>INSERT INTO fsm_unique_short_runs SELECT number FROM numbers_mt(10000000) WHERE number % 4 != 0</fill_query>
+    <fill_query>OPTIMIZE TABLE fsm_unique_short_runs FINAL</fill_query>
+
     <!-- A unique key of two columns. -->
     <create_query>CREATE TABLE fsm_unique_two_keys_left (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)</create_query>
     <create_query>CREATE TABLE fsm_unique_two_keys_right (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)</create_query>
@@ -20,7 +25,7 @@
     <fill_query>OPTIMIZE TABLE fsm_unique_two_keys_left FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_two_keys_right FINAL</fill_query>
 
-    <!-- Every key twice on both sides: no run of unique keys. -->
+    <!-- Every key twice. -->
     <create_query>CREATE TABLE fsm_twice_left (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <create_query>CREATE TABLE fsm_twice_right (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <fill_query>INSERT INTO fsm_twice_left SELECT intDiv(number, 2) FROM numbers_mt(10000000)</fill_query>
@@ -33,10 +38,13 @@
     <query>SELECT count() FROM fsm_unique_left AS a LEFT JOIN fsm_unique_gaps AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_two_keys_left AS a JOIN fsm_unique_two_keys_right AS b ON a.a = b.a AND a.b = b.b FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_twice_left AS a JOIN fsm_twice_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT count() FROM fsm_twice_left AS a JOIN fsm_unique_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT count() FROM fsm_unique_left AS a JOIN fsm_unique_short_runs AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
 
     <drop_query>DROP TABLE IF EXISTS fsm_unique_left</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_gaps</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fsm_unique_short_runs</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_two_keys_left</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_two_keys_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_twice_left</drop_query>
