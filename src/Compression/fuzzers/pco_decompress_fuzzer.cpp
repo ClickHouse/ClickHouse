@@ -14,12 +14,14 @@
 /// every read and write outside of them.
 /// The decoder rejects a stream with the `CANNOT_DECOMPRESS` exception and with nothing else:
 /// the memory that it allocates is far below the limit that is set here, so any other exception is a finding.
+/// Only a `LOGICAL_ERROR` does not stop the fuzzer: it is reported where it is thrown (`LogicalErrorReporter.h`).
 
 using namespace DB;
 
 namespace DB::ErrorCodes
 {
     extern const int CANNOT_DECOMPRESS;
+    extern const int LOGICAL_ERROR;
 }
 
 ContextMutablePtr context;
@@ -101,7 +103,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             }
             catch (const Exception & e)
             {
-                if (e.code() != ErrorCodes::CANNOT_DECOMPRESS)
+                if (e.code() != ErrorCodes::CANNOT_DECOMPRESS && e.code() != ErrorCodes::LOGICAL_ERROR)
                     throw;
             }
         }
