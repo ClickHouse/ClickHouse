@@ -112,7 +112,8 @@ SQLQueryPiece applyDateTimeFunction(
 
     auto apply_function_to_ast = [&](ASTs args) -> ASTPtr
     {
-        /// multiIf(isNull(x), x, isFinite(x), f(toDateTime64(ifNotFinite(x, 0), 0, 'UTC'))::Float64, nan)
+        /// multiIf(isNull(x), x, isFinite(x), f(toDateTime64(floor(ifNotFinite(x, 0)), 0, 'UTC'))::Float64, nan)
+        /// Prometheus rounds down to the whole second. Truncating toward zero would put `-0.5` in 1970.
         /// NULLs (i.e. time steps without a value) are kept as is, and like in Prometheus a NaN or infinite value gives NaN.
         /// `toDateTime64` throws on a non-finite argument, so `ifNotFinite` keeps it safe even without short-circuit evaluation.
         chassert(args.size() == 1);
@@ -120,7 +121,7 @@ SQLQueryPiece applyDateTimeFunction(
         ASTPtr date_part = timeSeriesScalarASTCast(
             (impl_info->transform_ast)(
                 makeASTFunction("toDateTime64",
-                    makeASTFunction("ifNotFinite", x->clone(), timeSeriesScalarToAST(0)),
+                    makeASTFunction("floor", makeASTFunction("ifNotFinite", x->clone(), timeSeriesScalarToAST(0))),
                     make_intrusive<ASTLiteral>(0u),
                     make_intrusive<ASTLiteral>("UTC"))));
         return makeASTFunction(
