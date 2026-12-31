@@ -7471,6 +7471,22 @@ void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata &
 
 }
 
+std::optional<String> MergeTreeData::findBoolThatOrdersRows(const StorageInMemoryMetadata & metadata, const String & column_name) const
+{
+    Names names = metadata.getColumnsRequiredForSortingKey();
+    std::ranges::copy(metadata.getColumnsRequiredForPartitionKey(), std::back_inserter(names));
+    if (!merging_params.version_column.empty())
+        names.push_back(merging_params.version_column);
+
+    for (const auto & name : names)
+    {
+        const auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (column && column->getNameInStorage() == column_name && convertsToBool(*replaceBoolWithUInt8(column->type), *column->type))
+            return name;
+    }
+    return {};
+}
+
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
@@ -8623,6 +8639,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     for (const auto & column : old_metadata.getColumns().getAllPhysical())
         old_types.emplace(column.name, column.type.get());
 
+    /// Older versions changed only the metadata for such a command, so a replica that replays it must not fail on a new check.
+    auto keeps_representation = [&](const AlterCommand & command)
+    {
+        const auto old_type = old_types.find(command.column_name);
+        return command.type == AlterCommand::MODIFY_COLUMN && command.data_type && old_type != old_types.end()
+            && old_type->second->equals(*command.data_type);
+    };
+
     NamesAndTypesList columns_to_check_conversion;
 
     const auto index_mode = (*settings_from_storage)[MergeTreeSetting::alter_column_secondary_index_mode];
@@ -8651,7 +8675,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// Some type changes for version column is allowed despite it's a part of sorting key
             if (command.type == AlterCommand::MODIFY_COLUMN)
             {
-                if (auto new_type = getNewTypeOfSpecialColumn("version", *version_column, command))
+                if (auto new_type = getNewTypeOfSpecialColumn("version", *version_column, command);
+                    new_type && (is_initial_alter || !new_type->equals(*version_column->type)))
                     checkVersionColumnTypesConversion(version_column->type.get(), new_type.get(), version_column->name);
 
                 /// No other checks required for the version column itself, unlike for a column that contains it.
@@ -8812,7 +8837,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             }
         }
         else if (const auto mutation_stage = command.getMutationStageDecision(*storage_metadata_snapshot, local_context);
-                 mutation_stage.requires_mutation)
+                 mutation_stage.requires_mutation && (is_initial_alter || !keeps_representation(command)))
         {
             /// This alter will override data on disk. Let's check that it doesn't
             /// modify immutable column.
@@ -8820,24 +8845,29 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "ALTER of key column {} is forbidden",
                     backQuoteIfNeed(command.column_name));
 
-            /// Until the mutation runs, a projection keeps the results computed from the old type. When the representation changes
-            /// too, the mutation rebuilds only a projection that has the column in its primary key.
-            if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
+            if (is_initial_alter && command.type == AlterCommand::MODIFY_COLUMN && command.data_type)
             {
                 const auto old_type = old_types.find(command.column_name);
                 if (old_type != old_types.end() && convertsToBool(*old_type->second, *command.data_type))
                 {
-                    for (const auto & projection : old_metadata.getProjections())
+                    auto refuse = [&](const String & reason)
                     {
-                        if (new_metadata.getProjections().has(projection.name)
-                            && isProjectionComputedFromColumn(projection, command.column_name, old_columns))
-                            throw Exception(
-                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                                "ALTER of column {} from {} to {} is forbidden because projection {} is computed from its values",
-                                backQuoteIfNeed(command.column_name),
-                                old_type->second->getName(),
-                                command.data_type->getName(),
-                                backQuoteIfNeed(projection.name));
+                        throw Exception(
+                            ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                            "ALTER of column {} from {} to {} is forbidden because {}",
+                            backQuoteIfNeed(command.column_name),
+                            old_type->second->getName(),
+                            command.data_type->getName(),
+                            reason);
+                    };
+
+                    /// When the representation changes too, the mutation rebuilds only a projection that has the column in its primary key.
+                    if (!old_type->second->equals(*command.data_type))
+                    {
+                        for (const auto & projection : old_metadata.getProjections())
+                            if (new_metadata.getProjections().has(projection.name)
+                                && isProjectionComputedFromColumn(projection, command.column_name, old_columns))
+                                refuse(fmt::format("projection {} is computed from its values", backQuoteIfNeed(projection.name)));
                     }
 
                     /// The mutation rebuilds a skip index over the column itself, but not one over its subcolumns.
@@ -8847,33 +8877,11 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         if (new_metadata.getSecondaryIndices().has(index.name)
                             && std::ranges::find(index_columns, command.column_name) == index_columns.end()
                             && readsColumn(index_columns, command.column_name, old_columns))
-                            throw Exception(
-                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                                "ALTER of column {} from {} to {} is forbidden because skip index {} is computed from its values",
-                                backQuoteIfNeed(command.column_name),
-                                old_type->second->getName(),
-                                command.data_type->getName(),
-                                backQuoteIfNeed(index.name));
+                            refuse(fmt::format("skip index {} is computed from its values", backQuoteIfNeed(index.name)));
                     }
 
-                    /// The mutation makes every `Bool` in the column 0 or 1, and an old part can have other bytes in one that orders rows.
-                    Names ordering_subcolumns;
-                    if (auto it = column_to_subcolumns_used_in_keys.find(command.column_name); it != column_to_subcolumns_used_in_keys.end())
-                        ordering_subcolumns = it->second;
-                    if (belongs_to(version_column, command.column_name))
-                        ordering_subcolumns.push_back(version_column->name);
-                    for (const auto & name : ordering_subcolumns)
-                    {
-                        const auto subcolumn = new_metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-                        if (subcolumn && convertsToBool(*replaceBoolWithUInt8(subcolumn->type), *subcolumn->type))
-                            throw Exception(
-                                ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
-                                "ALTER of column {} from {} to {} is forbidden because its subcolumn {} is used in a key or as the version",
-                                backQuoteIfNeed(command.column_name),
-                                old_type->second->getName(),
-                                command.data_type->getName(),
-                                backQuoteIfNeed(name));
-                    }
+                    if (const auto name = findBoolThatOrdersRows(new_metadata, command.column_name))
+                        refuse(fmt::format("{} is used in a key or as the version", backQuoteIfNeed(*name)));
                 }
             }
 

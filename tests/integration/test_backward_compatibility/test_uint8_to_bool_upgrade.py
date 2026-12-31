@@ -1,17 +1,23 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
 # In 26.10 `ALTER` from `UInt8` to `Bool` changes only the metadata, also for key columns, version columns and columns of projections.
-node = cluster.add_instance(
-    "node",
-    image="clickhouse/clickhouse-server",
-    tag="26.10",
-    with_installed_binary=True,
-    stay_alive=True,
-)
+old_node, node = [
+    cluster.add_instance(
+        name,
+        image="clickhouse/clickhouse-server",
+        tag="26.10",
+        with_installed_binary=True,
+        stay_alive=True,
+        with_zookeeper=True,
+        macros={"replica": name},
+    )
+    for name in ("old_node", "node")
+]
 
 SETTINGS = "SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0"
 
@@ -35,6 +41,13 @@ def check_both_ways(query, expected):
 
 
 def test_parts_with_uint8_after_upgrade(started_cluster):
+    for n in (old_node, node):
+        n.query("CREATE DATABASE repl ENGINE = Replicated('/clickhouse/repl', 's', '{replica}')")
+    node.query(
+        f"CREATE TABLE repl.key (id UInt32, b UInt8, c UInt8) ENGINE = ReplacingMergeTree(c) ORDER BY b {SETTINGS}"
+    )
+    node.query("INSERT INTO repl.key VALUES (1, 1, 1), (2, 2, 2), (3, 255, 2)")
+
     node.query(
         f"""
         CREATE TABLE ver (k UInt32, b UInt8, p String) ENGINE = ReplacingMergeTree(b) ORDER BY k {SETTINGS};
@@ -55,7 +68,15 @@ def test_parts_with_uint8_after_upgrade(started_cluster):
         node.query(f"ALTER TABLE {table} MODIFY COLUMN b Bool")
     assert node.query("SELECT count() FROM system.mutations") == "0\n"
 
-    node.restart_with_latest_version()
+    # The new version replays an `ALTER` that the old one accepted and that it would refuse itself.
+    def alter_on_old_node(_):
+        for column in ("b", "c"):
+            old_node.query(
+                f"ALTER TABLE repl.key MODIFY COLUMN {column} Bool",
+                settings={"distributed_ddl_task_timeout": 0},
+            )
+
+    node.restart_with_latest_version(callback_onstop=alter_on_old_node)
 
     # The stored values are kept, so no result depends on a merge, on the projections or on the table that has the part.
     def check():
@@ -67,6 +88,14 @@ def test_parts_with_uint8_after_upgrade(started_cluster):
         check_both_ways("SELECT id FROM proj ORDER BY b, id LIMIT 1", "100\n")
 
     check()
+
+    assert_eq_with_retry(
+        node,
+        "SELECT name, type FROM system.columns WHERE database = 'repl' ORDER BY position",
+        "id\tUInt32\nb\tBool\nc\tBool\n",
+    )
+    assert_eq_with_retry(node, "SELECT count() FROM system.mutations WHERE NOT is_done", "0\n")
+    assert node.query("SELECT id, toUInt8(b), toUInt8(c) FROM repl.key ORDER BY id") == "1\t1\t1\n2\t2\t2\n3\t255\t2\n"
 
     node.query("ALTER TABLE plain ADD PROJECTION s (SELECT sum(b))")
     node.query("ALTER TABLE plain MATERIALIZE PROJECTION s SETTINGS mutations_sync = 2")

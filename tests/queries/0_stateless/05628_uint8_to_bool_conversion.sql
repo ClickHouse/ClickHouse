@@ -175,26 +175,27 @@ ALTER TABLE vsrc MODIFY COLUMN v Variant(Array(Bool), String) SETTINGS mutations
 SELECT (SELECT count() FROM vdst), (SELECT count() FROM vsrc), (SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'vsrc');
 
 SELECT 'Projection';
-CREATE TABLE proj (id UInt32, active UInt8, PROJECTION p (SELECT sum(active))) ENGINE = MergeTree ORDER BY id;
-ALTER TABLE proj MODIFY COLUMN active Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-ALTER TABLE proj DROP PROJECTION p, MODIFY COLUMN active Bool SETTINGS mutations_sync = 2;
+CREATE TABLE proj (id UInt32, active UInt8, PROJECTION s (SELECT sum(active)), PROJECTION g (SELECT active, count() GROUP BY active),
+    PROJECTION w (SELECT id, active WHERE active = 1 ORDER BY id), PROJECTION o (SELECT id, active ORDER BY active, id)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO proj VALUES (1, 0), (2, 255), (3, 2), (4, 1);
+ALTER TABLE proj MODIFY COLUMN active Bool SETTINGS mutations_sync = 2;
+SELECT sum(active) FROM proj SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 's';
+SELECT toUInt8(active) AS a, count() FROM proj GROUP BY active ORDER BY a SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'g';
+SELECT groupArray((id, toUInt8(active))) FROM mergeTreeProjection(currentDatabase(), proj, w) SETTINGS max_threads = 1;
+SELECT groupArray((id, toUInt8(active))) FROM mergeTreeProjection(currentDatabase(), proj, o) SETTINGS max_threads = 1;
+-- When the representation changes too, the mutation does not rebuild the projection.
 CREATE TABLE proj_sub (id UInt32, t Tuple(x UInt8), m Map(String, UInt8), PROJECTION pt (SELECT sum(t.x)), PROJECTION pm (SELECT sum(arraySum(m.values)))) ENGINE = MergeTree ORDER BY id;
-ALTER TABLE proj_sub MODIFY COLUMN t Tuple(x Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-ALTER TABLE proj_sub MODIFY COLUMN m Map(String, Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-CREATE TABLE proj_outer (id UInt32, m Map(String, Array(UInt8)), PROJECTION p (SELECT sum(arraySum(arrayFlatten(mapValues(m)))))) ENGINE = MergeTree ORDER BY id;
-ALTER TABLE proj_outer MODIFY COLUMN m Map(FixedString(1), Array(Bool)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+INSERT INTO proj_sub VALUES (1, tuple(2), map('a', 2, 'b', 255));
 ALTER TABLE proj_sub MODIFY COLUMN t Tuple(x Bool, y String) SETTINGS allow_metadata_only_named_tuple_alter = 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE proj_sub MODIFY COLUMN m Map(FixedString(1), Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE proj_sub MODIFY COLUMN t Tuple(x Bool), MODIFY COLUMN m Map(String, Bool) SETTINGS mutations_sync = 2;
+SELECT sum(t.x) FROM proj_sub SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'pt';
+SELECT sum(arraySum(m.values)) FROM proj_sub SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'pm';
 CREATE TABLE proj_null (id UInt32, t Tuple(x UInt8), PROJECTION p (SELECT sum(assumeNotNull(t).x))) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE proj_null MODIFY COLUMN t Nullable(Tuple(x Bool)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE idx_sub (id UInt32, p Tuple(x UInt8), INDEX ix toString(p.x) TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE idx_sub MODIFY COLUMN p Tuple(x Bool); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE idx_sub MODIFY COLUMN p Nullable(Tuple(x Bool)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-CREATE TABLE proj_key (id UInt32, active UInt8, PROJECTION p (SELECT active, count() GROUP BY active)) ENGINE = MergeTree ORDER BY id;
-ALTER TABLE proj_key MODIFY COLUMN active Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-CREATE TABLE proj_where (id UInt32, active UInt8, PROJECTION p (SELECT id, active WHERE active = 1 ORDER BY id)) ENGINE = MergeTree ORDER BY tuple();
-ALTER TABLE proj_where MODIFY COLUMN active Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-CREATE TABLE proj_order (id UInt32, active UInt8, PROJECTION p (SELECT id, active ORDER BY toString(active))) ENGINE = MergeTree ORDER BY id;
-ALTER TABLE proj_order MODIFY COLUMN active Bool; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE proj_plain (id UInt32, active UInt8, PROJECTION p (SELECT id, active ORDER BY id)) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 INSERT INTO proj_plain VALUES (1, 0), (2, 255), (3, 2);
 ALTER TABLE proj_plain MODIFY COLUMN active Bool SETTINGS mutations_sync = 2;
@@ -208,4 +209,4 @@ SELECT (SELECT count() FROM (SELECT true AS x INTERSECT DISTINCT SELECT material
 DROP TABLE mv, mvr, rmv, rmv_push, v, vd;
 DROP TABLE users, users_nested, users_saf, mv_src, mv_dst, mvr_dst, rmv_dst, dist, dist_w, loc, m, m_dist, legacy;
 DROP TABLE pending, flags, renamed, flags_saf, there_and_back, keyed, keyed_lc, pkeyed, keyed_sub, pkeyed_sub, keyed_sub_int, ver, ver_sub, ver_sub_bool, ver_vc, back, src, src_pending, dst, dst_saf, dst_ver, vsrc, vdst;
-DROP TABLE proj, proj_sub, proj_outer, proj_null, idx_sub, proj_key, proj_where, proj_order, proj_plain;
+DROP TABLE proj, proj_sub, proj_null, idx_sub, proj_plain;

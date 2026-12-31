@@ -977,7 +977,8 @@ static void splitAndModifyMutationCommands(
         /// The type in the part does not tell whether the values are converted: a merge that ran before this mutation
         /// has written them as they were under the new type.
         auto from_type = replaceBoolWithUInt8(table_column->type);
-        if (convertsToBool(*from_type, *table_column->type))
+        if (convertsToBool(*from_type, *table_column->type)
+            && !part->storage.findBoolThatOrdersRows(*metadata_snapshot, command.column_name))
             added.convert_from_type = std::move(from_type);
     };
 
