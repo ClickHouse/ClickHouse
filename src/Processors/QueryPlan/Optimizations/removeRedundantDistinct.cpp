@@ -58,10 +58,11 @@ namespace
         /// find non-const columns in DISTINCT
         const ColumnsWithTypeAndName & distinct_columns = distinct->getOutputHeader()->getColumnsWithTypeAndName();
         SetWithMemoryTracking<std::string_view> non_const_columns;
-        UnorderedSetWithMemoryTracking<std::string_view> column_names(cbegin(distinct->getColumnNames()), cend(distinct->getColumnNames()));
-        for (const auto & column : distinct_columns)
+        const auto & positions = distinct->getColumnPositions();
+        for (const auto position : positions)
         {
-            if (!isColumnConst(*column.column) && column_names.contains(column.name))
+            const auto & column = distinct_columns[position];
+            if (!isColumnConst(*column.column))
                 non_const_columns.emplace(column.name);
         }
         return non_const_columns;
@@ -214,7 +215,7 @@ namespace
                 if (aggregating_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    aggregating_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    aggregating_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
             if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(aggregation_before_distinct);
                 merging_aggregated_step)
@@ -222,7 +223,7 @@ namespace
                 if (merging_aggregated_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    merging_aggregated_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    merging_aggregated_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
         }
 

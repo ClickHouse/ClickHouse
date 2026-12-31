@@ -237,7 +237,8 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             });
 
         auto new_reader = std::make_unique<Parquet::ReadManager>();
-        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources);
+        auto & ext = *static_cast<Parquet::SharedResourcesExt *>(parser_shared_resources->opaque.get());
+        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources, /*is_cancelled=*/ nullptr, &ext.remote_read_cost_model);
         /// The code that split the file into buckets may have parsed the footer already.
         const bool has_bucket_footer = buckets_to_read && buckets_to_read->file_footer;
         auto load_footer = [&]
@@ -926,15 +927,15 @@ void ParquetFileBucketInfo::serialize(WriteBuffer & buffer, size_t protocol_vers
 
 void ParquetFileBucketInfo::deserialize(ReadBuffer & buffer, size_t protocol_version)
 {
+    /// The count comes from the peer, so the list grows as the elements arrive.
     size_t size_chunks = 0;
     readVarUInt(size_chunks, buffer);
     row_group_ids = RowGroupIndices{};
-    row_group_ids.resize(size_chunks);
     size_t bucket = 0;
     for (size_t i = 0; i < size_chunks; ++i)
     {
         readVarUInt(bucket, buffer);
-        row_group_ids[i] = bucket;
+        row_group_ids.push_back(bucket);
     }
 
     byte_range.reset();
