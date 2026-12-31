@@ -1330,6 +1330,15 @@ static void loadIndexesForVirtualRows(const DataPartsVector & parts, bool read_i
     runner.waitForAllToFinishAndRethrowFirstError();
 }
 
+static void loadIndexesForVirtualRows(const RangesInDataParts & parts_with_ranges, bool read_in_reverse)
+{
+    DataPartsVector parts;
+    parts.reserve(parts_with_ranges.size());
+    for (const auto & part_with_ranges : parts_with_ranges)
+        parts.push_back(part_with_ranges.data_part);
+    loadIndexesForVirtualRows(parts, read_in_reverse);
+}
+
 /// The index of `part` if it has the first `num_key_columns` PK columns, `nullptr` otherwise.
 /// `optimizeIndexColumns` may drop trailing PK columns.
 static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(const IMergeTreeDataPart & part, size_t num_key_columns, bool read_in_reverse)
@@ -2832,13 +2841,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
 
     /// `readInOrder` runs once per split, so load the indexes of all splits here. A follower does not know its parts yet.
     if (virtual_row_conversion && need_split)
-    {
-        DataPartsVector parts_to_read;
-        parts_to_read.reserve(parts_with_ranges.size());
-        for (const auto & part_with_ranges : parts_with_ranges)
-            parts_to_read.push_back(part_with_ranges.data_part);
-        loadIndexesForVirtualRows(parts_to_read, read_type == ReadType::InReverseOrder);
-    }
+        loadIndexesForVirtualRows(parts_with_ranges, read_type == ReadType::InReverseOrder);
 
     /// Only the local-plan follower path needs all parts replicated across per-split pools
     /// (each split reads from a copy and filters down to its assigned subset). The legacy
@@ -3328,6 +3331,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
             block_size.max_block_size_rows, enable_vertical_final, context, out_projection,
             read_lane_in_order, read_non_intersecting);
     }
+
+    if (use_virtual_row)
+        loadIndexesForVirtualRows(parts_with_ranges, read_in_reverse);
 
     for (size_t range_index = 0; range_index < parts_to_merge_ranges.size() - 1; ++range_index)
     {
