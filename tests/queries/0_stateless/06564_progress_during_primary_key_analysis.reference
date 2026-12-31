@@ -1,3 +1,3 @@
-progress before the header: True
+many progress packets before the header: True
 rows: [(1,)]
 progress while deciding whether to load statistics: True

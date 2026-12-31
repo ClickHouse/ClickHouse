@@ -29,21 +29,22 @@ if __name__ == "__main__":
     )
     client.execute("INSERT INTO t_progress_pk_analysis SELECT number, number FROM numbers(100000) SETTINGS max_insert_threads = 1")
 
-    # The condition on the second key column makes the search visit every mark, the function of the first one makes each step slow.
+    # The condition on the second key column makes the search visit every mark.
     connection = client.connection
     connection.send_query(
-        "SELECT count() FROM t_progress_pk_analysis WHERE v = 1 AND k + 1 != 0 "
-        "SETTINGS interactive_delay = 1000, use_query_condition_cache = 0, enable_parallel_replicas = 0, max_rows_to_read = 0"
+        "SELECT count() FROM t_progress_pk_analysis WHERE v = 1 "
+        "SETTINGS interactive_delay = 0, use_query_condition_cache = 0, enable_parallel_replicas = 0, max_rows_to_read = 0"
     )
     connection.send_external_tables([])
 
     # The first `Data` packet is the header, which is sent before the pipeline starts.
-    has_progress = False
+    num_progress = 0
     packet = receive_packet(connection)
     while packet.type != ServerPacketTypes.DATA:
-        has_progress |= packet.type == ServerPacketTypes.PROGRESS
+        num_progress += packet.type == ServerPacketTypes.PROGRESS
         packet = receive_packet(connection)
-    print("progress before the header:", has_progress)
+    # The table has one part, and outside of the search only a few packets are sent per part.
+    print("many progress packets before the header:", num_progress > 10)
 
     rows = []
     while packet.type != ServerPacketTypes.END_OF_STREAM:

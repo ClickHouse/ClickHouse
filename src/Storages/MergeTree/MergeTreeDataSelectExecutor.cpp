@@ -473,6 +473,11 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
 
     for (const auto & part : parts)
     {
+        if (query_status)
+            query_status->checkTimeLimit();
+        if (update_client)
+            update_client();
+
         MarkRanges part_ranges = markRangesFromPKRange(
             part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log,
             /*stop_at_first_match=*/false, query_status, update_client);
