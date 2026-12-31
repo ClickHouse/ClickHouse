@@ -1040,7 +1040,9 @@ void S3ObjectStorage::applyNewSettings(
         || restriction_mode_changed
         || options.force_client_rebuild)
     {
-        auto new_client = getClient(uri, *modified_settings, client_context, for_disk_s3, disk_name);
+        auto new_client = getClient(
+            uri, *modified_settings, client_context, for_disk_s3, disk_name, /*refresh_credentials_callback*/ std::nullopt,
+            options.is_loading_from_existing_metadata, options.force_anonymous_load_fallback);
         client.set(std::move(new_client));
         client_restricts_server_credentials = restricts_now;
     }

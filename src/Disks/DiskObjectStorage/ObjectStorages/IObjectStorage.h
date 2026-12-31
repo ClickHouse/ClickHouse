@@ -588,6 +588,11 @@ public:
         /// Request settings given as explicit arguments of the storage definition, by name. They take priority over the
         /// server config and the endpoint settings, which are re-applied on every call.
         std::map<String, String> explicit_request_settings = {};
+
+        /// A client rebuilt for a table loaded from metadata falls back to an anonymous one like the client built at load
+        /// (see `getClient`).
+        bool is_loading_from_existing_metadata = false;
+        bool force_anonymous_load_fallback = false;
     };
     virtual void applyNewSettings(
         const Poco::Util::AbstractConfiguration & /* config */,
