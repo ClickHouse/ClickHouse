@@ -122,6 +122,8 @@ Every message after that uses the negotiated version to decide which fields are 
 
 A feature is identified by the protocol version that introduced it, and is **active** when the negotiated version is greater than or equal to that number.
 
+One feature is an exception: [`RESET_SESSION`](#reset-session-phase) adds a request that does not change the layout of any message. The client compares this feature's minimum version with the server's version from [`ServerHello`](#serverhello), not with the negotiated version, and the server accepts the request from a client with any version. A client can use it without support for the features of the versions before it.
+
 <Warning>
 When a feature is active, its fields **must** be present on the wire. The protocol is strictly positional, so omitting a feature-gated field corrupts the byte stream for every field that follows.
 </Warning>
@@ -193,6 +195,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | QUERY_PLAN_SERIALIZATION_RANGE | 54502 | ServerHello, Addendum | Both sides send the whole range of the query-plan serialization versions that they can write and read, and the set of the plan formats. ServerHello appends `VarUInt query_plan_serialization_min_version` and `VarUInt query_plan_serialization_formats` at its tail, after `cluster_function_protocol_version` (the maximum version is field 13). Addendum appends `VarUInt query_plan_serialization_min_version`, `VarUInt query_plan_serialization_max_version` and `VarUInt query_plan_serialization_formats` after `parallel_replicas_protocol_version`. The formats are a bitmap: bit N is the plan format with the identifier N, and only bit `0` (`Binary`) is defined. The writer of a plan chooses the highest version in both ranges and a format in both sets, or fails with `NOT_IMPLEMENTED` (code `48`) if there is none. Below this revision a peer sends only its maximum version (the server) or nothing (the client): its minimum version counts as the minimum of the writer, and its formats as `Binary` only. External clients send their range and formats too; a client that never sends a `QueryPlan` packet can send `0`, `0`, `0`. |
 | INTERSERVER_SECRET_V3 | 54503 | ClientHello, Query | Since version 27.1. Each field of the inter-server `auth_hash` is prefixed with its size in decimal and `:`, and `current_roles` is always a field (empty when the list is absent). The `salt` of the initiator starts with `hash_v3:`. A server rejects that salt from a client that declares a lower version, so the versions cannot be lowered on the way to fall back to the previous digest. Below this version both sides compute the previous digest. See [Inter-server authentication](#inter-server-authentication). |
 | CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD | 54512 | Aggregation (two-level buckets) | Since version 27.1. The methods for fixed-width keys and one `String` key also take `Nullable` and `LowCardinality(Nullable)` keys, with a byte of null flags after the fixed-width values; `enable_fixed_and_packed_string_keys_in_aggregation` still switches them. A peer below this revision uses `nullable_prealloc_serialized` for such keys, so exchanging two-level buckets with it would place the same key in different buckets. Both sides fail closed across the boundary, as at 54497: the initiator zeroes the two-level thresholds for a shard below this revision and re-buckets its single-level blocks itself, and a shard answering an initiator below this revision zeroes its own. No native-protocol wire change. |
+| RESET_SESSION                   | 54513   | ResetSession packet    | Adds the [`ResetSession`](#resetsession) client packet (type 16). Gated on the **server's** version from ServerHello, not on the negotiated version: the server accepts the packet from a client with any version. No other message changes. See [Reset session phase](#reset-session-phase). |
 
 ## Packet envelope {#packet-envelope}
 
@@ -267,6 +270,7 @@ stateDiagram-v2
     READING_RESPONSE --> READY: EndOfStream / Exception
     READY --> READY: Ping / Pong, TablesStatusRequest / TablesStatusResponse
     READING_RESPONSE --> READING_RESPONSE: query input (Data / Scalar / QueryPlan) / Ping / Cancel
+    READY --> READY: ResetSession / EndOfStream or Exception
 
     HANDSHAKE --> Terminated: handshake error
     READY --> Terminated: protocol violation / I/O error
@@ -280,7 +284,7 @@ The happy path runs straight down — `HANDSHAKE → READY → READING_RESPONSE 
 | State              | Description |
 |--------------------|-------------|
 | `HANDSHAKE`        | Initial state after the TCP connection opens. Only [handshake](#handshake-phase) messages are valid. Transitions to `READY` on success or terminates on failure. |
-| `READY`            | Idle. The client may send [Ping](#ping-phase), [Query](#query-phase), `TablesStatusRequest` (5), or close. A `TablesStatusRequest` is answered with a `TablesStatusResponse` (9) and leaves the connection in `READY`; its body is not specified on this page. A `Cancel` (3) with no query running is ignored. The connection may stay in `READY` indefinitely (subject to `idle_connection_timeout`, see [connection limits](#connection-limits)). Any other packet here — for example `Hello` (0), `Data` (2), `Scalar` (7), `IgnoredPartUUIDs` (8), or `QueryPlan` (13) — is a protocol violation: the server terminates the connection without decoding the packet body, and without sending an `Exception` packet first. Because the body is left unread, the client may observe a TCP reset rather than an orderly close. See [Protocol violations](#protocol-violations). |
+| `READY`            | Idle. The client may send [Ping](#ping-phase), [ResetSession](#reset-session-phase), [Query](#query-phase), `TablesStatusRequest` (5), or close. A `TablesStatusRequest` is answered with a `TablesStatusResponse` (9) and leaves the connection in `READY`; its body is not specified on this page. A `Cancel` (3) with no query running is ignored. The connection may stay in `READY` indefinitely (subject to `idle_connection_timeout`, see [connection limits](#connection-limits)). Any other packet here — for example `Hello` (0), `Data` (2), `Scalar` (7), `IgnoredPartUUIDs` (8), or `QueryPlan` (13) — is a protocol violation: the server terminates the connection without decoding the packet body, and without sending an `Exception` packet first. Because the body is left unread, the client may observe a TCP reset rather than an orderly close. See [Protocol violations](#protocol-violations). |
 | `READING_RESPONSE` | Entered when the client sends a Query. The query may first need input from the client: the external-table and `input()` blocks, the [INSERT](#insert-phase) row stream, the [QueryPlan](#queryplan) packet that follows a `Query` with `stage = QueryPlan`, and the [DataflowStatistics](#dataflowstatistics) packet are all sent here as `Data` (2), `Scalar` (7), `QueryPlan` (13), and `DataflowStatistics` (15) packets, each terminated as described in its phase. While the server is still reading that input the client may also send `Ping` (4); after it, while the server streams the result, only `Cancel` (3, no body) is accepted, plus — during distributed execution — the answers to the server's read-task requests (not specified on this page). `Cancel` is accepted in both parts. The client must fully drain the server's response stream before returning to `READY`. Any other packet is a protocol violation, see [Protocol violations](#protocol-violations). |
 | Terminated         | No longer usable. The client must open a new TCP connection and restart the handshake. |
 
@@ -349,6 +353,61 @@ sequenceDiagram
    | `Pong` (4)            | Liveness confirmed. Return to `READY`. |
    | `Exception` (2)       | Decode [`Exception`](#exception) and return as error. |
    | anything else         | Protocol violation. |
+
+### Reset session phase {#reset-session-phase}
+
+Returns the session to its state right after the handshake, without a new TCP connection. A connection pool can use it to clean a connection before it gives the connection to the next user. Reusing the connection avoids the extra TCP and TLS handshake round trips and reduces socket churn under frequent pool reuse. The client sends it only if the server's version from [`ServerHello`](#serverhello) is `54513` or more ([`RESET_SESSION`](#feature-table)). An older server terminates the connection when it receives an unknown packet type.
+
+Starting from `READY`, the flow is:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant S as Server
+
+    C->>S: ResetSession (0x10)
+    alt success
+        S->>C: EndOfStream (0x05)
+    else error
+        S->>C: Exception
+    end
+```
+
+1. The client sends [`ResetSession`](#resetsession).
+2. The client reads the response:
+
+   | Packet type           | Action |
+   |-----------------------|--------|
+   | `EndOfStream` (5)     | The session is reset. Return to `READY`. |
+   | `Exception` (2)       | Decode [`Exception`](#exception) and return as error. The session did not change. Return to `READY`, except for `USER_EXPIRED`, after which the server closes the connection. |
+   | anything else         | Protocol violation. |
+
+A reset makes a fresh session context for the existing authenticated connection. It keeps the authentication method's grants and expiry, external roles, and the external authentication response from login; it does not authenticate again. The server rebuilds the session from the current local access control data:
+
+- The user is the authenticated user.
+- The settings, settings profiles, constraints and current roles are those of the user, with the settings that an external authentication server returned at login.
+- The current database is the database from [`ClientHello`](#clienthello). If `ClientHello` had no database, it is the default database of the user.
+- Temporary tables, query parameters and in-memory backups (`BACKUP ... TO Memory`) are dropped.
+- The connection data (client name and version, address, quota key) does not change.
+
+The reset fails, and the session does not change, in these cases:
+
+- The session is inside a transaction (`INVALID_TRANSACTION`). The client must send `COMMIT` or `ROLLBACK` first.
+- The database from `ClientHello` does not exist any more, or the constraints of the user do not allow it. A new connection with the same `ClientHello` fails in the same way.
+- The authentication method of the user has expired (`USER_EXPIRED`).
+- The session runs as another user after `EXECUTE AS` (`ACCESS_DENIED`). After `EXECUTE AS` back to the authenticated user, the session can be reset.
+- The session changed `readonly` to a value other than `0`, or `allow_ddl` to `0`, and the reset would change it back (`ACCESS_DENIED`). A user whose own settings have these values can reset the session.
+
+SQL cannot undo `EXECUTE AS`, `readonly` and `allow_ddl = 0`, so a session can use them to drop rights before it runs less trusted SQL. A reset does not give these rights back: the client must open a new connection, which needs the credentials of the user. Constraints that `SET profile` added to the session are not checked, and a reset removes them. A SQL statement cannot send `ResetSession`: only the client that owns the connection can reset the session. A proxy that forwards the packets of a less trusted client on its own connection must not forward `ResetSession`.
+
+If `system.session_log` is enabled, each successful reset adds a row with the type `SessionReset` and the `auth_id` of the login.
+
+A pool must wait for `EndOfStream` before reusing the connection as clean. An `Exception` can leave the previous session state intact; discard the connection if cleanup cannot be completed.
+
+The server does not send its settings again. A client that applies the server settings from [`ServerHello`](#serverhello) (`SERVER_SETTINGS`) keeps the values that it received at login.
+
+`ResetSession` is valid only in `READY`. If the server receives it during a query, while it reads the data of the query or while it runs the query, it cancels the query, sends an `Exception` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection.
 
 ### Query phase {#query-phase}
 
@@ -469,11 +528,11 @@ A client packet that cannot appear at the current point of the exchange is a pro
 
 | Connection state                                      | Violating client packets | Server response |
 |-------------------------------------------------------|--------------------------|-----------------|
-| `READY` (waiting for a `Query`, `Ping`, or `TablesStatusRequest`) | Any packet other than `Query` (1), `Ping` (4), `TablesStatusRequest` (5), and `Cancel` (3), which is ignored here — for example `Hello` (0), `Data` (2), `Scalar` (7), `IgnoredPartUUIDs` (8), or `QueryPlan` (13) | Terminates the connection. No `Exception` packet is sent, because the peer has not necessarily authenticated yet — in the [inter-server secret](#inter-server-secret) mode authentication happens only while the `Query` packet is being read. |
-| Reading the query's input (after `Query`, before the end-of-data marker or the end of an `INSERT` row stream) | `Hello` (0), `Query` (1), `TablesStatusRequest` (5), `IgnoredPartUUIDs` (8), a `QueryPlan` (13) that is out of place — one that does not follow a `Query` with `stage = QueryPlan`, or a second one for the same query — and a `DataflowStatistics` (15) that is out of place — one on a query that is not a parallel-replicas follower's (`collaborate_with_initiator` unset in its `ClientInfo`), or from a client whose parallel-replicas version is below `10` | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection. |
-| Executing the query (after its input has ended)      | Any packet other than `Cancel` (3), `IgnoredPartUUIDs` (8), and the inter-server read-task replies described in the next row, including a late `QueryPlan` (13) or `DataflowStatistics` (15) | Terminates the connection without an `Exception` packet, as for an unknown packet-type code. |
+| `READY` (waiting for a `Query`, `Ping`, `TablesStatusRequest`, or `ResetSession`) | Any packet other than `Query` (1), `Ping` (4), `TablesStatusRequest` (5), `ResetSession` (16), and `Cancel` (3), which is ignored here — for example `Hello` (0), `Data` (2), `Scalar` (7), `IgnoredPartUUIDs` (8), or `QueryPlan` (13) | Terminates the connection. No `Exception` packet is sent, because the peer has not necessarily authenticated yet — in the [inter-server secret](#inter-server-secret) mode authentication happens only while the `Query` packet is being read. |
+| Reading the query's input (after `Query`, before the end-of-data marker or the end of an `INSERT` row stream) | `Hello` (0), `Query` (1), `TablesStatusRequest` (5), `IgnoredPartUUIDs` (8), `ResetSession` (16), a `QueryPlan` (13) that is out of place — one that does not follow a `Query` with `stage = QueryPlan`, or a second one for the same query — and a `DataflowStatistics` (15) that is out of place — one on a query that is not a parallel-replicas follower's (`collaborate_with_initiator` unset in its `ClientInfo`), or from a client whose parallel-replicas version is below `10` | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection. |
+| Executing the query (after its input has ended)      | Any packet other than `Cancel` (3), `IgnoredPartUUIDs` (8), `ResetSession` (16), and the inter-server read-task replies described in the next row, including a late `QueryPlan` (13) or `DataflowStatistics` (15) | Terminates the connection without an `Exception` packet, as for an unknown packet-type code. |
 | Executing a distributed query, while the server waits for a reply to its own request | Any packet other than `Cancel` (3) and the requested reply: `ReadTaskResponse` (9) after a `ReadTaskRequest`, `MergeTreeReadTaskResponse` (10) after a `MergeTreeReadTaskRequest`, or [`MergeTreeAllRangesAnnouncementResponse`](#mergetreeallrangesannouncementresponse) (14) after a `MergeTreeAllRangesAnnouncement` that expects one. These replies are inter-server only and are accepted only while their request is outstanding; at any other point they fall under the previous row. | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection. |
-| Executing the query (after its input has ended)      | `IgnoredPartUUIDs` (8) | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection, as while reading the query's input. |
+| Executing the query (after its input has ended)      | `IgnoredPartUUIDs` (8) or `ResetSession` (16) | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection, as while reading the query's input. |
 | Any state                                             | An unknown packet-type code | Terminates the connection. |
 
 The `Exception` in the second row is sent only while the query is still live. Once a query has failed, the server keeps reading its remaining input to discard it (see the paragraph above on a failed `INSERT`), and a violating packet arriving during that discard is rejected the same way but silently: the connection is closed without a further `Exception`, so the client sees only the original query's exception, and only if that had already been flushed to it. The same applies to a query run with `run_query_in_background = 1` that finished before reading all of its input: the server sends `EndOfStream` first and then discards the remaining input, and a violation during that discard closes the connection without an `Exception` after `EndOfStream`.
@@ -575,6 +634,10 @@ Client → Server. No body — the packet is a single byte `0x04` before chunked
 ### Pong (packet type 4) {#pong}
 
 Server → Client. No body — the packet is a single byte `0x04` before chunked framing; when chunking is negotiated the byte becomes the one-byte payload of a chunk (see [chunked framing](#chunked-framing)).
+
+### ResetSession (packet type 16) {#resetsession}
+
+Client → Server. No body — the packet is a single byte `0x10` before chunked framing; when chunking is negotiated the byte becomes the one-byte payload of a chunk (see [chunked framing](#chunked-framing)). The server replies with `EndOfStream` (5) or `Exception` (2). See [Reset session phase](#reset-session-phase).
 
 ### Exception (packet type 2) {#exception}
 
@@ -1012,6 +1075,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 13   | QueryPlan                 | [QueryPlan](#queryplan) | Query plan |
 | 14   | MergeTreeAllRangesAnnouncementResponse | [MergeTreeAllRangesAnnouncementResponse](#mergetreeallrangesannouncementresponse) | Initiator's reply to a follower's [`MergeTreeAllRangesAnnouncement`](#packet-type-reference) (gated on `parallel_replicas_protocol_version ≥ 8` — see [VERSIONED_PARALLEL_REPLICAS_PROTOCOL](#feature-table)). Inter-server only — external clients never send. |
 | 15   | DataflowStatistics        | [DataflowStatistics](#dataflowstatistics) | Statistics automatic parallel replicas chose parallel replicas on (gated on `parallel_replicas_protocol_version ≥ 10`). Inter-server only — external clients never send. |
+| 16   | ResetSession              | [ResetSession](#resetsession) | Return the session to its state after the handshake (gated on the server's version — see [RESET_SESSION](#feature-table)) |
 
 ### Server → Client {#server-to-client}
 

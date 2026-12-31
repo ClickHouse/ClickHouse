@@ -480,18 +480,7 @@ void TCPHandler::runImpl()
             /// So it's better to update the connection settings for flexibility.
             extractConnectionSettingsFromContext(session->sessionContext());
 
-            /// When connecting, the default database could be specified.
-            if (!default_database.empty())
-            {
-                /// `database` is a real setting, so enforce its constraints on the connect-time
-                /// database too: a profile that makes `database` `const` or restricts its values
-                /// must reject a database chosen in the connection handshake consistently with
-                /// `USE`, `SET database = ...` and the HTTP `?database=...` parameter.
-                SettingsChanges database_change;
-                database_change.setSetting("database", default_database);
-                session->sessionContext()->checkSettingsConstraints(database_change, SettingSource::QUERY);
-                session->sessionContext()->setCurrentDatabase(default_database);
-            }
+            Session::applyHandshakeDatabase(session->sessionContext(), default_database);
         }
     }
     catch (const Exception & e) /// Typical for an incorrect username, password, or address.
@@ -1334,6 +1323,36 @@ void TCPHandler::logQueryDuration(QueryState & state)
 }
 
 
+void TCPHandler::processResetSession()
+{
+    /// In interserver mode queries are executed without a session context.
+    if (is_interserver_mode)
+        throwUnexpectedPacket(Protocol::Client::ResetSession);
+
+    try
+    {
+        session->resetSessionContext(default_database);
+    }
+    catch (const Exception & e)
+    {
+        LOG_DEBUG(log, "Cannot reset the session: {}", e.message());
+        sendException(e, send_exception_with_stack_trace);
+
+        /// An expired user cannot run more queries on this connection, so close it, as `runImpl` does.
+        if (e.code() == ErrorCodes::USER_EXPIRED)
+            throw;
+        return;
+    }
+
+    /// The timeouts of the connection come from the settings, which the reset changed.
+    extractConnectionSettingsFromContext(session->sessionContext());
+
+    writeVarUInt(Protocol::Server::EndOfStream, *out);
+    out->finishChunk();
+    out->sync();
+}
+
+
 void TCPHandler::extractConnectionSettingsFromContext(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -1383,6 +1402,10 @@ bool TCPHandler::receivePacketsExpectQuery(std::shared_ptr<QueryState> & state)
 
         case Protocol::Client::TablesStatusRequest:
             processTablesStatusRequest();
+            return false;
+
+        case Protocol::Client::ResetSession:
+            processResetSession();
             return false;
 
         case Protocol::Client::IgnoredPartUUIDs:
@@ -1456,6 +1479,7 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExe
             case Protocol::Client::Query:
             case Protocol::Client::Hello:
             case Protocol::Client::TablesStatusRequest:
+            case Protocol::Client::ResetSession:
                 throwUnexpectedPacket(packet_type);
 
             case Protocol::Client::IgnoredPartUUIDs:
@@ -3451,6 +3475,9 @@ void TCPHandler::receivePacketsExpectCancel(QueryState & state, bool force)
 
                 case Protocol::Client::IgnoredPartUUIDs:
                     processObsoleteIgnoredPartUUIDs();
+
+                case Protocol::Client::ResetSession:
+                    throwUnexpectedPacket(packet_type);
 
                 default:
                     throw NetException(ErrorCodes::UNKNOWN_PACKET_FROM_CLIENT, "Unknown packet from client {}", toString(packet_type));

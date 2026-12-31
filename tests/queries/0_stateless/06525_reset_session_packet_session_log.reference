@@ -1,0 +1,3 @@
+LoginSuccess TCP 1111
+SessionReset TCP 2222
+same auth_id: True

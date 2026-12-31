@@ -92,6 +92,9 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             **USER_RESPONSES,
             **PROFILE_USER_RESPONSES,
             **BAD_VALUE_USER_RESPONSES,
+            "reset_profile_user": {
+                "settings": {"profile": "'reset_auth_profile'", "auth_num": "UInt64_15"}
+            },
             JSON_VALUES_USER: {
                 "settings": {
                     **{key: value for key, (value, _) in JSON_VALUES.items()},

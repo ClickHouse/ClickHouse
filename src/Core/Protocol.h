@@ -141,7 +141,10 @@ namespace Protocol
             DataflowStatistics = 15,        /// The statistics automatic parallel replicas chose parallel replicas on,
                                             /// sent by the initiator to each replica along with the query.
 
-            MAX = DataflowStatistics,
+            ResetSession = 16,              /// Return the session to its state right after authentication.
+                                            /// Allowed between queries. The server replies with EndOfStream or Exception.
+
+            MAX = ResetSession,
         };
 
         /// See the note on Server::toString: returns the numeric value for out-of-range packets.

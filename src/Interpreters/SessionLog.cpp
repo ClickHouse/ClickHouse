@@ -70,6 +70,37 @@ void fillCertificateInfo(SessionLogElement & log_entry, const std::optional<Clie
     log_entry.certificate_not_after = certificate_info->not_after;
 }
 
+/// Fills the user, and the roles, profiles and settings that the session starts with.
+void fillUserAndSettings(
+    SessionLogElement & log_entry,
+    const Settings & settings,
+    const ContextAccessPtr & access,
+    const UserPtr & login_user,
+    const AuthenticationData & user_authenticated_with)
+{
+    if (login_user)
+    {
+        log_entry.user = login_user->getName();
+        log_entry.user_identified_with = user_authenticated_with.getType();
+    }
+
+    log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
+
+    if (const auto roles_info = access->getRolesInfo())
+        log_entry.roles = roles_info->getCurrentRolesNames();
+
+    if (const auto profile_info = access->getDefaultProfileInfo())
+        log_entry.profiles = profile_info->getProfileNames();
+
+    SettingsChanges changes = settings.changes();
+    for (const auto & change : changes)
+    {
+        String value = Settings::valueToStringUtil(change.name, change.value);
+        CoreSettings::maskSettingValue(change.name, change.value, value);
+        log_entry.settings.emplace_back(change.name, value);
+    }
+}
+
 }
 
 namespace DB
@@ -82,7 +113,8 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
         {
             {"LoginFailure",           static_cast<Int8>(SESSION_LOGIN_FAILURE)},
             {"LoginSuccess",           static_cast<Int8>(SESSION_LOGIN_SUCCESS)},
-            {"Logout",                 static_cast<Int8>(SESSION_LOGOUT)}
+            {"Logout",                 static_cast<Int8>(SESSION_LOGOUT)},
+            {"SessionReset",           static_cast<Int8>(SESSION_RESET)}
         });
 
 #define AUTH_TYPE_NAME_AND_VALUE(v) std::make_pair(toString(v), static_cast<Int8>(v))
@@ -125,7 +157,8 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
         {"type", std::move(event_type), "Login/logout result. Possible values: "
             "LoginFailure — Login error. "
             "LoginSuccess — Successful login. "
-            "Logout — Logout from the system."},
+            "Logout — Logout from the system. "
+            "SessionReset — The client returned the session to its state after the login with the `ResetSession` packet of the native protocol."},
         {"auth_id", make_intrusive<DataTypeUUID>(), "Authentication ID, which is a UUID that is automatically generated each time user logins."},
         {"session_id", make_intrusive<DataTypeString>(), "Session ID that is passed by client via HTTP interface."},
         {"event_date", make_intrusive<DataTypeDate>(), "Login/logout date."},
@@ -185,7 +218,7 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
 
 void SessionLogElement::appendToBlock(MutableColumns & columns) const
 {
-    chassert(type >= SESSION_LOGIN_FAILURE && type <= SESSION_LOGOUT);
+    chassert(type >= SESSION_LOGIN_FAILURE && type <= SESSION_RESET);
     chassert(
         !user_identified_with
         || (*user_identified_with >= AuthenticationType::NO_PASSWORD && *user_identified_with < AuthenticationType::MAX));
@@ -316,29 +349,9 @@ void SessionLog::addLoginSuccess(const UUID & auth_id,
         log_entry.client_info = client_info;
         fillCertificateInfo(log_entry, certificate_info);
 
-        if (login_user)
-        {
-            log_entry.user = login_user->getName();
-            log_entry.user_identified_with = user_authenticated_with.getType();
-        }
-
-        log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
+        fillUserAndSettings(log_entry, settings, access, login_user, user_authenticated_with);
 
         log_entry.session_id = session_id;
-
-        if (const auto roles_info = access->getRolesInfo())
-            log_entry.roles = roles_info->getCurrentRolesNames();
-
-        if (const auto profile_info = access->getDefaultProfileInfo())
-            log_entry.profiles = profile_info->getProfileNames();
-
-        SettingsChanges changes = settings.changes();
-        for (const auto & change : changes)
-        {
-            String value = Settings::valueToStringUtil(change.name, change.value);
-            CoreSettings::maskSettingValue(change.name, change.value, value);
-            log_entry.settings.emplace_back(change.name, value);
-        }
     });
 }
 
@@ -384,6 +397,27 @@ void SessionLog::addLogOut(
         log_entry.external_auth_server = user_authenticated_with.getLDAPServerName();
         log_entry.client_info = client_info;
         fillCertificateInfo(log_entry, certificate_info);
+    });
+}
+
+void SessionLog::addReset(
+    const UUID & auth_id,
+    const Settings & settings,
+    const ContextAccessPtr & access,
+    const ClientInfo & client_info,
+    const UserPtr & login_user,
+    const AuthenticationData & user_authenticated_with,
+    const std::optional<ClientCertificateInfo> & certificate_info)
+{
+    add([&](SessionLogElement & log_entry)
+    {
+        log_entry.auth_id = auth_id;
+        log_entry.type = SESSION_RESET;
+        std::tie(log_entry.event_time, log_entry.event_time_microseconds) = eventTime();
+
+        log_entry.client_info = client_info;
+        fillCertificateInfo(log_entry, certificate_info);
+        fillUserAndSettings(log_entry, settings, access, login_user, user_authenticated_with);
     });
 }
 

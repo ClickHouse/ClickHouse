@@ -18,6 +18,7 @@ enum SessionLogElementType : int8_t
     SESSION_LOGIN_FAILURE = 0,
     SESSION_LOGIN_SUCCESS = 1,
     SESSION_LOGOUT = 2,
+    SESSION_RESET = 3,
 };
 
 class ContextAccess;
@@ -31,6 +32,7 @@ class AuthenticationData;
   *  Allows to log information about user sessions:
   * - auth attempts, auth result, auth method, etc.
   * - log out events
+  * - resets of the session by the `ResetSession` packet of the native protocol
   */
 struct SessionLogElement
 {
@@ -96,6 +98,16 @@ public:
         const UserPtr & login_user,
         const AuthenticationData & user_authenticated_with,
         const ClientInfo & client_info,
+        const std::optional<ClientCertificateInfo> & certificate_info = {});
+
+    /// `settings` and `access` are those of the session after the reset.
+    void addReset(
+        const UUID & auth_id,
+        const Settings & settings,
+        const ContextAccessPtr & access,
+        const ClientInfo & client_info,
+        const UserPtr & login_user,
+        const AuthenticationData & user_authenticated_with,
         const std::optional<ClientCertificateInfo> & certificate_info = {});
 };
 

@@ -352,6 +352,10 @@ private:
 
     void processTablesStatusRequest();
 
+    /// Handles the `ResetSession` packet: replaces the session context with a new one, made as at login,
+    /// and replies with `EndOfStream`. On failure, replies with `Exception` and keeps the session unchanged.
+    void processResetSession();
+
     void sendHello();
     void sendData(QueryState & state, const Block & block); /// Write a block to the network.
     static void sendLogData(QueryState & state, const Block & block, std::shared_ptr<TCPHandlerPocoChunkedWriter> out, UInt32 client_tcp_protocol_version);

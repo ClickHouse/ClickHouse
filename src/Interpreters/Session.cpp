@@ -37,8 +37,10 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_ddl;
     extern const SettingsUInt64 max_sessions_for_user;
     extern const SettingsBool push_external_roles_in_interserver_queries;
+    extern const SettingsUInt64 readonly;
 }
 
 namespace ErrorCodes
@@ -48,6 +50,7 @@ namespace ErrorCodes
     extern const int SESSION_IS_LOCKED;
     extern const int USER_EXPIRED;
     extern const int ACCESS_DENIED;
+    extern const int INVALID_TRANSACTION;
 }
 
 
@@ -625,17 +628,10 @@ ContextMutablePtr Session::makeSessionContext()
 
     LOG_DEBUG(log, "Creating session context with user_id: {}",
             toString(*user_id));
-    /// Make a new session context.
-    ContextMutablePtr new_session_context;
-    new_session_context = Context::createCopy(global_context);
-    new_session_context->makeSessionContext();
 
-    /// Copy prepared client info to the new session context.
-    new_session_context->setClientInfo(*prepared_client_info);
+    /// Make a new session context with the prepared client info.
+    ContextMutablePtr new_session_context = createSessionContextForUser(*prepared_client_info);
     prepared_client_info.reset();
-
-    /// Set user information for the new context: current profiles, roles, access rights.
-    new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
 
     /// Session context is ready.
     session_context = new_session_context;
@@ -646,13 +642,111 @@ ContextMutablePtr Session::makeSessionContext()
         {},
         session_context->getSettingsRef()[Setting::max_sessions_for_user]);
 
-    // Use QUERY source as for SET query for a session
-    session_context->checkSettingsConstraints(settings_from_auth_server, SettingSource::QUERY);
-    session_context->applySettingsChanges(settings_from_auth_server);
+    applySettingsFromAuthServer(session_context);
 
     recordLoginSuccess(session_context);
 
     return session_context;
+}
+
+void Session::resetSessionContext(const String & handshake_database)
+{
+    if (!session_context)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Session context must exist to be reset");
+    if (named_session)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Named session context cannot be reset");
+    if (!user_id)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Session context must be reset after authentication");
+
+    /// The caller must end the transaction first, so that it is not rolled back without notice.
+    if (session_context->getCurrentTransaction())
+        throw Exception(ErrorCodes::INVALID_TRANSACTION,
+            "Cannot reset the session inside a transaction. Run `COMMIT` or `ROLLBACK` first");
+
+    checkIfUserIsStillValid();
+
+    /// SQL cannot undo `EXECUTE AS`, `readonly` and `allow_ddl = 0`. A session can use them to drop rights
+    /// before it runs less trusted SQL, so a reset must not give these rights back.
+    if (session_context->getUserID() != user_id)
+    {
+        const auto & current_client_info = session_context->getClientInfo();
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot reset the session while it runs as user {} after `EXECUTE AS`. "
+            "Only a session that runs as the authenticated user {} can be reset. Open a new connection",
+            current_client_info.current_user, current_client_info.authenticated_user);
+    }
+
+    LOG_DEBUG(log, "{} Resetting session context, user_id: {}", toString(auth_id), toString(*user_id));
+
+    ContextMutablePtr new_session_context = createSessionContextForUser(session_context->getClientInfo());
+    applySettingsFromAuthServer(new_session_context);
+
+    const auto & old_settings = session_context->getSettingsRef();
+    const auto & new_settings = new_session_context->getSettingsRef();
+    const UInt64 old_readonly = old_settings[Setting::readonly].value;
+    const UInt64 new_readonly = new_settings[Setting::readonly].value;
+    if (old_readonly && old_readonly != new_readonly)
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot reset the session, because it would change `readonly` from {} to {}. Open a new connection",
+            old_readonly, new_readonly);
+    if (!old_settings[Setting::allow_ddl].value && new_settings[Setting::allow_ddl].value)
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot reset the session, because it would change `allow_ddl` from 0 to 1. Open a new connection");
+
+    applyHandshakeDatabase(new_session_context, handshake_database);
+
+    /// Everything that can throw is done before the new context replaces the current one.
+    auto new_user = new_session_context->getUser();
+    if (auto session_log = getSessionLog())
+        session_log->addReset(auth_id,
+                              new_session_context->getSettingsRef(),
+                              new_session_context->getAccess()->getAccess(),
+                              new_session_context->getClientInfo(),
+                              new_user,
+                              user_authenticated_with,
+                              certificate_info);
+
+    /// The user ID does not change, so the session tracker handle stays valid.
+    /// The old context is destroyed at the end of the scope, together with its temporary tables.
+    session_context.swap(new_session_context);
+    user.swap(new_user);
+}
+
+void Session::applyHandshakeDatabase(const ContextMutablePtr & context, const String & database)
+{
+    if (database.empty())
+        return;
+
+    /// `database` is a real setting, so enforce its constraints on the connect-time
+    /// database too: a profile that makes `database` `const` or restricts its values
+    /// must reject a database chosen in the connection handshake consistently with
+    /// `USE`, `SET database = ...` and the HTTP `?database=...` parameter.
+    SettingsChanges database_change;
+    database_change.setSetting("database", database);
+    context->checkSettingsConstraints(database_change, SettingSource::QUERY);
+    context->setCurrentDatabase(database);
+}
+
+ContextMutablePtr Session::createSessionContextForUser(const ClientInfo & client_info) const
+{
+    ContextMutablePtr new_session_context = Context::createCopy(global_context);
+    new_session_context->makeSessionContext();
+    new_session_context->setClientInfo(client_info);
+
+    /// Set user information for the new context: current profiles, roles, access rights.
+    new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+
+    return new_session_context;
+}
+
+void Session::applySettingsFromAuthServer(const ContextMutablePtr & context) const
+{
+    /// The check removes the settings that keep their current value from the list. A reset needs the full list,
+    /// because the profile of the user can have other values by then.
+    SettingsChanges changes = settings_from_auth_server;
+    // Use QUERY source as for SET query for a session
+    context->checkSettingsConstraints(changes, SettingSource::QUERY);
+    context->applySettingsChanges(changes);
 }
 
 ContextMutablePtr Session::makeSessionContext(const String & session_name_, std::chrono::steady_clock::duration timeout_, bool session_check_)
