@@ -1,0 +1,465 @@
+-- patch_parts_version = v1, merged = False
+deferred column	lazy 1	1
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+deferred column	lazy 0	0
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+filter column, WHERE	lazy 1	1
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, WHERE	lazy 0	0
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, PREWHERE	lazy 1	1
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+filter column, PREWHERE	lazy 0	0
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+sorting column	lazy 1	1
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+sorting column	lazy 0	0
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+block columns	lazy 1	1
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+block columns	lazy 0	0
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+lightweight delete	lazy 1	1
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+lightweight delete	lazy 0	0
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+many rows	lazy 1	1
+700	14448062933541450933
+many rows	lazy 0	0
+700	14448062933541450933
+missing column	lazy 1	1
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+missing column	lazy 0	0
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+mutation on the fly	lazy 1	1
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+mutation on the fly	lazy 0	0
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+-- patch_parts_version = v1, merged = True
+deferred column	lazy 1	1
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+deferred column	lazy 0	0
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+filter column, WHERE	lazy 1	1
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, WHERE	lazy 0	0
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, PREWHERE	lazy 1	1
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+filter column, PREWHERE	lazy 0	0
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+sorting column	lazy 1	1
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+sorting column	lazy 0	0
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+block columns	lazy 1	1
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+block columns	lazy 0	0
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+lightweight delete	lazy 1	1
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+lightweight delete	lazy 0	0
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+many rows	lazy 1	1
+700	14448062933541450933
+many rows	lazy 0	0
+700	14448062933541450933
+missing column	lazy 1	1
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+missing column	lazy 0	0
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+mutation on the fly	lazy 1	1
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+mutation on the fly	lazy 0	0
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+-- patch_parts_version = v2, merged = False
+deferred column	lazy 1	1
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+deferred column	lazy 0	0
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+filter column, WHERE	lazy 1	1
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, WHERE	lazy 0	0
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, PREWHERE	lazy 1	1
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+filter column, PREWHERE	lazy 0	0
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+sorting column	lazy 1	1
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+sorting column	lazy 0	0
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+block columns	lazy 1	1
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+block columns	lazy 0	0
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+lightweight delete	lazy 1	1
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+lightweight delete	lazy 0	0
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+many rows	lazy 1	1
+700	14448062933541450933
+many rows	lazy 0	0
+700	14448062933541450933
+missing column	lazy 1	1
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+missing column	lazy 0	0
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+mutation on the fly	lazy 1	1
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+mutation on the fly	lazy 0	0
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+-- patch_parts_version = v2, merged = True
+deferred column	lazy 1	1
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+deferred column	lazy 0	0
+0	second_0	[0,0]
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+filter column, WHERE	lazy 1	1
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, WHERE	lazy 0	0
+4	7	second_883	[883,883]
+5	7	v603	[603]
+6	2	first_323	[323]
+7	1	v43	[43]
+8	2	second_1766	[1766,1766]
+9	1	v1486	[1486]
+filter column, PREWHERE	lazy 1	1
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+filter column, PREWHERE	lazy 0	0
+4	second_883	[883,883]
+5	v603	[603]
+6	first_323	[323]
+7	v43	[43]
+8	second_1766	[1766,1766]
+9	v1486	[1486]
+sorting column	lazy 1	1
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+sorting column	lazy 0	0
+6500	first_1500	[1500]
+5010	v10	[10]
+2002	first_280	[280]
+2001	v560	[560]
+block columns	lazy 1	1
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+block columns	lazy 0	0
+0	0	0	second_0
+1	1	723	v1723
+2	1	443	first_1443
+3	1	163	v1163
+4	0	883	second_883
+5	0	603	v603
+lightweight delete	lazy 1	1
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+lightweight delete	lazy 0	0
+1	v1723	[1723]
+2	first_1443	[1443]
+3	v1163	[1163]
+4	second_883	[883,883]
+5	v603	[603]
+8	second_1766	[1766,1766]
+many rows	lazy 1	1
+700	14448062933541450933
+many rows	lazy 0	0
+700	14448062933541450933
+missing column	lazy 1	1
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+missing column	lazy 0	0
+1	def_v1723
+2	def_first_1443
+3	def_v1163
+4	def_second_883
+5	def_v603
+8	def_second_1766
+mutation on the fly	lazy 1	1
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+mutation on the fly	lazy 0	0
+1	v1723_mutated	[1723]
+2	first_1443_mutated	[1443]
+3	v1163_mutated_patched	[1163]
+4	second_883_mutated_patched	[883,883]
+5	v603_patched	[603]
+8	second_1766	[1766,1766]
+-- FINAL
+final	lazy 1	1
+99	new99
+98	patched_new98
+97	new97
+96	patched_new96
+95	new95
+final	lazy 0	0
+99	new99
+98	patched_new98
+97	new97
+96	patched_new96
+95	new95

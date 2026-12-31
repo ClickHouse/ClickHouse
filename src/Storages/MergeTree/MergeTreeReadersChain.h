@@ -61,13 +61,15 @@ public:
 
 private:
     /// Executes actions required before PREWHERE, such as alter conversions and filling defaults.
+    /// `patch_ranges` is set only for the step at `patches_reader_index`, which reads the patches.
     void executeActionsBeforePrewhere(
         ReadResult & result,
         Columns & read_columns,
         MergeTreeRangeReader & range_reader,
         const Block & previous_header,
         const NameSet & previous_step_columns,
-        size_t num_read_rows) const;
+        size_t num_read_rows,
+        std::vector<MarkRanges> * patch_ranges);
 
     /// Evaluates default expressions for columns that are absent in part.
     void evaluateMissingDefaults(
@@ -83,11 +85,19 @@ private:
         bool is_last_reader,
         bool keep_additional_columns);
 
-    void readPatches(const Block & result_header, std::vector<MarkRanges> & patch_ranges, ReadResult & read_result);
+    /// Reads the patches for the rows of the current step. `read_columns` are the columns of the step, already filtered
+    /// to `read_result.num_rows` rows. Columns absent in the part are null in it if `has_missing_columns` is set.
+    void readPatches(
+        MergeTreeRangeReader & range_reader,
+        std::vector<MarkRanges> & patch_ranges,
+        ReadResult & read_result,
+        Columns & read_columns,
+        bool has_missing_columns);
 
     /// Materializes the sort-key result columns of MergeOnKey patches.
     /// Returns the main block used for key comparisons.
-    Block executeSortingKeyExpressions(const Block & result_header, ReadResult & read_result);
+    Block executeSortingKeyExpressions(
+        MergeTreeRangeReader & range_reader, ReadResult & read_result, Columns & read_columns, bool has_missing_columns) const;
 
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
@@ -109,6 +119,10 @@ private:
     std::vector<IMergeTreeReader *> columns_cache_readers;
     MergeTreePatchReaders patch_readers;
     std::vector<std::deque<PatchReadResultPtr>> patches_results;
+
+    /// Index in `range_readers` of the first reader that reads columns, not only a filter. `addPatchPartsColumns` adds
+    /// the key columns of the patches to the step of this reader, so patches can be read only when it has read them.
+    size_t patches_reader_index = 0;
 
     /// For every reader, the names of the columns produced by the previous steps of the chain.
     /// They don't change between blocks, so they are collected once.
