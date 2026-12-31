@@ -19,6 +19,7 @@
 #include <base/scope_guard.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ServerOwnedMemory.h>
@@ -398,6 +399,15 @@ ProcessList::EntryPtr ProcessList::insert(
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING,
                                         "Query with id = {} is already running and can't be stopped",
                                         client_info.current_query_id);
+
+                    /// Setting `is_killed` alone does not stop the old query's executors; cancel it properly.
+                    /// Do it without the lock: a cancellation can destroy process list entries, which take it.
+                    /// `mutex` is taken back even if the cancellation throws, because the cleanup guards need it.
+                    {
+                        lock.unlock();
+                        SCOPE_EXIT(lock.lock());
+                        sendCancelToQuery(victim);
+                    }
 
                     /// The wait also ends when this query is cancelled (`cancelAdmissionWaitersLocked` notifies
                     /// `query_finished`), e.g. by the bulk cancellation at shutdown: otherwise it would start once
@@ -1040,6 +1050,9 @@ ProcessList::EntryPtr ProcessList::insert(
             processes.end(),
             query);
 
+        /// Only the entry removes the query from `processes`, so nothing may throw until it is registered.
+        std::optional<LockMemoryExceptionInThread> lock_memory_exception(std::in_place, VariableContext::Global);
+
         /// We should not include internal queries for limiting the number of simultaneous queries.
         if (!is_internal)
         {
@@ -1093,6 +1106,7 @@ ProcessList::EntryPtr ProcessList::insert(
             ++user_process_list.non_internal_queries;
             non_internal_queries_incremented = true;
         }
+        lock_memory_exception.reset();
 
         registered_in_cancellation_checker = CancellationChecker::getInstance().appendTask(query, query_context->getSettingsRef()[Setting::max_execution_time].totalMicroseconds(), query_context->getSettingsRef()[Setting::timeout_overflow_mode]);
 
@@ -1136,6 +1150,9 @@ ProcessList::EntryPtr ProcessList::insert(
 
 ProcessListEntry::~ProcessListEntry()
 {
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
     if (registered_in_cancellation_checker)
     {
         /// We need to block the overcommit tracker here to avoid lock inversion because OvercommitTracker takes a lock on the ProcessList::mutex.
