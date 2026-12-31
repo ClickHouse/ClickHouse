@@ -1,6 +1,8 @@
 -- an aggregate projection part keeps one row for each group of its part, with the merged states
 -- the twin table has the projection materialized and shows the read that the optimizer selects
 
+-- A projection or a key with a function of the time zone is used only by a query in the time zone of the server.
+SET session_timezone = '';
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
     enable_parallel_replicas = 0, optimize_aggregation_in_order = 0;
 

@@ -2,6 +2,7 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
+#include <Core/Names.h>
 #include <Interpreters/QueryViewsLog.h>
 #include <Parsers/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
@@ -130,10 +131,15 @@ public:
     /// Throws if the target of a dependent view refuses the write. The views that this insert skips are not asked.
     void checkDependentTargetsInsertIsAllowed() const;
 
+    /// Returns true if no direct dependent view reads `virtual_column` of the source table. Then the views get the block without it.
+    /// Call it before the pipeline runs.
+    bool trySkipVirtualColumn(const String & virtual_column) const;
+
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
     /// The metadata of the destination table the chains are built with.
     StorageMetadataPtr getDestinationMetadata() const { return metadata_snapshots.at(init_table_id); }
+    bool destinationSharesNestedOffsets() const;
 
     const auto & getSquashingProcessors() const { return squashing_processors; }
 
@@ -327,6 +333,8 @@ private:
         StorageID::DatabaseAndTableNameEqual>;
 
     mutable SquashingProcessorsMap squashing_processors;
+
+    const std::shared_ptr<NameSet> skipped_virtual_columns = std::make_shared<NameSet>();
 
     ViewErrorsRegistryPtr views_error_registry;
 
