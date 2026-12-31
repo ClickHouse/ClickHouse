@@ -16,7 +16,7 @@ rm -rf "$WORK_DIR"
 $CLICKHOUSE_LOCAL --path "$WORK_DIR" < /dev/null --query "
     CREATE DICTIONARY d (id UInt64, url String DEFAULT 'http://127.0.0.1:1/data')
         PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
-    CREATE TABLE src AS url('http://127.0.0.1:1/data', 'CSV', 'x UInt8');
+    CREATE TABLE src (x UInt8) AS url('http://127.0.0.1:1/data', 'CSV', 'x UInt8');
 "
 
 sed -i "s#url('http://127.0.0.1:1/data', #url(dictGet('default.d', 'url', toUInt64(1)), #" "$WORK_DIR"/store/*/*/src.sql
