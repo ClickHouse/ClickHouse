@@ -1429,7 +1429,6 @@ void MutationsInterpreter::prepare(bool dry_run)
     const bool part_shares_nested_offsets = source_part && source.getMergeTreeData()
         && (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::share_nested_offsets];
 
-    /// The arrays of the part that give the members of @nested_tables their sizes after the mutation.
     auto get_nested_sizes_sources = [&](const NameSet & nested_tables)
     {
         std::vector<NestedSizesSource> sources;
@@ -2319,8 +2318,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             columns_written_by_stages.insert(column_name);
     }
 
-    /// The arrays of a `Nested` table share their sizes in the new part. An array copied from the source part has them, so only
-    /// the others are compared with an array of the same table that keeps its sizes.
+    /// The arrays of a `Nested` table share their sizes in a part. An array copied from the source part already has them.
     if (part_shares_nested_offsets && !settings.apply_on_fly_for_read)
     {
         const bool writes_all_columns = settings.return_all_columns || std::ranges::any_of(stages, &Stage::affects_all_columns);
