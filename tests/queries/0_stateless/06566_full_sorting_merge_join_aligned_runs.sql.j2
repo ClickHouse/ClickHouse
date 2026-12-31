@@ -38,11 +38,16 @@ SETTINGS join_algorithm = '{{ algorithm }}';
 {% endfor -%}
 {% endfor -%}
 
--- The second key column decides where a run ends.
+-- One of two key columns decides where a run ends: the second one, or the first one because the second one never changes.
+{% for name, k1, k2 in [
+    ('two columns', 'intDiv(k, 3000)', 'k % 3000'),
+    ('two columns, the second one is the same everywhere', 'k', 'k * 0 + 7'),
+] -%}
 {% for algorithm in ['hash', 'full_sorting_merge'] -%}
-SELECT 'two columns', '{{ algorithm }}', count(), sum(cityHash64(l.k1, l.k2, l.v, r.k1, r.k2, r.v))
-FROM (SELECT intDiv(k, 3000) AS k1, k % 3000 AS k2, v FROM l) AS l JOIN (SELECT intDiv(k, 3000) AS k1, k % 3000 AS k2, v FROM r) AS r ON l.k1 = r.k1 AND l.k2 = r.k2
+SELECT '{{ name }}', '{{ algorithm }}', count(), sum(cityHash64(l.k1, l.k2, l.v, r.k1, r.k2, r.v))
+FROM (SELECT {{ k1 }} AS k1, {{ k2 }} AS k2, v FROM l) AS l JOIN (SELECT {{ k1 }} AS k1, {{ k2 }} AS k2, v FROM r) AS r ON l.k1 = r.k1 AND l.k2 = r.k2
 SETTINGS join_algorithm = '{{ algorithm }}';
+{% endfor -%}
 {% endfor -%}
 
 -- Negative and positive zeros are equal but have different bytes.

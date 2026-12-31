@@ -34,6 +34,8 @@ Nullable	hash	2318	4459398382684671969
 Nullable	full_sorting_merge	2318	4459398382684671969
 two columns	hash	2418	17634508396589102326
 two columns	full_sorting_merge	2418	17634508396589102326
+two columns, the second one is the same everywhere	hash	2418	11083937692238803091
+two columns, the second one is the same everywhere	full_sorting_merge	2418	11083937692238803091
 Float64	-0	-0
 Float64	-0	0
 Float64	-1	-1

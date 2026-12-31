@@ -1,5 +1,5 @@
 <test>
-    <!-- Matching rows with unique keys come in runs that the join takes at once. The last three queries have no long runs. -->
+    <!-- Matching rows with unique keys come in runs that the join takes at once. The last four queries have no long runs. -->
     <create_query>CREATE TABLE fsm_unique_left (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <create_query>CREATE TABLE fsm_unique_right (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <fill_query>INSERT INTO fsm_unique_left SELECT number FROM numbers_mt(10000000)</fill_query>
@@ -25,6 +25,14 @@
     <fill_query>OPTIMIZE TABLE fsm_unique_two_keys_left FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_two_keys_right FINAL</fill_query>
 
+    <!-- The second key column is the same everywhere, and every second key is missing on the right: no two keys in a row match. -->
+    <create_query>CREATE TABLE fsm_unique_const_left (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)</create_query>
+    <create_query>CREATE TABLE fsm_unique_const_right (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY (a, b)</create_query>
+    <fill_query>INSERT INTO fsm_unique_const_left SELECT number, 7 FROM numbers_mt(10000000)</fill_query>
+    <fill_query>INSERT INTO fsm_unique_const_right SELECT number, 7 FROM numbers_mt(10000000) WHERE number % 2 != 0</fill_query>
+    <fill_query>OPTIMIZE TABLE fsm_unique_const_left FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE fsm_unique_const_right FINAL</fill_query>
+
     <!-- Every key twice. -->
     <create_query>CREATE TABLE fsm_twice_left (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
     <create_query>CREATE TABLE fsm_twice_right (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
@@ -40,6 +48,7 @@
     <query>SELECT count() FROM fsm_twice_left AS a JOIN fsm_twice_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_twice_left AS a JOIN fsm_unique_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_left AS a JOIN fsm_unique_short_runs AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT count() FROM fsm_unique_const_left AS a JOIN fsm_unique_const_right AS b ON a.a = b.a AND a.b = b.b FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
 
     <drop_query>DROP TABLE IF EXISTS fsm_unique_left</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_right</drop_query>
@@ -47,6 +56,8 @@
     <drop_query>DROP TABLE IF EXISTS fsm_unique_short_runs</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_two_keys_left</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_two_keys_right</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fsm_unique_const_left</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fsm_unique_const_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_twice_left</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_twice_right</drop_query>
 </test>
