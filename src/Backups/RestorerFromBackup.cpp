@@ -1524,10 +1524,25 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
 
         /// `InterpreterCreateQuery` has replaced the table function in `create_table_query` with the one it stored. A replica
         /// of a `Replicated` database that has not created the table itself leaves it as it was in the backup.
-        if (create_table_query->as_table_function && create_table_query->as_table_function != table_function_from_backup)
+        if (create_table_query->as_table_function)
         {
+            ASTPtr created_table_function;
+            if (create_table_query->as_table_function != table_function_from_backup)
+            {
+                created_table_function = create_table_query->as_table_function->clone();
+            }
+            else
+            {
+                /// Hosts get the same UUID from `generateUUIDForTable` only for the same definition in the backup, so a table
+                /// with this UUID was created from this definition by another host.
+                auto created_table_query = database->getCreateTableQuery(table_name.table, create_query_context);
+                const auto & created = created_table_query->as<const ASTCreateQuery &>();
+                if (created.uuid == create_table_query->uuid && created.as_table_function)
+                    created_table_function = created.as_table_function->clone();
+            }
+
             std::lock_guard lock{mutex};
-            table_infos.at(table_name).created_table_function = create_table_query->as_table_function->clone();
+            table_infos.at(table_name).created_table_function = created_table_function;
         }
     }
     catch (Exception & e)
@@ -1623,6 +1638,11 @@ bool RestorerFromBackup::compareWithEvaluatedArgumentsOfTableFunction(
     if (!create_from_backup || !create_from_backup->as_table_function)
         return false;
 
+    /// E.g. `restore_replace_external_table_functions_to_null` replaced the function with `Null`. The arguments may have no value here.
+    const auto * existing_create = existing_table_def.as<ASTCreateQuery>();
+    if (!existing_create || !existing_create->as_table_function)
+        return false;
+
     auto evaluated = boost::static_pointer_cast<ASTCreateQuery>(create_from_backup->clone());
     if (created_table_function)
     {
@@ -1631,8 +1651,8 @@ bool RestorerFromBackup::compareWithEvaluatedArgumentsOfTableFunction(
     }
     else
     {
-        /// Another host has created the table, so its expressions are evaluated as the creation did, with the context of
-        /// this `RESTORE`.
+        /// This `RESTORE` has not created the table from this definition, so the expressions are evaluated as the creation
+        /// would do it, with the context of this `RESTORE`.
         auto table_function = TableFunctionFactory::instance().tryGet(create_from_backup->as_table_function->as<ASTFunction &>().name, context);
         if (!table_function)
             return false;
