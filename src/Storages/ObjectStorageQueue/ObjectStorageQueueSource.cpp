@@ -228,7 +228,19 @@ ObjectStorageQueueSource::FileIterator::next()
 
         while (new_batch.empty())
         {
-            auto result = object_storage_iterator->getCurrentBatchAndScheduleNext();
+            std::optional<RelativePathsWithMetadata> result;
+            try
+            {
+                result = object_storage_iterator->getCurrentBatchAndScheduleNext();
+            }
+            catch (...)
+            {
+                /// A listing cannot be continued after a failed request, the files have to be listed again.
+                is_finished = true;
+                iterator_finished = true;
+                throw;
+            }
+
             if (!result.has_value())
             {
                 is_finished = true;

@@ -33,9 +33,11 @@ def test_stored_s3_queue_with_forbidden_header():
     files_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/forbidden_header_queue_{suffix}"
     credentials = f"'minio', '{cluster.minio_secret_key}'"
     node.query("CREATE TABLE queue_dst (x UInt64) ENGINE = MergeTree ORDER BY x")
+    # One thread and a long backoff: a poll that does not list again after the failed one fails the test.
     node.query(
         f"CREATE TABLE queue (x UInt64) ENGINE = S3Queue('{files_url}/*.tsv', {credentials}, 'TSV', headers('X-Queue-Probe'='1')) "
-        f"SETTINGS mode = 'unordered', keeper_path = '/clickhouse/test_forbidden_header_queue_{suffix}'"
+        f"SETTINGS mode = 'unordered', keeper_path = '/clickhouse/test_forbidden_header_queue_{suffix}', "
+        f"processing_threads_num = 1, polling_backoff_ms = 600000"
     )
     node.query("CREATE MATERIALIZED VIEW queue_mv TO queue_dst AS SELECT x FROM queue")
     try:
