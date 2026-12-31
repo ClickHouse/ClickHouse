@@ -137,6 +137,14 @@ void QueryResultPreviewDisplay::writePreview(WriteBufferFromFileDescriptor & mes
     if (lines.empty())
         return;
 
+    /// The terminal is gone (a write into it has failed): nothing can be painted anymore.
+    if (message.isCanceled())
+    {
+        painted_lines = 0;
+        painted_is_current = false;
+        return;
+    }
+
     /// The terminal may have been resized since the preview was rendered (a repaint after
     /// `ProfileEvents` replays the cached lines). A frame that no longer fits is dropped, and the
     /// band below the progress bar is erased, as the frame is not to be shown until the next preview.
@@ -178,6 +186,14 @@ void QueryResultPreviewDisplay::clearPaintedLines(WriteBufferFromFileDescriptor 
     if (painted_lines == 0)
         return;
 
+    /// Forget the painted lines before writing: if the write fails, or the terminal is already gone
+    /// (a write into it has failed before, and the buffer takes no more writes), there is nothing to
+    /// erase anymore.
+    painted_lines = 0;
+    painted_is_current = false;
+    if (message.isCanceled())
+        return;
+
     /// The cursor sits on the anchor (progress bar) line, and the preview occupies the
     /// `painted_lines` lines below it. Erase from the first of those lines, so that the anchor line
     /// itself - the progress bar - survives: erasing it as well would blank the progress bar until
@@ -185,9 +201,6 @@ void QueryResultPreviewDisplay::clearPaintedLines(WriteBufferFromFileDescriptor 
     /// unrenderable preview in the middle of a running query can take a while.
     message << moveDownNLines(1) << "\r" << CLEAR_TO_END_OF_SCREEN << moveUpNLines(1) << SHOW_CURSOR;
     message.next();
-
-    painted_lines = 0;
-    painted_is_current = false;
 }
 
 void QueryResultPreviewDisplay::markOverpainted()

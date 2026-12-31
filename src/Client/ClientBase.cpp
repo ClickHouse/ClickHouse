@@ -3082,10 +3082,18 @@ void ClientBase::resetOutput()
         /// The terminal may be gone, e.g. a closed session of the client embedded into the server.
         handle_exception();
     }
-    if (tty_buf)
+    try
     {
-        std::unique_lock lock(tty_mutex);
-        query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
+        if (tty_buf)
+        {
+            std::unique_lock lock(tty_mutex);
+            query_result_preview_display.clearPreviewOutput(*tty_buf, lock);
+        }
+    }
+    catch (...)
+    {
+        /// The terminal may be gone, as above.
+        handle_exception();
     }
 
     /// Order is important: format, compression, file
