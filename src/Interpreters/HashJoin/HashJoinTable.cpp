@@ -359,9 +359,8 @@ size_t HashJoinTable::insertScratchBytes(const JoinOnKeyColumns & keys) const
         const size_t count = slots.size();
         size_t bytes = count == 1 ? 0 : rows * (sizeof(UInt8) + sizeof(UInt32))
             + (count + 1) * sizeof(size_t) + count * sizeof(std::span<const UInt32>);
-        /// Without an `ON` filter a null map can serve as the skip mask. A serial insert reads the filter in place, unless it prepares keys.
-        const bool filters = keys.join_mask_column.getKind() != JoinCommon::JoinMask::Kind::AllTrue;
-        if (PreparedKeyGetter<Getter> ? filters || !keys.null_map : filters && count > 1)
+        /// A null map can serve as the skip mask without an `ON` filter.
+        if (keys.join_mask_column.getKind() != JoinCommon::JoinMask::Kind::AllTrue || (PreparedKeyGetter<Getter> && !keys.null_map))
             bytes += rows + IColumn::Filter::pad_left + IColumn::Filter::pad_right;
         if constexpr (PreparedKeyGetter<Getter>)
         {
@@ -414,15 +413,15 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
     using KeyGetter = ColumnsHashing::ChunkedState<typename KeyGetterForType<TYPE, Map>::Type>;
 
     const size_t num_rows = keys.join_mask_column.getSize();
-    const size_t eligible = detail::countJoinedRows(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(num_rows));
-    sketch.eligible_rows += eligible;
-    if (!eligible)
+    if (!num_rows)
         return;
 
-    /// Read the null map and the `ON` filter in place: merged skip bytes take a byte per row.
-    const bool skips = eligible != num_rows;
-    const UInt8 * const nulls = skips && keys.null_map ? keys.null_map->data() : nullptr;
-    const UInt8 * const filter = skips ? keys.join_mask_column.getRawDataOrNull() : nullptr;
+    IColumn::Filter skip_buffer;
+    const UInt8 * skip = keys.buildRowSkipData(skip_buffer);
+    const size_t skipped = skip ? countBytesInFilter(skip, 0, num_rows) : 0;
+    if (!skipped)
+        skip = nullptr;
+    sketch.eligible_rows += num_rows - skipped;
 
     using Hasher = ColumnsHashing::Hash128ManyRows;
     auto columns = keys.key_columns;
@@ -435,7 +434,7 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
     constexpr bool prefetch = false;
 #endif
     Hasher::Parts parts;
-    auto scan_rows = [&](auto hash_row, auto is_skipped)
+    auto scan = [&](auto hash_row)
     {
         /// On x86 prefetch the first read of a cache line. ARM's hardware prefetcher keeps up.
         size_t step = num_rows;
@@ -454,16 +453,9 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
                     __builtin_prefetch(part.data + (part.offsets ? part.offsets[ahead - 1] : ahead * part.size));
             const size_t end = std::min(num_rows, line + step);
             for (size_t row = line; row < end; ++row)
-                if (!is_skipped(row))
+                if (!skip || !skip[row])
                     sketch.insert(hash_row(row));
         }
-    };
-    auto scan = [&](auto hash_row)
-    {
-        if (filter)
-            scan_rows(hash_row, [=](size_t row) { return !filter[row] || (nulls && nulls[row]); });
-        else
-            scan_rows(hash_row, [=](size_t row) { return nulls && nulls[row]; });
     };
 
     if constexpr (PreparedKeyGetter<KeyGetter>)
@@ -473,9 +465,8 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
             return scan([&](size_t row) { return hashParts(parts, row); });
     }
     KeyGetter key_getter = createJoinKeyGetter<KeyGetter, false>(columns, key_sizes);
-    IColumn::Filter skip_buffer;
     if constexpr (PreparedKeyGetter<KeyGetter>)
-        key_getter.prepareRange({0, num_rows}, key_getter.skipOrAllSelected(skips ? keys.buildRowSkipData(skip_buffer) : nullptr));
+        key_getter.prepareRange({0, num_rows}, key_getter.skipOrAllSelected(skip));
     else if constexpr (prefetch && !detail::PacksKeysIntoBlob<KeyGetter>)
         parts = Hasher::keyParts(columns);
     Arena scratch_pool;

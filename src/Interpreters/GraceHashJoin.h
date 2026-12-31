@@ -40,7 +40,7 @@ struct JoinBloomFilterCandidate;
  *
  * 2) At the second stage we process left table blocks via @joinChunk.
  * Again, each input block is split into multiple buckets by hash.
- * The first bucket is joined in-memory via HashJoin::joinBlock, and the remaining buckets are written to the disk.
+ * The first bucket is joined in-memory via HashJoin::joinChunk, and the remaining buckets are written to the disk.
  *
  * 3) When the last thread reading left table block finishes, the last stage begins.
  * Each @DelayedJoinedBlocksTransform calls repeatedly @getDelayedChunks until there are no more unfinished buckets left.
@@ -156,15 +156,11 @@ private:
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`.
     void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
 
-    /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
-    void addBlockToJoinImpl(
-        Block block,
-        JoinBuildContext context,
-        bool parallel_load = false,
-        scope_guard previous_charge = {});
+    /// Scatters a right chunk into the buckets and splits the bucket in memory on overflow.
+    void addChunkImpl(Chunk chunk, JoinBuildContext context, bool parallel_load = false, scope_guard previous_charge = {});
 
-    /// Adds `block` to `hash_join`. Returns whether the join refused it. Caller holds `hash_join_mutex`.
-    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::CheckBlock check_block);
+    /// Adds `chunk` to `hash_join`. Returns whether the join refused it. Caller holds `hash_join_mutex`.
+    bool addToInMemoryJoin(const Chunk & chunk, JoinBuildContext context, HashJoin::CheckChunk check_chunk);
 
     /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
     struct RightPart
@@ -186,7 +182,7 @@ private:
 
     /// Split the bucket held in memory in two, half of it onto disk. `leftover` has not entered the table yet. Caller holds
     /// `hash_join_mutex`, and `load_mutex` during a parallel load.
-    void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
+    void repartitionCurrentBucket(Chunk leftover, JoinBuildContext context);
     struct SplitPlan
     {
         HashJoin::SpillCheck check = HashJoin::SpillCheck::CountOnly;
@@ -198,8 +194,8 @@ private:
     /// can still make room without one.
     SplitPlan planSplit(bool before_round = false) const;
     size_t spillableBytes() const;
-    /// `destination` is `JoinCommon::singleScatterBucket` of `block`, if its scatter found it.
-    void noteBucketBlock(const Block & block, const std::optional<size_t> * destination = nullptr);
+    /// `destination` is `JoinCommon::singleScatterBucket` of `chunk`, if its scatter found it.
+    void noteBucketChunk(const Chunk & chunk, const std::optional<size_t> * destination = nullptr);
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
     /// in legacy mode, the size limits are crossed.

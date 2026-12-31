@@ -22,6 +22,7 @@
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -29,6 +30,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -54,6 +56,7 @@
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Formats/FormatFactory.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -84,6 +87,7 @@
 #include <base/scope_guard.h>
 #include <base/defines.h>
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <memory>
@@ -106,6 +110,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool use_strict_insert_block_limits;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
     extern const SettingsUInt64 max_insert_block_size_bytes;
@@ -136,6 +141,8 @@ namespace Setting
     extern const SettingsBool materialized_views_squash_parallel_inserts;
     extern const SettingsBool parallel_view_processing;
     extern const SettingsString additional_result_filter;
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsBool asterisk_include_virtual_columns;
 }
 
 namespace MergeTreeSetting
@@ -540,6 +547,18 @@ private:
 };
 
 
+/// Whether a `SETTINGS` clause changes a setting that makes the query read columns which its text does not name.
+static bool changesSettingsThatAddReads(const IAST & ast)
+{
+    if (const auto * set_query = ast.as<ASTSetQuery>())
+        for (std::string_view name : {"asterisk_include_virtual_columns", "additional_table_filters", "profile"})
+            if (set_query->changes.tryGet(name))
+                return true;
+
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return changesSettingsThatAddReads(*child); });
+}
+
+
 /// Returns the names from `supplied` that `target` stores. The other ones are dropped silently by the conversion in
 /// front of the target (see `allow_materialized_view_with_bad_select`), and an ALIAS column has no storage.
 static Names columnsStoredBy(const ColumnsDescription & target, const Names & supplied)
@@ -565,6 +584,7 @@ public:
         StorageID inner_id_, StoragePtr inner_storage_, StorageMetadataPtr inner_metadata_,
         ContextPtr context_,
         ContextMutablePtr query_context_,
+        std::shared_ptr<const NameSet> skipped_source_columns_,
         bool async_insert_,
         bool deduplicate_blocks_in_view_)
         : ExceptionKeepingTransform(std::move(input_header), std::move(output_header))
@@ -580,6 +600,7 @@ public:
         , inner_storage(inner_storage_)
         , context(context_)
         , query_context(query_context_)
+        , skipped_source_columns(std::move(skipped_source_columns_))
         , async_insert(async_insert_)
         , deduplicate_blocks_in_view(deduplicate_blocks_in_view_)
     {
@@ -627,6 +648,7 @@ private:
     StoragePtr inner_storage;
     ContextPtr context;
     ContextMutablePtr query_context;
+    std::shared_ptr<const NameSet> skipped_source_columns; /// See `trySkipVirtualColumn`. Null if the source is not the inserted table.
     bool written_columns_recorded = false; // The columns are the same for every block, so they are recorded once.
     bool async_insert = false;
     bool deduplicate_blocks_in_view = false;
@@ -662,11 +684,18 @@ private:
         /// The interpreter will do processing of alias columns.
         auto local_context = Context::createCopy(context);
 
+        /// A query that reads such a column after all, e.g. because of a new row policy, must fail and not see default values.
+        if (skipped_source_columns)
+            for (const auto & column : *skipped_source_columns)
+                data_block.erase(column);
+
         local_context->addViewSource(std::make_shared<StorageValues>(
             source_id,
             source_metadata->getColumns(),
             std::move(data_block),
             source_metadata->virtuals));
+        if (view_metadata->sql_security_type != SQLSecurityType::DEFINER && view_metadata->sql_security_type != SQLSecurityType::NONE)
+            local_context->ignoreCallerFiltersForViewSource();
 
         QueryPipelineBuilder pipeline;
 
@@ -1311,6 +1340,26 @@ private:
     QuerySnapshotStorePtr query_snapshot_store;
 };
 
+/// Stands in for the sink of a view that failed to be created, so that `FinalizingViewsTransform` handles the error.
+class RethrowingSink final : public SinkToStorage
+{
+public:
+    RethrowingSink(SharedHeader header, std::exception_ptr exception_)
+        : SinkToStorage(std::move(header))
+        , exception(std::move(exception_))
+    {
+    }
+
+    String getName() const override { return "RethrowingSink"; }
+
+protected:
+    void onStart() override { std::rethrow_exception(exception); }
+    void consume(Chunk & /*chunk*/) override {}
+
+private:
+    std::exception_ptr exception;
+};
+
 }
 
 bool InsertDependenciesBuilder::destinationSharesNestedOffsets() const
@@ -1588,6 +1637,8 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     auto select_context = metadata->getSQLSecurityOverriddenContext(parent_select_context);
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
+    if (select_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        select_context->setSetting("enable_case_insensitive_syntax", false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
     {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
@@ -2023,6 +2074,7 @@ Chain InsertDependenciesBuilder::createSelect(const StorageIDMaybeEmpty & view_i
             inner_table_id, inner_storage, metadata_snapshots.at(inner_table_id),
             select_context,
             query_context,
+            source_table_id == init_table_id ? skipped_virtual_columns : nullptr,
             async_insert,
             deduplicate_blocks_in_dependent_materialized_views);
 
@@ -2040,6 +2092,7 @@ Chain InsertDependenciesBuilder::createSelect(const StorageIDMaybeEmpty & view_i
             inner_table_id, inner_storage, metadata_snapshots.at(inner_table_id),
             select_context,
             query_context,
+            source_table_id == init_table_id ? skipped_virtual_columns : nullptr,
             async_insert,
             deduplicate_blocks_in_dependent_materialized_views);
 
@@ -2165,6 +2218,7 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
     if (view_id.empty())
         return createSinkImpl(view_id);
 
+    std::exception_ptr exception;
     try
     {
         return createSinkImpl(view_id);
@@ -2173,8 +2227,17 @@ Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id)
     {
         e.addMessage("while writing to target table {} of materialized view {}",
             inner_tables.at(view_id).getNameForLogs(), view_id.getNameForLogs());
-        throw;
+        exception = std::current_exception();
     }
+    catch (...)
+    {
+        exception = std::current_exception();
+    }
+
+    if (!materialized_views_ignore_errors || view_id == root_view)
+        std::rethrow_exception(exception);
+
+    return Chain(std::make_shared<RethrowingSink>(output_headers.at(view_id), exception));
 }
 
 
@@ -2216,7 +2279,8 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
     }
     else
     {
-        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+        const bool locks_table = inner_storage->locksTableUntilSinkFinishes();
+        if (locks_table && tables_with_locking_sink.contains(inner_table_id))
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
@@ -2225,6 +2289,11 @@ Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view
                 inner_storage->getName());
 
         auto sink = getWriteSession(view_id)->createSink();
+
+        /// Only now: a view that failed to get a sink must not keep another view from writing into the table.
+        if (locks_table)
+            tables_with_locking_sink.insert(inner_table_id);
+
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
         sink->setCheckPreconditionsOnStart(view_id != root_view);
@@ -2451,6 +2520,39 @@ QueryViewsLogElement::ViewStatus InsertDependenciesBuilder::getQueryViewStatus(c
 bool InsertDependenciesBuilder::isViewsInvolved() const
 {
     return isView(init_table_id) || !dependent_views.at(root_view).empty();
+}
+
+
+bool InsertDependenciesBuilder::trySkipVirtualColumn(const String & virtual_column) const
+{
+    const auto & source_metadata = metadata_snapshots.at(init_table_id);
+    if (!source_metadata->virtuals.has(virtual_column))
+        return false;
+
+    /// The text of a stored query names every column that it reads, except for the columns in the body of a SQL function passed by name.
+    auto may_read = [&](const ASTPtr & ast, const ContextPtr & context)
+    {
+        return ast->formatWithSecretsOneLine().contains(virtual_column) || mayReadAnyColumn({ast}, context, /* in_subqueries= */ true);
+    };
+
+    /// A view may read the column through an `ALIAS` column.
+    for (const auto & column : source_metadata->getColumns())
+        if (column.default_desc.expression && may_read(column.default_desc.expression, init_context))
+            return false;
+
+    for (const auto & view_id : dependent_views.at(root_view))
+    {
+        const auto & select_query = select_queries.at(view_id);
+        const auto & select_context = select_contexts.at(view_id);
+        const auto & settings = select_context->getSettingsRef();
+        if (settings[Setting::asterisk_include_virtual_columns] || !settings[Setting::additional_table_filters].value.empty()
+            || changesSettingsThatAddReads(*select_query) || may_read(select_query, select_context)
+            || isReadRestrictedByRowPolicies(*storages.at(init_table_id), init_table_id, select_context))
+            return false;
+    }
+
+    skipped_virtual_columns->insert(virtual_column);
+    return true;
 }
 
 

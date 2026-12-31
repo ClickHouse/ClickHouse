@@ -37,10 +37,8 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
         auto & pending = arrive(bucket_cells);
         const size_t step = join.cell_size * growth_cells * std::max<size_t>(1, pending);
         const size_t peak = step + join.cell_size * bucket_cells * join.workers + join.other_workers_scratch;
-        const bool below_threshold = !join.max_join_bytes || join.join_bytes.load(std::memory_order_relaxed) + join.grown_bytes + step < join.max_join_bytes;
-        if (const auto available = getAvailableMemoryForSpilling(); below_threshold && (!available || *available > peak))
+        if (const auto available = getAvailableMemoryForSpilling(); !available || *available > peak)
         {
-            join.grown_bytes += join.cell_size * growth_cells;
             if (pending)
                 --pending;
             arrive(next);

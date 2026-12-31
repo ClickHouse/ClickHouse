@@ -166,8 +166,8 @@ private:
 
     LoggerPtr log;
 
-    bool trySpillRightBlock(const Block & block_to_save);
-    void storeRightBlock(Block block_to_save, size_t rows);
+    bool trySpillRightChunk(const Chunk & chunk);
+    void storeRightChunk(Chunk chunk);
     void shrinkStoredBlocksToFit(size_t & total_bytes_in_join);
     void doDebugAsserts() const;
 };

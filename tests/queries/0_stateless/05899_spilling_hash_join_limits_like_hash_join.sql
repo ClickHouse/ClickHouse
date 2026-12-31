@@ -28,7 +28,11 @@ SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4, max
 SET max_rows_in_join = 0, max_bytes_in_join = '8Mi';
 SELECT 'bytes, one stream', count()
 FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k)
-SETTINGS max_threads = 1, log_comment = '05899_break_bytes_one_stream';
+SETTINGS max_threads = 1, enable_robin_hood_hash_under_memory_pressure = 0, log_comment = '05899_break_bytes_one_stream';
+-- The tables change to the Robin Hood mode instead of growing past 8 MiB, so more rows fit.
+SELECT 'bytes, one stream, Robin Hood mode', count()
+FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k)
+SETTINGS max_threads = 1, enable_robin_hood_hash_under_memory_pressure = 1;
 -- Streams can store blocks while another one updates the byte estimate, so four streams can stop later than one.
 WITH (
     SELECT count()

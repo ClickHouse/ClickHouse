@@ -48,7 +48,7 @@ ALL INNER JOIN (SELECT number AS k, number AS v FROM numbers(200000)) AS r ON l.
 SETTINGS max_block_size = 200000, max_bytes_in_join = 8000000, join_overflow_mode = 'break',
     max_bytes_before_external_join = 12000000, enable_join_fixed_hash_table_conversion = 0, log_comment = 'round_resize';
 
--- At half of the spill threshold the parts of a two-level table fill up more instead of growing, so the join stays under `max_bytes_in_join`.
+-- The parts of a two-level table fill up more instead of growing, so the join stays under `max_bytes_in_join`.
 SELECT 'smaller_tables', count(), sum(r.v) FROM numbers(1000) AS l
 ALL INNER JOIN (SELECT number AS k, number AS v FROM numbers(400000)) AS r ON l.number = r.k
 SETTINGS hash_join_layout = 'parallel', max_block_size = 16384, max_bytes_in_join = 18000000, max_bytes_before_external_join = 32000000,

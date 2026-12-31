@@ -9,12 +9,14 @@ namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const Block & block,
+    const Chunk & chunk,
     const VectorWithMemoryTracking<size_t> & key_positions,
     std::optional<size_t> condition_position,
     bool keep_lowcardinality,
     std::span<ColumnPtr> prepared)
-    : join_mask_column(JoinCommon::getColumnAsMask(block, condition_position))
+    : join_mask_column(condition_position
+          ? JoinCommon::getColumnAsMask(chunk.getColumns()[*condition_position])
+          : JoinCommon::JoinMask(true, chunk.getNumRows()))
 {
     materialized_keys_holder.reserve(key_positions.size());
     key_columns.reserve(key_positions.size());
@@ -23,7 +25,7 @@ JoinOnKeyColumns::JoinOnKeyColumns(
         auto key = prepared.empty() ? ColumnPtr{} : prepared[pos];
         if (!key)
         {
-            key = JoinCommon::prepareJoinKey(block.getByPosition(pos).column, keep_lowcardinality);
+            key = JoinCommon::prepareJoinKey(chunk.getColumns()[pos], keep_lowcardinality);
             if (!prepared.empty())
                 prepared[pos] = key;
         }
@@ -80,7 +82,7 @@ void LazyOutput::addRef(UInt64 ref_word)
 
 size_t LazyOutput::buildOutput(
     size_t size_to_reserve,
-    const Block & left_block,
+    const Columns & left_columns,
     IColumn::OffsetsView left_offsets,
     MutableColumns & columns,
     const UInt64 * row_refs_begin,
@@ -94,8 +96,8 @@ size_t LazyOutput::buildOutput(
         PaddedPODArray<UInt64> left_sizes;
         if (bytes_limit)
         {
-            for (const auto & col : left_block)
-                col.column->collectSerializedValueSizes(left_sizes, nullptr, nullptr);
+            for (const auto & column : left_columns)
+                column->collectSerializedValueSizes(left_sizes, nullptr, nullptr);
         }
 
         return buildOutputFromBlocksLimitAndOffset(
@@ -135,7 +137,7 @@ void LazyOutput::buildJoinGetOutput(size_t size_to_reserve, MutableColumns & col
         {
             if (!*row_ref_i)
             {
-                type_name[dst_idx].type->insertDefaultInto(*col);
+                types[dst_idx]->insertDefaultInto(*col);
                 continue;
             }
             chassert(refWordIsInline(*row_ref_i));
@@ -241,7 +243,7 @@ size_t LazyOutput::buildOutputFromBlocksLimitAndOffset(
 }
 
 EmitPlan
-planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> positions, const NamesAndTypes & type_name, bool with_gather)
+planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> positions, const DataTypes & types, bool with_gather)
 {
     const bool row_store_initialized = data.row_store_state == HashJoin::RowStoreState::Initialized;
     EmitPlan plan;
@@ -258,7 +260,7 @@ planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> posi
             plan.row_store_row_length = RowDataStore::rowLengthOf(*data.row_store_layout);
         else
             plan.has_columns = true;
-        requests.push_back({positions[dst_idx], access_index, type_name[dst_idx].type});
+        requests.push_back({positions[dst_idx], access_index, types[dst_idx]});
     }
     if (!with_gather)
         return plan;

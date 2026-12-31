@@ -95,7 +95,7 @@ void SpillingHashJoin::replayStoredBlocks(JoinBuildContext context)
         if (grace_join)
             grace_join->addTakenBlock(std::move(taken), context.callerChecksLimits());
         else
-            addChunkToExternalJoin(Chunk(taken.block.getColumns(), taken.block.rows()), context.callerChecksLimits());
+            addChunkToExternalJoin(std::move(taken.chunk), context.callerChecksLimits());
     }
     build_sealed.store(true, std::memory_order_release);
 }
@@ -181,16 +181,14 @@ bool SpillingHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
         std::shared_lock lock(switch_mutex);
         if (state.load(std::memory_order_relaxed) == State::COLLECTING)
         {
-            const Block block = makeRightBlock(std::move(chunk));
-            const auto result = hash_join->tryAddBlockToJoin(
-                block, context, [](const Block &) { return HashJoin::SpillCheck::RefuseIfNoRoom; });
-            if (result == HashJoin::AddBlockResult::StopReading)
+            const auto result
+                = hash_join->tryAddChunk(chunk, context, [](const Chunk &) { return HashJoin::SpillCheck::RefuseIfNoRoom; });
+            if (result == HashJoin::AddChunkResult::StopReading)
                 return false;
             /// A round may find no room after the join stored the block. Then the replay takes the block with the others.
-            stored = result == HashJoin::AddBlockResult::Accepted;
+            stored = result == HashJoin::AddChunkResult::Accepted;
             if (stored && !hash_join->roundRefused())
                 return true;
-            chunk = Chunk(block.getColumns(), block.rows());
 
             lock.unlock();
             std::unique_lock switch_lock(switch_mutex);

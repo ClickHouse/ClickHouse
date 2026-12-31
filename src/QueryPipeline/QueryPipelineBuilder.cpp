@@ -421,10 +421,10 @@ void QueryPipelineBuilder::mergeToSingleSortedStream(
     if (pipeline.getNumStreams() <= 1)
         return;
 
-    SortDescription sort_description;
+    PositionalSortDescription sort_description;
     sort_description.reserve(key_names.size());
     for (const auto & key_name : key_names)
-        sort_description.emplace_back(key_name);
+        sort_description.emplace_back(SortColumnOrder{}, pipeline.getHeader().getPositionByName(key_name));
 
     auto transform = std::make_shared<MergingSortedTransform>(
         pipeline.getSharedHeader(),

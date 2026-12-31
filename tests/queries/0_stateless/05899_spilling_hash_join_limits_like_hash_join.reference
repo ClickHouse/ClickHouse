@@ -4,6 +4,7 @@ rows, four streams	1
 rows, limit at a block end	98304
 rows, grace_hash	1
 bytes, one stream	139264
+bytes, one stream, Robin Hood mode	237568
 bytes, four streams	1
 bytes, spill threshold, one stream	237568
 bytes, grace bucket past the threshold	250000
