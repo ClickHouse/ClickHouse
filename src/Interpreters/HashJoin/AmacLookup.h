@@ -142,7 +142,7 @@ void amacRun(Policy & policy_arg, size_t rows)
     }
 }
 
-template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow, bool prefetch_used_flags>
+template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow>
 struct AmacFindPolicy
 {
     using Cell = typename Map::cell_type;
@@ -185,9 +185,7 @@ struct AmacFindPolicy
         [[no_unique_address]] RingArray<1, !one_bucket, UInt8> bucket{};
         /// Starting at `INT32_MIN` keeps the distance negative and disables the Robin Hood miss rule for linear buckets.
         [[no_unique_address]] RingArray<2, robin_hood, Int32> distance{};
-        /// A nonzero offset identifies the cell whose used flag we prefetched.
-        [[no_unique_address]] RingArray<3, prefetch_used_flags && !prefetch_asof, size_t> pending_offset{};
-        [[no_unique_address]] RingArray<4, prefetch_asof, AsofStage> stage{};
+        [[no_unique_address]] RingArray<3, prefetch_asof, AsofStage> stage{};
     };
 
     using KeyGetterField = std::conditional_t<
@@ -203,7 +201,6 @@ struct AmacFindPolicy
     const StoredKey * ready_keys = nullptr;
     Arena & pool;
     OnRow on_row;
-    const UInt8 * used_flags = nullptr;
     const bool * bucket_is_robin_hood = nullptr;
 
     [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket) const
@@ -332,14 +329,6 @@ struct AmacFindPolicy
                     break;
             }
         }
-        else if constexpr (prefetch_used_flags)
-        {
-            if (const size_t offset = ring.pending_offset[s])
-            {
-                ring.pending_offset[s] = 0;
-                return hit(ring, s, cell, offset);
-            }
-        }
         if (cell->isZero(no_state))
             return miss(ring, s);
         const StoredKey & key = ring.key[s];
@@ -352,15 +341,6 @@ struct AmacFindPolicy
             {
                 __builtin_prefetch(cell->getMapped().get(), 0, 3);
                 ring.stage[s] = AsofStage::PrefetchSearch;
-                return AmacStepResult::Advance;
-            }
-            else if constexpr (prefetch_used_flags)
-            {
-                const size_t offset = cellOffset(ring, s, cell);
-                if (!used_flags)
-                    return hit(ring, s, cell, offset);
-                __builtin_prefetch(used_flags + offset, 0, 3);
-                ring.pending_offset[s] = offset;
                 return AmacStepResult::Advance;
             }
             else
@@ -387,7 +367,7 @@ struct AmacFindPolicy
 
 /// Requires a frozen table and at most `max_amac_batch_rows` contiguous rows. `robin_hood` must be true exactly when some
 /// bucket of the table is in the Robin Hood mode.
-template <bool robin_hood, bool prefetch_used_flags = false>
+template <bool robin_hood>
 struct AmacLookup
 {
     /// `LowCardinality` stays on `PrefetchingLookup` so lookups deduplicate per dictionary index.
@@ -411,12 +391,12 @@ struct AmacLookup
     }
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, typename OnRow>
-    ALWAYS_INLINE static void run(const FindKeysArgs & args, OnRow && on_row, const UInt8 * used_flags = nullptr)
+    ALWAYS_INLINE static void run(const FindKeysArgs & args, OnRow && on_row)
     {
         using Map = JoinMapOf<TYPE, Maps>;
         using Cell = typename Map::cell_type;
         using KeyGetter = typename KeyGetterForType<TYPE, const Map>::Type;
-        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, std::decay_t<OnRow>, prefetch_used_flags>;
+        using Policy = AmacFindPolicy<KeyGetter, Map, robin_hood, fast_path, std::decay_t<OnRow>>;
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
         static_assert(std::is_void_v<decltype(on_row(0uz, 0uz, AmacNotFound<Cell>{}))>, "The ring cannot stop at a row");
 
@@ -449,7 +429,6 @@ struct AmacLookup
             .ready_keys = ready_keys,
             .pool = pool,
             .on_row = on_row,
-            .used_flags = used_flags,
             .bucket_is_robin_hood = args.table.bucketIsRobinHood()};
         /// Force-inline `amacRun` so locals that `on_row` captures by reference stay in registers.
         [[clang::always_inline]] amacRun(policy, size);

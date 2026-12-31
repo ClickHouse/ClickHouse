@@ -167,7 +167,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     /// more groups (or apply `group_by_overflow_mode`) per partition than the global limit allows.
     /// Fall back to normal aggregation, matching `make_distributed_plan`, which rejects this
     /// case for the same reason.
-    if (aggregating_step->getParams().max_rows_to_group_by != 0)
+    if (aggregating_step->getSettings().max_rows_to_group_by != 0)
         return;
 
     const auto * expression_node = node.children.front();
@@ -191,7 +191,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
 
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(
-            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getParams().keys))
+            reading->getStorageMetadata()->getPartitionKey(), expression_step->getExpression(), aggregating_step->getKeyNames()))
     {
         if (reading->requestOutputEachPartitionThroughSeparatePortForAggregation())
             aggregating_step->skipMerging();
