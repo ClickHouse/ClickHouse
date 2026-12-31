@@ -16,13 +16,15 @@ class IMergeTreeDataPartInfoForReader;
 struct IMergeTreeIndex;
 
 /// Adds to `subcolumn_sources` the subcolumns extracted from another column, see `getSubcolumnPrefixInPart`.
+/// `add_column_for_rows_count`: if the part has none of the columns, add another one, to know the number of rows.
 NameSet injectRequiredColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
     Names & columns,
-    SubcolumnSources * subcolumn_sources = nullptr);
+    SubcolumnSources * subcolumn_sources = nullptr,
+    bool add_column_for_rows_count = true);
 
 /// How the subcolumn `column_in_storage` is read from the part, see `getConvertibleSubcolumnPrefix`. Nothing for a column, or for a
 /// subcolumn of a column the part does not have.

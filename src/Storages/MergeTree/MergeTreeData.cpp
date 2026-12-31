@@ -162,6 +162,7 @@
 #include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
@@ -18529,6 +18530,56 @@ std::expected<void, PreformattedMessage> MergeTreeData::supportsLightweightUpdat
         fmt::join(ttl_columns, ", ")));
 }
 
+/// Whether the part lacks a column of the sorting key, and its default reads a column that the part stores with another type.
+/// Patch parts of version 2 are matched by the key, which is computed from the stored columns before conversions
+/// (see `MergeTreeReadersChain::executeSortingKeyExpressions`), so such a part cannot provide the key that the update gets.
+static bool isSortingKeyComputedFromConvertedColumns(
+    const MergeTreeData::DataPartPtr & part,
+    const StorageSnapshotPtr & storage_snapshot,
+    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
+    const Names & key_columns,
+    const ContextPtr & context)
+{
+    auto has_in_part = [&](const String & name) { return part->getColumnsDescription().hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name); };
+    const bool has_all_key_columns = std::ranges::all_of(key_columns, has_in_part);
+    if (has_all_key_columns && !mutations_snapshot->hasMetadataMutations())
+        return false;
+
+    auto alter_conversions = std::make_shared<AlterConversions>(
+        mutations_snapshot->getOnFlyMutationCommandsForPart(part), PatchPartsForReader{}, context, /*is_patch_part_=*/ false);
+
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+    const bool share_nested = (*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets];
+    auto try_get_column_in_part = [&](const NameAndTypePair & column)
+    {
+        return tryGetColumnReadFromPart(*part, *alter_conversions, column.getNameInStorage(), share_nested);
+    };
+
+    /// A stored column is not read if a pending mutation drops it.
+    if (has_all_key_columns
+        && std::ranges::all_of(key_columns, [&](const String & name) { return try_get_column_in_part(storage_snapshot->getColumn(options, name)).has_value(); }))
+        return false;
+
+    auto columns_to_read = key_columns;
+    LoadedMergeTreeDataPartInfoForReader part_info(part, alter_conversions);
+    injectRequiredColumns(
+        part_info, storage_snapshot, /*index_read_tasks=*/ {}, /*with_subcolumns=*/ true, columns_to_read,
+        /*subcolumn_sources=*/ nullptr, /*add_column_for_rows_count=*/ false);
+
+    return std::ranges::any_of(columns_to_read, [&](const String & name)
+    {
+        auto column = storage_snapshot->getColumn(options, name);
+        auto column_in_part = try_get_column_in_part(column);
+        if (!column_in_part)
+            return false;
+
+        auto type_in_part = column_in_part->type;
+        if (column_in_part->marker && !column_in_part->marker->type_name.empty())
+            type_in_part = getStoredDataType(column_in_part->marker->type_name);
+        return type_in_part && !type_in_part->equals(*column.getTypeInStorage());
+    });
+}
+
 MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(const MutationCommands & commands, ContextPtr query_context)
 {
     auto it = std::ranges::find_if(commands, [](const auto & cmd) { return cmd.type != MutationCommand::UPDATE; });
@@ -18546,7 +18597,28 @@ MergeTreeData::LightweightUpdateResult MergeTreeData::updateLightweightImpl(cons
     if (auto supports = supportsLightweightUpdateOfColumns(*metadata_snapshot, commands.getAllUpdatedColumns(), query_context); !supports)
         throw Exception(std::move(supports.error()), ErrorCodes::CANNOT_UPDATE_COLUMN);
 
-    const MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
+    MergeTreePatchPartsVersion patch_parts_version = (*getSettings())[MergeTreeSetting::patch_parts_version];
+    if (patch_parts_version == MergeTreePatchPartsVersion::V2 && metadata_snapshot->hasSortingKey())
+    {
+        auto storage_snapshot = getStorageSnapshot(metadata_snapshot, query_context);
+        /// The update has to read the same parts, also without `enable_shared_storage_snapshot_in_query`.
+        /// A pin is not copied to the contexts that `MutationsInterpreter` creates, so it is set in the query context.
+        if (query_context->hasQueryContext() && getStorageID().hasUUID())
+            query_context->getQueryContext()->setPinnedStorageSnapshot(getStorageID().uuid, storage_snapshot);
+
+        const auto & snapshot_data = assert_cast<const SnapshotData &>(*storage_snapshot->data);
+        const auto key_columns = metadata_snapshot->getColumnsRequiredForSortingKey();
+
+        for (const auto & part : *snapshot_data.parts)
+        {
+            if (isSortingKeyComputedFromConvertedColumns(part.data_part, storage_snapshot, snapshot_data.mutations_snapshot, key_columns, query_context))
+            {
+                LOG_DEBUG(log, "Writing patch parts of version 1, because part {} cannot provide the sorting key for version 2", part.data_part->name);
+                patch_parts_version = MergeTreePatchPartsVersion::V1;
+                break;
+            }
+        }
+    }
 
     switch (patch_parts_version)
     {

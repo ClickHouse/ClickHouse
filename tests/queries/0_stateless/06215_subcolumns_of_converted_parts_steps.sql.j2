@@ -125,6 +125,65 @@ UPDATE t_{{ side }} SET v = 'bar' WHERE id = 1;
 {{ q(label, 'pw', 't_before', 't_after', 'id, v', 'tp.r = 0') }}
 {% endfor %}
 
+-- A lightweight update of a part that lacks a column of the sorting key, whose default reads the converted column.
+{% set key_cases = [
+    ('sub', 'Tuple(p UInt64)', 'tuple(4)', 'Tuple(p UInt64, r UInt64)', 'e UInt64', 'e', 't.r + 10', 'id = 1', 0),
+    ('elem', 'Tuple(p UInt64)', 'tuple(4)', 'Tuple(p UInt64, r UInt64)', 'e Tuple(k UInt64)', 'e.k', 'tuple(t.r + 10)', 'id = 1', 0),
+    ('chain', 'Tuple(p UInt64)', 'tuple(4)', 'Tuple(p UInt64, r UInt64)', 'e UInt64', 'e', 'f', 'f = 20 AND id = 1', 0),
+    ('filter', 'Tuple(p UInt64)', 'tuple(4)', 'Tuple(p UInt64, r UInt64)', 'e UInt64', 'e', 't.r + 10', 't.r = 0 AND id = 1', 0),
+    ('whole', 'Tuple(p UInt64)', 'tuple(4)', 'Tuple(p UInt64, r UInt64)', 'e UInt64', 'e', 'length(toString(t))', 'id = 1', 0),
+    ('type', 'Tuple(p UInt8)', 'tuple(4)', 'Tuple(p UInt16)', 'e UInt64', 'e', 't.p', 'id = 1', 0),
+    ('dropped', 'Tuple(p UInt64)', 'tuple(4)', 'Tuple(p UInt64, r UInt64)', 'e UInt64', 'e', 't.r + 10', 'id = 1', 0),
+    ('early', 'Variant(String, UInt8)', '4::UInt8', 'Dynamic', 'e UInt64', 'e', 'ifNull(t.UInt8, 0)', 'id = 1', 1),
+] %}
+{% for kind, kind_settings in kinds %}
+{% for name, old_type, value, new_type, key_column, key, default, filter, update_before_alter in key_cases %}
+{% for side in ['before', 'after'] %}
+{% set sync = 2 if side == 'after' else 0 %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64, t {{ old_type }}, v String) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+{% if name == 'dropped' %}ALTER TABLE t_{{ side }} ADD COLUMN e UInt64 DEFAULT 99;{% endif %}
+INSERT INTO t_{{ side }} (id, t, v) SELECT number + 1, {{ value }}, 'foo' FROM numbers(2);
+{% if name == 'dropped' %}ALTER TABLE t_{{ side }} DROP COLUMN e SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }};{% endif %}
+ALTER TABLE t_{{ side }} ADD COLUMN {{ key_column }}, MODIFY ORDER BY (id, {{ key }});
+{% if update_before_alter %}
+ALTER TABLE t_{{ side }} MODIFY COLUMN {{ key_column }} DEFAULT {{ default }};
+UPDATE t_{{ side }} SET v = 'bar' WHERE {{ filter }};
+{% endif %}
+ALTER TABLE t_{{ side }} MODIFY COLUMN t {{ new_type }} SETTINGS mutations_sync = {{ sync }}, alter_sync = {{ sync }}, allow_metadata_only_named_tuple_alter = 1;
+{% if name == 'chain' %}ALTER TABLE t_{{ side }} ADD COLUMN f UInt64 DEFAULT t.r + 20;{% endif %}
+{% if not update_before_alter %}ALTER TABLE t_{{ side }} MODIFY COLUMN {{ key_column }} DEFAULT {{ default }};{% endif %}
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% if not update_before_alter %}UPDATE t_{{ side }} SET v = 'bar' WHERE {{ filter }};{% endif %}
+{% endfor %}
+{% set label = kind ~ ' key default ' ~ name %}
+SELECT '{{ label }} version', table, if(countIf(column = '_part_offset') > 0, 'v1', 'v2') FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('t_before', 't_after') AND active AND startsWith(name, 'patch-') GROUP BY table ORDER BY table;
+{{ q(label, 'v', 't_before', 't_after', 'id, v', '') }}
+{{ q(label, 'e', 't_before', 't_after', 'id, e, v', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id, e', "v = 'bar'") }}
+SYSTEM START MERGES t_before;
+OPTIMIZE TABLE t_before FINAL;
+{{ q(label, 'merged', 't_before', 't_after', 'id, e, v', '') }}
+{% endfor %}
+{% endfor %}
+
+-- The key does not depend on the converted column, so version 2 is written.
+DROP TABLE IF EXISTS t_before;
+CREATE TABLE t_before (t Tuple(p UInt64), v String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+SYSTEM STOP MERGES t_before;
+INSERT INTO t_before VALUES (tuple(4), 'a long string, so that the other column is the smallest one');
+ALTER TABLE t_before MODIFY COLUMN t Tuple(p UInt64, r UInt64) SETTINGS alter_sync = 0, allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_before ADD COLUMN e UInt64, MODIFY ORDER BY e;
+ALTER TABLE t_before MODIFY COLUMN e UInt64 DEFAULT 5;
+UPDATE t_before SET v = 'bar' WHERE t.r = 0;
+SELECT 'constant key', countIf(column = '_part_offset') FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_before' AND active AND startsWith(name, 'patch-');
+SELECT 'constant key', * FROM t_before;
+
 -- A subcolumn of a column that the part does not have, with a patch part written before the `MODIFY COLUMN`.
 {% for kind, kind_settings in kinds %}
 {% for side in ['before', 'after'] %}

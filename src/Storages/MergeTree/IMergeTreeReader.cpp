@@ -743,19 +743,35 @@ void IMergeTreeReader::evaluateMissingDefaults(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} to extract a subcolumn from is not read", source);
         }
 
+        /// An unconverted column still has its type in the part, so only a subcolumn that is the same in both types is taken from it.
+        auto try_extract_from_unconverted = [&](const NameAndTypePair & column, const String & name_in_part) -> ColumnPtr
+        {
+            const auto * source = additional_columns.findByName(column.getNameInStorage());
+            auto column_in_part = data_part_info_for_read->getColumnsDescription().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name_in_part);
+            if (!source || !column_in_part || !column_in_part->isSubcolumn() || !column_in_part->type->equals(*column.type))
+                return nullptr;
+            return column_in_part->getTypeInStorage()->tryGetSubcolumn(
+                column_in_part->getSubcolumnName(), source->column->decompress()->convertToFullColumnIfConst());
+        };
+
         /// Extracted before the defaults are evaluated, as a default expression may read the subcolumn.
         it = original_requested_columns.begin();
         auto column_to_read = getColumns().begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it, ++column_to_read)
         {
-            if (res_columns[pos] || !is_extracted_from_source(pos, it->name) || unconverted_columns.contains(column_to_read->getNameInStorage()))
+            if (res_columns[pos] || !is_extracted_from_source(pos, it->name))
                 continue;
 
-            res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
-            if (is_subcolumn_named_as_ephemeral(*it))
+            ColumnPtr subcolumn;
+            if (unconverted_columns.contains(column_to_read->getNameInStorage()))
+                subcolumn = try_extract_from_unconverted(*it, columns_to_read[pos].name);
+            else
+                subcolumn = res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
+
+            if (!subcolumn || is_subcolumn_named_as_ephemeral(*it))
                 continue;
             if (!additional_columns.has(it->name))
-                additional_columns.insert({res_columns[pos], it->type, it->name});
+                additional_columns.insert({subcolumn, it->type, it->name});
             if (full_requested_columns_set.emplace(it->name).second)
                 full_requested_columns.emplace_back(it->name, it->type);
         }

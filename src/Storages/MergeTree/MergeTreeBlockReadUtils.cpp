@@ -342,7 +342,8 @@ NameSet injectRequiredColumns(
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
     Names & columns,
-    SubcolumnSources * subcolumn_sources)
+    SubcolumnSources * subcolumn_sources,
+    bool add_column_for_rows_count)
 {
     NameSet required_columns{std::begin(columns), std::end(columns)};
     NameSet injected_columns;
@@ -383,7 +384,7 @@ NameSet injectRequiredColumns(
         * Used in case when no column is needed or files are missing, but at least you need to know number of rows.
         * Adds to the columns.
         */
-    if (!have_at_least_one_physical_column)
+    if (add_column_for_rows_count && !have_at_least_one_physical_column)
     {
         /// Use the intersection of part columns and metadata columns to find the minimum size column.
         /// The column must exist both physically in the part (to be readable) and in the current metadata
