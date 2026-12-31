@@ -12,6 +12,10 @@ many blocks = one block, null keys for sub-totals	1
 many blocks = one block, condition and low cardinality arguments	1
 many blocks = one block, a key repeated in the group by list	1
 many blocks = one block, array and map keys	1
+blocks and rows of each grouping set	0	1	1001
+blocks and rows of each grouping set	1	1	77
+blocks and rows of each grouping set	3	1	7
+blocks and rows of each grouping set	7	1	1
 many blocks = one block, independently aggregated partitions	1
 many blocks = one block, adaptive aggregation	1
 rollup in a distributed plan, two keys	0	0	5840835	390	0	390

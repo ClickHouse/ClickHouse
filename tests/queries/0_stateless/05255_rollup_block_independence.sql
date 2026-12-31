@@ -129,6 +129,13 @@ SELECT 'many blocks = one block, array and map keys', (
         SETTINGS max_threads = 1, max_block_size = 1000000, group_by_two_level_threshold = 0)
 );
 
+-- The rollup gives each grouping set to the next step as one block, also when its own input has many.
+SELECT 'blocks and rows of each grouping set', g, uniqExact(block), count() FROM (
+    SELECT g, blockNumber() AS block FROM (
+        SELECT grouping(a, b, c) AS g, sum(v) FROM rollup_blocks GROUP BY a, b, c WITH ROLLUP
+        SETTINGS max_block_size = 100, group_by_two_level_threshold = 1)
+) GROUP BY g ORDER BY g;
+
 -- `allow_aggregate_partitions_independently` is set on the statement in the next two cases, because
 -- a subquery's `SETTINGS` do not reach the plan optimization that reads it.
 SELECT 'many blocks = one block, independently aggregated partitions', (
