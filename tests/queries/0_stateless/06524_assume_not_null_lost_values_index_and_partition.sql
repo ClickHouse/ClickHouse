@@ -187,6 +187,28 @@ INSERT INTO t_div SELECT number, nullIf(toUInt64(5), toUInt64(5)) FROM numbers(1
 SELECT count() FROM t_div WHERE assumeNotNull(k) = 0;
 DROP TABLE t_div;
 
+SELECT '-- float partition keys: -0. is equal to the default but has other bits';
+CREATE TABLE t_float (n UInt64, k Nullable(Float64)) ENGINE = MergeTree PARTITION BY assumeNotNull(k) ORDER BY n
+SETTINGS allow_nullable_key = 1, allow_floating_point_partition_key = 1, skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0;
+INSERT INTO t_float SELECT number, nullIf(materialize(-0.), 0.) FROM numbers(100);
+SELECT partition, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_float' AND active;
+SELECT 'constant folding', count() FROM t_float WHERE reinterpretAsUInt64(assumeNotNull(k)) = 0 SETTINGS use_constant_folding_in_index_analysis = 1;
+SELECT 'projection', reinterpretAsUInt64(assumeNotNull(k)) AS v, count() FROM t_float GROUP BY v SETTINGS optimize_use_implicit_projections = 1;
+DROP TABLE t_float;
+
+CREATE TABLE t_float_tuple (p UInt8, k Nullable(Float32)) ENGINE = MergeTree
+PARTITION BY (p, (assumeNotNull(k), assumeNotNull(k) > 5)) ORDER BY tuple()
+SETTINGS allow_nullable_key = 1, allow_floating_point_partition_key = 1, skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0;
+INSERT INTO t_float_tuple SELECT 1, nullIf(materialize(toFloat32(-0.)), 0.) FROM numbers(100);
+SELECT partition, rows FROM system.parts WHERE database = currentDatabase() AND table = 't_float_tuple' AND active;
+SELECT 'constant folding', count() FROM t_float_tuple WHERE toString((assumeNotNull(k), assumeNotNull(k) > 5)) = '(0,0)'
+SETTINGS use_constant_folding_in_index_analysis = 1;
+SELECT 'projection', toString((assumeNotNull(k), assumeNotNull(k) > 5)) AS v, count() FROM t_float_tuple GROUP BY v
+SETTINGS optimize_use_implicit_projections = 1;
+DROP TABLE t_float_tuple;
+
 SELECT '-- the projection is used for NULLs with the default under them';
 CREATE TABLE t_default (n UInt64, k Nullable(UInt64)) ENGINE = MergeTree PARTITION BY assumeNotNull(k) ORDER BY n
 SETTINGS allow_nullable_key = 1;

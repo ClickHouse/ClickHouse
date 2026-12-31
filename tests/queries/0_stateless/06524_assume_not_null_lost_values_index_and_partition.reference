@@ -51,5 +51,12 @@ k = 10	Parts: 0/3
 10
 -- partition key that throws for the default
 10
+-- float partition keys: -0. is equal to the default but has other bits
+-0	100
+constant folding	100
+projection	0	100
+(1,(-0,0))	100
+constant folding	100
+projection	(0,0)	100
 -- the projection is used for NULLs with the default under them
 1

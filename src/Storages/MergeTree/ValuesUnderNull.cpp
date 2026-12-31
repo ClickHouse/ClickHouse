@@ -7,6 +7,7 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/Serializations/SerializationInfoTuple.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -125,6 +126,7 @@ PartitionKeyOfNullRows::PartitionKeyOfNullRows(const KeyDescription & partition_
 
         if (elements[i].reads_under_null)
         {
+            elements[i].can_contain_float = hasTypeThatCanContainFloat(key_nodes[i]->result_type);
             is_single &= inputs.size() == 1 && (!single_column || *single_column == inputs.front()->result_name);
             single_column = inputs.front()->result_name;
         }
@@ -192,7 +194,7 @@ bool PartitionKeyOfNullRows::elementMayDiffer(
 {
     const auto & element = elements[i];
     return element.reads_under_null && partMayHaveNulls(minmax_idx)
-        && (!element.value || !accurateEquals(*element.value, partition_value[i]));
+        && (!element.value || element.can_contain_float || !accurateEquals(*element.value, partition_value[i]));
 }
 
 }

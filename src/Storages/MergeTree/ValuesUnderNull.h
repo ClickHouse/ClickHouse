@@ -49,6 +49,8 @@ private:
         bool reads_under_null = false;
         /// Calculated from the type default under the NULL. nullopt: not known.
         std::optional<Field> value;
+        /// Equal floats can have different bits (`0.` and `-0.`), and a function of the key can tell them apart.
+        bool can_contain_float = false;
     };
 
     VectorWithMemoryTracking<Element> elements;
