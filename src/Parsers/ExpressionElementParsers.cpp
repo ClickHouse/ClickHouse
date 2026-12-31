@@ -673,15 +673,27 @@ std::optional<std::pair<char, String>> ParserCompoundIdentifier::splitSpecialDel
 
 struct FailedDataTypeReadings
 {
-    UnorderedSetWithMemoryTracking<const char *> positions;
+    /// The start of every failed reading, with the rightmost token that was looked at by the time it has failed
+    /// (see `Tokens::getMaxPos`).
+    UnorderedMapWithMemoryTracking<const char *, size_t> positions;
 };
 
 std::optional<String> parseDataTypeAsText(IParser::Pos & pos, Expected & expected)
 {
     /// A reading of a type depends only on where it starts, and the `::` operator repeats the failed one of
     /// `ParserCastOperator`. Types hold casts in the parameters of aggregate functions, so a repeated failure would nest.
-    if (expected.failed_data_type_readings && expected.failed_data_type_readings->positions.contains(pos->begin))
-        return {};
+    if (expected.failed_data_type_readings)
+    {
+        const auto & failed = expected.failed_data_type_readings->positions;
+        if (auto it = failed.find(pos->begin); it != failed.end())
+        {
+            /// The reading is not tried again, but it is still a look at the tokens that have made it fail:
+            /// the parser depends on them (see `ParseMemo`).
+            Tokens & tokens = pos.getTokens();
+            tokens.setMaxPos(std::max(tokens.getMaxPos(), it->second));
+            return {};
+        }
+    }
 
     ASTPtr type_ast;
     IParser::Pos type_begin = pos;
@@ -689,7 +701,7 @@ std::optional<String> parseDataTypeAsText(IParser::Pos & pos, Expected & expecte
     {
         if (!expected.failed_data_type_readings)
             expected.failed_data_type_readings = std::make_shared<FailedDataTypeReadings>();
-        expected.failed_data_type_readings->positions.insert(type_begin->begin);
+        expected.failed_data_type_readings->positions.emplace(type_begin->begin, pos.getTokens().getMaxPos());
         return {};
     }
 

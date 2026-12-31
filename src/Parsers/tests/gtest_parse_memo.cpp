@@ -62,11 +62,11 @@ struct Parsed
         << ", looked at the token " << parsed.max_pos << ", query: " << parsed.text;
 }
 
-Parsed parse(Tokens & tokens, const char * end)
+Parsed parse(Tokens & tokens, const char * end, bool implicit_select = false)
 {
     Parsed res;
     IParser::Pos pos(tokens, 1000, 1000000);
-    ParserQuery parser(end, false, false);
+    ParserQuery parser(end, false, implicit_select);
     Expected expected;
     ASTPtr query;
     try
@@ -136,6 +136,8 @@ const std::vector<std::string> queries = {
     "WITH (SELECT sumState(1) FROM t) AS s SELECT finalizeAggregation(s), (SELECT 1, (SELECT 2)), [(1, 2), (3, 4)]::Array(Tuple(UInt8, UInt8))",
     "SELECT * FROM t UNION DISTINCT SELECT * FROM t EXCEPT SELECT * FROM t WHERE toUInt8(name) > 3 AND x IN (SELECT 1) AND (a, b) IN ((1, 2), (3, 4))",
     "SELECT CASE x WHEN 1 THEN (SELECT 1) ELSE INTERVAL (SELECT 2) DAY END, ((1 + 2) * (3 + (4 * (5 + 6))))",
+    /// A failed reading of a type is not tried again either: `FROM` first is parsed once more as `SELECT ... FROM`.
+    "FROM view(SELECT []::Array(UInt8), 1::Tuple(a Map(String, Array(UInt8))))",
     /// The parser stops inside these, so it is not run on what continues them.
     "SELECT 1 FROM ) t WHERE x = 1 ORDER BY y",
     "SELECT a FROM t WHERE x = 1 2 GROUP BY a LIMIT 10",
@@ -323,4 +325,32 @@ TEST(ParseMemo, ExceptionAtEnd)
     text += "d";
     EXPECT_TRUE(tokens.replaceEnd(text.data() + text.size()));
     EXPECT_EQ(tokens.get().getMaxPos(), 0);
+}
+
+/// With `implicit_select`, an incomplete `SELECT` is parsed once more as an expression, with the same `Expected`, and
+/// a reading of a type that has failed in the first attempt is not tried again. It has looked at the end of the text
+/// all the same, so what is parsed after it is not taken from the memo in a text that continues the type.
+TEST(ParseMemo, FailedTypeReadingWithImplicitSelect)
+{
+    for (const std::string beginning : {"SELECT []::Array(", "SELECT 1::Tuple(a Map(String, ", "FROM view(SELECT []::Array("})
+    {
+        std::string text;
+        text.reserve(100);
+        text = beginning;
+
+        TokensWithMemo tokens(text.data(), text.data() + text.size());
+        const Parsed first = parse(tokens.get(), text.data() + text.size(), /*implicit_select=*/ true);
+        {
+            Tokens tokens_without_memo(text.data(), text.data() + text.size());
+            ASSERT_EQ(first, parse(tokens_without_memo, text.data() + text.size(), /*implicit_select=*/ true)) << "Text: " << text;
+        }
+
+        text += "UInt8";
+        const char * end = text.data() + text.size();
+        Tokens tokens_without_memo(text.data(), end);
+        const Parsed expected = parse(tokens_without_memo, end, /*implicit_select=*/ true);
+
+        ASSERT_TRUE(tokens.replaceEnd(end)) << "Text: " << text;
+        ASSERT_EQ(expected, parse(tokens.get(), end, /*implicit_select=*/ true)) << "Text: " << text;
+    }
 }
