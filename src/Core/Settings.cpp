@@ -12333,7 +12333,11 @@ It applies when the keys take more than 64 bits by their types, and the values t
 
 While the join reads the right table, it estimates the size of the hash table with the original keys. So the join can still reach `max_bytes_in_join` or `max_bytes_before_external_join` when the table with packed keys would fit.
 
-The keys are not packed when the join starts to fill the hash table before it has read the whole right table. This happens when the keys repeat many times, or when the join gets close to `max_rows_in_join` or `max_bytes_in_join`.
+The keys are not packed when the join starts to fill the hash table before it has read the whole right table. This happens in these cases:
+
+- The join gets close to `max_rows_in_join` or `max_bytes_in_join`.
+- The query is short of memory.
+- An `ANY`, `SEMI` or `ANTI` join gets close to `max_bytes_before_external_join`, or its keys repeat many times.
 
 The setting does not apply to `ASOF` joins, to joins with `OR`, to `LowCardinality` keys of the right table, to tables with the `Join` engine, or to `joinGet`.
 
