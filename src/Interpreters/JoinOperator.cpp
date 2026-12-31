@@ -378,6 +378,20 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
         settings[QueryPlanSerializationSetting::min_string_column_bytes_for_hash_join_row_store] = min_string_column_bytes_for_hash_join_row_store;
 }
 
+bool isJoinAlgorithmEnabled(const std::vector<JoinAlgorithm> & join_algorithms, JoinAlgorithm algorithm)
+{
+    if (std::ranges::contains(join_algorithms, algorithm))
+        return true;
+    /// `default` means `direct,hash`.
+    return (algorithm == JoinAlgorithm::HASH || algorithm == JoinAlgorithm::DIRECT)
+        && std::ranges::contains(join_algorithms, JoinAlgorithm::DEFAULT);
+}
+
+bool JoinSettings::isAlgorithmEnabled(JoinAlgorithm algorithm) const
+{
+    return isJoinAlgorithmEnabled(join_algorithms, algorithm);
+}
+
 bool JoinSettings::canRunGraceHash() const
 {
     const auto global_context = Context::getGlobalContextInstance();
@@ -446,6 +460,7 @@ static VectorWithMemoryTracking<JoinActionRef> deserializeNodeList(ReadBuffer & 
 
     size_t max_node_id = id_to_node.size();
 
+    /// The count is not checked, so the list grows with the data that was read.
     VectorWithMemoryTracking<JoinActionRef> result;
     for (size_t i = 0; i < num_nodes; ++i)
     {
@@ -467,6 +482,11 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
 
     auto kind = deserializeJoinKind(in);
     auto strictness = deserializeJoinStrictness(in);
+    /// `ASOF` needs a join condition, a join with a condition has a strictness, and there is no `FULL ANTI` join.
+    const bool has_condition = !isCrossOrComma(kind) && !isPaste(kind);
+    if (strictness == (has_condition ? JoinStrictness::Unspecified : JoinStrictness::Asof)
+        || (isFull(kind) && strictness == JoinStrictness::Anti))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid {} join with {} strictness", toString(kind), toString(strictness));
     auto locality = deserializeJoinLocality(in);
 
     JoinOperator result(kind, strictness, locality);

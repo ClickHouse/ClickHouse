@@ -1,6 +1,12 @@
 -- RANGE with an offset needs exactly one ORDER BY column
 [1,2,3]
 -- ORDER BY key types without RANGE offset support
+-- Decimal, DateTime64 and wide integer ORDER BY keys are accepted
+[2,3,2]
+[2,3,2]
+[2,3,2]
+[2,3,2]
+[2,3,2]
 -- Offsets must be non-negative integer constants
 -- Negative offsets in every position
 -- Offsets that do not fit into 32 bits

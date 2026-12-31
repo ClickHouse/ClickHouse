@@ -1,8 +1,8 @@
 -- Regression test: `topKThroughJoin` defers to second-pass `optimizeReadInOrder`
 -- only when `query_plan_join_swap_table` is explicitly `false`. The deferral
--- runs in the first pass on the logical (or not-yet-optimized physical) join,
--- but `optimizeJoinLegacy` runs later and can swap `LEFT` to `RIGHT` via
--- `TableJoin::swapSides` when the swap is allowed. After the swap,
+-- runs in the first pass on the logical join,
+-- but `optimizeJoinLogical` runs later and can swap `LEFT` to `RIGHT`
+-- when the swap is allowed. After the swap,
 -- `optimizeReadInOrder` rejects the join (`isInnerOrLeft(JoinKind::Right)`
 -- is false) and silently disables both optimizations. The gate makes the
 -- deferral commit only when the join side is guaranteed stable.

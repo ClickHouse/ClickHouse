@@ -84,7 +84,6 @@ struct ServerDescription
 struct TLSContext;
 
 /// Returns null if the connection string does not ask for TLS.
-/// Throws `SUPPORT_IS_DISABLED` if it does and ClickHouse is built without SSL.
 std::shared_ptr<TLSContext> makeTLSContext(const URI & uri);
 
 /// The reply in a message that a server has sent, after the header of 16 bytes: `payload` is the rest of the message,
