@@ -382,7 +382,7 @@ StoragePtr IStorage::tryGetFinalStorageForMutations(const StoragePtr & storage, 
         }
         catch (...)
         {
-            /// The mutation itself resolves the chain again and reports this.
+            /// Ok: the mutation resolves the chain again and reports this.
             break;
         }
         if (!next || std::ranges::contains(chain, next))
