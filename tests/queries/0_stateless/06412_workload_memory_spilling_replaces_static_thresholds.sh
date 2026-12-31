@@ -10,7 +10,7 @@ workload=w_$CLICKHOUSE_TEST_UNIQUE_NAME
 
 function cleanup()
 {
-  $CLICKHOUSE_CLIENT -nm -q "DROP WORKLOAD $workload" >& /dev/null || :
+  $CLICKHOUSE_CLIENT -nm -q "DROP TABLE IF EXISTS t; DROP WORKLOAD $workload" >& /dev/null || :
   $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS memory" >& /dev/null || :
 }
 trap cleanup EXIT
