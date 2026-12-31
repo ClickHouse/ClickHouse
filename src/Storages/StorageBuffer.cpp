@@ -478,7 +478,7 @@ void StorageBuffer::read(
         local_context->checkAccess(
             AccessType::SELECT,
             destination->getStorageID(),
-            destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
+            StorageSnapshot(*destination, destination_metadata_snapshot).getColumnNamesForSelectAccessCheckOfForwardedRead(
                 column_names, local_context, destination->getStorageID()));
         auto destination_lock
             = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);

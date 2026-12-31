@@ -634,7 +634,7 @@ void StorageMaterializedView::readImpl(
     /// columns of the target table.
     if (!has_inner_table && !storage_id.empty() && view_metadata->sql_security_type)
         context->checkAccess(
-            AccessType::SELECT, storage_id, target_storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, context, storage_id));
+            AccessType::SELECT, storage_id, target_storage_snapshot->getColumnNamesForSelectAccessCheckOfForwardedRead(column_names, context, storage_id));
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
