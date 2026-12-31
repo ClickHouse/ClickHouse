@@ -132,7 +132,10 @@ bool CustomSeparatedRowInputFormat::supportsCountRows() const
 
 void CustomSeparatedRowInputFormat::syncAfterError()
 {
-    skipToNextRowOrEof(*buf, format_settings.custom.row_after_delimiter, format_settings.custom.row_between_delimiter, ignore_spaces);
+    /// Both readRow and the diagnostic parser expect to see the separator before the next row.
+    skipToNextRowOrEof(
+        *buf, format_settings.custom.row_after_delimiter, format_settings.custom.row_between_delimiter, ignore_spaces,
+        /*consume_row_between_delimiter=*/false);
     end_of_stream = buf->eof();
     /// It can happen that buf->position() is not at the beginning of row
     /// if some delimiters is similar to row_format.delimiters.back() and row_between_delimiter.

@@ -2425,7 +2425,7 @@ bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
 }
 
 /// Searches for delimiter in input stream and sets buffer position after delimiter (if found) or EOF (if not)
-static void findAndSkipNextDelimiter(PeekableReadBuffer & buf, const String & delimiter)
+static void findNextDelimiter(PeekableReadBuffer & buf, const String & delimiter, bool consume)
 {
     if (delimiter.empty())
         return;
@@ -2443,30 +2443,42 @@ static void findAndSkipNextDelimiter(PeekableReadBuffer & buf, const String & de
 
         PeekableReadBufferCheckpoint checkpoint{buf};
         if (checkString(delimiter, buf))
+        {
+            if (!consume)
+                buf.rollbackToCheckpoint();
             return;
+        }
 
         buf.rollbackToCheckpoint();
         ++buf.position();
     }
 }
 
-void skipToNextRowOrEof(PeekableReadBuffer & buf, const String & row_after_delimiter, const String & row_between_delimiter, bool skip_spaces)
+void skipToNextRowOrEof(PeekableReadBuffer & buf, const String & row_after_delimiter, const String & row_between_delimiter, bool skip_spaces, bool consume_row_between_delimiter)
 {
     if (row_after_delimiter.empty())
     {
-        findAndSkipNextDelimiter(buf, row_between_delimiter);
+        findNextDelimiter(buf, row_between_delimiter, consume_row_between_delimiter);
         return;
     }
 
     while (true)
     {
-        findAndSkipNextDelimiter(buf, row_after_delimiter);
+        findNextDelimiter(buf, row_after_delimiter, /*consume=*/true);
 
         if (skip_spaces)
             skipWhitespaceIfAny(buf);
 
-        if (buf.eof() || checkString(row_between_delimiter, buf))
+        if (buf.eof() || row_between_delimiter.empty())
             break;
+
+        PeekableReadBufferCheckpoint checkpoint{buf};
+        if (checkString(row_between_delimiter, buf))
+        {
+            if (!consume_row_between_delimiter)
+                buf.rollbackToCheckpoint();
+            break;
+        }
     }
 }
 
