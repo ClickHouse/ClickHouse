@@ -9,7 +9,6 @@
 
 #include <Common/HistogramMetrics.h>
 #include <Common/SecretString.h>
-#include <Common/Silk/FiberMutex.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/ProxyConfiguration.h>
 #include <IO/ConnectionTimeouts.h>
@@ -41,6 +40,7 @@ class StandardHttpResponse;
 namespace DB
 {
 class Context;
+class HTTPHeaderFilter;
 }
 
 namespace Poco::Net
@@ -61,6 +61,11 @@ String httpResponseCodeToString(Aws::Http::HttpResponseCode response_code);
 
 /// Percent-encodes a request path exactly as `PocoHTTPClient` writes it into the request line.
 String encodeRequestPath(const String & path);
+
+/// The same for a path that is percent-encoded already, the way the AWS SDK puts it into the URI of a request.
+/// The result is `encodeRequestPath` of the decoded path, except for an encoded slash (`%2F`): it is a part
+/// of a path segment, not a separator of segments, and it stays encoded.
+String reencodeRequestPath(std::string_view encoded_path);
 
 /// Bounds only the response wait of a credential-acquisition round trip; the connect timeout stays
 /// as the caller set it. An already tighter wait is kept, a non-positive one is unbounded downstream
@@ -94,6 +99,9 @@ struct PocoHTTPClientConfiguration : public Aws::Client::ClientConfiguration
     HTTPRequestThrottler request_throttler;
 
     NormalizedHTTPHeaderEntries extra_headers;
+    /// When set, every request checks `headers_to_check` against this filter: a config reload can change it after the client is built.
+    const HTTPHeaderFilter * http_header_filter = nullptr;
+    HTTPHeaderEntries headers_to_check;
     String http_client;
     String service_account;
     String metadata_service;
@@ -167,7 +175,7 @@ class PocoHTTPResponse : public Aws::Http::Standard::StandardHttpResponse
 public:
     using SessionPtr = HTTPSessionPtr;
 
-    explicit PocoHTTPResponse(const std::shared_ptr<const Aws::Http::HttpRequest> request)
+    explicit PocoHTTPResponse(const std::shared_ptr<const Aws::Http::HttpRequest> & request)
         : Aws::Http::Standard::StandardHttpResponse(request)
         , body_stream(request->GetResponseStreamFactory())
     {
@@ -290,6 +298,8 @@ protected:
     HTTPRequestThrottler request_throttler;
 
     const NormalizedHTTPHeaderEntries extra_headers;
+    const HTTPHeaderFilter * http_header_filter = nullptr;
+    const HTTPHeaderEntries headers_to_check;
 
 #if USE_SILK
     silk::FiberEvent request_processing_disabled;
@@ -323,7 +333,7 @@ private:
     const SecretString google_adc_refresh_token;
     const SecretString google_service_account_key;
 
-    mutable Silk::FiberMutex mutex;
+    mutable std::mutex mutex;
     mutable std::optional<BearerToken> bearer_token TSA_GUARDED_BY(mutex);
 
     BearerToken requestBearerToken() const TSA_REQUIRES(mutex);

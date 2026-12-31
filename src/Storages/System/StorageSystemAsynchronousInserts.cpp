@@ -21,14 +21,14 @@ ColumnsDescription StorageSystemAsynchronousInserts::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"query", std::make_shared<DataTypeString>(), "Query text."},
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"format", std::make_shared<DataTypeString>(), "Format name."},
-        {"first_update", std::make_shared<DataTypeDateTime64>(TIME_SCALE), "First insert time with microseconds resolution."},
-        {"total_bytes", std::make_shared<DataTypeUInt64>(), "Total number of bytes waiting in the queue."},
-        {"entries.query_id", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of query ids of the inserts waiting in the queue."},
-        {"entries.bytes", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Array of bytes of each insert query waiting in the queue."},
+        {"query", make_intrusive<DataTypeString>(), "Query text."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"format", make_intrusive<DataTypeString>(), "Format name."},
+        {"first_update", make_intrusive<DataTypeDateTime64>(TIME_SCALE), "First insert time with microseconds resolution."},
+        {"total_bytes", make_intrusive<DataTypeUInt64>(), "Total number of bytes waiting in the queue."},
+        {"entries.query_id", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of query ids of the inserts waiting in the queue."},
+        {"entries.bytes", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Array of bytes of each insert query waiting in the queue."},
     };
 }
 
@@ -66,23 +66,31 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
             const auto & insert_query = key.query->as<const ASTInsertQuery &>();
             size_t i = 0;
 
-            res_columns[i++]->insert(insert_query.formatForLogging());
+            res_columns[i]->insert(insert_query.formatForLogging());
+            ++i;
 
             /// If query is "INSERT INTO FUNCTION" then table_id is empty.
             if (insert_query.table_id)
             {
-                res_columns[i++]->insert(insert_query.table_id.getDatabaseName());
-                res_columns[i++]->insert(insert_query.table_id.getTableName());
+                res_columns[i]->insert(insert_query.table_id.getDatabaseName());
+                ++i;
+                res_columns[i]->insert(insert_query.table_id.getTableName());
+                ++i;
             }
             else
             {
-                res_columns[i++]->insertDefault();
-                res_columns[i++]->insertDefault();
+                res_columns[i]->insertDefault();
+                ++i;
+                res_columns[i]->insertDefault();
+                ++i;
             }
 
-            res_columns[i++]->insert(insert_query.format);
-            res_columns[i++]->insert(time_in_microseconds(first_update));
-            res_columns[i++]->insert(data->size_in_bytes);
+            res_columns[i]->insert(insert_query.format);
+            ++i;
+            res_columns[i]->insert(time_in_microseconds(first_update));
+            ++i;
+            res_columns[i]->insert(data->size_in_bytes);
+            ++i;
 
             Array arr_query_id;
             Array arr_bytes;
@@ -93,8 +101,10 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
                 arr_bytes.push_back(entry->chunk.byteSize());
             }
 
-            res_columns[i++]->insert(arr_query_id);
-            res_columns[i++]->insert(arr_bytes);
+            res_columns[i]->insert(arr_query_id);
+            ++i;
+            res_columns[i]->insert(arr_bytes);
+            ++i;
         }
     }
 }

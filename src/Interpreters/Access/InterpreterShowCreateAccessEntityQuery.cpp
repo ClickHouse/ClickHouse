@@ -216,7 +216,7 @@ namespace
             if (!filter.empty())
             {
                 ASTPtr expr = parseRowPolicyFilter(policy.getName(), type, filter);
-                query->filters.emplace_back(type, std::move(expr));
+                query->addFilter(type, std::move(expr));
             }
         }
 
@@ -282,7 +282,7 @@ QueryPipeline InterpreterShowCreateAccessEntityQuery::executeImpl()
     if (startsWith(desc, prefix))
         desc = desc.substr(prefix.length()); /// `desc` always starts with "SHOW ", so we can trim this prefix.
 
-    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), std::make_shared<DataTypeString>(), desc}})));
+    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), make_intrusive<DataTypeString>(), desc}})));
 }
 
 

@@ -201,13 +201,13 @@ ClickHouse 通过上下文层级来管理设置：
 
 为了执行查询和处理一些附带活动，ClickHouse 会从某个线程池中分配线程，以避免频繁创建和销毁线程。系统中有几个线程池，会根据作业的用途和结构来选择：
 
-* 用于传入客户端会话的 server 池。
+* 用于传入客户端会话的服务器线程池。
 * 用于通用作业、后台活动和独立线程的全局线程池。
 * 用于主要被某些 IO 阻塞且并非 CPU 密集型的作业的 IO 线程池。
 * 用于周期性任务的后台池。
 * 用于可抢占任务的池，这类任务可以拆分为多个步骤。
 
-Server pool 是在 `Server::main()` 方法中定义的 `Poco::ThreadPool` 类实例。它最多可拥有 `max_connection` 个线程。每个线程专用于一个活动连接。
+服务器线程池是在 `Server::main()` 中创建的 `TCPServerThreadPool`，它是一个拥有自己线程的 `ThreadPool` (线程并非取自全局线程池) 。它最多可拥有 `max_connections` 个线程。每个线程专用于一个活动连接。
 
 全局线程池是 `GlobalThreadPool` 单例类。要从中分配线程，使用的是 `ThreadFromGlobalPool`。它的接口与 `std::thread` 类似，但会从全局线程池中获取线程，并完成所有必要的初始化。它通过以下设置进行配置：
 
@@ -221,11 +221,11 @@ IO 线程池实现为一个普通的 `ThreadPool`，可通过 `IOThreadPool::get
 
 对于周期性任务的执行，有一个 `BackgroundSchedulePool` 类。你可以使用 `BackgroundSchedulePool::TaskHolder` 对象注册任务，线程池会确保同一个任务不会同时运行两个作业。它还允许你将任务执行推迟到未来某个特定时刻，或暂时停用任务。全局 `Context` 会针对不同用途提供该类的几个实例。对于通用任务，使用 `Context::getSchedulePool()`。
 
-另外还有一些用于可抢占任务的专用线程池。这类 `IExecutableTask` 任务可以拆分为按顺序排列的一系列作业，称为步骤。为了以一种让短任务优先于长任务的方式调度这些任务，会使用 `MergeTreeBackgroundExecutor`。顾名思义，它用于 MergeTree 相关的后台操作，例如 merges、mutations、fetches 和 moves。池实例可通过 `Context::getCommonExecutor()` 及其他类似方法获取。
+另外还有一些用于可抢占任务的专用线程池。这类 `IExecutableTask` 任务可以拆分为按顺序排列的一系列作业，称为步骤。为了以一种让短任务优先于长任务的方式调度这些任务，会使用 `MergeTreeBackgroundExecutor`。顾名思义，它用于 MergeTree 相关的后台操作，例如 合并、变更、fetches 和 moves。池实例可通过 `Context::getCommonExecutor()` 及其他类似方法获取。
 
 无论作业使用哪个池，在启动时都会为该作业创建一个 `ThreadStatus` 实例。它封装了所有线程级信息：线程 id、查询 id、性能计数器、资源消耗以及许多其他有用数据。作业可以通过调用 `CurrentThread::get()`，借助线程局部指针访问它，因此不需要将它传递给每个函数。
 
-如果线程与查询执行相关，那么附加到 `ThreadStatus` 上最重要的内容就是查询上下文 `ContextPtr`。每个查询在 server 池中都有自己的主线程。主线程通过持有一个 `ThreadStatus::QueryScope query_scope(query_context)` 对象来完成附加。主线程还会创建一个由 `ThreadGroupStatus` 对象表示的线程组。在该查询执行期间分配的每个额外线程，都会通过调用 `CurrentThread::attachTo(thread_group)` 附加到其线程组。线程组用于聚合 profile event 计数器，并跟踪专用于单个任务的所有线程的内存消耗 (更多信息请参见 `MemoryTracker` 和 `ProfileEvents::Counters` 类) 。
+如果线程与查询执行相关，那么附加到 `ThreadStatus` 上最重要的内容就是查询上下文 `ContextPtr`。每个查询在服务器线程池中都有自己的主线程。主线程通过持有一个 `ThreadStatus::QueryScope query_scope(query_context)` 对象来完成附加。主线程还会创建一个由 `ThreadGroupStatus` 对象表示的线程组。在该查询执行期间分配的每个额外线程，都会通过调用 `CurrentThread::attachTo(thread_group)` 附加到其线程组。线程组用于聚合 profile event 计数器，并跟踪专用于单个任务的所有线程的内存消耗 (更多信息请参见 `MemoryTracker` 和 `ProfileEvents::Counters` 类) 。
 
 ## 并发控制 {#concurrency-control}
 

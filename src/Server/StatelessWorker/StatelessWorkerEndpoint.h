@@ -2,6 +2,7 @@
 
 #include <Interpreters/InterserverIOHandler.h>
 #include <boost/noncopyable.hpp>
+#include <base/types.h>
 
 namespace DB
 {
@@ -16,7 +17,7 @@ public:
     ~StatelessWorkerEndpoint() override;
 
     std::string getId(const std::string & path) const override;
-    void processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) override;
+    void processQuery(const String & principal, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) override;
     void shutdown();
 
 private:

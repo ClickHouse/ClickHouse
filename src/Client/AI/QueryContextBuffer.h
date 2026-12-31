@@ -54,6 +54,11 @@ public:
     /// Close the open entry.
     void finishQuery(double elapsed_seconds, bool cancelled);
 
+    /// Close the open entry as it is, if there is one: for a query whose processing has ended
+    /// without `finishQuery`, which is how a failed one ends. An entry left open would take the
+    /// error of the next query that fails before it is started, and that query would be lost.
+    void closeEntry();
+
     /// The sequence number of the latest entry ever opened, 0 when there was none. The numbers are
     /// not reused after `dropEntriesOfPreviousSession`, so an entry opened later is always newer.
     [[nodiscard]] UInt64 latestSeqno() const;
@@ -68,6 +73,13 @@ public:
     void dropEntriesOfPreviousSession(bool keep_open_entry);
 
     [[nodiscard]] bool empty() const { return entries.empty(); }
+
+    /// The sequence number of the latest query the user typed, when that query has failed, and 0
+    /// otherwise: when it succeeded or was cancelled, or when there is no query of the user (none
+    /// was run, or they are forgotten - see `dropEntriesOfPreviousSession`). The queries the AI
+    /// agent runs do not count: whatever the agent did after the query of the user has failed,
+    /// that query is still the last one of the user. This is the query that `? fix` is about.
+    [[nodiscard]] UInt64 failedLastUserQuerySeqno() const;
 
     /// Render the entries with seqno > since_seqno as text for the model.
     /// Entries initiated by the AI agent are skipped when `skip_ai_initiated` is set

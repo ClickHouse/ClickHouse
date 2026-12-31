@@ -67,3 +67,6 @@ forge "concat('checksums format version: 5\n', substring(unhex('$HEADER'), 47))"
 echo "version 5 accepted $(accepted)"
 
 $CLIENT -q "SELECT 'rows', count(), sum(a) FROM tab"
+
+# SYNC removes the replica from Keeper at once, so the test can run again in the same database.
+$CLIENT -q "DROP TABLE tab SYNC"

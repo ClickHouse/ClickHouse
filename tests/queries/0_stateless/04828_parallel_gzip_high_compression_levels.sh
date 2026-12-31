@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 # Enabling `max_generic_compression_threads` must not reject gzip compression levels that are valid
-# for the serial writer. With libdeflate, gzip accepts levels up to 12, but the parallel deflater
-# uses zlib, which supports levels only up to 9: levels above 9 must transparently stay on the
-# serial libdeflate path instead of failing, for both `INTO OUTFILE ... LEVEL` and
-# `http_zlib_compression_level`.
+# for the serial writer. gzip accepts levels up to 12, but the parallel deflater has the levels of zlib,
+# only up to 9: levels above 9 must transparently stay on the serial writer instead of failing,
+# for both `INTO OUTFILE ... LEVEL` and `http_zlib_compression_level`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -14,8 +13,7 @@ set -o pipefail
 
 if ! command -v gzip &> /dev/null; then echo "gzip not found" 1>&2; exit 1; fi
 
-# libdeflate extends the gzip max compression level from 9 to 12.
-max_level=$(${CLICKHOUSE_LOCAL} -q "SELECT if(value = '1', 12, 9) FROM system.build_options WHERE name = 'USE_LIBDEFLATE'")
+max_level=12
 
 query="SELECT number, toString(number % 100) FROM numbers(100000)"
 reference=$(${CLICKHOUSE_LOCAL} -q "$query FORMAT TSV" | md5sum)
@@ -33,8 +31,8 @@ function check_outfile_level()
 
 # Level 9 engages the parallel deflater.
 check_outfile_level 9 && echo "level 9 with parallel compression ok"
-# The build's maximum level must also work with the setting enabled; on libdeflate builds it
-# exceeds zlib's range and must fall back to the serial writer instead of failing.
+# The maximum level must also work with the setting enabled: it exceeds the range of the parallel deflater
+# and must fall back to the serial writer instead of failing.
 check_outfile_level "$max_level" && echo "build max level with parallel compression ok"
 
 # The HTTP response path validates `http_zlib_compression_level` against the same range.

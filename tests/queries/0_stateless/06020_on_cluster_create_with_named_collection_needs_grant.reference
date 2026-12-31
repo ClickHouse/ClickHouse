@@ -1,0 +1,10 @@
+without NAMED COLLECTION
+local: the grant NAMED COLLECTION ON nc
+on cluster: the grant NAMED COLLECTION ON nc
+replicated database: the grant NAMED COLLECTION ON nc
+replicated database, as table: the grant NAMED COLLECTION ON nc
+with NAMED COLLECTION
+local: 1
+on cluster: 1
+replicated database: 1
+replicated database, as table: 1

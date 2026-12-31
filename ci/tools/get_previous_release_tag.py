@@ -39,16 +39,32 @@ class ReleaseNotFoundException(Exception):
 
 
 class ReleaseInfo:
-    def __init__(self, release_tag: str, assets: Dict[str, str]):
+    def __init__(
+        self,
+        release_tag: str,
+        assets: Dict[str, str],
+        asset_sizes: Optional[Dict[str, int]] = None,
+    ):
         self.version = get_version_from_tag(release_tag)
         self.type = self.version.description
         self.assets = assets
+        # The size of every asset in bytes, as the release metadata reports it.
+        self.asset_sizes = asset_sizes or {}
 
     def __str__(self):
         return self.version.describe
 
     def __repr__(self):
         return f"ReleaseInfo: {self.version.describe}"
+
+
+def release_info_from_api(release: dict) -> ReleaseInfo:
+    uploaded = [a for a in release["assets"] if a["state"] == "uploaded"]
+    return ReleaseInfo(
+        release["tag_name"],
+        {a["name"]: a["browser_download_url"] for a in uploaded},
+        {a["name"]: a["size"] for a in uploaded},
+    )
 
 
 def required_package_prefixes(debug: bool) -> Tuple[str, ...]:
@@ -143,12 +159,7 @@ def get_previous_release(
     release_infos = []  # type: List[ReleaseInfo]
     for r in releases:
         if re.match(TAG_REGEXP, r["tag_name"]):
-            assets = {
-                a["name"]: a["browser_download_url"]
-                for a in r["assets"]
-                if a["state"] == "uploaded"
-            }
-            release_infos.append(ReleaseInfo(r["tag_name"], assets))
+            release_infos.append(release_info_from_api(r))
 
     found, previous_release = find_previous_release(server_version, release_infos)
     if not found:
@@ -174,13 +185,7 @@ def get_previous_release(
 
 def get_release_by_tag(tag: str) -> ReleaseInfo:
     response = get_gh_api(f"{CLICKHOUSE_TAGS_URL}/tags/{tag}", timeout=10)
-    release = response.json()
-    assets = {
-        a["name"]: a["browser_download_url"]
-        for a in release["assets"]
-        if a["state"] == "uploaded"
-    }
-    return ReleaseInfo(release["tag_name"], assets)
+    return release_info_from_api(response.json())
 
 
 def main():

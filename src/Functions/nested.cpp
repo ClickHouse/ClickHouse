@@ -94,7 +94,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         // Validation is not exhaustive.
-        FunctionArgumentDescriptors mandatory_args{{"column_names", &isArray, &isColumnConst, "const Array(String)"}};
+        FunctionArgumentDescriptors mandatory_args{{"column_names", &isArray, &isConstArgumentColumn, "const Array(String)"}};
         FunctionArgumentDescriptor variadic_args{"value", &isArray, nullptr, "Any"};
         validateFunctionArgumentsWithVariadics(*this, arguments, mandatory_args, variadic_args);
 
@@ -164,7 +164,7 @@ private:
             types.push_back(std::move(type));
         }
 
-        return std::make_shared<DataTypeTuple>(types, names);
+        return make_intrusive<DataTypeTuple>(types, names);
     }
 
     [[nodiscard]] DataTypePtr getType(size_t array_depth, const IColumn & column, const ColumnsWithTypeAndName & arguments) const
@@ -193,7 +193,7 @@ private:
         if (!type)
             return nullptr;
 
-        return std::make_shared<DataTypeArray>(type);
+        return make_intrusive<DataTypeArray>(type);
     }
 
     ColumnPtr makeColumnForType(const IDataType * type, Columns columns) const

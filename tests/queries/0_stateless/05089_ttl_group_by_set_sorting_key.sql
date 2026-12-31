@@ -35,7 +35,7 @@ ENGINE = MergeTree ORDER BY (id, toStartOfDay(ts))
 TTL ts + toIntervalDay(1) GROUP BY id, toStartOfDay(ts) SET ts = max(ts) + INTERVAL 100 YEAR, id = max(value)
 SETTINGS index_granularity = 1;
 
-INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('pepe', '2000-06-09 10:00:00', 'zzz'), ('pepe', '2000-06-10 10:00:00', 'aaa'), ('pepe', '2000-06-11 10:00:00', 'mmm'), ('pepe', '2050-01-01 00:00:00', 'not expired');
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('pepe', '2000-06-09 10:00:00', 'zzz'), ('pepe', '2000-06-10 10:00:00', 'aaa'), ('pepe', '2000-06-11 10:00:00', 'mmm'), ('pepe', '2090-01-01 00:00:00', 'not expired');
 OPTIMIZE TABLE t_ttl_group_by_set_sorting_key FINAL;
 
 SELECT '-- Aggregated and non-expired rows after the first group get `id` and `ts` of the first group';
@@ -58,7 +58,7 @@ SETTINGS index_granularity = 1;
 
 SYSTEM STOP TTL MERGES t_ttl_group_by_set_sorting_key;
 
-INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2050-01-01 00:00:00', 'not expired');
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2090-01-01 00:00:00', 'not expired');
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL ts + toIntervalDay(1) GROUP BY id SET ts = max(ts) + INTERVAL 100 YEAR;
 
 SELECT '-- The non-expired row gets `ts` of the aggregated row after MATERIALIZE TTL';
@@ -87,7 +87,7 @@ SETTINGS index_granularity = 1;
 
 SYSTEM STOP TTL MERGES t_ttl_group_by_set_sorting_key;
 
-INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2050-01-01 00:00:00', 'not expired');
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES ('a', '2000-06-09 10:00:00', 'expired'), ('a', '2000-06-10 10:00:00', 'expired too'), ('a', '2090-01-01 00:00:00', 'not expired');
 ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL ts + toIntervalDay(1) GROUP BY id SET ts = max(ts) + INTERVAL 100 YEAR;
 
 SELECT '-- The data after MATERIALIZE TTL';
@@ -95,6 +95,79 @@ SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
 SELECT '-- The skip index corresponds to the data: the rows are found by the rewritten value and not by the old one';
 SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 210006;
 SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 200006;
-SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 205001;
+SELECT count() FROM t_ttl_group_by_set_sorting_key WHERE toYYYYMM(ts) = 209001;
+
+DROP TABLE t_ttl_group_by_set_sorting_key;
+
+-- A row that breaks the order gets every Array column of a flattened Nested in the sorting key from the previous row: they share array sizes.
+
+CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), `x.c` Array(UInt64), d UInt64)
+ENGINE = MergeTree ORDER BY (k, `n.a`)
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_max_block_size = 1, index_granularity = 1;
+
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1], [11], [21], 5), (1, [2], [12], [22], 6), (1, [3], [13], [23], 7), (1, [4], [14], [24], 8);
+ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(d < 7, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
+GROUP BY k SET `n.a` = [max(d) * 100, max(d) * 100 + 1], `n.b` = [max(d), max(d)] SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE t_ttl_group_by_set_sorting_key FINAL;
+
+SELECT '-- Wide part, the reference row in the previous block: `n.b` is taken from it together with `n.a`, `x.c` is not';
+SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
+
+DROP TABLE t_ttl_group_by_set_sorting_key;
+
+CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
+ENGINE = MergeTree ORDER BY (k, `n.a`)
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1, 1], [11, 11], 5), (2, [2], [22], 6);
+ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(k = 1, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
+GROUP BY k SET k = max(k) + 4 SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE t_ttl_group_by_set_sorting_key FINAL;
+
+SELECT '-- The order is broken in `k`, no Nested column is set';
+SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
+
+DROP TABLE t_ttl_group_by_set_sorting_key;
+
+CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
+ENGINE = MergeTree ORDER BY (k, `n.a`)
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+SYSTEM STOP TTL MERGES t_ttl_group_by_set_sorting_key;
+
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1], [11], 5), (1, [2], [12], 6), (1, [3], [13], 7);
+ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(d < 7, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
+GROUP BY k SET `n.a` = [max(d) * 100, max(d) * 100 + 1], `n.b` = [max(d), max(d)] SETTINGS materialize_ttl_after_modify = 1, mutations_sync = 2;
+
+SELECT '-- MATERIALIZE TTL';
+SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
+
+DROP TABLE t_ttl_group_by_set_sorting_key;
+
+CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
+ENGINE = MergeTree ORDER BY (k, `n.a`)
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000;
+
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1], [11], 5), (1, [2], [12], 6), (1, [3], [13], 7);
+ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(d < 7, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
+GROUP BY k SET `n.a` = [max(d) * 100, max(d) * 100 + 1], `n.b` = [max(d), max(d)] SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE t_ttl_group_by_set_sorting_key FINAL;
+
+SELECT '-- Compact part';
+SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
+
+DROP TABLE t_ttl_group_by_set_sorting_key;
+
+CREATE TABLE t_ttl_group_by_set_sorting_key (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
+ENGINE = MergeTree ORDER BY (k, `n.a`)
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, share_nested_offsets = 0;
+
+INSERT INTO t_ttl_group_by_set_sorting_key VALUES (1, [1], [11], 5), (1, [2], [12], 6), (1, [3], [13], 7);
+ALTER TABLE t_ttl_group_by_set_sorting_key MODIFY TTL if(d < 7, toDateTime('2000-01-01 00:00:00', 'UTC'), toDateTime('2100-01-01 00:00:00', 'UTC'))
+GROUP BY k SET `n.a` = [max(d) * 100, max(d) * 100 + 1], `n.b` = [max(d), max(d)] SETTINGS materialize_ttl_after_modify = 0;
+OPTIMIZE TABLE t_ttl_group_by_set_sorting_key FINAL;
+
+SELECT '-- Without share_nested_offsets the arrays are independent: only `n.a` is replaced';
+SELECT * FROM t_ttl_group_by_set_sorting_key ORDER BY _part_offset;
 
 DROP TABLE t_ttl_group_by_set_sorting_key;

@@ -115,6 +115,11 @@ public:
         const auto offset_column = arguments[1].column->convertToFullColumnIfReplicated();
         const auto length_column = arguments.size() > 2 ? arguments[2].column->convertToFullColumnIfReplicated() : nullptr;
 
+        /// `getInt` reads a UInt64 of 2^63 or more as a negative number, which would count from the end (issue #132511).
+        checkIntegerArgumentFitsInt64(*offset_column, getName(), "offset");
+        if (length_column)
+            checkIntegerArgumentFitsInt64(*length_column, getName(), "length");
+
         if (isColumnConst(*offset_column)
             && !offset_column->onlyNull()
             && offset_column->getUInt(0) == 1
@@ -257,6 +262,12 @@ private:
                 case Field::Types::UInt256:
                     in_range = accurate::convertNumeric(value.safeGet<UInt256>(), result);
                     break;
+                case Field::Types::Int512:
+                    in_range = accurate::convertNumeric(value.safeGet<Int512>(), result);
+                    break;
+                case Field::Types::UInt512:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt512>(), result);
+                    break;
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                                     "Unexpected value of type {} for argument {} ({}) of function {}.",
@@ -339,8 +350,8 @@ private:
         /// any other slice is repacked into a non-strided QBit.
         const size_t stride = qbit_type.getStride();
         if (qbit_type.getNumStrides() > 1 && bounds.start % stride == 0 && bounds.length % stride == 0)
-            return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
-        return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
+            return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
+        return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
     }
 
     [[nodiscard]] ColumnPtr executeQBitSlice(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
@@ -368,10 +379,12 @@ private:
 
         /// Peel a Nullable wrapper off; NULL rows hold default (all-zero) QBit data whose slice is again all zeros,
         /// so the nested data can be sliced as-is and the null map reattached.
+        bool is_nullable = false;
         ColumnPtr null_map;
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = nullable_column->getNullMapColumnPtr();
+            is_nullable = true;
+            null_map = nullable_column->tryGetNullMapColumnPtr();
             column = nullable_column->getNestedColumnPtr();
         }
 
@@ -394,7 +407,7 @@ private:
             sliced = repackQBitSlice(qbit_column, qbit_type, bounds);
         }
 
-        if (null_map)
+        if (is_nullable)
             sliced = ColumnNullable::create(sliced, null_map);
         if (is_const)
             sliced = ColumnConst::create(sliced, input_rows_count);
@@ -504,7 +517,7 @@ The first argument may also be a [QBit](/reference/data-types/qbit): the result 
     FunctionDocumentation::Arguments arguments = {
         {"arr", "Array to slice.", {"Array(T)", "QBit"}},
         {"offset", "Indent from the edge of the array. A positive value indicates an offset on the left, and a negative value is an indent on the right. Numbering of the array items begins with `1`.", {"(U)Int*"}},
-        {"length", "The length of the required slice. If you specify a negative value, the function returns an open slice `[offset, array_length - length]`. If you omit the value, the function returns the slice `[offset, the_end_of_array]`.", {"(U)Int*"}},
+        {"length", "The length of the required slice. If you specify a negative value, the function excludes the last `abs(length)` elements of the array from the slice. For a positive `offset`, a non-empty slice ends at `array_length + length`, inclusive. If you omit the value, the function returns the slice `[offset, the_end_of_array]`.", {"(U)Int*"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns a slice of the array with `length` elements from the specified `offset`", {"Array(T)"}};
     FunctionDocumentation::Examples examples = {{"Usage example", "SELECT arraySlice([1, 2, NULL, 4, 5], 2, 3) AS res;", "[2,NULL,4]"}};

@@ -87,29 +87,27 @@ comando de copia de seguridad devuelve el control de inmediato y el proceso de c
 Si los comandos no se marcan como `ASYNC`, el proceso de copia de seguridad es síncrono y
 el comando queda bloqueado hasta que se completa la copia de seguridad.
 
-## Copias de seguridad concurrentes y no concurrentes {#concurrent-vs-non-concurrent}
+## Copias de seguridad concurrentes frente a non-concurrent {#concurrent-vs-non-concurrent}
 
-De forma predeterminada, ClickHouse permite realizar copias de seguridad y restauraciones de forma concurrente. Esto significa que
-puede iniciar varias operaciones de copia de seguridad o restauración simultáneamente. Sin embargo,
-hay ajustes a nivel de servidor que permiten desactivar este comportamiento. Si establece
-estos ajustes en false, solo se permitirá ejecutar una operación de copia de seguridad o restauración
-en un clúster a la vez. Esto puede ayudar a evitar la contención de recursos o posibles
-conflictos entre operaciones.
+De forma predeterminada, solo se puede ejecutar un `BACKUP` y un `RESTORE` a la vez.
 
-Para desactivar las copias de seguridad/restauraciones concurrentes, puede usar estos ajustes, respectivamente:
+Si se inicia un segundo `BACKUP` mientras otro está en ejecución, este falla con `CONCURRENT_ACCESS_NOT_SUPPORTED`.
+Lo mismo ocurre con `RESTORE`.
+
+En las operaciones `ON CLUSTER`, el límite se aplica a todos los clústeres que usan la misma ruta de Keeper (`backups.zookeeper_path`, `/clickhouse/backups` de forma predeterminada).
+
+Para permitir copias de seguridad y restauraciones concurrentes, establezca ambos ajustes del servidor en `true` y reinicie el servidor:
 
 ```xml
 <clickhouse>
     <backups>
-        <allow_concurrent_backups>false</allow_concurrent_backups>
-        <allow_concurrent_restores>false</allow_concurrent_restores>
+        <allow_concurrent_backups>true</allow_concurrent_backups>
+        <allow_concurrent_restores>true</allow_concurrent_restores>
     </backups>
 </clickhouse>
 ```
 
-El valor predeterminado de ambos es true, por lo que, por defecto, se permiten
-las copias de seguridad/restauraciones concurrentes. Cuando estas configuraciones están en false en un clúster, solo se permite que una única copia de seguridad/restauración
-se ejecute en un clúster a la vez.
+El servidor lee estos ajustes solo una vez, por lo que `SYSTEM RELOAD CONFIG` no aplica los cambios que se realicen en ellos.
 
 ## Copias de seguridad comprimidas y sin comprimir {#compressed-vs-uncompressed}
 
@@ -135,7 +133,7 @@ Ayudan a:
 
 Consulte [&quot;colecciones con nombre&quot;](/es/concepts/features/configuration/server-config/named-collections) para obtener más información.
 
-Las colecciones con nombre creadas mediante SQL también pueden exportarse a una copia de seguridad y restaurarse a partir de
+Las colecciones con nombre creadas mediante DDL también pueden exportarse a una copia de seguridad y restaurarse a partir de
 ella mediante la tabla `system.named_collections`; consulte
 [&quot;Copia de seguridad y restauración de colecciones con nombre&quot;](/es/concepts/features/backup-restore/named-collections).
 

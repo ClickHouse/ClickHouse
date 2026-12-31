@@ -349,12 +349,16 @@ Keeper クラスター (右側に表示) は、メタデータの単一の信頼
   ## 並列レプリカに関連する設定 {#settings-related-to-parallel-replicas}
 </div>
 
-| Setting                                            | Description                                                                                                                 |
+| Setting                                            | 説明                                                                                                                 |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `enable_parallel_replicas`                         | `0`: 無効<br /> `1`: 有効 <br />`2`: 並列レプリカの使用を強制します。使用されない場合は例外をスローします。                                                        |
 | `cluster_for_parallel_replicas`                    | 並列レプリカに使用するクラスター名です。ClickHouse Cloud を使用している場合は `default` を使用してください。                                                        |
 | `max_parallel_replicas`                            | 複数のレプリカでクエリを実行する際に使用するレプリカの最大数です。クラスター内のレプリカ数より少ない値を指定すると、ノードはランダムに選択されます。この値は、水平スケーリングを考慮してオーバーコミットすることもできます。              |
 | `parallel_replicas_min_number_of_rows_per_replica` | 処理対象の行数に基づいて、使用するレプリカ数を制限するのに役立ちます。使用されるレプリカ数は次の式で決まります。<br /> `estimated rows to read` / `min_number_of_rows_per_replica`。 |
+
+<Note>
+  並列レプリカを使用するかどうかをクエリごとに ClickHouse に自動で判断させる方法については、[自動並列レプリカ](/ja/cloud/features/automatic-parallel-replicas)を参照してください。
+</Note>
 
 ## 並列レプリカの問題の調査 {#investigating-issues-with-parallel-replicas}
 

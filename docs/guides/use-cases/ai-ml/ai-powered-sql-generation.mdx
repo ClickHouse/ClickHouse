@@ -1,5 +1,4 @@
 ---
-slug: /use-cases/AI/ai-powered-sql-generation
 sidebarTitle: 'AI-powered SQL generation'
 title: 'AI-powered SQL generation'
 description: 'This guide explains how to use the AI assistant of ClickHouse Client and clickhouse-local to explore data and generate and run SQL queries from natural language.'
@@ -18,13 +17,15 @@ The assistant is an agent: rather than generating one query blindly, it works to
 * `consult_documentation` - look an entity up in the embedded documentation (the `system.documentation` table)
 * `read_query_log` - read your earlier queries from `system.user_query_log`
 * `run_readonly_query` - run a read-only query without asking, under a sandbox (`readonly = 1`, a 30-second and a 10 GiB limit)
-* `run_query` - run any other query, after you confirm it
+* `run_query` - run any other query, after you confirm it (or without asking, once you answered `yolo`)
 
 It is also given the last queries you ran in the session, with their results truncated and their error messages, so you can ask about "my last query" or "that error". The queries it runs are displayed and executed in your terminal exactly as if you typed them. See the [reference](/concepts/features/interfaces/client#ai-sql-generation-usage) for what exactly each tool is allowed to do.
 
 ## Prerequisites {#prerequisites}
 
-The assistant needs a model provider. The quickest way is an Anthropic or OpenAI key in an environment variable:
+The assistant needs a model provider. The quickest way is to start asking: when nothing is configured, the first question offers to set a provider up - an API key of Anthropic or OpenAI that you paste, the sign-in of the `ant` command-line tool of Anthropic, or a model server of your own such as Ollama. You can run the same setup at any time with `? login` - see [choosing a provider interactively](/concepts/features/interfaces/client#ai-sql-generation-login).
+
+A key in an environment variable works as well:
 
 ```bash
 export ANTHROPIC_API_KEY=your_api_key
@@ -32,7 +33,9 @@ export ANTHROPIC_API_KEY=your_api_key
 export OPENAI_API_KEY=your_api_key
 ```
 
-Alternatively, you can [provide a configuration file](/concepts/features/interfaces/client#ai-sql-generation-configuration). When neither is set, the assistant uses the [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to. This takes two things on the server: default credentials configured for AI functions (the `ai_function_text_default_credentials` setting), and AI functions not being disabled (the `allow_ai_functions` setting, which is on by default). Without the credentials the assistant is not available - see [providers](/concepts/features/interfaces/client#ai-sql-generation-providers).
+The assistant uses the default model of the provider. Type `? model` to see the models that the provider offers and to choose another one, or `? model <name>` to set one by its name - see [choosing a model](/concepts/features/interfaces/client#ai-sql-generation-model).
+
+Alternatively, you can [provide a configuration file](/concepts/features/interfaces/client#ai-sql-generation-configuration). When none of these is set, the assistant uses the [`aiGenerate`](/sql-reference/functions/ai-functions) function of the server you are connected to. This takes two things on the server: default credentials configured for AI functions (the `ai_function_text_default_credentials` setting), and AI functions not being disabled (the `allow_ai_functions` setting, which is on by default) - see [providers](/concepts/features/interfaces/client#ai-sql-generation-providers).
 
 ## Connecting to the ClickHouse SQL playground {#connecting-to-the-clickhouse-sql-playground}
 
@@ -149,7 +152,9 @@ To start a fresh conversation, type `? clear`.
 The assistant runs only read-only queries on its own. Anything else - writes, DDL, `SET`, or a read that can reach outside of the server, such as a table function or a table of an external engine - is shown at the prompt first, and runs only after you confirm it. The one exception is reading the schema: for a table of a database backed by an external system (`MySQL`, `PostgreSQL`, a data-lake catalog), the assistant fetches the definition of the table from that system without asking. It reads metadata only, and the credentials in it are masked - see [security](/concepts/features/interfaces/client#ai-sql-generation-security). The confirmation looks like this:
 
 ```text
-Run this query? [Y/n]
+Run this query? [Y/n/yolo]
 ```
+
+`y` or `Enter` runs the query, and `n` declines it. Since version 27.1, you can also answer `yolo`: it runs this query and every later one of the session, writes and DDL included, without asking. See [running queries without confirmation](/concepts/features/interfaces/client#ai-sql-generation-yolo).
 
 The assistant acts with the permissions of your connection, so it cannot do anything you could not do yourself. On the SQL playground the `demo` user is read-only, so such queries fail there even when confirmed.

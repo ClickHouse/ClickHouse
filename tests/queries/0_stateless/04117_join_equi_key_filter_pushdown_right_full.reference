@@ -106,3 +106,19 @@ INNER JOIN ON, cross-type LowCardinality equi-key above a grouped input, join_us
 1
 INNER JOIN ON, cross-type LowCardinality equi-key above a grouped input, join_use_nulls: result
 20
+INNER JOIN ON, equal-typed float equi-key under a sign-sensitive predicate: result
+-0
+INNER JOIN ON, equal-typed float equi-key under a sign-sensitive predicate, merge join: result
+-0	0
+INNER JOIN ON, equal-typed float equi-key under a sign-sensitive predicate on the right key: result
+-0	0
+INNER JOIN ON, equal-typed equi-key with a nested float: result
+[-0]
+[3.5]
+INNER JOIN ON, equal-typed JSON equi-key with a path in shared data on one side: result
+{"x":1}
+INNER JOIN ON, equal-typed Dynamic equi-key holding a float: result
+-0	0
+3.5	3.5
+INNER JOIN ON, equal-typed float equi-key under a comparison: both MergeTree inputs prune granules
+2

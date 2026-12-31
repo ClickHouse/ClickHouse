@@ -35,7 +35,7 @@ const char * toString(ColumnTransfomerType type)
 }
 
 IColumnTransformerNode::IColumnTransformerNode(size_t children_size)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::TRANSFORMER, children_size)
 {}
 
 /// ApplyColumnTransformerNode implementation
@@ -104,14 +104,12 @@ ASTPtr ApplyColumnTransformerNode::toASTImpl(const ConvertToASTOptions & options
     {
         auto & function_expression = expression_node->as<FunctionNode &>();
         ast_apply_transformer->func_name = function_expression.getFunctionName();
-        ast_apply_transformer->parameters = function_expression.getParametersNode()->toAST(options);
+        ast_apply_transformer->set(ast_apply_transformer->parameters, function_expression.getParametersNode()->toAST(options));
     }
     else
     {
         auto & lambda_expression = expression_node->as<LambdaNode &>();
-        if (!lambda_expression.getArguments().getNames().empty())
-            ast_apply_transformer->lambda_arg = lambda_expression.getArguments().getNames()[0];
-        ast_apply_transformer->lambda = lambda_expression.toAST(options);
+        ast_apply_transformer->set(ast_apply_transformer->lambda, lambda_expression.toAST(options));
     }
 
     ast_apply_transformer->column_name_prefix = column_name_prefix;
@@ -136,13 +134,13 @@ ExceptColumnTransformerNode::ExceptColumnTransformerNode(std::shared_ptr<re2::RE
 {
 }
 
-bool ExceptColumnTransformerNode::isColumnMatching(const std::string & column_name) const
+bool ExceptColumnTransformerNode::isColumnMatching(const std::string & column_name, const std::string & name_key) const
 {
     if (column_matcher)
         return re2::RE2::PartialMatch(column_name, *column_matcher);
 
     for (const auto & name : except_column_names)
-        if (column_name == name)
+        if (name_key == name)
             return true;
 
     return false;

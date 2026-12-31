@@ -1,0 +1,114 @@
+---
+title: 'Cómo buscar los valores de una matriz a partir de las claves de otra matriz'
+sidebarTitle: 'Buscar valores de una matriz por claves'
+slug: /resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap
+description: 'Cómo convertir una matriz de claves, o matrices anidadas de claves, en los valores correspondientes de una segunda matriz con mapFromArrays y arrayMap, y qué ocurre con las claves que no existen.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions']
+keywords: ['mapFromArrays', 'arrayMap', 'Map', 'búsqueda en matriz', 'matrices anidadas', 'mapContains', 'transform']
+---
+
+Si tiene una matriz de claves y otra con los valores correspondientes, cree un `Map` a partir de ellos con [`mapFromArrays`](/es/reference/functions/regular-functions/tuple-map-functions#mapFromArrays) y, a continuación, use [`arrayMap`](/es/reference/functions/regular-functions/array-functions#arrayMap) para reemplazar cada clave de otra matriz por su valor. Para matrices anidadas de claves, anide llamadas a `arrayMap`.
+
+## Ejemplo {#example}
+
+La matriz `k` contiene las claves, `v` contiene los valores en las mismas posiciones y `r` contiene matrices anidadas de claves por traducir:
+
+```sql
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS k,
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] AS v,
+    [[1, 3, 5, 7, 9], [2, 4, 6, 8], [1, 10], [2, 9]] AS r,
+    mapFromArrays(k, v) AS m
+SELECT arrayMap(i -> arrayMap(ii -> m[ii], i), r) AS output;
+```
+
+```text
+   ┌─output────────────────────────────────────────────────────────┐
+1. │ [['a','c','e','g','i'],['b','d','f','h'],['a','j'],['b','i']] │
+   └───────────────────────────────────────────────────────────────┘
+```
+
+Cómo funciona:
+
+1. `mapFromArrays(k, v)` empareja por posición los elementos de las dos matrices y devuelve un `Map`. Ambas matrices deben tener el mismo tamaño.
+2. El `arrayMap` externo procesa cada matriz interna `i` de `r`.
+3. El `arrayMap` interno procesa cada clave `ii` de la matriz interna y la reemplaza por `m[ii]`, es decir, el valor almacenado en el mapa para esa clave.
+
+Para una matriz plana de claves, basta con un solo `arrayMap`: `arrayMap(x -> m[x], keys_to_translate)`.
+
+## Uso con columnas de una table {#use-it-with-table-columns}
+
+Las matrices pueden ser columnas, así que cada fila puede tener su propia correspondencia:
+
+```sql
+CREATE TABLE lookups
+(
+    id UInt32,
+    keys Array(UInt32),
+    labels Array(String),
+    requests Array(Array(UInt32))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO lookups VALUES
+    (1, [1, 2, 3], ['a', 'b', 'c'], [[1, 3], [2]]),
+    (2, [10, 20], ['x', 'y'], [[20, 10, 20], [], [10]]);
+
+WITH mapFromArrays(keys, labels) AS m
+SELECT
+    id,
+    arrayMap(request -> arrayMap(key -> m[key], request), requests) AS output
+FROM lookups
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─output───────────────────┐
+1. │  1 │ [['a','c'],['b']]        │
+2. │  2 │ [['y','x','y'],[],['x']] │
+   └────┴──────────────────────────┘
+```
+
+## Claves que no existen en el mapa {#keys-that-are-missing-from-the-map}
+
+Si una clave no está en el mapa, `m[key]` devuelve el valor predeterminado del tipo de valor: una cadena vacía para `String` y `0` para los números. Use [`mapContains`](/es/reference/functions/regular-functions/tuple-map-functions#mapContainsKey) para devolver `NULL` en su lugar o para omitir esas claves:
+
+```sql
+WITH mapFromArrays([1, 2, 3], ['a', 'b', 'c']) AS m
+SELECT
+    arrayMap(x -> m[x], [1, 42, 3]) AS with_default,
+    arrayMap(x -> if(mapContains(m, x), m[x], NULL), [1, 42, 3]) AS with_null,
+    arrayMap(x -> m[x], arrayFilter(x -> mapContains(m, x), [1, 42, 3])) AS skipped;
+```
+
+```text
+   ┌─with_default─┬─with_null──────┬─skipped───┐
+1. │ ['a','','c'] │ ['a',NULL,'c'] │ ['a','c'] │
+   └──────────────┴────────────────┴───────────┘
+```
+
+## Correspondencias constantes {#constant-mappings}
+
+Si las claves y los valores son matrices constantes, la función [`transform`](/es/reference/functions/regular-functions/other-functions#transform) realiza la misma búsqueda sin necesidad de un mapa y permite elegir el valor que se devuelve para las claves ausentes:
+
+```sql
+SELECT arrayMap(x -> transform(x, [1, 2, 3], ['a', 'b', 'c'], '?'), [3, 1, 42]) AS output;
+```
+
+```text
+   ┌─output────────┐
+1. │ ['c','a','?'] │
+   └───────────────┘
+```
+
+`transform` requiere que su segundo y tercer argumento sean constantes, por lo que no funciona cuando la correspondencia procede de columnas de una tabla.
+
+## Aspectos a tener en cuenta {#things-to-keep-in-mind}
+
+* `m[key]` escanea el mapa, por lo que el tiempo de cada búsqueda crece linealmente con el tamaño del mapa. Esto no supone un problema para correspondencias pequeñas almacenadas en cada fila. Para una correspondencia grande compartida por todas las filas, utilice en su lugar un [diccionario](/es/reference/statements/create/dictionary) y [`dictGet`](/es/reference/functions/regular-functions/ext-dict-functions#dictGet).
+* Un `Map` puede contener la misma clave más de una vez. Si el array de claves tiene duplicados, decida qué valor desea conservar antes de construir el mapa.
+
+Consulte el [tipo de datos `Map(K, V)`](/es/reference/data-types/map) para obtener más información.

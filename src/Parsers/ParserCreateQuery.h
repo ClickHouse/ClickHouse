@@ -13,6 +13,7 @@
 #include <Parsers/ParserDataType.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Poco/String.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -311,8 +312,14 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
     else if (s_ephemeral.ignore(pos, expected))
     {
         default_specifier = ColumnDefaultSpecifier::Ephemeral;
-        if (s_comment.ignore(pos, expected))
-            is_comment = true;
+
+        /// The expression is optional, and it can start with a column named `comment`:
+        /// this is the `COMMENT` clause only if a string literal follows.
+        auto old_pos = pos;
+        is_comment = s_comment.ignore(pos, expected) && string_literal_parser.parse(pos, comment_expression, expected);
+        if (!is_comment)
+            pos = old_pos;
+
         if ((is_comment || !expr_parser.parse(pos, default_expression, expected)) && type)
         {
             ephemeral_default = true;
@@ -367,14 +374,6 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
             else if (s_null.ignore(pos, expected))
                 null_modifier.emplace(true);
         }
-    }
-
-    if (is_comment)
-    {
-        /// The `COMMENT` keyword has already been consumed above, immediately after `EPHEMERAL`,
-        /// so only the string literal is left.
-        if (!string_literal_parser.parse(pos, comment_expression, expected))
-            return false;
     }
 
     /** The remaining modifiers can be written in any order, and each of them at most once.
@@ -733,7 +732,7 @@ protected:
 class ParserCreateQuery : public IParserBase
 {
 public:
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "CREATE TABLE or ATTACH TABLE query"; }

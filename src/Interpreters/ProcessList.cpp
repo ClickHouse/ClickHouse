@@ -16,11 +16,13 @@
 #include <Processors/Executors/Runtime/IExecutor.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/OvercommitTracker.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/logger_useful.h>
@@ -28,6 +30,7 @@
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 
@@ -86,7 +89,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int TIMEOUT_EXCEEDED;
-    extern const int BAD_ARGUMENTS;
 }
 
 
@@ -194,6 +196,7 @@ ProcessList::EntryPtr ProcessList::insert(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query id cannot be empty");
 
     bool is_unlimited_query = isUnlimitedQuery(ast) || is_internal || client_info.is_from_introspection_port;
+    const IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
     std::shared_ptr<QueryStatus> query;
 
     // Acquire a query slot and a memory reservation from the resource scheduler if necessary.
@@ -223,19 +226,19 @@ ProcessList::EntryPtr ProcessList::insert(
         String query_resource_name = workload_entity_storage->getQueryResourceName();
         if (!query_resource_name.empty())
         {
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name))
-                query_slot = std::make_unique<QuerySlot>(link, admission_deadline);
+            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
+            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
+                query_slot = std::make_unique<QuerySlot>(link, admission_deadline, client_info.current_query_id);
         }
-        String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
+        /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
+        String memory_reservation_resource_name;
+        if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)
+            memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
         {
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name))
+            // The same for a resource being recreated: run without a reservation
+            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
-                // The link must point to a space-shared resource; fail loudly instead of dereferencing null.
-                if (!link.allocation_queue)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Resource '{}' configured for memory reservation is not a `MEMORY RESERVATION` resource",
-                        memory_reservation_resource_name);
                 memory_reservation = std::make_unique<MemoryReservation>(
                     link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
             }
@@ -245,8 +248,6 @@ ProcessList::EntryPtr ProcessList::insert(
     {
         LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
         auto & lock = locker.getUnderlyingLock();
-        IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
-
         const auto queue_max_wait_ms = settings[Setting::queue_max_wait_ms].totalMilliseconds();
         if (!is_unlimited_query && max_size && non_internal_processes >= max_size)
         {
@@ -317,7 +318,8 @@ ProcessList::EntryPtr ProcessList::insert(
 
             if (user_process_list != user_to_queries.end())
             {
-                if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_user]
+                /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
+                if (!is_unlimited_query && !query_context->isDDLOrOnClusterInternal() && settings[Setting::max_concurrent_queries_for_user]
                     && user_process_list->second.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
                     throw Exception(
                         ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
@@ -334,23 +336,27 @@ ProcessList::EntryPtr ProcessList::insert(
                     if (!settings[Setting::replace_running_query])
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
 
-                    /// Ask queries to cancel. They will check this flag.
-                    running_query->second->is_killed.store(true, std::memory_order_relaxed);
-
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
-                    if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
-                        [&]
+                    const auto deadline = std::chrono::steady_clock::now() + saturatedMilliseconds(replace_running_query_max_wait_ms);
+
+                    while (running_query != user_process_list->second.queries.end())
+                    {
+                        /// Ask the running query to cancel, without the lock: a cancellation can destroy process list entries, which take it.
+                        const QueryStatusPtr query_to_replace = running_query->second;
+                        lock.unlock();
+                        sendCancelToQuery(query_to_replace);
+                        lock.lock();
+
+                        const bool is_query_gone = replace_running_query_max_wait_ms && have_space.wait_until(lock, deadline, [&]
                         {
                             running_query = user_process_list->second.queries.find(client_info.current_query_id);
-                            if (running_query == user_process_list->second.queries.end())
-                                return true;
-                            running_query->second->is_killed.store(true, std::memory_order_relaxed);
-                            return false;
-                        }))
-                    {
-                        throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING,
-                                        "Query with id = {} is already running and can't be stopped",
-                                        client_info.current_query_id);
+                            return running_query == user_process_list->second.queries.end() || running_query->second != query_to_replace;
+                        });
+
+                        if (!is_query_gone)
+                            throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING,
+                                            "Query with id = {} is already running and can't be stopped",
+                                            client_info.current_query_id);
                     }
                 }
             }
@@ -383,11 +389,15 @@ ProcessList::EntryPtr ProcessList::insert(
             user_process_list.startNewPeriod();
 
         /// Track memory usage for all simultaneously running queries from single user.
+        /// A value above the Int64 range would turn into a negative limit.
+        const Int64 max_memory_usage_for_user = static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::max_memory_usage_for_user], std::numeric_limits<Int64>::max()));
         if (starts_a_new_period)
-            user_process_list.user_memory_tracker.setHardLimit(settings[Setting::max_memory_usage_for_user]);
+            user_process_list.user_memory_tracker.setHardLimit(max_memory_usage_for_user);
         else
-            user_process_list.user_memory_tracker.setOrRaiseHardLimit(settings[Setting::max_memory_usage_for_user]);
-        user_process_list.user_memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator_for_user]);
+            user_process_list.user_memory_tracker.setOrRaiseHardLimit(max_memory_usage_for_user);
+        user_process_list.user_memory_tracker.setSoftLimit(static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator_for_user], std::numeric_limits<Int64>::max())));
         user_process_list.user_memory_tracker.setDescription("User");
 
         /// Actualize thread group info
@@ -470,6 +480,9 @@ ProcessList::EntryPtr ProcessList::insert(
             processes.end(),
             query);
 
+        /// Only the entry removes the query from `processes`, so nothing may throw until it is registered.
+        std::optional<LockMemoryExceptionInThread> lock_memory_exception(std::in_place, VariableContext::Global);
+
         /// We should not include internal queries for limiting the number of simultaneous queries.
         if (!is_internal)
         {
@@ -490,6 +503,7 @@ ProcessList::EntryPtr ProcessList::insert(
         {
             ++user_process_list.non_internal_queries;
         }
+        lock_memory_exception.reset();
 
         if (!total_network_throttler && settings[Setting::max_network_bandwidth_for_all_users])
         {
@@ -518,6 +532,9 @@ ProcessList::EntryPtr ProcessList::insert(
 
 ProcessListEntry::~ProcessListEntry()
 {
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
     if (registered_in_cancellation_checker)
     {
         /// We need to block the overcommit tracker here to avoid lock inversion because OvercommitTracker takes a lock on the ProcessList::mutex.
@@ -679,7 +696,7 @@ void QueryStatus::ExecutorHolder::remove()
     executor = nullptr;
 }
 
-CancellationCode QueryStatus::cancelQuery(CancelReason reason, std::exception_ptr exception)
+CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::exception_ptr & exception)
 {
     {
         std::lock_guard<std::mutex> lock(cancel_mutex);
@@ -1108,8 +1125,28 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
 
         if (!remote_profile_events)
             remote_profile_events = std::make_unique<ProfileEvents::Counters>(VariableContext::Process, /* parent = */ nullptr);
-        remote_profile_events->incrementNoTrace(*event, values[row]);
+        ProfileEvents::Count headroom = std::numeric_limits<ProfileEvents::Count>::max() - (*remote_profile_events)[*event];
+        remote_profile_events->incrementNoTrace(*event, std::min(static_cast<ProfileEvents::Count>(values[row]), headroom));
     }
+}
+
+
+static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
+{
+    UInt64 old_total = total.load(std::memory_order_relaxed);
+    UInt64 added = 0;
+    do
+    {
+        added = std::min(value, std::numeric_limits<UInt64>::max() - old_total);
+    }
+    while (!total.compare_exchange_weak(old_total, old_total + added, std::memory_order_relaxed));
+    return added;
+}
+
+
+std::pair<UInt64, UInt64> QueryStatus::addSelected(UInt64 rows, UInt64 bytes)
+{
+    return {addUpToMax(selected_rows, rows), addUpToMax(selected_bytes, bytes)};
 }
 
 
@@ -1157,10 +1194,12 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
     res.elapsed_microseconds = total_watch.elapsedMicroseconds();
     res.is_cancelled      = is_killed.load(std::memory_order_relaxed);
     res.is_all_data_sent  = is_all_data_sent.load(std::memory_order_relaxed);
-    res.is_internal       = is_internal;
+    /// The flag inherited from the initiator comes from the wire, so it is only reported and never gates limits.
+    res.is_internal       = is_internal || client_info.is_internal;
     res.read_rows         = progress_in.read_rows;
     res.read_bytes        = progress_in.read_bytes;
     res.total_rows        = progress_in.total_rows_to_read;
+    res.total_bytes       = progress_in.total_bytes_to_read;
 
     res.written_rows      = progress_out.written_rows;
     res.written_bytes     = progress_out.written_bytes;
@@ -1375,7 +1414,8 @@ void ProcessList::decrementWaiters(const QueryStatusPtr & status)
     if (status->waiting_threads == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong waiting thread amount: decrease to negative");
 
-    if (--status->waiting_threads == 0)
+    --status->waiting_threads;
+    if (status->waiting_threads == 0)
         decreaseWaitingQueryAmount();
 }
 
