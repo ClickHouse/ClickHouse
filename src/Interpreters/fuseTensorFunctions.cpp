@@ -481,6 +481,7 @@ public:
         {
             {"arrayAll", {Value}},
             {"arrayAvg", {Value}},
+            {"arrayBlocks", {Value, Constant}},
             {"arrayBottomK", {Constant, Value}},
             {"arrayCombinations", {Value, Constant}},
             {"arrayCount", {Value}},
@@ -516,6 +517,7 @@ public:
             {"arrayShiftRight", {Value, Constant, Value}},
             {"arrayShingles", {Value, Constant}},
             {"arraySlice", {Value, Constant, Constant}},
+            {"arraySlidingWindows", {Value, Constant, Constant}},
             {"arraySort", {Value}},
             {"arrayTopK", {Constant, Value}},
             {"arrayTranspose", {Value}},
@@ -531,7 +533,7 @@ public:
             {"replicate", {Value, Shape}},
         };
         static const UnorderedSetWithMemoryTracking<std::string_view> functions_with_optional_argument{
-            "arrayResize", "arrayShiftLeft", "arrayShiftRight", "arraySlice"};
+            "arrayResize", "arrayShiftLeft", "arrayShiftRight", "arraySlice", "arraySlidingWindows"};
 
         const auto it = functions.find(name);
         if (it == functions.end())
@@ -1659,6 +1661,31 @@ private:
         return value;
     }
 
+    /// A constant positive integer or array of them. Empty for other values.
+    static Sizes tryGetSizes(const Node * node, const Scope & scope)
+    {
+        const auto constant = tryGetConstant(node, &scope);
+        const auto * array_type = constant ? typeid_cast<const DataTypeArray *>(constant->type.get()) : nullptr;
+        if (!array_type)
+        {
+            const auto number = tryGetInteger(node, scope);
+            return number && *number > 0 ? Sizes{static_cast<UInt64>(*number)} : Sizes{};
+        }
+        const ColumnPtr data = getConstantData(constant->column);
+        const auto * array = typeid_cast<const ColumnArray *>(data.get());
+        if (!array || array->empty() || !isNativeInteger(array_type->getNestedType()))
+            return {};
+        Sizes result;
+        for (size_t i = 0; i < array->getOffsets()[0]; ++i)
+        {
+            const Int64 number = array->getData().getInt(i);
+            if (number <= 0 || number > max_integer)
+                return {};
+            result.push_back(number);
+        }
+        return result;
+    }
+
     /// `has(array, number)`, `number IN (...)` or `number = constant`. The result is not zero if the condition is true.
     std::optional<size_t> translateCondition(const Node & node, Scope & scope)
     {
@@ -2285,6 +2312,66 @@ private:
         return addRearrangement({array, indices}, std::move(sizes), fmt::format("(gather $0 $1 {})", axis));
     }
 
+    /// `arrayBlocks` and `arraySlidingWindows`: the numbers of the windows along the dimensions from `axis`, and then the windows.
+    /// With `is_exact`, no elements may be left at the end. The function reports the errors.
+    std::optional<Value> addWindows(Value array, size_t axis, const Sizes & window, const Sizes & steps, bool is_exact)
+    {
+        const size_t num_dims = window.size();
+        if (num_dims == 0 || steps.size() != num_dims || axis + num_dims > array.sizes.size() || !areKnown(array.sizes))
+            return {};
+
+        /// The windows of every dimension one after another, as two dimensions: their number and their size.
+        Sizes divided_sizes(array.sizes.begin(), array.sizes.begin() + axis);
+        VectorWithMemoryTracking<size_t> permutation;
+        for (size_t i = 0; i < axis; ++i)
+            permutation.push_back(i);
+        Sizes counts;
+        for (size_t dim = 0; dim < num_dims; ++dim)
+        {
+            const UInt64 size = array.sizes[axis + dim];
+            if (window[dim] > size || (is_exact && size % window[dim] != 0))
+                return {};
+            counts.push_back((size - window[dim]) / steps[dim] + 1);
+            divided_sizes.push_back(counts.back());
+            divided_sizes.push_back(window[dim]);
+        }
+        divided_sizes.insert(divided_sizes.end(), array.sizes.begin() + axis + num_dims, array.sizes.end());
+        if (!isTensorInputType(makeTensorType({.element_type = element_type, .sizes = divided_sizes})))
+            return {};
+
+        /// From the last dimension, so that the repeated elements of the others are copied as whole lines.
+        for (size_t dim = num_dims; dim-- > 0;)
+        {
+            const UInt64 num_positions = counts[dim] * window[dim];
+            if (steps[dim] == window[dim] || counts[dim] == 1)
+            {
+                if (num_positions != array.sizes[axis + dim])
+                    array = addPart(array, axis + dim, 0, num_positions);
+                continue;
+            }
+            if (num_positions > max_positions)
+                return {};
+            Positions positions;
+            for (UInt64 i = 0; i < counts[dim]; ++i)
+                for (UInt64 j = 0; j < window[dim]; ++j)
+                    positions.push_back(static_cast<UInt32>(i * steps[dim] + j));
+            array = addSelection(array, axis + dim, std::move(positions));
+        }
+
+        array = addReshape(array, divided_sizes);
+        if (num_dims == 1)
+            return array;
+        for (size_t part : {0, 1})
+            for (size_t dim = 0; dim < num_dims; ++dim)
+                permutation.push_back(axis + dim * 2 + part);
+        for (size_t i = permutation.size(); i < divided_sizes.size(); ++i)
+            permutation.push_back(i);
+        Sizes sizes;
+        for (size_t i : permutation)
+            sizes.push_back(divided_sizes[i]);
+        return addRearrangement({array}, std::move(sizes), fmt::format("(transpose $0 {})", fmt::join(permutation, " ")));
+    }
+
     /// The operands have the same sizes, except for the one of the axis.
     Value addConcat(const Value & lhs, const Value & rhs, size_t axis)
     {
@@ -2789,6 +2876,14 @@ private:
             return rank == 1 ? addFunctionOfElements(node, array, arguments, scope) : std::nullopt;
         if (name == "empty" || name == "notEmpty")
             return loop ? std::nullopt : std::optional(asMask(addScalar(name == "notEmpty")));
+
+        if (name == "arrayBlocks" || name == "arraySlidingWindows")
+        {
+            const auto window = tryGetSizes(node.children[1], scope);
+            const bool is_blocks = name == "arrayBlocks";
+            const auto steps = is_blocks ? window : node.children.size() > 2 ? tryGetSizes(node.children[2], scope) : Sizes(window.size(), 1);
+            return addWindows(array, axis, window, steps, /*is_exact=*/ is_blocks);
+        }
 
         std::optional<Int64> number;
         if (node.children.size() > 1 && name != "arrayPushBack" && name != "arrayPushFront" && name != "arrayConcat")

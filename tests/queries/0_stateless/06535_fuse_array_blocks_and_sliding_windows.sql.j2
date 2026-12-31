@@ -1,0 +1,45 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs Tensor Engine
+
+SET allow_experimental_fixed_array_type = 1, enable_analyzer = 1, fuse_tensor_functions_of_arrays = 1;
+
+DROP TABLE IF EXISTS images;
+CREATE TABLE images (id UInt32, u FixedArray(8, 12, 3, UInt8), f FixedArray(8, 12, Float32), v FixedArray(20, Float32), a Array(Array(Float32))) ENGINE = Memory;
+INSERT INTO images SELECT
+    number,
+    arrayMap(y -> arrayMap(x -> arrayMap(c -> cityHash64(number, y, x, c), range(3)), range(12)), range(8)),
+    arrayMap(y -> arrayMap(x -> sin(number + y * 20 + x), range(12)), range(8)),
+    arrayMap(x -> cos(number * 3 + x), range(20)),
+    arrayMap(y -> arrayMap(x -> sin(number + y * 7 + x), range(6)), range(4))
+FROM numbers(100);
+
+{% set kernel = "[[1, 2, 1], [2, 4, 2], [1, 2, 1]]::FixedArray(3, 3, Float32)" -%}
+{% set expressions = [
+    ("blocks", "arrayBlocks(f * 2, [2, 3])"),
+    ("blocks of integers", "0.5 * arrayBlocks(u, [4, 4])"),
+    ("blocks of lines", "arrayBlocks(f * 2, 4)"),
+    ("means of blocks", "arrayMap(r -> arrayMap(b -> toFloat32(arrayAvg(arrayFlatten(b))), r), arrayBlocks(f * 2, [4, 4]))"),
+    ("blocks in a lambda function", "arrayMap(r -> arrayBlocks(r, 3), f * 2)"),
+    ("windows", "arraySlidingWindows(v * 2, 5)"),
+    ("windows with steps", "arraySlidingWindows(v * 2, 5, 3)"),
+    ("windows with large steps", "arraySlidingWindows(v * 2, 2, 7)"),
+    ("windows of an image", "0.5 * arraySlidingWindows(u, [3, 5], [2, 1])"),
+    ("windows in a lambda function", "arrayMap(r -> arraySlidingWindows(r, 4, 2), f * 2)"),
+    ("moving average", "arrayMap(w -> toFloat32(arrayAvg(w)), arraySlidingWindows(v * 2, 4))"),
+    ("convolution", "einsum('ijkl,kl->ij', arraySlidingWindows(f, [3, 3]), " ~ kernel ~ ")"),
+    ("Array", "arraySum(arrayFlatten(arrayBlocks(arrayMap(r -> arrayMap(x -> x * 2, r), a), [2, 3])))"),
+] -%}
+
+SELECT 'Whether it is a graph, the type, and the largest difference from the separate functions';
+{% for name, expression in expressions -%}
+SELECT '{{ name }}', (SELECT countIf(explain LIKE '%Tensor Engine%') FROM (EXPLAIN SELECT {{ expression }} FROM images SETTINGS fuse_tensor_functions = 1)) AS is_graph,
+    any(toTypeName(l.r)), max(arrayMax(arrayMap((x, y) -> abs(x - y), arrayFlatten([l.r]), arrayFlatten([s.r])))) < 2e-6 AS is_close
+FROM (SELECT id, {{ expression }} AS r FROM images SETTINGS fuse_tensor_functions = 1) AS l
+INNER JOIN (SELECT id, {{ expression }} AS r FROM images SETTINGS fuse_tensor_functions = 0) AS s ON l.id = s.id;
+{% endfor -%}
+
+SELECT 'an error is the same in a graph';
+SELECT arrayBlocks(f * 2, [3, 3]) FROM images SETTINGS fuse_tensor_functions = 1; -- { serverError BAD_ARGUMENTS }
+SELECT arrayBlocks(arrayMap(r -> arrayMap(x -> x * 2, r), a), [3, 3]) FROM images SETTINGS fuse_tensor_functions = 1; -- { serverError BAD_ARGUMENTS }
+
+DROP TABLE images;
