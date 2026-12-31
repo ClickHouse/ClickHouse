@@ -3992,7 +3992,7 @@ static BlockIO executeQueryImpl(
                 if (http_continue_callback && !internal)
                     http_continue_callback();
 
-                /// The plan is built but not optimized yet: the optimization can run subqueries to build the sets of `IN`.
+                /// The optimization of the plan, done below, can run subqueries to build the sets of `IN`.
                 if (result_header_callback && interpreter_with_analyzer)
                     result_header_callback(*interpreter_with_analyzer->getQueryPlan().getCurrentHeader());
 
@@ -5152,17 +5152,15 @@ void setFramingQueues(IFramingFormat & framing, const ContextMutablePtr & contex
             queues.profile_events_queue, getFQDNOrHostName(), context->getSettingsRef()[Setting::interactive_delay]);
 }
 
-/// The contexts copied during interpretation (nested pipelines, sinks running their own `INSERT`) already hold
-/// the progress callback, so progress can be made before the output format exists (scalar subqueries, the `INSERT`
-/// of `CREATE ... AS SELECT`, the inner query of `EXECUTE AS`). It is kept and handed to the format once it is set.
-///
-/// A format given to `setBeforeExecution` also writes the progress made while the plan is optimized (the sets of
-/// `IN` are built there), but not earlier than `interactive_delay` after the first progress: until something is
-/// written, an error still gets its HTTP status.
+/// The output format is usually created after the query is interpreted, but the contexts copied during
+/// interpretation (nested pipelines, sinks running their own `INSERT`) already hold the progress callback.
+/// The progress made before the format exists (scalar subqueries, the `INSERT` of `CREATE ... AS SELECT`,
+/// the inner query of `EXECUTE AS`) is kept and handed to the format once it is set.
+/// A format set before the execution waits for `interactive_delay` after the first progress:
+/// until the response is started, an error still gets its HTTP status.
 class OutputFormatForProgress
 {
 public:
-    /// `start_response_` is called once, before the format writes the first progress.
     void setBeforeExecution(OutputFormatPtr format_, std::function<void()> start_response_, UInt64 interactive_delay_us_)
     {
         std::lock_guard lock(mutex);
@@ -5171,7 +5169,7 @@ public:
         interactive_delay_us = interactive_delay_us_;
     }
 
-    /// Returns whether the response was started. If it was not, the format gets no progress until `set`.
+    /// Returns whether the response was started.
     bool finishPlanning()
     {
         std::lock_guard lock(mutex);
@@ -5611,8 +5609,6 @@ void executeQuery(
         result_details.format = format_name;
     };
 
-    /// The response can carry progress in its body, so the format is created before the plan is optimized,
-    /// see `OutputFormatForProgress`.
     auto create_output_format_before_execution = [&](const Block & header)
     {
         /// A response to `HEAD` has no body to carry the progress or a later error.
@@ -5654,7 +5650,6 @@ void executeQuery(
     }
     catch (...)
     {
-        /// Nothing was sent, so the error gets its HTTP status and a format of its own.
         if (!output_format_for_progress->finishPlanning())
             output_format.reset();
 
