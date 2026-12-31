@@ -81,6 +81,7 @@ bool isCatalogTableLocation(const String & location, const String & uuid)
 
 #if USE_AWS_S3
 /// STS client for credential vending. It signs requests as server, with keys from `<s3>` server config or with environment credentials.
+/// For `static_key`, `auth_settings` have the key of the warehouse, so it signs requests with this key.
 /// Vendor uses it to assume warehouse role.
 std::shared_ptr<S3::AWSAssumeRoleClient> createVendingSTSClient(
     const S3::Client & warehouse_s3_client, const S3::S3AuthSettings & auth_settings, const String & sts_endpoint_override)
@@ -187,11 +188,11 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
     }
 
     auto client = getClient(url, *s3_settings, context, /*for_disk_s3*/ false);
-    /// Null for `static_key`. There is no role to assume, and the key itself has no table scope and no expiration time.
+    /// Null for `static_key` without a role.
     std::shared_ptr<S3::AWSAssumeRoleClient> sts_client;
-    if (!credential.usesStaticKey())
+    if (credential.canVendCredentials())
     {
-        /// Empty for `aws_role`. The STS client then takes the region of the S3 client.
+        /// Empty for `aws_role` and `static_key`. The STS client then takes the region of the S3 client.
         const String sts_endpoint_override = credential.usesServerIdentity() ? getSTSEndpointForWebIdentity(*client) : String();
         /// Uses `client` and `s3_settings` before object storage takes them.
         sts_client = createVendingSTSClient(*client, s3_settings->auth_settings, sts_endpoint_override);
@@ -410,7 +411,7 @@ IcebergRESTCatalog::VendedCredentials IcebergRESTCatalogWarehouse::vendCredentia
     if (!credential_vendor)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "Warehouse {} has the credential type '{}', which does not support credential vending",
+            "Warehouse {} cannot vend credentials, because its credential of the type '{}' has no 'role_arn'",
             name,
             IcebergRESTCatalogWarehouseCredential::TYPE_STATIC_KEY);
     validateLocation(location);

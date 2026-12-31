@@ -187,7 +187,7 @@ def run_web_identity_sts():
     mc("admin", "policy", "create", "root", "server_role_policy", policy_file)
     mc("admin", "policy", "attach", "root", "server_role_policy", "--user", MINIO_USER)
 
-    args = [SERVER_ROLE_ARN, WEB_IDENTITY_TOKEN, minio_address, MINIO_USER, MINIO_USER_SECRET]
+    args = [SERVER_ROLE_ARN, WEB_IDENTITY_TOKEN, minio_address, MINIO_USER, MINIO_USER_SECRET, sts_access_key]
     start_mock_servers(
         cluster,
         os.path.join(test_dir, "s3_mocks"),
@@ -3528,19 +3528,20 @@ def test_server_warehouse_location_removed_from_config(server_warehouse):
     assert "config" in load_server_table(server_warehouse, "events").json()
 
 
-# The test uses the vended credentials against MinIO directly. MinIO enforces their session policy.
-def test_server_vended_credentials(server_warehouse):
-    events = create_server_table(server_warehouse, "events")
-    other = create_server_table(server_warehouse, "other")
+# Uses the vended credentials against MinIO directly. MinIO enforces their session policy.
+# `warehouse_access_key` is the key that the server uses to get them.
+def check_vended_credentials_scope(warehouse, warehouse_access_key):
+    events = create_server_table(warehouse, "events")
+    other = create_server_table(warehouse, "other")
     events_dir = metadata_key(events["metadata"]["location"])
     events_metadata_file = metadata_key(events["metadata-location"])
     events_data_file = f"{events_dir}/data/file.parquet"
     other_dir = metadata_key(other["metadata"]["location"])
     other_metadata_file = metadata_key(other["metadata-location"])
 
-    # The credentials are temporary. They are not the keys of `MINIO_USER`.
+    # The credentials are temporary. They are not the keys of the warehouse.
     config = events["config"]
-    assert config["s3.access-key-id"] != MINIO_USER
+    assert config["s3.access-key-id"] != warehouse_access_key
     assert config["s3.session-token"]
 
     # They read, write, list and delete inside the table.
@@ -3556,10 +3557,14 @@ def test_server_vended_credentials(server_warehouse):
     assert_access_denied(lambda: list(s3.list_objects(BUCKET, f"{other_dir}/")))
 
     # A user who cannot write gets credentials that cannot write.
-    readonly = load_server_table(server_warehouse, "events", auth=("readonly_user", "")).json()
+    readonly = load_server_table(warehouse, "events", auth=("readonly_user", "")).json()
     readonly_s3 = vended_s3_client(readonly["config"])
     readonly_s3.get_object(BUCKET, events_metadata_file).read()
     assert_access_denied(lambda: put_file(readonly_s3, events_data_file))
+
+
+def test_server_vended_credentials(server_warehouse):
+    check_vended_credentials_scope(server_warehouse, MINIO_USER)
 
 
 # Kubernetes rotates the token, so the vendor reads the token file for each request.
@@ -3650,8 +3655,10 @@ def test_static_key_warehouse_validation(started_cluster):
     for field in ["access_key_id", "secret_access_key"]:
         assert field in bad_request({key: value for key, value in valid.items() if key != field})
         assert field in bad_request({**valid, field: ""})
-    # A field of another type would be silently unused.
-    assert "role_arn" in bad_request({**valid, "role_arn": CREDENTIAL["role_arn"]})
+    # Without `role_arn`, these fields would be silently unused.
+    for field in ["external_id", "role_session_name"]:
+        assert "role_arn" in bad_request({**valid, field: "value"})
+    assert "unknown_field" in bad_request({**valid, "unknown_field": "value"})
     # The server checks the key against the location before it stores anything.
     assert "SignatureDoesNotMatch" in bad_request({**valid, "secret_access_key": "wrong"})
 
@@ -3721,6 +3728,52 @@ def test_static_key_warehouse_vends_no_credentials(static_key_warehouse):
     assert_error_shape(response, "BadRequestException")
     assert "static_key" in response.json()["error"]["message"]
     assert sts_secret_key not in response.text
+
+
+# With `role_arn`, the server signs `AssumeRole` with the key of the warehouse. Here the STS is MinIO, which checks the signature.
+@pytest.fixture
+def static_key_role_warehouse(static_key_warehouse):
+    credential = {
+        **static_key_credential(),
+        "role_arn": CREDENTIAL["role_arn"],
+        "external_id": EXTERNAL_ID,
+        "role_session_name": ROLE_SESSION_NAME,
+    }
+    credential_url = f"{WAREHOUSES_URL}/{static_key_warehouse}/credential"
+    catalog_request("PUT", credential_url, json={"credential": credential}, expected_code=204)
+    assert stored_warehouse_definition(static_key_warehouse)["credential"] == credential
+    shown = catalog_request("GET", f"{WAREHOUSES_URL}/{static_key_warehouse}").json()["credential"]
+    assert shown == {
+        **HIDDEN_STATIC_KEY_CREDENTIAL,
+        "role_arn": CREDENTIAL["role_arn"],
+        "external_id": "[HIDDEN]",
+        "role_session_name": "[HIDDEN]",
+    }
+    return static_key_warehouse
+
+
+def test_static_key_vended_credentials(static_key_role_warehouse):
+    check_vended_credentials_scope(static_key_role_warehouse, sts_access_key)
+
+
+def test_static_key_vended_credentials_refresh(static_key_role_warehouse):
+    table = create_server_table(static_key_role_warehouse, "events")
+    result = load_credentials(table["config"][REFRESH_ENDPOINT_PROPERTY]).json()
+    config = single_storage_credential(result)["config"]
+    vended_s3_client(config).get_object(BUCKET, metadata_key(table["metadata-location"])).read()
+
+
+# The database takes its storage keys from the catalog, because `vended_credentials` is on by default.
+def test_static_key_vended_credentials_clickhouse_client(static_key_role_warehouse):
+    create_server_table(static_key_role_warehouse, "events")
+    db = "ch_static_key_vended_db"
+    table = f"{db}.`ns.events`"
+    node.query(clickhouse_catalog_database_query(db, warehouse=static_key_role_warehouse))
+    try:
+        node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')")
+        assert node.query(f"SELECT id, name FROM {table} ORDER BY id") == "1\ta\n2\tb\n"
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db}")
 
 
 def test_static_key_warehouse_clickhouse_insert(static_key_warehouse):

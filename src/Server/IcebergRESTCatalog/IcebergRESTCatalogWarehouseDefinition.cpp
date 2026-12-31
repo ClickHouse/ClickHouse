@@ -9,6 +9,9 @@
 
 #include <Poco/JSON/Stringifier.h>
 
+#include <algorithm>
+#include <array>
+
 namespace DB
 {
 
@@ -81,16 +84,23 @@ IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fro
     }
     if (type == TYPE_STATIC_KEY)
     {
-        /// For example, `role_arn` would be silently unused.
+        static constexpr std::array fields{
+            "type", "access_key_id", "secret_access_key", "session_token", "role_arn", "external_id", "role_session_name"};
         for (const auto & [key, value] : json)
         {
-            if (key != "type" && key != "access_key_id" && key != "secret_access_key" && key != "session_token")
+            if (std::ranges::find(fields, key) == fields.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential type '{}' has no field '{}'", TYPE_STATIC_KEY, key);
         }
         credential.type = Type::StaticKey;
         credential.access_key_id = getRequiredString(json, "access_key_id");
         credential.secret_access_key = getRequiredString(json, "secret_access_key");
         credential.session_token = getOptionalString(json, "session_token");
+        credential.role_arn = getOptionalString(json, "role_arn");
+        credential.external_id = getOptionalString(json, "external_id");
+        credential.role_session_name = getOptionalString(json, "role_session_name");
+        /// These fields would be silently unused.
+        if (credential.role_arn.empty() && (!credential.external_id.empty() || !credential.role_session_name.empty()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'external_id' and 'role_session_name' need 'role_arn'");
         return credential;
     }
     if (type != TYPE_AWS_ROLE)
@@ -123,10 +133,11 @@ Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseCredential::toJSON(bool hide_
         json->set("secret_access_key", hide_secrets ? HIDDEN : secret_access_key);
         if (!session_token.empty())
             json->set("session_token", hide_secrets ? HIDDEN : session_token);
-        return json;
     }
-    json->set("type", TYPE_AWS_ROLE);
-    json->set("role_arn", role_arn);
+    else
+        json->set("type", TYPE_AWS_ROLE);
+    if (!role_arn.empty())
+        json->set("role_arn", role_arn);
     if (!external_id.empty())
         json->set("external_id", hide_secrets ? HIDDEN : external_id);
     if (!role_session_name.empty())

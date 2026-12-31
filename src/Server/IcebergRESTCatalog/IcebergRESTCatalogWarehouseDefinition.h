@@ -39,8 +39,11 @@ struct IcebergRESTCatalogWarehouseCredential
 
     [[nodiscard]] bool usesServerIdentity() const { return type == Type::Server; }
     [[nodiscard]] bool usesStaticKey() const { return type == Type::StaticKey; }
+    /// A static key has no table scope, so the server never gives it to a client. It needs a role for temporary keys.
+    [[nodiscard]] bool canVendCredentials() const { return !usesStaticKey() || !role_arn.empty(); }
 
-    /// Only for `aws_role`.
+    /// For `aws_role`, the server uses this role for everything.
+    /// For `static_key`, it is optional. The server uses it only to vend credentials.
     String role_arn;
     String external_id;
     String role_session_name;
