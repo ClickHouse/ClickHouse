@@ -91,19 +91,15 @@ SortDescription sortByKey()
 }
 
 std::unique_ptr<AggregatingStep>
-makeAggregatingStep(const SharedHeader & header, Aggregator::Params params, GroupingSetsParamsList grouping_sets_params = {})
+makeAggregatingStep(AggregationDescription description, AggregationSettings settings)
 {
     return std::make_unique<AggregatingStep>(
-        header,
-        std::move(params),
-        std::move(grouping_sets_params),
-        /*final_=*/true,
-        /*max_block_size_=*/65536,
+        std::move(description),
+        std::move(settings),
         /*aggregation_in_order_max_block_bytes_=*/0,
         /*merge_threads_=*/1,
         /*temporary_data_merge_threads_=*/1,
         /*storage_has_evenly_distributed_read_=*/false,
-        /*group_by_use_nulls_=*/false,
         /*sort_description_for_merging_=*/SortDescription{},
         /*group_by_sort_description_=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number_=*/false,
@@ -116,21 +112,23 @@ std::unique_ptr<AggregatingStep> makeAggregationStep(
     bool grouping_sets,
     bool overflow_row)
 {
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        overflow_row,
-        /*max_threads_=*/1,
-        /*max_block_size_=*/65536,
-        /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5f,
-        /*enable_packed_string_keys_=*/true,
-        /*enable_fixed_and_packed_string_keys_=*/true);
-
     GroupingSetsParamsList grouping_sets_params;
     if (grouping_sets)
         grouping_sets_params.emplace_back(Names{"k"}, Names{});
 
-    return makeAggregatingStep(header, std::move(params), std::move(grouping_sets_params));
+    return makeAggregatingStep(
+        AggregationDescription(
+            header,
+            Names{"k"},
+            AggregateDescriptions{},
+            grouping_sets_params,
+            {.final = true, .only_merge = true, .overflow_row = overflow_row},
+            {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .max_threads = 1,
+        });
 }
 
 std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
@@ -138,60 +136,26 @@ std::unique_ptr<AggregatingStep> makeAggregationStepWithGroupLimit(
     size_t max_rows_to_group_by,
     OverflowMode overflow_mode)
 {
-    Aggregator::Params params(
-        Names{"k"},
-        AggregateDescriptions{},
-        /*overflow_row_=*/false,
-        max_rows_to_group_by,
-        overflow_mode,
-        /*group_by_two_level_threshold_=*/0,
-        /*group_by_two_level_threshold_bytes_=*/0,
-        /*max_bytes_before_external_group_by_=*/0,
-        /*min_bytes_before_external_group_by_=*/0,
-        /*empty_result_for_aggregation_by_empty_set_=*/false,
-        /*tmp_data_scope_=*/{},
-        /*max_threads_=*/1,
-        /*min_free_disk_space_=*/0,
-        /*compile_aggregate_expressions_=*/false,
-        /*min_count_to_compile_aggregate_expression_=*/0,
-        /*max_block_size_=*/65536,
-        /*enable_prefetch_=*/false,
-        /*only_merge_=*/false,
-        /*optimize_group_by_constant_keys_=*/false,
-        /*min_hit_rate_to_use_consecutive_keys_optimization_=*/0.5f,
-        StatsCollectingParams{},
-        /*enable_producing_buckets_out_of_order_in_aggregation_=*/true,
-        /*enable_parallel_single_level_merge_=*/false,
-        /*enable_parallel_single_level_merge_by_index_=*/true,
-        /*enable_packed_string_keys_=*/true,
-        /*enable_fixed_and_packed_string_keys_=*/true,
-        /*enable_adaptive_aggregator_=*/false,
-        /*adaptive_aggregator_freeze_threshold_=*/0,
-        /*adaptive_aggregator_freeze_threshold_bytes_=*/0,
-        /*adaptive_aggregator_disable_thaw_=*/false,
-        /*adaptive_aggregator_combine_rows_=*/false,
-        /*use_aggregation_memory_tracker_=*/true);
-
-    return makeAggregatingStep(header, std::move(params));
+    return makeAggregatingStep(
+        AggregationDescription(header, Names{"k"}, AggregateDescriptions{}, /*grouping_sets_=*/{}, {.final = true}, {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .max_rows_to_group_by = max_rows_to_group_by,
+            .group_by_overflow_mode = overflow_mode,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .max_threads = 1,
+        });
 }
 
-/// The step that merges the partial states of `aggregating_step`, built from its params and grouping sets like
-/// `makeMergeOfPartialStates` in `makeDistributed.cpp` builds it.
+/// The step that merges the partial states of `aggregating_step`.
 std::unique_ptr<MergingAggregatedStep> makeMergeOfPartialStates(const AggregatingStep & aggregating_step)
 {
-    Aggregator::Params params = aggregating_step.getParams();
-    params.only_merge = true;
-    return std::make_unique<MergingAggregatedStep>(
+    return MergingAggregatedStep::makeForPartialStates(
+        aggregating_step,
         aggregating_step.getOutputHeader(),
-        std::move(params),
-        aggregating_step.getGroupingSetsParamsList(),
-        /*final_=*/true,
-        /*memory_efficient_aggregation_=*/false,
-        /*memory_efficient_merge_threads_=*/1,
-        /*should_produce_results_in_order_of_bucket_number_=*/false,
-        /*max_block_size_=*/65536,
-        /*memory_bound_merging_max_block_bytes_=*/0,
-        /*memory_bound_merging_of_aggregation_results_enabled_=*/false);
+        /*memory_efficient_aggregation=*/false,
+        /*should_produce_results_in_order_of_bucket_number=*/false,
+        /*memory_bound_merging_of_aggregation_results_enabled=*/false);
 }
 
 JoinExpressionActions makeJoinExpressionActions(const Block & left_header, const Block & right_header)
