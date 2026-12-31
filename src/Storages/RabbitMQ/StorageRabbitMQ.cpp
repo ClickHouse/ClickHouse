@@ -1260,6 +1260,10 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
 
+    const bool skip_headers = interpreter.trySkipVirtualColumn("_headers");
+    for (auto & source : sources)
+        source->setSkipHeaders(skip_headers);
+
     /// The sources are created before the insert, which sets the insertion table that the input formats report errors for.
     parsing_context->setInsertionTable(
         new_context->getInsertionTable(), new_context->getInsertionTableColumnNames(), new_context->getInsertionTableColumnsDescription());

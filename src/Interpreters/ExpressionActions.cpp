@@ -211,7 +211,9 @@ static void setLazyExecutionInfo(
     const ActionsDAGReverseInfo::NodeInfo & node_info = reverse_info.nodes_info[reverse_info.reverse_index.at(node)];
 
     /// If node is used in result or it doesn't have parents, we can't enable lazy execution.
-    if (node_info.used_in_result || node_info.parents.empty() || (node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ALIAS))
+    /// arrayJoin is never lazy: a mask cannot go through a change of the number of rows
+    if (node_info.used_in_result || node_info.parents.empty() || node->isArrayJoin()
+        || (node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ALIAS))
     {
         lazy_execution_info.can_be_lazy_executed = false;
         return;
@@ -369,7 +371,8 @@ static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node, std:
             res = isCheapForShortCircuitEvaluation(node->children.front(), cache);
             break;
         case ActionsDAG::ActionType::FUNCTION:
-            res = !node->function_base->isSuitableForShortCircuitArgumentsExecution(getDataTypesWithConstInfoFromNodes(node->children))
+            res = !node->isArrayJoin()
+                && !node->function_base->isSuitableForShortCircuitArgumentsExecution(getDataTypesWithConstInfoFromNodes(node->children))
                 && std::ranges::all_of(node->children, [&](const auto * child) { return isCheapForShortCircuitEvaluation(child, cache); });
             break;
         default:
@@ -389,7 +392,7 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * node, std::unord
         return it->second;
 
     bool res = false;
-    if (node->type == ActionsDAG::ActionType::FUNCTION
+    if (node->type == ActionsDAG::ActionType::FUNCTION && !node->isArrayJoin()
         && (node->function_base->isStateful()
             || node->function_base->hasObservableSideEffects()
             || !node->function_base->isDeterministicInScopeOfQuery()))
@@ -586,7 +589,7 @@ static bool canBeExecutedOnMoreRows(
             break;
         case ActionsDAG::ActionType::FUNCTION:
             if (!lazy_executed_nodes.contains(node))
-                res = true;
+                res = !node->isArrayJoin();
             else
                 res = !node->function_base->isStateful()
                     && !node->function_base->hasObservableSideEffects()

@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
@@ -62,6 +63,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -185,6 +187,9 @@ bool isNodeOverSortingKey(const ActionsDAG::Node * node, const NameSet & sorting
         return isNodeOverSortingKey(node->children.front(), sorting_key_set);
     if (sorting_key_set.contains(node->result_name))
         return true;
+    /// every NULL is one key for FINAL, but `assumeNotNull` returns the value stored under each one
+    if (QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(*node))
+        return false;
     if (node->type == ActionsDAG::ActionType::COLUMN)
         return true; // constants are fine
     if (node->type == ActionsDAG::ActionType::INPUT || node->type == ActionsDAG::ActionType::PLACEHOLDER)
@@ -527,6 +532,9 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_TABLE;
 }
+
+/// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
+static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
 
 namespace FailPoints
 {
@@ -3090,7 +3098,8 @@ static bool isPartitionKeyDeterminedByPrimaryKey(const MergeTreeData & data, con
             return false;
     }
 
-    return true;
+    /// likewise every NULL is one key, but `assumeNotNull` puts each into the partition of the value stored under it
+    return !QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key_expression->getActionsDAG());
 }
 
 bool ReadFromMergeTree::doNotMergePartsAcrossPartitionsFinal() const
@@ -3539,6 +3548,42 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
     return merging_pipes.empty() ? Pipe::unitePipes(std::move(no_merging_pipes)) : Pipe::unitePipes(std::move(merging_pipes));
 }
 
+const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTree & other) const
+{
+    /// The transplant gives each read its own columns to read (`transplantAnalysisToAllReads`), because lazy materialization
+    /// can take columns out of the read of one plan only. A read that needs no column has no list of its own: it reads
+    /// the column the analysis picked for it, so the analysis must come from a read that needs no column either.
+    if (all_column_names.empty() != other.all_column_names.empty())
+        return "columns";
+
+    /// The read order is not compared: the ranges do not depend on it, and each read takes it from itself when it reads.
+    /// The analysis only names it in `read_type`, for `EXPLAIN`.
+
+    /// For `ORDER BY ... LIMIT n` without `WHERE`, the analysis keeps only the granules whose min-max index says they can
+    /// hold the first `n` rows, so its ranges fit only a read with the same sort column, direction and `LIMIT`.
+    if (top_k_filter_info != other.top_k_filter_info)
+        return "top-K";
+
+    /// A read that replaced the vector column with `_distance` takes the distances from the analysis, which has them only if
+    /// the vector index was used for `other`. With equal parameters a primary key condition of one plan only can still keep
+    /// the index from being used for `other`, and every row of this read would get distance 0.
+    if (vector_search_parameters != other.vector_search_parameters || (isVectorColumnReplaced() && !other.isVectorColumnReplaced()))
+        return "vector search";
+
+    /// `LIMIT 0` skips the analysis of ranges.
+    if (no_rows_needed != other.no_rows_needed)
+        return "LIMIT 0";
+
+    /// `SELECT count() ... WHERE <condition on the primary key>` does not read the granules where the primary key shows
+    /// that every row passes the condition: it takes their row count from the index and removes them from the analysis.
+    /// Another read given this analysis would skip these granules too, but nothing would count their rows for it.
+    if (other.analyzed_result_ptr && other.analyzed_result_ptr->exact_ranges_excluded)
+        return "ranges counted from the primary key";
+
+    return nullptr;
+}
+
+/// An argument added here that comes from the read has to be compared in `differenceInAnalysisInputs` as well.
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
@@ -4398,7 +4443,12 @@ void ReadFromMergeTree::deferFiltersAfterFinalIfNeeded()
                 return anyInTypeTree(*col.type, [](const IDataType & type) { return WhichDataType(type).isFloat(); });
             });
 
-        skip_partition_pruning = (!exprs_match && !columns_match) || reads_float_column;
+        /// So is a NULL key column whose stored value `assumeNotNull` puts into the partition expression. This holds even
+        /// when the sorting key has that expression: a sparse column does not store the value and reads back another one.
+        bool reads_value_under_null
+            = QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key.expression->getActionsDAG());
+
+        skip_partition_pruning = (!exprs_match && !columns_match) || reads_float_column || reads_value_under_null;
     }
 }
 
@@ -5239,7 +5289,12 @@ String ReadFromMergeTree::getParallelReplicasStreamId() const
             return *read_id;
     }
 
-    return data.getStorageID().getFullTableName();
+    return data.getStorageID().getFullTableName() + query_info.parallel_replicas_read_suffix;
+}
+
+void ReadFromMergeTree::setParallelReplicasReadSuffix(size_t read_number)
+{
+    query_info.parallel_replicas_read_suffix = fmt::format("#read_{}", read_number);
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -8993,11 +9048,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     }
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        writeStringBinary(query_info.parallel_replicas_read_suffix, ctx.out);
+    else if (!query_info.parallel_replicas_read_suffix.empty())
+        /// A parallel replicas plan is written with the newest version, and a replica that can't read it is excluded.
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A parallel replicas read with the suffix '{}' is written with step version {}",
+            query_info.parallel_replicas_read_suffix, ctx.step_version);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
 /// The output header check does not cover columns used only in filters.
-static void checkFilterInputsMatchTable(
+void checkFilterInputsMatchTable(
     const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id)
 {
     /// Look up the columns as the reader does, so the types are those the filters will get.
@@ -9093,6 +9156,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        readStringBinary(query_info.parallel_replicas_read_suffix, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
@@ -9218,8 +9284,11 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it.
-    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, {{1, 0}});
+    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read.
+    registry.registerStep(
+        "ReadFromMergeTree",
+        ReadFromMergeTree::deserialize,
+        {{1, 0}, {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM}});
 }
 
 }

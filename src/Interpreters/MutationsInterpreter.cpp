@@ -42,6 +42,7 @@
 #include <Processors/Transforms/CheckSortedTransform.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
@@ -96,6 +97,7 @@ namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsNonZeroUInt64 max_block_size;
@@ -272,7 +274,15 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     auto ast = prepareQueryAffectedAST(commands, storage, context);
     if (result == QueryAffectedResult::DeletedRowsByCommands)
         ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
-    auto query_tree = buildQueryTree(ast, context);
+    /// Mutation commands are stored SQL: read their identifiers as written.
+    ContextPtr build_context = context;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+    auto query_tree = buildQueryTree(ast, build_context);
 
     auto & query_node = query_tree->as<QueryNode &>();
     query_node.getJoinTreeNode() = std::make_shared<TableNode>(storage, context);
@@ -933,6 +943,8 @@ MutationsInterpreter::MutationsInterpreter(
     new_context->setSetting("enable_parallel_replicas", Field(0));
     /// Mutation commands are stored SQL: read table names in them as written.
     new_context->setAllowCompoundTableIdentifierQualification(false);
+    if (new_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        new_context->setSetting("enable_case_insensitive_syntax", false);
     /// A mutation runs locally, its set subqueries too.
     new_context->setSetting("make_distributed_plan", Field(0));
     /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
@@ -1070,36 +1082,6 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
     }
 
     return res;
-}
-
-Names MutationsInterpreter::getStoredNestedMembers(const String & table, const NameSet & excluded) const
-{
-    const auto * data = source.getMergeTreeData();
-    const auto & part = source.getMergeTreeDataPart();
-    if (!data || !part)
-        return {};
-
-    const bool share_nested_offsets = (*data->getSettings())[MergeTreeSetting::share_nested_offsets];
-    const auto & alter_conversions = source.getAlterConversions();
-
-    Names members;
-    for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
-    {
-        auto [column_table, member] = Nested::splitName(column.name);
-        if (member.empty() || column_table != table || excluded.contains(column.name) || !isArray(column.type))
-            continue;
-
-        String name_in_part = column.name;
-        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
-            name_in_part = alter_conversions->getColumnOldName(name_in_part);
-
-        auto column_in_part = part->getColumnsDescription().tryGetPhysical(name_in_part);
-        if (column_in_part && isArray(column_in_part->type)
-            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
-            members.push_back(column.name);
-    }
-
-    return members;
 }
 
 void MutationsInterpreter::prepare(bool dry_run)
@@ -2139,9 +2121,13 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
             return {};
 
-        auto stored_members = getStoredNestedMembers(table, clear_column_names);
-        if (!stored_members.empty())
-            return stored_members.front();
+        for (const auto & sizes_source : getNestedSizesSourcesInPart(
+                 {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
+                 /*share_nested_offsets=*/ true))
+        {
+            if (!clear_column_names.contains(sizes_source.name))
+                return sizes_source.name;
+        }
 
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         {
@@ -3350,6 +3336,8 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
                 auto analysis_context = Context::createCopy(context);
                 /// Read table names in the mutation as written, like its execution does.
                 analysis_context->setAllowCompoundTableIdentifierQualification(false);
+                if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                    analysis_context->setSetting("enable_case_insensitive_syntax", false);
                 analysis_context->setSetting("analyzer_compatibility_prefer_alias_over_subcolumn", name_resolution_settings.prefer_alias_over_subcolumn);
                 analysis_context->setSetting("prefer_column_name_to_alias", name_resolution_settings.prefer_column_name_to_alias);
 
@@ -3414,6 +3402,23 @@ void MutationsInterpreter::validateNonDeterministicMutationsForStorage(
             "The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic expressions. "
             "Virtual column '{}', read by the mutation or by a projection it may rebuild, is non-deterministic: "
             "its value may differ between replicas, see allow_nondeterministic_mutations setting", *virtual_column_name);
+}
+
+static bool hasCaseInsensitiveSyntaxSetting(const IAST & ast)
+{
+    static constexpr std::string_view name = "enable_case_insensitive_syntax";
+    if (const auto * set_query = ast.as<ASTSetQuery>())
+        if (set_query->changes.tryGet(name) || std::ranges::contains(set_query->default_settings, name))
+            return true;
+
+    return std::ranges::any_of(ast.children, [](const auto & child) { return hasCaseInsensitiveSyntaxSetting(*child); });
+}
+
+void MutationsInterpreter::validateNoCaseInsensitiveSyntaxSetting(const MutationCommands & commands)
+{
+    for (const auto & command : commands)
+        if (auto alter = command.ast(); alter && hasCaseInsensitiveSyntaxSetting(*alter))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `enable_case_insensitive_syntax` cannot be changed inside a mutation");
 }
 
 void MutationsInterpreter::validate()

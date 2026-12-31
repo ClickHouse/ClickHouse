@@ -39,6 +39,7 @@ namespace Setting
     extern const SettingsBool describe_compact_output;
     extern const SettingsBool describe_include_subcolumns;
     extern const SettingsBool describe_include_virtual_columns;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool print_pretty_type_names;
 }
@@ -201,6 +202,8 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                view_context->setSetting("enable_case_insensitive_syntax", false);
             if (current_context->hasQueryContext())
                 current_context->getQueryContext()->addSQLSecurityOverriddenBody(storage_view->getStorageID(), view_context, query);
             fillColumnsFromSubqueryImpl(query, view_context);

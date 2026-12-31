@@ -4062,6 +4062,16 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     /// We need to sort the result ranges ascendingly
                     auto rows = vector_search_results.rows;
                     std::sort(rows.begin(), rows.end());
+
+                    /// The row numbers are read from the index file, so they can be anything if the file is damaged.
+                    const size_t first_mark = index_mark * skip_index_granularity;
+                    const size_t rows_in_index_granule = index_granularity.getRowsCountInRange(
+                        first_mark, std::min<size_t>(marks_count, first_mark + skip_index_granularity));
+                    if (!rows.empty() && rows.back() >= rows_in_index_granule)
+                        throw Exception(
+                            ErrorCodes::INCORRECT_DATA,
+                            "Vector similarity index {} returned row {}, but its granule has {} rows. Please drop the index and create it again.",
+                            backQuote(index_helper->index.name), rows.back(), rows_in_index_granule);
 #ifndef NDEBUG
                     /// Duplicates should in theory not be possible but better be safe than sorry ...
                     const bool has_duplicates = std::adjacent_find(rows.begin(), rows.end()) != rows.end();

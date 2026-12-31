@@ -301,6 +301,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.parquet.bloom_filter_bits_per_value = settings[Setting::output_format_parquet_bloom_filter_bits_per_value];
     format_settings.parquet.bloom_filter_flush_threshold_bytes = settings[Setting::output_format_parquet_bloom_filter_flush_threshold_bytes];
     format_settings.parquet.local_read_min_bytes_for_seek = settings[Setting::input_format_parquet_local_file_min_bytes_for_seek];
+    format_settings.parquet.adaptive_remote_min_bytes_for_seek = settings[Setting::input_format_parquet_adaptive_remote_min_bytes_for_seek];
     format_settings.parquet.filesystem_cache_min_bytes_for_seek = settings[Setting::input_format_parquet_filesystem_cache_min_bytes_for_seek];
     format_settings.parquet.filesystem_cache_min_column_chunk_bytes_for_page_read
         = settings[Setting::input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read];
@@ -1489,6 +1490,14 @@ void FormatFactory::markOutputFormatPrefersLargeBlocks(const String & name)
     target = true;
 }
 
+void FormatFactory::markOutputFormatWritesProgress(const String & name)
+{
+    auto & target = getOrCreateCreators(name).writes_progress;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as writing progress", name);
+    target = true;
+}
+
 void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
 {
     auto & target = getOrCreateCreators(name).is_tty_friendly;
@@ -1651,6 +1660,12 @@ bool FormatFactory::checkIfOutputFormatPrefersLargeBlocks(const String & name) c
 {
     const auto & target = getCreators(name);
     return target.prefers_large_blocks;
+}
+
+bool FormatFactory::checkIfOutputFormatWritesProgress(const String & name) const
+{
+    const auto & target = getCreators(name);
+    return target.writes_progress;
 }
 
 bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
