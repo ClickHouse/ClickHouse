@@ -70,7 +70,6 @@ extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int NOT_IMPLEMENTED;
-extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
@@ -1266,15 +1265,9 @@ static bool writeMetadataFiles(
             return false;
         }
     }
-    catch (const Exception & e)
-    {
-        /// The snapshot may already reference these files even though the commit was not confirmed.
-        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
-            cleanup();
-        throw;
-    }
     catch (...)
     {
+        /// The snapshot may already reference these files even though the commit was not confirmed.
         if (!commit_outcome_unknown)
             cleanup();
         throw;
