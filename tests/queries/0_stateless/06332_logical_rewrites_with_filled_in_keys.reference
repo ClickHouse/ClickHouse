@@ -1,0 +1,136 @@
+-- a redundant comparison in AND, GROUPING SETS
+0	0	0	1
+0	0	0	1
+1	1	1	1
+2	2	0	1
+0	0	0	1
+0	0	0	1
+1	1	1	1
+2	2	0	1
+-- a chain of equalities in OR, GROUPING SETS
+0	0	1
+0	0	2
+1	1	1
+2	1	1
+3	0	1
+0	0	1
+0	0	2
+1	1	1
+2	1	1
+3	0	1
+-- a chain of inequalities in AND, ROLLUP
+0	1	3
+1	0	1
+1	0	1
+2	0	1
+2	0	1
+3	1	1
+3	1	1
+0	1	3
+1	0	1
+1	0	1
+2	0	1
+2	0	1
+3	1	1
+3	1	1
+-- a chain of inequalities in AND, CUBE, in HAVING
+0	1
+0	2
+0	3
+3	1
+3	1
+0	1
+0	2
+0	3
+3	1
+3	1
+-- a comparison that is derived from the chain makes it the key `x = y AND y = 1 AND x = 1`, GROUPING SETS
+0	0	0	1
+1	1	1	1
+0	0	0	1
+1	1	1	1
+-- the derived comparison makes the expression around the chain a key, GROUPING SETS
+0	0	10	1
+1	1	11	1
+0	0	10	1
+1	1	11	1
+-- the chain is written both in SELECT and as a key: both get the derived comparison or none, GROUPING SETS
+0	0	1	1
+1	1	0	1
+0	0	1	1
+1	1	0	1
+-- the derived comparison makes the expression the one that WITH FILL fills in
+0	0
+11	1
+0	0
+0	0
+11	1
+0	0
+-- the derived comparison makes the expression the one before WITH FILL, which keeps its value in the rows that are added
+0	0
+1	1
+0	2
+0	0
+1	1
+0	2
+-- or an expression of INTERPOLATE, which is calculated for them
+0	0	0
+1	1	1
+0	1	2
+0	0	0
+1	1	1
+0	1	2
+-- the same, ROLLUP and WITH TOTALS
+0	0	10	1
+1	0	10	1
+1	1	11	1
+1	1	11	1
+0	0	10	1
+1	0	10	1
+1	1	11	1
+1	1	11	1
+1	1	11	1
+
+0	0	10	1
+1	1	11	1
+
+0	0	10	1
+-- without an `and` in the keys nothing can become equal to a key: the derived hint is added to HAVING
+1
+-- with one it is not
+0
+-- a rewrite inside a subquery changes the expression around it, which then is the key: the subquery is kept whole
+0	0	1
+1	1	1
+0	0	1
+1	1	1
+0	0	1
+2	1	1
+0	0	1
+2	1	1
+-- but the ON expressions of the joins inside it are rewritten: an ASOF join needs it to find its keys
+0	0	1
+2	1	1
+0	0	1
+2	1	1
+-- a subquery of the filter, and a subquery of a query without filled-in keys, are still rewritten
+WHERE __table1.x IN (
+    WHERE __table1.number IN (1, 2)
+        WHERE __table1.number IN (1, 2)
+        WHERE __table1.number IN (1, 2)
+-- a key that is rewritten is not the expression that its Nullable copies for group_by_use_nulls are:
+-- a key with a contradiction, and a key with a redundant comparison, are kept as they are written
+0	3
+\N	3
+0	3
+\N	3
+0	2
+1	1
+\N	3
+0	2
+1	1
+\N	3
+-- the filter of such a query is still rewritten: it is evaluated before the keys are filled in
+WHERE (__table1.x = 1) AND (__table1.y = 1)
+-- and so is a query whose keys are not filled in
+    (__table1.x = 1) AND (__table1.y = 1) AS c,

@@ -55,7 +55,7 @@ struct BitShiftRightImpl
         " OR (F : FixedString, NativeInteger) -> F";
 
     template <typename Result = ResultType>
-    static NO_SANITIZE_UNDEFINED Result apply(A a [[maybe_unused]], B b [[maybe_unused]])
+    static NO_SANITIZE_UNDEFINED Result apply(A a, B b)
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftRight is not implemented for big integers as second argument");
@@ -69,23 +69,22 @@ struct BitShiftRightImpl
             return static_cast<Result>(a) >> static_cast<Result>(b);
     }
 
+    /// Writes the bytes `[begin, op_pointer)` shifted right by `shift_right_bits` to the bytes that end at `out`.
     static NO_SANITIZE_UNDEFINED void bitShiftRightForBytes(const UInt8 * op_pointer, const UInt8 * begin, UInt8 * out, const size_t shift_right_bits)
     {
-        while (op_pointer > begin)
-        {
-            op_pointer--;
-            out--;
-            *out = *op_pointer >> shift_right_bits;
-            if (op_pointer - 1 >= begin)
-            {
-                /// The right b bit of the left byte is moved to the left b bit of this byte
-                *out = static_cast<UInt8>(static_cast<UInt8>(*(op_pointer - 1) << (8 - shift_right_bits)) | *out);
-            }
-        }
+        const size_t size = op_pointer - begin;
+        if (size == 0)
+            return;
+
+        out -= size;
+        out[0] = begin[0] >> shift_right_bits;
+        /// The right b bits of the left byte are moved to the left b bits of each byte
+        for (size_t i = 1; i < size; ++i)
+            out[i] = static_cast<UInt8>((begin[i] >> shift_right_bits) | static_cast<UInt8>(begin[i - 1] << (8 - shift_right_bits)));
     }
 
     /// For String
-    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos [[maybe_unused]], const UInt8 * end [[maybe_unused]], const B & b [[maybe_unused]], ColumnString::Chars & out_vec, ColumnString::Offsets & out_offsets)
+    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos, const UInt8 * end, const B & b, ColumnString::Chars & out_vec, ColumnString::Offsets & out_offsets)
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftRight is not implemented for big integers as second argument");
@@ -124,7 +123,7 @@ struct BitShiftRightImpl
     }
 
     /// For FixedString
-    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos [[maybe_unused]], const UInt8 * end [[maybe_unused]], const B & b [[maybe_unused]], ColumnFixedString::Chars & out_vec)
+    static ALWAYS_INLINE NO_SANITIZE_UNDEFINED void apply(const UInt8 * pos, const UInt8 * end, const B & b, ColumnFixedString::Chars & out_vec)
     {
         if constexpr (is_big_int_v<B>)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BitShiftRight is not implemented for big integers as second argument");

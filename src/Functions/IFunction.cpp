@@ -14,11 +14,13 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/FunctionSignature.h>
 #include <DataTypes/Native.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/Context.h>
@@ -218,6 +220,16 @@ bool lowCardinalityStringArgumentHasRepeatedValues(const ColumnsWithTypeAndName 
 
 }
 
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs)
+{
+    if (!lhs.dependsOnArgumentNames() && !rhs.dependsOnArgumentNames())
+        return true;
+
+    auto lhs_names = lhs.getUsedArgumentNames();
+    auto rhs_names = rhs.getUsedArgumentNames();
+    return lhs_names && rhs_names && *lhs_names == *rhs_names;
+}
+
 bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) const
 {
     return useDefaultImplementationForNulls() && isNullableOrLowCardinalityNullable(result_type);
@@ -394,7 +406,12 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
         const bool result_is_nullable = result_type->isNullable();
 
-        if (!result_is_nullable)
+        /// A function that declines execution on default arguments can throw for the value behind a NULL, so it is not executed
+        /// on the rows with NULL. Their result is NULL, or the default if the result type cannot be `Nullable`.
+        const bool must_filter_null_rows
+            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
+
+        if (!result_is_nullable && !must_filter_null_rows)
         {
             /// The result type cannot be Nullable (e.g. `Array`, `Tuple`, `Map`).
             /// The framework convention here is `f(default(input))` for null rows: the function
@@ -409,18 +426,6 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
 
             return executeWithoutLowCardinalityColumns(patched_columns, temporary_result_type, input_rows_count, dry_run);
         }
-
-        /// A function that declines execution on default arguments must not be executed on the rows
-        /// behind a NULL either. `createBlockWithNestedColumns` does not overwrite those rows, so the
-        /// nested column keeps whatever it holds there - for a column that was built as `Nullable`
-        /// from the start that is the type's default value - and a function that throws on it fails
-        /// on entirely valid data, e.g. `parseDateTime` over a `Nullable(String)` containing a NULL.
-        /// The result for those rows is masked out by [[wrapInNullable]] anyway, so filter them out
-        /// before executing instead. This is only needed when the input really contains a NULL: an
-        /// argument that is `Nullable` but has no NULL in it keeps every regular path, including the
-        /// numeric fast path below.
-        const bool must_filter_null_rows
-            = !canBeExecutedOnDefaultArguments(args) && anyArgumentHasNullRows(args, input_rows_count);
 
         bool all_columns_constant = true;
         bool all_numeric_types = true;
@@ -535,8 +540,16 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 col.column = col.column->filter(filter_mask, rows_without_nulls);
 
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, rows_without_nulls, dry_run);
+
+            /// Without a null map the filtered out rows are visible, and `ColumnConst::expand` would repeat the constant in them.
+            if (!result_is_nullable)
+                res = res->convertToFullColumnIfConst();
+
             auto mutable_res = IColumn::mutate(std::move(res));
             mutable_res->expand(filter_mask, false);
+
+            if (!result_is_nullable)
+                return mutable_res;
 
             auto new_res = wrapInNullable(std::move(mutable_res), std::move(result_null_map));
             return new_res;
@@ -817,7 +830,10 @@ ColumnPtr IExecutableFunction::execute(
         {
             /// Replace replicated columns to their filtered nested columns.
             if (typeid_cast<const ColumnReplicated *>(argument.column.get()))
-                argument.column = nested_columns[col_idx++];
+            {
+                argument.column = nested_columns[col_idx];
+                ++col_idx;
+            }
             /// Change size for constants.
             else if (const auto * column_const = checkAndGetColumn<ColumnConst>(argument.column.get()))
                 argument.column = ColumnConst::create(column_const->getDataColumnPtr(), nested_column_size);
@@ -1007,7 +1023,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return make_intrusive<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(removeSimpleAggregateFunction(type_without_low_cardinality));
         return type_without_low_cardinality;
     }
 
@@ -1075,7 +1091,7 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     return base;
 }
 
-void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments [[maybe_unused]]) const
+void IFunctionOverloadResolver::getLambdaArgumentTypes(DataTypes & arguments) const
 {
     checkNumberOfArguments(arguments.size());
     getLambdaArgumentTypesImpl(arguments);
@@ -1106,10 +1122,8 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         {
             Block nested_columns = createBlockWithNestedColumns(arguments);
             auto return_type = getReturnTypeImpl(ColumnsWithTypeAndName(nested_columns.begin(), nested_columns.end()));
-            /// If the return type cannot be Nullable (e.g. Array, Tuple, Map),
-            /// return it as-is. For null input rows, the function will be evaluated
-            /// over the default values of the nested column and produce the corresponding default result
-            /// (e.g. an empty array), instead of failing the type check.
+            /// If the return type cannot be Nullable (e.g. Array, Map), return it as-is, instead of failing the type check.
+            /// `defaultImplementationForNulls` defines the result for the rows with NULL.
             return makeNullableSafe(return_type);
         }
     }
@@ -1437,4 +1451,112 @@ llvm::Value * IFunction::compileImpl(llvm::IRBuilderBase & /*builder*/, const Va
 
 #endif
 
+
+namespace
+{
+
+bool isConstantArgument(const ColumnWithTypeAndName & argument)
+{
+    return argument.column && isColumnConst(*argument.column);
+}
+
+/// A constant of a type with an implicit time zone, e.g. `toDateTime(0)`, has the time zone of the context that created it.
+/// The types are compared by the caller: `hasSameResultFor` allows other `Nullable` and `LowCardinality` wrappers.
+bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
+{
+    return haveSameImplicitTimeZones(*argument.type, *other_argument.type)
+        && isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
+}
+
+/// The same types and the same constants.
+bool haveSameTypesAndConstants(
+    const ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    const ColumnsWithTypeAndName & other_arguments,
+    const DataTypePtr & other_result_type)
+{
+    if (arguments.size() != other_arguments.size() || !isSameType(*result_type, *other_result_type))
+        return false;
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto & argument = arguments[i];
+        const auto & other_argument = other_arguments[i];
+        if (!isSameType(*argument.type, *other_argument.type) || isConstantArgument(argument) != isConstantArgument(other_argument))
+            return false;
+
+        if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
+            return false;
+    }
+
+    return true;
+}
+
+}
+
+bool IFunctionBase::hasSameResultFor(
+    const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const
+{
+    return haveSameTypesAndConstants(arguments, getResultType(), other_arguments, other_result_type);
+}
+
+bool IFunction::areWrappersTransparent(
+    const ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    const ColumnsWithTypeAndName & other_arguments,
+    const DataTypePtr & other_result_type) const
+{
+    bool differ_in_low_cardinality = result_type->lowCardinality() != other_result_type->lowCardinality();
+    bool differ_in_nullable = removeLowCardinality(result_type)->isNullable() != removeLowCardinality(other_result_type)->isNullable();
+
+    DataTypes argument_types;
+    DataTypes other_argument_types;
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto & type = arguments[i].type;
+        const auto & other_type = other_arguments[i].type;
+        differ_in_low_cardinality = differ_in_low_cardinality || type->lowCardinality() != other_type->lowCardinality();
+        differ_in_nullable = differ_in_nullable || removeLowCardinality(type)->isNullable() != removeLowCardinality(other_type)->isNullable();
+        argument_types.push_back(type);
+        other_argument_types.push_back(other_type);
+    }
+
+    if (differ_in_low_cardinality && !useDefaultImplementationForLowCardinalityColumns())
+        return false;
+
+    return !differ_in_nullable
+        || (isResultIndependentOfNullability(argument_types, result_type)
+            && isResultIndependentOfNullability(other_argument_types, other_result_type));
+}
+
+bool IFunction::hasSameResultFor(
+    const ColumnsWithTypeAndName & arguments,
+    const DataTypePtr & result_type,
+    const ColumnsWithTypeAndName & other_arguments,
+    const DataTypePtr & other_result_type) const
+{
+    if (haveSameTypesAndConstants(arguments, result_type, other_arguments, other_result_type))
+        return true;
+
+    if (arguments.size() != other_arguments.size())
+        return false;
+
+    const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
+    if (!isSameType(*remove_wrappers(result_type), *remove_wrappers(other_result_type)))
+        return false;
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        const auto & argument = arguments[i];
+        const auto & other_argument = other_arguments[i];
+        if (!isSameType(*remove_wrappers(argument.type), *remove_wrappers(other_argument.type))
+            || isConstantArgument(argument) != isConstantArgument(other_argument))
+            return false;
+
+        if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
+            return false;
+    }
+
+    return areWrappersTransparent(arguments, result_type, other_arguments, other_result_type);
+}
 }

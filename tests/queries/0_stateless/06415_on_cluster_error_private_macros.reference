@@ -1,0 +1,14 @@
+--- no grant on system.macros
+Requested cluster '{test}' not found
+Requested cluster '{test}' not found
+Requested cluster '{test}' not found
+Requested cluster '{test}' not found
+Requested cluster 's1' not found
+Cannot expand the macros in the cluster name '{default_path_test}'
+--- grant on system.macros
+Requested cluster 'Hello, world!' not found
+Requested cluster 'Hello, world!' not found
+Requested cluster 'Hello, world!' not found
+Requested cluster 'Hello, world!' not found
+Requested cluster 's1' not found
+/clickhouse/tables/

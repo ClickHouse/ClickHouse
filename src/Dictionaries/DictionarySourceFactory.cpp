@@ -3,6 +3,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Poco/Logger.h>
@@ -45,7 +46,7 @@ namespace
         {
             for (const auto & attribute : {dict_struct.range_min, dict_struct.range_max})
             {
-                const auto & type = make_intrusive<DataTypeNullable>(attribute->type);
+                const auto & type = make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(attribute->type));
                 auto column = type->createColumn();
                 column->insertDefault();
 
