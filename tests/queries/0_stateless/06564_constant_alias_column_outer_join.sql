@@ -70,6 +70,7 @@ SELECT x, k, u.d, r.d, d, toTypeName(r.d) FROM r_key AS r RIGHT JOIN u USING (d)
 SELECT '-- USING, one column in two keys';
 SELECT x, k, u.c, u.d, r.c, toTypeName(r.c) FROM u LEFT JOIN r_key AS r USING (c, d AS c) ORDER BY x SETTINGS join_use_nulls = 0;
 SELECT x, k, u.c, u.d, r.d, toTypeName(r.d) FROM u LEFT JOIN r_key AS r USING (d, c AS d) ORDER BY x SETTINGS join_use_nulls = 0;
+SELECT x, k FROM u INNER JOIN r_key AS r USING (c, d AS c) ORDER BY x SETTINGS join_use_nulls = 0;
 SELECT '-- USING with different types, three tables';
 SELECT t.x, k, w.x, r.c, c, toTypeName(r.c) FROM (SELECT * FROM u WHERE x = 'o') AS t FULL JOIN r_key AS r USING (c) RIGHT JOIN u AS w USING (c) ORDER BY w.x SETTINGS join_use_nulls = 1;
 SELECT t.x, k, w.x, r.d, d, toTypeName(r.d) FROM (SELECT * FROM u WHERE x = 'o') AS t FULL JOIN r_key AS r USING (d) RIGHT JOIN u AS w USING (d) ORDER BY w.x SETTINGS join_use_nulls = 1;

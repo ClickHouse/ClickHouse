@@ -75,6 +75,7 @@ m	1	5	5	5	UInt64
 o	0	6	6	0	UInt64
 m	1	5	5	5	UInt64
 o	0	6	6	0	UInt64
+m	1
 -- USING with different types, three tables
 \N	1	m	5	5	Nullable(UInt64)
 o	\N	o	\N	6	Nullable(UInt64)
