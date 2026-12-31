@@ -34,6 +34,9 @@ class Slack:
         ok: bool
         channel: str = ""
         ts: str = ""
+        # Thread root: the ts to reply under. Equals ``ts`` for a top-level
+        # message, or the parent thread's ts for a reply.
+        thread_ts: str = ""
         error: str = ""
         raw: Optional[Dict[str, Any]] = None
 
@@ -46,9 +49,16 @@ class Slack:
         dry_run: bool = False,
         timeout: int = 15,
     ):
-        self.token = token if token is not None else self._resolve_token()
+        # Resolved lazily so dry_run and local use never touch the secret store.
+        self._token = token
         self.dry_run = dry_run
         self.timeout = timeout
+
+    @property
+    def token(self) -> str:
+        if self._token is None:
+            self._token = self._resolve_token()
+        return self._token
 
     @staticmethod
     def _resolve_token() -> str:
@@ -72,7 +82,8 @@ class Slack:
         if value is None:
             return None
         if isinstance(value, Slack.Message):
-            return value.ts
+            # Reply under the thread root, never a reply's own ts.
+            return value.thread_ts or value.ts
         return str(value)
 
     # ------------------------------------------------------------------ #
@@ -86,45 +97,48 @@ class Slack:
             )
 
     def _api_json(self, method: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """POST a JSON body to a Slack method; raise `SlackError` on ``ok: false``."""
-        import urllib.request
-
-        self._require_token()
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            f"{self.API_URL}/{method}",
-            data=data,
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/json; charset=utf-8",
-            },
+        """POST a JSON body to a Slack method."""
+        return self._call(
+            method,
+            json.dumps(payload).encode("utf-8"),
+            "application/json; charset=utf-8",
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
-        if not res.get("ok", False):
-            raise SlackError(
-                f"Slack API [{method}] failed: {res.get('error', 'unknown error')} "
-                f"(response: {res})"
-            )
-        return res
 
     def _api_form(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
         """POST a form-urlencoded body (the file-upload handshake rejects JSON)."""
         import urllib.parse
+
+        return self._call(
+            method,
+            urllib.parse.urlencode(params).encode("utf-8"),
+            "application/x-www-form-urlencoded",
+        )
+
+    def _call(self, method: str, data: bytes, content_type: str) -> Dict[str, Any]:
+        """POST to a Slack Web API method and return the parsed response. Every
+        failure - transport error, timeout, non-JSON body or ``ok: false`` - is
+        raised as `SlackError`, the one exception this module documents."""
+        import urllib.error
         import urllib.request
 
         self._require_token()
-        data = urllib.parse.urlencode(params).encode("utf-8")
         req = urllib.request.Request(
             f"{self.API_URL}/{method}",
             data=data,
             headers={
                 "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/x-www-form-urlencoded",
+                "Content-Type": content_type,
             },
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                body = resp.read().decode("utf-8")
+        except (urllib.error.URLError, OSError) as e:
+            raise SlackError(f"Slack API [{method}] request failed: {e}") from e
+        try:
+            res = json.loads(body)
+        except ValueError as e:
+            raise SlackError(f"Slack API [{method}] returned invalid JSON: {e}") from e
         if not res.get("ok", False):
             raise SlackError(
                 f"Slack API [{method}] failed: {res.get('error', 'unknown error')} "
@@ -133,11 +147,15 @@ class Slack:
         return res
 
     @staticmethod
-    def _message_from_response(res: Dict[str, Any]) -> "Slack.Message":
+    def _message_from_response(
+        res: Dict[str, Any], thread_root: str = ""
+    ) -> "Slack.Message":
+        ts = res.get("ts", "")
         return Slack.Message(
             ok=res.get("ok", False),
             channel=res.get("channel", ""),
-            ts=res.get("ts", ""),
+            ts=ts,
+            thread_ts=thread_root or ts,
             error=res.get("error", ""),
             raw=res,
         )
@@ -179,9 +197,17 @@ class Slack:
 
         if self.dry_run:
             print(f"DRY RUN: chat.postMessage {json.dumps(payload)}")
-            return Slack.Message(ok=True, channel=channel, ts="dry-run", raw=payload)
+            return Slack.Message(
+                ok=True,
+                channel=channel,
+                ts="dry-run",
+                thread_ts=ts or "dry-run",
+                raw=payload,
+            )
 
-        return self._message_from_response(self._api_json("chat.postMessage", payload))
+        return self._message_from_response(
+            self._api_json("chat.postMessage", payload), thread_root=ts or ""
+        )
 
     def reply(
         self,
@@ -191,7 +217,8 @@ class Slack:
         broadcast: bool = False,
         **kwargs: Any,
     ) -> "Slack.Message":
-        """Reply in the thread of a previously posted `Message`."""
+        """Reply in the thread of a previously posted `Message`. Chaining replies
+        (replying to a reply) stays in the same thread - the root ts is used."""
         assert (
             isinstance(parent, Slack.Message) and parent.channel and parent.ts
         ), "reply() needs a Message returned by post() with a channel and ts"
@@ -199,7 +226,7 @@ class Slack:
             channel=parent.channel,
             text=text,
             blocks=blocks,
-            thread_ts=parent.ts,
+            thread_ts=parent,
             reply_broadcast=broadcast,
             **kwargs,
         )

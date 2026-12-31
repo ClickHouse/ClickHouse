@@ -768,18 +768,27 @@ def main():
         from praktika import Slack
         from slack_ids import CORE_CI_INFO, LESHIKUS
 
-        blocks = _release_slack_blocks(release_info, ok=ok, title=title, mention=None if ok else LESHIKUS)
         status = "Completed" if ok else "Failed"
-        slack = Slack(dry_run=args.dry_run)
-        head = slack.post(
-            CORE_CI_INFO,
-            text=f"{status}: {title} {release_info.release_tag}",
-            blocks=blocks,
-        )
-        # Install commands go to a threaded reply.
-        install_blocks = _release_install_blocks(release_info)
-        if install_blocks:
-            slack.reply(head, text="Install commands", blocks=install_blocks)
+        # Best effort: the release is already published, so a Slack outage or a
+        # rejected post must not fail this step. Surface the error in the log.
+        try:
+            slack = Slack(dry_run=args.dry_run)
+            head = slack.post(
+                CORE_CI_INFO,
+                text=f"{status}: {title} {release_info.release_tag}",
+                blocks=_release_slack_blocks(
+                    release_info, ok=ok, title=title, mention=None if ok else LESHIKUS
+                ),
+            )
+            # Install commands go to a threaded reply.
+            install_blocks = _release_install_blocks(release_info)
+            if install_blocks:
+                slack.reply(head, text="Install commands", blocks=install_blocks)
+        except Exception:
+            import traceback
+
+            print("WARNING: failed to post the release Slack notification:")
+            traceback.print_exc()
 
     # RELEASE_INFO_FILE exists only if "Prepare Release Info" ran this attempt
     if os.path.exists(RELEASE_INFO_FILE):
