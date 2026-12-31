@@ -497,7 +497,7 @@ std::optional<String> Client::getCredentialsIdentityForCacheKey() const
     /// It is sent as an `Authorization` header too, but it is not in `extra_headers`.
     if (client_configuration.bearer_token_provider)
     {
-        const auto token = std::get<BearerToken>(client_configuration.bearer_token_provider->get());
+        const auto token = std::get<BearerToken>(client_configuration.bearer_token_provider->get().value);
         /// An empty token does not authenticate, so it must not give one identity to all such readers.
         if (token.empty())
             return std::nullopt;
