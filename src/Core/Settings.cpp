@@ -12455,10 +12455,6 @@ Enables the experimental aggregate function `sequenceNextNode`, which is used fo
 Enable functions for natural language processing.
 )", BETA | FEATURE_GATE, allow_experimental_nlp_functions, \
         {"27.1", false, false, "Added an alias for setting `allow_experimental_nlp_functions`. The natural language processing functions were moved to Beta."}) \
-    DECLARE_WITH_ALIAS(Bool, allow_hash_functions, false, R"(
-Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_hash_functions, \
-        {"27.1", false, false, "Added an alias for setting `allow_experimental_hash_functions`."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \
@@ -13713,7 +13709,9 @@ grouping lanes on the device as there are readers, up to eight.
         {"26.9", false, false, "New optimization to lower an arrayJoin function into a real ARRAY JOIN step; disabled by default."}) \
     MAKE_OBSOLETE(M, Bool, legacy_array_join_function_nondeterministic_evaluation, false, \
         {"27.1", false, false, "Obsolete: non-deterministic and block-dependent functions next to the `arrayJoin` function are always evaluated like with the `ARRAY JOIN` clause."}, \
-        {"26.10", true, false, "Non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated like with the `ARRAY JOIN` clause."})
+        {"26.10", true, false, "Non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated like with the `ARRAY JOIN` clause."}) \
+    MAKE_OBSOLETE(M, Bool, allow_experimental_hash_functions, false, \
+        {"27.1", false, false, "Obsolete: no hash function requires this setting. It was used only by the `hashid` function, which has been removed."})
     /** The section above is for obsolete settings. Do not add anything there. */
 #endif /// __CLION_IDE__
 
