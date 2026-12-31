@@ -2,9 +2,6 @@
 #include <Core/MySQL/IMySQLReadPacket.h>
 #include <IO/MySQLPacketPayloadReadBuffer.h>
 #include <IO/LimitReadBuffer.h>
-#include <IO/ReadHelpers.h>
-
-#include <span>
 
 namespace DB
 {
@@ -12,7 +9,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
-    extern const int CANNOT_READ_ALL_DATA;
 }
 
 namespace MySQLProtocol
@@ -58,6 +54,7 @@ void LimitedReadPacket::readPayloadWithUnpacked(ReadBuffer & in)
 uint64_t readLengthEncodedNumber(ReadBuffer & buffer, UInt16 & bytes_read)
 {
     char c{};
+    uint64_t buf = 0;
     buffer.readStrict(c);
     bytes_read = 1;
     auto cc = static_cast<uint8_t>(c);
@@ -65,30 +62,23 @@ uint64_t readLengthEncodedNumber(ReadBuffer & buffer, UInt16 & bytes_read)
     {
         /// NULL
         case 0xfb:
-            return 0;
+            break;
         case 0xfc:
-        case 0xfd:
-        {
-            UInt16 low = 0;
-            readBinaryLittleEndian(low, buffer);
+            buffer.readStrict(reinterpret_cast<char *>(&buf), 2);
             bytes_read += 2;
-            if (cc == 0xfc)
-                return low;
-            UInt8 high = 0;
-            readBinary(high, buffer);
-            ++bytes_read;
-            return low | (static_cast<UInt32>(high) << 16);
-        }
+            break;
+        case 0xfd:
+            buffer.readStrict(reinterpret_cast<char *>(&buf), 3);
+            bytes_read += 3;
+            break;
         case 0xfe:
-        {
-            UInt64 value = 0;
-            readBinaryLittleEndian(value, buffer);
+            buffer.readStrict(reinterpret_cast<char *>(&buf), 8);
             bytes_read += 8;
-            return value;
-        }
+            break;
         default:
             return cc;
     }
+    return buf;
 }
 
 uint64_t readLengthEncodedNumber(ReadBuffer & buffer)
@@ -100,20 +90,8 @@ uint64_t readLengthEncodedNumber(ReadBuffer & buffer)
 void readLengthEncodedString(String & s, ReadBuffer & buffer)
 {
     uint64_t len = readLengthEncodedNumber(buffer);
-    /// `len` is fully attacker-controlled (up to 2^64-1 via the 0xfe prefix). Grow the string in
-    /// bounded chunks as bytes actually arrive instead of resizing to `len` up front, so a bogus
-    /// length cannot trigger a huge pre-emptive allocation (pre-auth on the MySQL handshake path).
-    s.clear();
-    while (s.size() < len)
-    {
-        if (buffer.eof())
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-                "Cannot read all data for a length-encoded string. Expected: {}, read: {}", len, s.size());
-        size_t chunk = std::min(static_cast<uint64_t>(buffer.available()), len - s.size());
-        size_t old_size = s.size();
-        s.resize(old_size + chunk);
-        buffer.readStrict(std::span(s).subspan(old_size, chunk));
-    }
+    s.resize(len);
+    buffer.readStrict(reinterpret_cast<char *>(s.data()), len);
 }
 
 }

@@ -12,7 +12,7 @@ class ArrayJoinResultIterator;
 using ArrayJoinResultIteratorPtr = std::unique_ptr<ArrayJoinResultIterator>;
 
 /// Execute ARRAY JOIN
-class ArrayJoinTransform final : public IInflatingTransform
+class ArrayJoinTransform : public IInflatingTransform
 {
 public:
     ArrayJoinTransform(
@@ -22,13 +22,12 @@ public:
 
     String getName() const override { return "ArrayJoinTransform"; }
 
-    static Block transformHeader(const Block & header, const Names & array_join_columns, const NameSet & only_sizes_columns = {});
+    static Block transformHeader(const Block & header, const Names & array_join_columns);
 
 protected:
     void consume(Chunk chunk) override;
     bool canGenerate() override;
     Chunk generate() override;
-    bool passesMarkers() const override { return true; }
 
 private:
     ArrayJoinActionPtr array_join;

@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: Tests aggregation-in-order optimization sensitive to sort direction
-SET force_primary_key_reverse_order = 0;
-
 DROP TABLE IF EXISTS test;
 
 CREATE TABLE test
@@ -16,7 +13,7 @@ ENGINE = MergeTree()
 ORDER BY id
 SETTINGS index_granularity_bytes = 10000;
 
-set parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0, optimize_use_projections = 1;
+set parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0;
 
 INSERT INTO test SELECT number, 'test' FROM numbers(1, 100);
 

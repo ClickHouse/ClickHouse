@@ -2,7 +2,6 @@
 #include <iostream>
 
 #include <base/types.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <lz4.h>
 
 #include <IO/ReadBuffer.h>
@@ -16,7 +15,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/formatReadable.h>
 #include <base/unaligned.h>
-#include <Examples/clickhouse_examples.h>
 
 
 /** for i in *.bin; do ./decompress_perf < $i > /dev/null; done
@@ -32,9 +30,6 @@ namespace ErrorCodes
     extern const int CANNOT_DECOMPRESS;
 }
 
-namespace
-{
-
 class FasterCompressedReadBufferBase
 {
 protected:
@@ -45,10 +40,12 @@ protected:
     /// Points to memory, holding compressed block.
     char * compressed_buffer = nullptr;
 
-    /// `LZ4_REFERENCE` for the reference implementation of LZ4 (the lz4 library), anything else for `LZ4::decompress`.
     ssize_t variant;
 
+    /// Variant for reference implementation of LZ4.
     static constexpr ssize_t LZ4_REFERENCE = -3;
+
+    LZ4::PerformanceStatistics perf_stat;
 
     size_t readCompressedData(size_t & size_decompressed, size_t & size_compressed_without_checksum)
     {
@@ -78,9 +75,9 @@ protected:
         if (size_compressed > DBMS_MAX_COMPRESSED_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Too large size_compressed. Most likely corrupted data.");
 
-        /// Is whole compressed block located in 'compressed_in' buffer, together with the padding that the decoder may read past its end?
+        /// Is whole compressed block located in 'compressed_in' buffer?
         if (compressed_in->offset() >= COMPRESSED_BLOCK_HEADER_SIZE &&
-            compressed_in->position() + size_compressed - COMPRESSED_BLOCK_HEADER_SIZE + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER <= compressed_in->buffer().end())
+            compressed_in->position() + size_compressed - COMPRESSED_BLOCK_HEADER_SIZE <= compressed_in->buffer().end())
         {
             compressed_in->position() -= COMPRESSED_BLOCK_HEADER_SIZE;
             compressed_buffer = compressed_in->position();
@@ -106,6 +103,8 @@ protected:
 
         if (method == static_cast<UInt8>(CompressionMethodByte::LZ4))
         {
+            //LZ4::statistics(compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to, size_decompressed, stat);
+
             if (variant == LZ4_REFERENCE)
             {
                 if (LZ4_decompress_fast(
@@ -115,12 +114,8 @@ protected:
                     throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot LZ4_decompress_fast");
                 }
             }
-            else if (!LZ4::decompress(
-                compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to,
-                size_compressed_without_checksum - COMPRESSED_BLOCK_HEADER_SIZE, size_decompressed))
-            {
-                throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress LZ4-encoded data");
-            }
+            else
+                LZ4::decompress(compressed_buffer + COMPRESSED_BLOCK_HEADER_SIZE, to, size_compressed_without_checksum, size_decompressed, perf_stat);
         }
         else
             throw Exception(ErrorCodes::UNKNOWN_COMPRESSION_METHOD, "Unknown compression method: {}", toString(method));
@@ -131,6 +126,7 @@ public:
     FasterCompressedReadBufferBase(ReadBuffer * in, ssize_t variant_)
         : compressed_in(in), own_compressed_buffer(COMPRESSED_BLOCK_HEADER_SIZE), variant(variant_)
     {
+        perf_stat.choose_method = variant;
     }
 
 };
@@ -143,14 +139,14 @@ private:
 
     bool nextImpl() override
     {
-        size_t size_decompressed = {};
-        size_t size_compressed_without_checksum = {};
+        size_t size_decompressed;
+        size_t size_compressed_without_checksum;
         size_compressed = readCompressedData(size_decompressed, size_compressed_without_checksum);
         if (!size_compressed)
             return false;
 
         memory.resize(size_decompressed + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER);
-        working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size_decompressed);
+        working_buffer = Buffer(memory.data(), &memory[size_decompressed]);
 
         decompress(working_buffer.begin(), size_decompressed, size_compressed_without_checksum);
 
@@ -166,8 +162,6 @@ public:
 
 }
 
-}
-
 
 /* Usage example:
 
@@ -180,21 +174,20 @@ cmp clickhouse-compressor clickhouse-compressor2 && echo "Ok." || echo "Fail."
 */
 
 
-int mainEntryExampleDecompressPerf(int argc, char ** argv)
+int main(int argc, char ** argv)
 try
 {
     using namespace DB;
 
     if (argc < 2 || argc > 4)
     {
-        std::cerr << "Usage: " << argv[0] << " <file> [times] [variant]\n"
-            << "variant: -3 for the lz4 library, anything else (the default) for the decoder of ClickHouse\n";
+        std::cerr << "Usage: " << argv[0] << " <file> [times] [variant]\n";
         return 1;
     }
     size_t times = argc < 3 ? 1 : parse<size_t>(argv[2]);
     ssize_t variant = argc < 4 ? -1 : parse<ssize_t>(argv[3]);
 
-    DB::VectorWithMemoryTracking<UInt64> runs;
+    std::vector<UInt64> runs;
 
     for (size_t i = 0; i < times; i++)
     {

@@ -1,12 +1,8 @@
 #include <Processors/QueryPlan/TotalsHavingStep.h>
-#include <Formats/FormatSettings.h>
-#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/DistinctTransform.h>
-#include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/ExpressionActions.h>
@@ -95,24 +91,6 @@ void TotalsHavingStep::transformPipeline(QueryPipelineBuilder & pipeline, const 
 
     pipeline.addTotalsHavingTransform(std::move(totals_having));
 
-    if (expression_actions && !blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
-    {
-        auto columns_contain_compiled_function = getColumnsContainCompiledFunction(expression_actions->getActionsDAG());
-        auto convert_actions_dag = ActionsDAG::makeConvertingActions(
-            pipeline.getHeader().getColumnsWithTypeAndName(),
-            output_header->getColumnsWithTypeAndName(),
-            ActionsDAG::MatchColumnsMode::Name,
-            nullptr, false, false, nullptr,
-            &columns_contain_compiled_function);
-        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
-
-        auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
-        pipeline.addSimpleTransform([&](const SharedHeader & header)
-        {
-            return std::make_shared<ExpressionTransform>(header, converted_header, convert_actions);
-        });
-    }
-
     /// Pipeline is resized to single stream before TotalsHavingTransform. So, we need to resize it back to "default" number of streams after transform.
     pipeline.resize(settings.max_threads);
 }
@@ -135,16 +113,11 @@ static String totalsModeToString(TotalsMode totals_mode, double auto_include_thr
 void TotalsHavingStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
-
-    settings.out << prefix << "Filter column: ";
-
-    settings.out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(filter_column_name, settings.pretty_names) : filter_column_name);
-
-    if (!settings.pretty && remove_filter)
+    settings.out << prefix << "Filter column: " << filter_column_name;
+    if (remove_filter)
         settings.out << " (removed)";
-
     settings.out << '\n';
-    settings.out << prefix << "Mode: " << totalsModeToString(totals_mode, static_cast<double>(auto_include_threshold)) << '\n';
+    settings.out << prefix << "Mode: " << totalsModeToString(totals_mode, auto_include_threshold) << '\n';
 
     if (!settings.compact && actions_dag)
     {
@@ -162,7 +135,7 @@ void TotalsHavingStep::describeActions(FormatSettings & settings) const
 
 void TotalsHavingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    map.add("Mode", totalsModeToString(totals_mode, static_cast<double>(auto_include_threshold)));
+    map.add("Mode", totalsModeToString(totals_mode, auto_include_threshold));
     if (actions_dag)
     {
         map.add("Filter column", filter_column_name);
@@ -186,7 +159,7 @@ void TotalsHavingStep::updateOutputHeader()
             getAggregatesMask(*input_headers.front(), aggregates)));
 }
 
-void TotalsHavingStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
+void TotalsHavingStep::serializeSettings(QueryPlanSerializationSettings & settings) const
 {
     settings[QueryPlanSerializationSetting::totals_mode] = totals_mode;
     settings[QueryPlanSerializationSetting::totals_auto_threshold] = auto_include_threshold;
@@ -206,12 +179,12 @@ void TotalsHavingStep::serialize(Serialization & ctx) const
 
     writeIntBinary(flags, ctx.out);
 
-    serializeAggregateDescriptions(aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
+    serializeAggregateDescriptions(aggregates, ctx.out);
 
     if (actions_dag)
     {
-        ctx.writeColumnName(filter_column_name);
-        actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
+        writeStringBinary(filter_column_name, ctx.out);
+        actions_dag->serialize(ctx.out, ctx.registry);
     }
 }
 
@@ -220,7 +193,7 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
     if (ctx.input_headers.size() != 1)
         throw Exception(ErrorCodes::INCORRECT_DATA, "TotalsHaving must have one input stream");
 
-    UInt8 flags = 0;
+    UInt8 flags;
     readIntBinary(flags, ctx.in);
 
     bool final = bool(flags & 1);
@@ -229,7 +202,7 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
     bool remove_filter_column = bool(flags & 8);
 
     AggregateDescriptions aggregates;
-    deserializeAggregateDescriptions(aggregates, ctx.in, ctx.max_type_complexity);
+    deserializeAggregateDescriptions(aggregates, ctx.in);
     checkDeserializedFinalizedAggregates(aggregates, *ctx.input_headers.front());
 
     std::optional<ActionsDAG> actions_dag;
@@ -238,7 +211,7 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
     {
         readStringBinary(filter_column_name, ctx.in);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context);
     }
 
     return std::make_unique<TotalsHavingStep>(
@@ -253,12 +226,6 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
         final);
 }
 
-QueryPlanStepPtr TotalsHavingStep::clone() const
-{
-    return std::make_unique<TotalsHavingStep>(*this);
-}
-
-void registerTotalsHavingStep(QueryPlanStepRegistry & registry);
 void registerTotalsHavingStep(QueryPlanStepRegistry & registry)
 {
     registry.registerStep("TotalsHaving", TotalsHavingStep::deserialize);

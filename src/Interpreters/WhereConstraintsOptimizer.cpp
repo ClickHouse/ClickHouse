@@ -33,7 +33,7 @@ enum class MatchState : uint8_t
     NONE, /// other
 };
 
-MatchState match(const CNFQueryAtomicFormula & a, const CNFQueryAtomicFormula & b)
+MatchState match(CNFQueryAtomicFormula a, CNFQueryAtomicFormula b)
 {
     bool match_means_ok = (a.negative == b.negative);
     if (a.ast->getTreeHash(/*ignore_aliases=*/ true) == b.ast->getTreeHash(/*ignore_aliases=*/ true))
@@ -64,9 +64,7 @@ bool checkIfGroupAlwaysTrueFullMatch(const CNFQuery::OrGroup & group, const Cons
             {
                 if (match(constraint_atoms[i], atom) == MatchState::FULL_MATCH)
                 {
-                    size_t & group_found = found[(*constraint_atom_ids)[i].group_id];
-                    --group_found;
-                    if (group_found == 0)
+                    if ((--found[(*constraint_atom_ids)[i].group_id]) == 0)
                         return true;
                 }
             }
@@ -114,12 +112,10 @@ bool checkIfAtomAlwaysFalseFullMatch(const CNFQueryAtomicFormula & atom, const C
     const auto constraint_atom_ids = constraints_description.getAtomIds(atom.ast);
     if (constraint_atom_ids)
     {
-        const auto & constraints_data = constraints_description.getConstraintData();
-        for (const auto & id : *constraint_atom_ids)
+        for (const auto & constraint_atom : constraints_description.getAtomsById(*constraint_atom_ids))
         {
-            /// Only a single-atom group holds its atom for every row, a row can satisfy a wider group through another atom.
-            const auto & group = constraints_data[id.group_id];
-            if (group.size() == 1 && match(group[id.atom_id], atom) == MatchState::NOT_MATCH)
+            const auto match_result = match(constraint_atom, atom);
+            if (match_result == MatchState::NOT_MATCH)
                 return true;
         }
     }

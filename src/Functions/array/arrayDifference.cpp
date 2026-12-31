@@ -21,14 +21,6 @@ namespace ErrorCodes
   */
 struct ArrayDifferenceImpl
 {
-    /// Authoritative — array of consecutive differences. The result element type widens to fit a
-    /// signed difference (e.g. `Array(UInt8)` → `Array(Int16)`, `Array(UInt32)` → `Array(Int64)`);
-    /// `Decimal` keeps its type and `DateTime64` widens to a signed `Decimal64` of the same scale.
-    /// See the `arrayDifferenceResult` type function. `Date`/`DateTime` inputs are accepted too.
-    static constexpr auto signature =
-        "(Function((Any, ...), T : Number | DateOrDateTime), Array, ...) -> Array(arrayDifferenceResult(T))"
-        " OR (Array(T : Number | DateOrDateTime)) -> Array(arrayDifferenceResult(T))";
-
     static bool needBoolean() { return false; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
@@ -38,35 +30,32 @@ struct ArrayDifferenceImpl
         WhichDataType which(expression_return);
 
         if (which.isUInt8() || which.isInt8())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt16>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt16>());
 
         if (which.isUInt16() || which.isInt16() || which.isDate())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>());
 
         if (which.isUInt32() || which.isUInt64() || which.isInt32() || which.isInt64() || which.isDate32() || which.isDateTime())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>());
 
         if (which.isUInt128() || which.isInt128())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt128>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt128>());
 
         if (which.isUInt256() || which.isInt256())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
-
-        if (which.isUInt512() || which.isInt512())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt512>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
 
         if (which.isFloat32() || which.isFloat64())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
 
         if (which.isDecimal())
-            return make_intrusive<DataTypeArray>(expression_return);
+            return std::make_shared<DataTypeArray>(expression_return);
 
         if (which.isDateTime64())
         {
             UInt32 scale = getDecimalScale(*expression_return);
             UInt32 precision = getDecimalPrecision(*expression_return);
 
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDecimal<Decimal64>>(precision, scale));
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDecimal<Decimal64>>(precision, scale));
         }
 
         throw Exception(
@@ -125,8 +114,8 @@ struct ArrayDifferenceImpl
         if (!column)
             return false;
 
-        IColumn::OffsetsView offsets = array.getOffsets();
-        typename ColVecType::ContainerView data = column->getData();
+        const IColumn::Offsets & offsets = array.getOffsets();
+        const typename ColVecType::Container & data = column->getData();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)
@@ -160,11 +149,9 @@ struct ArrayDifferenceImpl
             || executeType<Int32, Int64>(mapped, array, res) || executeType<Int64, Int64>(mapped, array, res)
             || executeType<UInt128, Int128>(mapped, array, res) || executeType<Int128, Int128>(mapped, array, res)
             || executeType<UInt256, Int256>(mapped, array, res) || executeType<Int256, Int256>(mapped, array, res)
-            || executeType<UInt512, Int512>(mapped, array, res) || executeType<Int512, Int512>(mapped, array, res)
             || executeType<Float32, Float64>(mapped, array, res) || executeType<Float64, Float64>(mapped, array, res)
             || executeType<Decimal32, Decimal32>(mapped, array, res) || executeType<Decimal64, Decimal64>(mapped, array, res)
             || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res)
-            || executeType<Decimal512, Decimal512>(mapped, array, res)
             || executeType<DateTime64, Decimal64>(mapped, array, res))
             return res;
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column for arrayDifference: {}", mapped->getName());

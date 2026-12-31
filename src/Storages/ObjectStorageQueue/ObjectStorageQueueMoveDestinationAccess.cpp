@@ -6,7 +6,6 @@
 #include <Common/RemoteHostFilter.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <IO/S3/URI.h>
-#include <IO/parseURI.h>
 
 #include <Poco/URI.h>
 
@@ -77,7 +76,8 @@ AccessRightsElements getMoveDestinationAccess(const SettingsChanges & changes, M
     /// Unfiltered on purpose: a move has no single destination path to match a filter against.
     /// For `after_processing`, the URL of the table is not known here either.
     /// For S3, the move writes keys built from `after_processing_move_prefix` and the source keys, and uses only
-    /// the bucket of the URI, not its key.
+    /// the bucket of the URI, not its key. For Azure, the `azureBlobStorage` function matches source filters against
+    /// the blob path (`StorageAzureConfiguration::getRawURI` returns `blob_path.path`).
     const auto source = getAccessSource(table_kind);
     AccessRightsElements res;
     res.emplace_back(AccessType::WRITE, AccessTypeObjects::toStringSource(source));
@@ -97,31 +97,30 @@ AccessRightsElements getAzureQueueMoveDestinationAccess(const SettingsChanges & 
 }
 
 void checkObjectStorageQueueS3MoveDestinationHost(
-    const String & move_uri,
-    const RemoteHostFilter & filter)
+    [[maybe_unused]] const String & move_uri,
+    [[maybe_unused]] const RemoteHostFilter & filter)
 {
 #if USE_AWS_S3
     if (!move_uri.empty())
         S3::URI(move_uri).checkRemoteHostFilter(filter);
-#else
-    UNUSED(move_uri, filter);
 #endif
 }
 
 void checkObjectStorageQueueAzureMoveDestinationHost(
-    const String & move_connection_string,
-    const String & move_container,
-    const RemoteHostFilter & filter)
+    [[maybe_unused]] const String & move_connection_string,
+    [[maybe_unused]] const String & move_container,
+    [[maybe_unused]] const RemoteHostFilter & filter)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (!move_connection_string.empty())
     {
         AzureBlobStorage::ConnectionParams connection_params;
         AzureBlobStorage::processURL(move_connection_string, move_container, connection_params.endpoint, connection_params.auth_method);
-        filter.checkURL(parseURI(connection_params.getConnectionURLWithoutQuery()));
+        /// Without the query: a connection string can carry a SAS, which the message of `checkURL` must not show.
+        String url = connection_params.getConnectionURL();
+        url = url.substr(0, url.find_first_of("?#"));
+        filter.checkURL(Poco::URI(url));
     }
-#else
-    UNUSED(move_connection_string, move_container, filter);
 #endif
 }
 

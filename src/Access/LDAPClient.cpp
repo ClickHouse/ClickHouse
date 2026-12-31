@@ -85,9 +85,7 @@ LDAPClient::~LDAPClient()
 namespace
 {
 
-    /// libldap initializes its process-wide state (global options, the TLS library) lazily and without synchronization,
-    /// so `ldap_initialize` and `LDAP_OPT_X_TLS_NEWCTX` must not run concurrently. Connections use their own handle.
-    [[clang::no_destroy]] std::mutex ldap_global_mutex;
+    std::recursive_mutex ldap_global_mutex;
 
     auto escapeForDN(const String & src)
     {
@@ -175,6 +173,8 @@ namespace
 
 void LDAPClient::handleError(int result_code, String text)
 {
+    std::lock_guard lock(ldap_global_mutex);
+
     if (result_code != LDAP_SUCCESS)
     {
         const char * raw_err_str = ldap_err2string(result_code);
@@ -213,6 +213,8 @@ void LDAPClient::handleError(int result_code, String text)
 
 bool LDAPClient::openConnection()
 {
+    std::lock_guard lock(ldap_global_mutex);
+
     closeConnection();
 
     {
@@ -230,7 +232,6 @@ bool LDAPClient::openConnection()
 
         SCOPE_EXIT({ ldap_memfree(uri); });
 
-        std::lock_guard lock(ldap_global_mutex);
         handleError(ldap_initialize(&handle, uri));
         if (!handle)
             throw Exception(ErrorCodes::LDAP_ERROR, "ldap_initialize() failed");
@@ -261,7 +262,7 @@ bool LDAPClient::openConnection()
 
 #ifdef LDAP_OPT_TIMEOUT
     {
-        ::timeval operation_timeout{};
+        ::timeval operation_timeout;
         operation_timeout.tv_sec = params.operation_timeout.count();
         operation_timeout.tv_usec = 0;
         handleError(ldap_set_option(handle, LDAP_OPT_TIMEOUT, &operation_timeout));
@@ -270,7 +271,7 @@ bool LDAPClient::openConnection()
 
 #ifdef LDAP_OPT_NETWORK_TIMEOUT
     {
-        ::timeval network_timeout{};
+        ::timeval network_timeout;
         network_timeout.tv_sec = params.network_timeout.count();
         network_timeout.tv_usec = 0;
         handleError(ldap_set_option(handle, LDAP_OPT_NETWORK_TIMEOUT, &network_timeout));
@@ -343,7 +344,6 @@ bool LDAPClient::openConnection()
 
 #ifdef LDAP_OPT_X_TLS_NEWCTX
     {
-        std::lock_guard lock(ldap_global_mutex);
         const int i_am_a_server = 0;
         handleError(ldap_set_option(handle, LDAP_OPT_X_TLS_NEWCTX, &i_am_a_server));
     }
@@ -360,7 +360,7 @@ bool LDAPClient::openConnection()
     {
         case LDAPClient::Params::SASLMechanism::SIMPLE:
         {
-            ::berval cred{};
+            ::berval cred;
             cred.bv_val = const_cast<char *>(params.password.c_str());
             cred.bv_len = params.password.size();
 
@@ -398,6 +398,8 @@ bool LDAPClient::openConnection()
 
 void LDAPClient::closeConnection() noexcept
 {
+    std::lock_guard lock(ldap_global_mutex);
+
     if (!handle)
         return;
 
@@ -410,6 +412,8 @@ void LDAPClient::closeConnection() noexcept
 
 LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
 {
+    std::lock_guard lock(ldap_global_mutex);
+
     SearchResults result;
 
     int scope = 0;
@@ -471,7 +475,7 @@ LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
                         }
                     });
 
-                    ::berval bv{};
+                    ::berval bv;
 
                     handleError(ldap_get_dn_ber(handle, msg, &ber, &bv));
 

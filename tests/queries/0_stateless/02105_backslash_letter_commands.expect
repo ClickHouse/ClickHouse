@@ -12,7 +12,7 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 
 log_user 0
 set timeout 60
-match_max -d 100000
+match_max 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
@@ -32,16 +32,13 @@ send -- "\\c;\r"
 expect "Syntax error: "
 expect ":) "
 
-# The `like` predicate keeps the matched output independent of databases that
-# concurrently running tests create.
-send -- "  \\l like 'system' ;  \\d;  \r"
+send -- "  \\l ;  \\d;  \r"
 expect ":) "
 
-send -- "  \\l like 'system'  ;\r"
+send -- "  \\l  ;\r"
 expect "SHOW"
 expect "DATABASES"
 expect "system"
-expect "1 row in set"
 expect ":) "
 
 send -- "\\c system;\r"

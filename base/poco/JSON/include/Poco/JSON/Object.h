@@ -20,8 +20,9 @@
 
 #include <atomic>
 #include <deque>
+#include <iostream>
 #include <map>
-#include <string>
+#include <sstream>
 #include <vector>
 #include "Poco/Dynamic/Struct.h"
 #include "Poco/Dynamic/Var.h"
@@ -214,14 +215,8 @@ namespace JSON
         void set(const std::string & key, const Dynamic::Var & value);
         /// Sets a new value.
 
-        void stringify(std::string & out, unsigned int indent = 0, int step = -1) const;
-        /// Appends the object to the out string.
-        ///
-        /// When indent is 0, the object will be printed on a single
-        /// line without indentation.
-
-        [[nodiscard]] std::string stringify(unsigned int indent = 0, int step = -1) const;
-        /// Returns the object as a string.
+        void stringify(std::ostream & out, unsigned int indent = 0, int step = -1) const;
+        /// Prints the object to out stream.
         ///
         /// When indent is 0, the object will be printed on a single
         /// line without indentation.
@@ -248,40 +243,42 @@ namespace JSON
         void syncKeys(const KeyList & keys);
 
         template <typename C>
-        void doStringify(const C & container, std::string & out, unsigned int indent, unsigned int step) const
+        void doStringify(const C & container, std::ostream & out, unsigned int indent, unsigned int step) const
         {
             int options = Poco::JSON_WRAP_STRINGS;
             options |= _escapeUnicode ? Poco::JSON_ESCAPE_UNICODE : 0;
 
-            out.push_back('{');
+            out << '{';
 
             if (indent > 0)
-                out.push_back('\n');
+                out << std::endl;
 
             typename C::const_iterator it = container.begin();
             typename C::const_iterator end = container.end();
             for (; it != end;)
             {
-                out.append(indent, ' ');
+                for (unsigned int i = 0; i < indent; i++)
+                    out << ' ';
 
                 Stringifier::stringify(getKey(it), out, indent, step, options);
-                out.append((indent > 0) ? " : " : ":");
+                out << ((indent > 0) ? " : " : ":");
 
                 Stringifier::stringify(getValue(it), out, indent + step, step, options);
 
                 if (++it != container.end())
-                    out.push_back(',');
+                    out << ',';
 
                 if (step > 0)
-                    out.push_back('\n');
+                    out << std::endl;
             }
 
             if (indent >= step)
                 indent -= step;
 
-            out.append(indent, ' ');
+            for (unsigned int i = 0; i < indent; i++)
+                out << ' ';
 
-            out.push_back('}');
+            out << '}';
         }
 
         const std::string & getKey(ValueMap::const_iterator & it) const;
@@ -315,14 +312,6 @@ namespace JSON
     inline bool Object::getEscapeUnicode() const
     {
         return _escapeUnicode;
-    }
-
-
-    inline std::string Object::stringify(unsigned int indent, int step) const
-    {
-        std::string out;
-        stringify(out, indent, step);
-        return out;
     }
 
 
@@ -482,7 +471,12 @@ namespace Dynamic
 
         void convert(char &) const { throw BadCastException(); }
 
-        void convert(std::string & s) const { s = _val->stringify(2); }
+        void convert(std::string & s) const
+        {
+            std::ostringstream oss;
+            _val->stringify(oss, 2);
+            s = oss.str();
+        }
 
         void convert(DateTime & /*val*/) const
         {
@@ -555,7 +549,12 @@ namespace Dynamic
 
         void convert(char &) const { throw BadCastException(); }
 
-        void convert(std::string & s) const { s = _val.stringify(2); }
+        void convert(std::string & s) const
+        {
+            std::ostringstream oss;
+            _val.stringify(oss, 2);
+            s = oss.str();
+        }
 
         void convert(DateTime & /*val*/) const
         {

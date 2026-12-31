@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-msan
+# Tags: no-fasttest
 
 # A DataLakeCatalog database persisted by an older version (which validated auth_header lazily)
 # must still attach when loaded by a newer version, so that one misconfigured or unreachable
@@ -37,11 +37,14 @@ EOF
 ${CLICKHOUSE_LOCAL} --path "${WORKDIR}" --query "SELECT name FROM system.databases WHERE name IN ('baddb', 'netdb') ORDER BY name"
 
 # First use of the malformed database must still report the error (lazy validation).
-${CLICKHOUSE_LOCAL} --path "${WORKDIR}" --query "CHECK DATABASE baddb" 2>&1 | grep -o 'Unexpected format of auth header'
+# `CHECK DATABASE` is not available in this branch, so the first use is a query against the
+# database. The referenced table need not exist: the catalog is constructed (and the malformed
+# `auth_header` rejected) before any table is resolved.
+${CLICKHOUSE_LOCAL} --path "${WORKDIR}" --query "SELECT * FROM baddb.t" 2>&1 | grep -o 'Unexpected format of auth header'
 
 # CREATE with a malformed auth_header must still be rejected up front.
 ${CLICKHOUSE_LOCAL} --query "
-SET allow_database_iceberg = 1;
+SET allow_experimental_database_iceberg = 1;
 CREATE DATABASE baddb_create
 ENGINE = DataLakeCatalog('http://localhost:8181/v1')
 SETTINGS catalog_type = 'rest', auth_header = 'malformed_without_colon', warehouse = 'demo';
@@ -49,13 +52,19 @@ SETTINGS catalog_type = 'rest', auth_header = 'malformed_without_colon', warehou
 
 rm -rf "${WORKDIR}"
 
-# A forbidden auth_header (http_forbid_headers) in a new definition is rejected up front, also by a
-# full-definition ATTACH. http_forbid_headers is read only by the server (not by clickhouse-local), and
-# 'exact_header' is forbidden via tests/config/config.d/forbidden_headers.xml, so this part runs against the
-# test server.
+# A forbidden auth_header (http_forbid_headers) persisted by an older version must also attach
+# without blocking startup, but it must still be rejected on first use so the forbidden header
+# is never sent to the catalog. http_forbid_headers is read only by the server (not by
+# clickhouse-local), and 'exact_header' is forbidden via tests/config/config.d/forbidden_headers.xml,
+# so this part runs against the test server.
 FORBIDDEN_DB="${CLICKHOUSE_DATABASE}_04401_forbidden"
 ${CLICKHOUSE_CLIENT} --query "
 ATTACH DATABASE ${FORBIDDEN_DB}
 ENGINE = DataLakeCatalog('http://localhost:18181/v1')
 SETTINGS catalog_type = 'rest', auth_header = 'exact_header: some_value', warehouse = 'demo';
-" 2>&1 | grep -o -m1 'is forbidden'
+"
+${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.databases WHERE name = '${FORBIDDEN_DB}'"
+# First use must still reject the forbidden header (see the note on the malformed database above
+# for why a query against the database is used instead of `CHECK DATABASE`).
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM ${FORBIDDEN_DB}.t" 2>&1 | grep -o 'is forbidden'
+${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${FORBIDDEN_DB}"

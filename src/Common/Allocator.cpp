@@ -13,9 +13,7 @@
 
 #include <Poco/Environment.h>
 #include <Poco/Logger.h>
-#if !defined(OS_WINDOWS)
 #include <sys/mman.h> /// MADV_POPULATE_WRITE
-#endif
 
 
 namespace DB
@@ -58,7 +56,7 @@ const bool is_supported_by_kernel = madviseSupportsMadvPopulateWrite();
 
 #endif
 
-void prefaultPages(void * buf_, size_t len_)
+void prefaultPages([[maybe_unused]] void * buf_, [[maybe_unused]] size_t len_)
 {
 #if defined(MADV_POPULATE_WRITE)
     if (len_ < POPULATE_THRESHOLD)
@@ -67,10 +65,8 @@ void prefaultPages(void * buf_, size_t len_)
     if (!is_supported_by_kernel) [[unlikely]]
         return;
 
-    auto [buf, len] = adjustToPageSize(buf_, len_, ::getPageSize());
+    auto [buf, len] = adjustToPageSize(buf_, len_, staticPageSize);
     ::madvise(buf, len, MADV_POPULATE_WRITE);
-#else
-    UNUSED(buf_, len_);
 #endif
 }
 
@@ -79,7 +75,7 @@ void * allocImpl(size_t size, size_t alignment)
 {
     auto trace = CurrentMemoryTracker::alloc(size);
 
-    void * buf = nullptr;
+    void * buf;
     if (alignment <= MALLOC_MIN_ALIGNMENT) [[likely]]
     {
         if constexpr (clear_memory)
@@ -144,7 +140,8 @@ void * Allocator<clear_memory_, populate>::alloc(size_t size, size_t alignment)
 }
 
 
-void AllocatorCommon::free(void * buf, size_t size)
+template <bool clear_memory_, bool populate>
+void Allocator<clear_memory_, populate>::free(void * buf, size_t size, size_t /* alignment */)
 {
     try
     {

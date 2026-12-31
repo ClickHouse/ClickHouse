@@ -1,4 +1,3 @@
--- Tags: no-msan
 DROP TABLE IF EXISTS tab;
 
 SELECT 'Must not have no arguments.';
@@ -58,7 +57,7 @@ ENGINE = MergeTree
 ORDER BY tuple();
 DROP TABLE tab;
 
-SELECT '-- tokenizer must be splitByNonAlpha, ngrams, sparseGrams, splitByString, asciiCJK or array.';
+SELECT '-- tokenizer must be splitByNonAlpha, ngrams, sparseGrams, splitByString or array.';
 
 CREATE TABLE tab
 (
@@ -155,26 +154,6 @@ CREATE TABLE tab
 (
     str String,
     INDEX idx str TYPE text(tokenizer = array())
-)
-ENGINE = MergeTree
-ORDER BY tuple();
-DROP TABLE tab;
-
-SELECT 'Test asciiCJK tokenizer.';
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = asciiCJK)
-)
-ENGINE = MergeTree
-ORDER BY tuple();
-DROP TABLE tab;
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = asciiCJK())
 )
 ENGINE = MergeTree
 ORDER BY tuple();
@@ -487,7 +466,7 @@ ORDER BY tuple();
 
 DROP TABLE tab;
 
-SELECT '-- posting_list_codec must be none, bitpacking or pfor.';
+SELECT '-- posting_list_codec must be none or bitpacking.';
 
 CREATE TABLE tab
 (
@@ -512,94 +491,10 @@ DROP TABLE tab;
 CREATE TABLE tab
 (
     str String,
-    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'pfor')
-)
-ENGINE = MergeTree
-ORDER BY tuple();
-
-DROP TABLE tab;
-
-CREATE TABLE tab
-(
-    str String,
     INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'invalid_codec')
 )
 ENGINE = MergeTree
 ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
-
-SELECT '-- pfor is case-insensitive, the other codecs are not.';
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'PFOR')
-)
-ENGINE = MergeTree
-ORDER BY tuple();
-
-DROP TABLE tab;
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'PFor')
-)
-ENGINE = MergeTree
-ORDER BY tuple();
-
-DROP TABLE tab;
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'BITPACKING')
-)
-ENGINE = MergeTree
-ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
-
-SELECT 'Test support_phrase_search argument.';
-
-SELECT '-- support_phrase_search argument is rejected when enable_text_index_phrase_search is disabled';
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
-)
-ENGINE = MergeTree
-ORDER BY tuple()
-SETTINGS enable_text_index_phrase_search = 0; -- { serverError SUPPORT_IS_DISABLED }
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
-)
-ENGINE = MergeTree
-ORDER BY tuple()
-SETTINGS allow_experimental_text_index_phrase_search = 1;
-
-DROP TABLE tab;
-
-SELECT '-- support_phrase_search argument is must be 0 or 1';
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 2)
-)
-ENGINE = MergeTree
-ORDER BY tuple()
-SETTINGS allow_experimental_text_index_phrase_search = 1; -- { serverError BAD_ARGUMENTS }
-
-CREATE TABLE tab
-(
-    str String,
-    INDEX idx str TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 'abc')
-)
-ENGINE = MergeTree
-ORDER BY tuple()
-SETTINGS allow_experimental_text_index_phrase_search = 1; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'Types are incorrect.';
 

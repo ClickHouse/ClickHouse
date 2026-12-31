@@ -19,5 +19,3 @@ flush succeeds:             OK
 error logged:               OK
 not written:                0
 dropped:                    0
-## A flush rejects AI functions
-dropped:                    0

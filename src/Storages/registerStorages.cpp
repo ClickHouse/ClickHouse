@@ -13,24 +13,20 @@ void registerStorageNull(StorageFactory & factory);
 void registerStorageMerge(StorageFactory & factory);
 void registerStorageBuffer(StorageFactory & factory);
 void registerStorageDistributed(StorageFactory & factory);
-void registerStorageRemote(StorageFactory & factory);
 void registerStorageMemory(StorageFactory & factory);
-void registerStorageQueryRunner(StorageFactory & factory);
 void registerStorageFile(StorageFactory & factory);
 void registerStorageURL(StorageFactory & factory);
 void registerStorageDictionary(StorageFactory & factory);
 void registerStorageSet(StorageFactory & factory);
 void registerStorageJoin(StorageFactory & factory);
 void registerStorageView(StorageFactory & factory);
-void registerStorageObfuscate(StorageFactory & factory);
 void registerStorageMaterializedView(StorageFactory & factory);
 void registerStorageGenerateRandom(StorageFactory & factory);
 void registerStorageExecutable(StorageFactory & factory);
+void registerStorageWindowView(StorageFactory & factory);
 void registerStorageLoop(StorageFactory & factory);
 void registerStorageFuzzQuery(StorageFactory & factory);
 void registerStorageTimeSeries(StorageFactory & factory);
-void registerStorageElasticsearch(StorageFactory & factory);
-void registerStorageMSSQL(StorageFactory & factory);
 void registerStorageAlias(StorageFactory & factory);
 
 #if USE_ARROWFLIGHT
@@ -53,7 +49,6 @@ void registerStorageDeltaLake(StorageFactory & factory);
 
 #if USE_AVRO
 void registerStorageIceberg(StorageFactory & factory);
-void registerStoragePaimon(StorageFactory & factory);
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
@@ -81,22 +76,17 @@ void registerStorageYTsaurus(StorageFactory & factory);
 #endif
 
 void registerStorageRedis(StorageFactory & factory);
-void registerStorageBigQuery(StorageFactory & factory);
 
 
-#if USE_KAFKA
+#if USE_RDKAFKA
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
-#if USE_PULSAR
-void registerStoragePulsar(StorageFactory & factory);
-#endif
-
-#if USE_RABBITMQ
+#if USE_AMQPCPP
 void registerStorageRabbitMQ(StorageFactory & factory);
 #endif
 
-#if USE_NATS
+#if USE_NATSIO
 void registerStorageNATS(StorageFactory & factory);
 #endif
 
@@ -121,8 +111,6 @@ void registerStorageKeeperMap(StorageFactory & factory);
 
 void registerStorageObjectStorage(StorageFactory & factory);
 
-void registerStorageOracle(StorageFactory & factory);
-
 void registerStorages()
 {
     auto & factory = StorageFactory::instance();
@@ -134,24 +122,20 @@ void registerStorages()
     registerStorageMerge(factory);
     registerStorageBuffer(factory);
     registerStorageDistributed(factory);
-    registerStorageRemote(factory);
     registerStorageMemory(factory);
-    registerStorageQueryRunner(factory);
     registerStorageFile(factory);
     registerStorageURL(factory);
     registerStorageDictionary(factory);
     registerStorageSet(factory);
     registerStorageJoin(factory);
     registerStorageView(factory);
-    registerStorageObfuscate(factory);
     registerStorageMaterializedView(factory);
     registerStorageGenerateRandom(factory);
     registerStorageExecutable(factory);
+    registerStorageWindowView(factory);
     registerStorageLoop(factory);
     registerStorageFuzzQuery(factory);
     registerStorageTimeSeries(factory);
-    registerStorageElasticsearch(factory);
-    registerStorageMSSQL(factory);
     registerStorageAlias(factory);
 
 #if USE_ARROWFLIGHT
@@ -168,7 +152,6 @@ void registerStorages()
 
 #if USE_AVRO
     registerStorageIceberg(factory);
-    registerStoragePaimon(factory);
 #endif
 
 #if USE_AWS_S3
@@ -199,25 +182,20 @@ void registerStorages()
 
     registerStorageYTsaurus(factory);
     registerStorageRedis(factory);
-    registerStorageBigQuery(factory);
 
-#if USE_KAFKA
+#if USE_RDKAFKA
     registerStorageKafka(factory);
-#endif
-
-#if USE_PULSAR
-    registerStoragePulsar(factory);
 #endif
 
 #if USE_FILELOG
     registerStorageFileLog(factory);
 #endif
 
-#if USE_RABBITMQ
+#if USE_AMQPCPP
     registerStorageRabbitMQ(factory);
 #endif
 
-#if USE_NATS
+#if USE_NATSIO
     registerStorageNATS(factory);
 #endif
 
@@ -237,8 +215,6 @@ void registerStorages()
     registerStorageKeeperMap(factory);
 
     registerStorageObjectStorage(factory);
-
-    registerStorageOracle(factory);
 }
 
 }

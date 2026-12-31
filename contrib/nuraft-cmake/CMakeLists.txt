@@ -1,4 +1,9 @@
-option(ENABLE_NURAFT "Enable NuRaft" ${ENABLE_LIBRARIES})
+set(ENABLE_NURAFT_DEFAULT ${ENABLE_LIBRARIES})
+if (OS_FREEBSD)
+    set(ENABLE_NURAFT_DEFAULT OFF)
+    message (STATUS "Using internal NuRaft library on FreeBSD and Darwin is not supported")
+endif()
+option(ENABLE_NURAFT "Enable NuRaft" ${ENABLE_NURAFT_DEFAULT})
 
 if (NOT ENABLE_NURAFT)
     message(STATUS "Not using NuRaft")
@@ -34,7 +39,6 @@ set(SRCS
     "${LIBRARY_DIR}/src/handle_timeout.cxx"
     "${LIBRARY_DIR}/src/handle_append_entries.cxx"
     "${LIBRARY_DIR}/src/cluster_config.cxx"
-    "${LIBRARY_DIR}/src/client_req_stream.cxx"
 )
 
 

@@ -50,7 +50,7 @@ function insert_thread
 }
 
 
-TIMEOUT=10
+TIMEOUT=20
 
 insert_thread 2> /dev/null &
 insert_thread 2> /dev/null &

@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Parsers/ASTDataType.h>
+#include <vector>
 #include <utility>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,17 +16,11 @@ class ASTEnumDataType : public ASTDataType
 public:
     /// Direct storage of enum values: (name, value) pairs
     /// No ASTFunction/ASTLiteral children needed
-    using Values = VectorWithMemoryTracking<std::pair<String, Int64>>;
-    Values values;
+    std::vector<std::pair<String, Int64>> values;
 
     String getID(char delim) const override;
     ASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
-
-    /// `values` are stored directly (not as AST children), so the generic `ASTDataType` JSON
-    /// serialization would drop them. Serialize/restore them explicitly under a distinct type tag.
-    void writeJSON(WriteBuffer & out) const override;
-    void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     /// Outputs: Enum8('name1' = 1, 'name2' = 2, ...)

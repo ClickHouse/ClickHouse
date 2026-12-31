@@ -7,9 +7,9 @@
 namespace DB::PrometheusQueryToSQL
 {
 
-SQLQueryPiece fromLiteral(const PrometheusQueryTree::Scalar * scalar_node, ConverterContext & context)
+SQLQueryPiece fromLiteral(const PQT::Scalar * scalar_node, ConverterContext & context)
 {
-    auto node_range = context.node_range_getter.getEvaluationRange(scalar_node);
+    auto node_range = context.node_range_getter.get(scalar_node);
     if (node_range.empty())
         return SQLQueryPiece{scalar_node, ResultType::SCALAR, StoreMethod::EMPTY};
 
@@ -23,9 +23,9 @@ SQLQueryPiece fromLiteral(const PrometheusQueryTree::Scalar * scalar_node, Conve
 }
 
 
-SQLQueryPiece fromLiteral(const PrometheusQueryTree::StringLiteral * string_node, ConverterContext & context)
+SQLQueryPiece fromLiteral(const PQT::StringLiteral * string_node, ConverterContext & context)
 {
-    auto node_range = context.node_range_getter.getEvaluationRange(string_node);
+    auto node_range = context.node_range_getter.get(string_node);
     if (node_range.empty())
         return SQLQueryPiece{string_node, ResultType::STRING, StoreMethod::EMPTY};
 

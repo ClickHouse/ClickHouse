@@ -10,14 +10,16 @@
 #include <Parsers/Access/ASTCreateQuotaQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <base/range.h>
-#include <algorithm>
+#include <boost/range/algorithm/find_if.hpp>
+#include <boost/range/algorithm/sort.hpp>
+#include <boost/range/algorithm/upper_bound.hpp>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
+    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
 }
 
 namespace
@@ -36,48 +38,14 @@ namespace
             quota.setName(query.names.front());
 
         if (query.key_type)
-        {
             quota.key_type = *query.key_type;
-            /// Drop any stale prefix bits when the new key type cannot use them.
-            /// Otherwise switching `KEYED BY ip_address IPV4_PREFIX_BITS 24` to
-            /// `KEYED BY client_key` and back to `KEYED BY ip_address` would silently
-            /// resurrect the old `24` prefix.
-            if (*query.key_type != QuotaKeyType::IP_ADDRESS
-                && *query.key_type != QuotaKeyType::FORWARDED_IP_ADDRESS)
-            {
-                quota.ipv4_prefix_bits.reset();
-                quota.ipv6_prefix_bits.reset();
-            }
-        }
-
-        if (query.ipv4_prefix_bits)
-            quota.ipv4_prefix_bits = query.ipv4_prefix_bits;
-
-        if (query.ipv6_prefix_bits)
-            quota.ipv6_prefix_bits = query.ipv6_prefix_bits;
-
-        /// Reject setting prefix bits on a quota whose effective key type isn't IP-based.
-        /// The parser already catches this when the same query specifies `KEYED BY`,
-        /// but `ALTER QUOTA q IPV4_PREFIX_BITS 16` without `KEYED BY` reaches here with
-        /// the existing key type, which the parser can't see.
-        if ((quota.ipv4_prefix_bits || quota.ipv6_prefix_bits)
-            && quota.key_type != QuotaKeyType::IP_ADDRESS
-            && quota.key_type != QuotaKeyType::FORWARDED_IP_ADDRESS)
-        {
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "IP prefix bits can only be specified for quotas KEYED BY ip_address or forwarded_ip_address");
-        }
 
         auto & quota_all_limits = quota.all_limits;
         for (const auto & query_limits : query.all_limits)
         {
             auto duration = query_limits.duration;
 
-            if (!query_limits.drop && duration.count() <= 0)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Quota interval duration must be positive, got {} seconds", duration.count());
-
-            auto it = std::ranges::find_if(quota_all_limits, [&](const Quota::Limits & x) { return x.duration == duration; });
+            auto it = boost::range::find_if(quota_all_limits, [&](const Quota::Limits & x) { return x.duration == duration; });
             if (query_limits.drop)
             {
                 if (it != quota_all_limits.end())
@@ -89,7 +57,10 @@ namespace
             {
                 /// We keep `all_limits` sorted by duration.
                 it = quota_all_limits.insert(
-                    std::ranges::upper_bound(quota_all_limits, duration, std::less{}, &Quota::Limits::duration),
+                    boost::range::upper_bound(
+                        quota_all_limits,
+                        duration,
+                        [](const std::chrono::seconds & lhs, const Quota::Limits & rhs) { return lhs < rhs.duration; }),
                     Quota::Limits{});
                 it->duration = duration;
             }
@@ -101,7 +72,6 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 quota_limits.max[quota_type_i] = query_limits.max[quota_type_i];
             }
-            quota_limits.profile_events_max = query_limits.profile_events_max;
         }
 
         if (override_to_roles)
@@ -137,11 +107,7 @@ BlockIO InterpreterCreateQuotaQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
-    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
-        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
-            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
-    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -180,16 +146,21 @@ BlockIO InterpreterCreateQuotaQuery::execute()
             new_quotas.emplace_back(std::move(new_quota));
         }
 
-        /// With a named storage, the check for a name collision in the other storages and the insertion
-        /// are done under one lock in `AccessControl`, so that no concurrent statement takes the name in between.
         if (!query.storage_name.empty())
-            access_control.insertInto(query.storage_name, new_quotas, query.or_replace, !query.if_not_exists);
-        else if (query.if_not_exists)
-            access_control.tryInsert(new_quotas);
+        {
+            for (const auto & name : query.names)
+            {
+                if (auto another_storage_ptr = access_control.findExcludingStorage(AccessEntityType::QUOTA, name, storage_ptr))
+                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "Quota {} already exists in storage {}", name, another_storage_ptr->getStorageName());
+            }
+        }
+
+        if (query.if_not_exists)
+            storage->tryInsert(new_quotas);
         else if (query.or_replace)
-            access_control.insertOrReplace(new_quotas);
+            storage->insertOrReplace(new_quotas);
         else
-            access_control.insert(new_quotas);
+            storage->insert(new_quotas);
     }
 
     return {};
@@ -201,7 +172,6 @@ void InterpreterCreateQuotaQuery::updateQuotaFromQuery(Quota & quota, const ASTC
     updateQuotaFromQueryImpl(quota, query, {}, {});
 }
 
-void registerInterpreterCreateQuotaQuery(InterpreterFactory & factory);
 void registerInterpreterCreateQuotaQuery(InterpreterFactory & factory)
 {
     auto create_fn = [] (const InterpreterFactory::Arguments & args)

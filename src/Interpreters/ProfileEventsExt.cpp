@@ -2,7 +2,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
+#include <Common/ConcurrentBoundedQueue.h>
 #include <Core/Block.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnArray.h>
@@ -13,13 +13,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeDateTime.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/TemporaryDataOnDisk.h>
-
-#include "config.h"
-#if USE_GPU
-#include <GPU/GPUMemory.h>
-#endif
 
 namespace DB::ErrorCodes
 {
@@ -30,7 +23,7 @@ namespace DB::ErrorCodes
 namespace ProfileEvents
 {
 
-boost::intrusive_ptr<DB::DataTypeEnum8> TypeEnum = DB::make_intrusive<DB::DataTypeEnum8>(DB::DataTypeEnum8::Values{
+std::shared_ptr<DB::DataTypeEnum8> TypeEnum = std::make_shared<DB::DataTypeEnum8>(DB::DataTypeEnum8::Values{
     { "increment", static_cast<Int8>(INCREMENT)},
     { "gauge",     static_cast<Int8>(GAUGE)},
 });
@@ -65,25 +58,6 @@ void dumpToMapColumn(const Counters::Snapshot & counters, DB::IColumn * column, 
     offsets.push_back(offsets.back() + size);
 }
 
-void dumpToMapColumn(const NonZeroCounters & counters, DB::IColumn & column)
-{
-    auto & column_map = typeid_cast<DB::ColumnMap &>(column);
-
-    auto & offsets = column_map.getNestedColumn().getOffsets();
-    auto & tuple_column = column_map.getNestedData();
-    auto & key_column = typeid_cast<DB::ColumnLowCardinality &>(tuple_column.getColumn(0));
-    auto & value_column = typeid_cast<DB::ColumnUInt64 &>(tuple_column.getColumn(1));
-
-    for (const auto & [event, value] : counters)
-    {
-        std::string_view name = getName(event);
-        key_column.insertData(name.data(), name.size());
-        value_column.getData().push_back(value);
-    }
-
-    offsets.push_back(offsets.back() + counters.size());
-}
-
 /// Add records about provided non-zero ProfileEvents::Counters.
 static void dumpProfileEvents(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
@@ -107,119 +81,42 @@ static void dumpProfileEvents(ProfileEventsSnapshot const & snapshot, DB::Mutabl
     for (size_t row = 0; row < rows; ++row)
     {
         size_t i = 0;
-        columns[i]->insertData(host_name.data(), host_name.size());
-        ++i;
-        columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
-        ++i;
-        columns[i]->insert(UInt64{snapshot.thread_id});
-        ++i;
-        columns[i]->insert(Type::INCREMENT);
-        ++i;
+        columns[i++]->insertData(host_name.data(), host_name.size());
+        columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
+        columns[i++]->insert(UInt64{snapshot.thread_id});
+        columns[i++]->insert(Type::INCREMENT);
     }
 }
 
 static void dumpMemoryTracker(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
     size_t i = 0;
-    columns[i]->insertData(host_name.data(), host_name.size());
-    ++i;
-    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
-    ++i;
-    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
-    ++i;
-    columns[i]->insert(Type::GAUGE);
-    ++i;
-    columns[i]->insertData(MemoryTracker::USAGE_EVENT_NAME, strlen(MemoryTracker::USAGE_EVENT_NAME));
-    ++i;
+    columns[i++]->insertData(host_name.data(), host_name.size());
+    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
+    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
+    columns[i++]->insert(Type::GAUGE);
+    columns[i++]->insertData(MemoryTracker::USAGE_EVENT_NAME, strlen(MemoryTracker::USAGE_EVENT_NAME));
     columns[i]->insert(snapshot.memory_usage);
 
     i = 0;
-    columns[i]->insertData(host_name.data(), host_name.size());
-    ++i;
-    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
-    ++i;
-    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
-    ++i;
-    columns[i]->insert(Type::GAUGE);
-    ++i;
-    columns[i]->insertData(MemoryTracker::PEAK_USAGE_EVENT_NAME, strlen(MemoryTracker::PEAK_USAGE_EVENT_NAME));
-    ++i;
+    columns[i++]->insertData(host_name.data(), host_name.size());
+    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
+    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
+    columns[i++]->insert(Type::GAUGE);
+    columns[i++]->insertData(MemoryTracker::PEAK_USAGE_EVENT_NAME, strlen(MemoryTracker::PEAK_USAGE_EVENT_NAME));
     columns[i]->insert(snapshot.peak_memory_usage);
-}
-
-#if USE_GPU
-/// Only of a query that has taken device memory. Keep the names in sync with `ClientBase::onProfileEvents`.
-static void dumpDeviceMemory(ProfileEventsSnapshot const & snapshot, const DB::GPU::QueryDeviceMemoryUsage & usage, DB::MutableColumns & columns, String const & host_name)
-{
-    if (usage.peak == 0)
-        return;
-
-    for (const auto & [name, value] : {std::pair<std::string_view, Int64>{"GPUMemoryUsage", usage.current}, {"GPUMemoryPeakUsage", usage.peak}})
-    {
-        size_t i = 0;
-        columns[i++]->insertData(host_name.data(), host_name.size());
-        columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-        columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-        columns[i++]->insert(Type::GAUGE);
-        columns[i++]->insertData(name.data(), name.size());
-        columns[i]->insert(value);
-    }
-}
-#endif
-
-static void dumpTempDataOnDiskUsage(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
-{
-    size_t i = 0;
-    columns[i]->insertData(host_name.data(), host_name.size());
-    ++i;
-    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
-    ++i;
-    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
-    ++i;
-    columns[i]->insert(Type::GAUGE);
-    ++i;
-    columns[i]->insertData(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME, strlen(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME));
-    ++i;
-    columns[i]->insert(snapshot.temp_data_on_disk_usage);
-}
-
-void subtractIncrements(DB::Block & block, Event event, UInt64 & amount)
-{
-    using namespace DB;
-
-    if (amount == 0 || block.rows() == 0)
-        return;
-
-    const auto & types = typeid_cast<const ColumnInt8 &>(*block.getByName("type").column).getData();
-    const auto & names = typeid_cast<const ColumnString &>(*block.getByName("name").column);
-    auto & value_column = block.getByName("value").column;
-    auto mutable_values = IColumn::mutate(std::move(value_column));
-    auto & values = typeid_cast<ColumnInt64 &>(*mutable_values).getData();
-
-    const std::string_view event_name = getName(event);
-    for (size_t row = 0; row < values.size() && amount != 0; ++row)
-    {
-        if (types[row] != Type::INCREMENT || values[row] <= 0 || names.getDataAt(row) != event_name)
-            continue;
-
-        const UInt64 subtracted = std::min(static_cast<UInt64>(values[row]), amount);
-        values[row] -= static_cast<Int64>(subtracted);
-        amount -= subtracted;
-    }
-
-    value_column = std::move(mutable_values);
 }
 
 DB::Block getSampleBlock()
 {
     using namespace DB;
     static const NamesAndTypesList column_names_and_types = {
-        {"host_name", make_intrusive<DataTypeString>()},
-        {"current_time", make_intrusive<DataTypeDateTime>()},
-        {"thread_id", make_intrusive<DataTypeUInt64>()},
+        {"host_name", std::make_shared<DataTypeString>()},
+        {"current_time", std::make_shared<DataTypeDateTime>()},
+        {"thread_id", std::make_shared<DataTypeUInt64>()},
         {"type", TypeEnum},
-        {"name", make_intrusive<DataTypeString>()},
-        {"value", make_intrusive<DataTypeInt64>()},
+        {"name", std::make_shared<DataTypeString>()},
+        {"value", std::make_shared<DataTypeInt64>()},
     };
 
     ColumnsWithTypeAndName temp_columns;
@@ -268,22 +165,13 @@ DB::Block getProfileEvents(
         group_snapshot.current_time = time(nullptr);
         group_snapshot.memory_usage = thread_group->memory_tracker.get();
         group_snapshot.peak_memory_usage = thread_group->memory_tracker.getPeak();
-        group_snapshot.temp_data_on_disk_usage = 0;
-        if (auto query_context = thread_group->query_context.lock())
-        {
-            /// Report only the per-query scope (not the root scope, which would aggregate across all queries).
-            auto temp_data_on_disk = query_context->getTempDataOnDisk();
-            auto shared_temp_data_on_disk = query_context->getSharedTempDataOnDisk();
-            if (temp_data_on_disk && temp_data_on_disk != shared_temp_data_on_disk)
-                group_snapshot.temp_data_on_disk_usage = static_cast<Int64>(temp_data_on_disk->currentCompressedSize());
-        }
         auto group_counters = thread_group->performance_counters.getPartiallyAtomicSnapshot();
         auto prev_group_snapshot = last_sent_snapshots.find(0);
         group_snapshot.counters =
             prev_group_snapshot != last_sent_snapshots.end()
             ? CountersIncrement(group_counters, prev_group_snapshot->second)
             : CountersIncrement(group_counters);
-        new_snapshots.emplace(0, std::move(group_counters));
+        new_snapshots[0] = std::move(group_counters);
     }
     last_sent_snapshots = std::move(new_snapshots);
 
@@ -292,10 +180,6 @@ DB::Block getProfileEvents(
 
     dumpProfileEvents(group_snapshot, columns, host_name);
     dumpMemoryTracker(group_snapshot, columns, host_name);
-    dumpTempDataOnDiskUsage(group_snapshot, columns, host_name);
-#if USE_GPU
-    dumpDeviceMemory(group_snapshot, DB::GPU::QueryDeviceMemory::instance().usageOf(*thread_group), columns, host_name);
-#endif
 
     Block curr_block;
 

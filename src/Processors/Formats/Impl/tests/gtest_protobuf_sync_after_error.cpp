@@ -53,14 +53,14 @@ struct ProtobufFormatHelper
     static Block uint32Header()
     {
         Block header;
-        header.insert({ColumnUInt32::create(), DB::make_intrusive<DataTypeUInt32>(), "number"});
+        header.insert({ColumnUInt32::create(), std::make_shared<DataTypeUInt32>(), "number"});
         return header;
     }
 
     static Block dateHeader()
     {
         Block header;
-        header.insert({ColumnUInt16::create(), DB::make_intrusive<DataTypeDate>(), "d"});
+        header.insert({ColumnUInt16::create(), std::make_shared<DataTypeDate>(), "d"});
         return header;
     }
 };

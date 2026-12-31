@@ -1,5 +1,6 @@
 #include <Functions/FunctionBase64Conversion.h>
 
+#if USE_BASE64
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -47,3 +48,5 @@ Encodes a string using [Base64](https://en.wikipedia.org/wiki/Base64) representa
 }
 
 }
+
+#endif

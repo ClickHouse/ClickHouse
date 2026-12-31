@@ -7,6 +7,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import TSV
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -152,9 +153,7 @@ def test_hot_reload_policy_distributed_table(started_cluster):
         "INSERT INTO TABLE t_d SETTINGS prefer_localhost_replica = 0 VALUES (2, 'bar') (12, 'bar')"
     )
     # t_d should create queue on disk0
-    queue_path = node.query(
-        "SELECT data_path FROM system.distribution_queue WHERE database = 'default' AND table = 't_d'"
-    )
+    queue_path = node.query("SELECT data_path FROM system.distribution_queue")
 
     assert (
         "disk0" in queue_path
@@ -174,9 +173,7 @@ def test_hot_reload_policy_distributed_table(started_cluster):
     )
 
     # t_d should create queue on disk1
-    queue_path = node.query(
-        "SELECT data_path FROM system.distribution_queue WHERE database = 'default' AND table = 't_d'"
-    )
+    queue_path = node.query("SELECT data_path FROM system.distribution_queue")
 
     assert (
         "disk1" in queue_path

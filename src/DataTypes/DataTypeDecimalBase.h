@@ -50,9 +50,8 @@ inline UInt32 leastDecimalPrecisionFor(TypeIndex int_type)
 /// Int64   18
 /// Int128  38
 /// Int256  76
-/// Int512  153
 /// Operation between two decimals leads to Decimal(P, S), where
-///     P is one of (9, 18, 38, 76, 153); equals to the maximum precision for the biggest underlying type of operands.
+///     P is one of (9, 18, 38, 76); equals to the maximum precision for the biggest underlying type of operands.
 ///     S is maximum scale of operands. The allowed valuas are [0, precision]
 template <is_decimal T>
 class DataTypeDecimalBase : public IDataType
@@ -81,22 +80,22 @@ public:
 
     TypeIndex getTypeId() const override { return TypeToTypeIndex<T>; }
 
-    Field getDefault() const final;
-    MutableColumnPtr createColumn() const final;
+    Field getDefault() const override;
+    MutableColumnPtr createColumn() const override;
 
-    bool isParametric() const final { return true; }
-    bool haveSubtypes() const final { return false; }
-    bool shouldAlignRightInPrettyFormats() const final { return true; }
-    bool textCanContainOnlyValidUTF8() const final { return true; }
-    bool isComparable() const final { return true; }
-    bool isValueRepresentedByNumber() const final { return true; }
-    bool isValueUnambiguouslyRepresentedInContiguousMemoryRegion() const final { return true; }
-    bool haveMaximumSizeOfValue() const final { return true; }
-    size_t getSizeOfValueInMemory() const final { return sizeof(T); }
+    bool isParametric() const override { return true; }
+    bool haveSubtypes() const override { return false; }
+    bool shouldAlignRightInPrettyFormats() const override { return true; }
+    bool textCanContainOnlyValidUTF8() const override { return true; }
+    bool isComparable() const override { return true; }
+    bool isValueRepresentedByNumber() const override { return true; }
+    bool isValueUnambiguouslyRepresentedInContiguousMemoryRegion() const override { return true; }
+    bool haveMaximumSizeOfValue() const override { return true; }
+    size_t getSizeOfValueInMemory() const override { return sizeof(T); }
 
     bool isSummable() const override { return true; }
-    bool canBeUsedInBooleanContext() const final { return false; }
-    bool canBeInsideNullable() const final { return true; }
+    bool canBeUsedInBooleanContext() const override { return false; }
+    bool canBeInsideNullable() const override { return true; }
 
     /// Decimal specific
 
@@ -169,7 +168,6 @@ template <> constexpr size_t DataTypeDecimalBase<DateTime64>::maxPrecision() { r
 template <> constexpr size_t DataTypeDecimalBase<Time64>::maxPrecision() { return 18; };
 template <> constexpr size_t DataTypeDecimalBase<Decimal128>::maxPrecision() { return 38; };
 template <> constexpr size_t DataTypeDecimalBase<Decimal256>::maxPrecision() { return 76; };
-template <> constexpr size_t DataTypeDecimalBase<Decimal512>::maxPrecision() { return 153; };
 
 extern template class DataTypeDecimalBase<Decimal32>;
 extern template class DataTypeDecimalBase<Decimal64>;
@@ -177,27 +175,24 @@ extern template class DataTypeDecimalBase<DateTime64>;
 extern template class DataTypeDecimalBase<Time64>;
 extern template class DataTypeDecimalBase<Decimal128>;
 extern template class DataTypeDecimalBase<Decimal256>;
-extern template class DataTypeDecimalBase<Decimal512>;
 
 template <template <typename> typename DecimalType>
 inline DataTypePtr createDecimal(UInt64 precision_value, UInt64 scale_value)
 {
-    if (precision_value < 1 || precision_value > DataTypeDecimalBase<Decimal512>::maxPrecision())
+    if (precision_value < 1 || precision_value > DataTypeDecimalBase<Decimal256>::maxPrecision())
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Wrong precision: it must be between {} and {}, got {}",
-                        1, DataTypeDecimalBase<Decimal512>::maxPrecision(), precision_value);
+                        1, DataTypeDecimalBase<Decimal256>::maxPrecision(), precision_value);
 
     if (scale_value > precision_value)
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Negative scales and scales larger than precision are not supported");
 
     if (precision_value <= DataTypeDecimalBase<Decimal32>::maxPrecision())
-        return make_intrusive<DecimalType<Decimal32>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
+        return std::make_shared<DecimalType<Decimal32>>(precision_value, scale_value);
     if (precision_value <= DataTypeDecimalBase<Decimal64>::maxPrecision())
-        return make_intrusive<DecimalType<Decimal64>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
+        return std::make_shared<DecimalType<Decimal64>>(precision_value, scale_value);
     if (precision_value <= DataTypeDecimalBase<Decimal128>::maxPrecision())
-        return make_intrusive<DecimalType<Decimal128>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
-    if (precision_value <= DataTypeDecimalBase<Decimal256>::maxPrecision())
-        return make_intrusive<DecimalType<Decimal256>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
-    return make_intrusive<DecimalType<Decimal512>>(static_cast<UInt32>(precision_value), static_cast<UInt32>(scale_value));
+        return std::make_shared<DecimalType<Decimal128>>(precision_value, scale_value);
+    return std::make_shared<DecimalType<Decimal256>>(precision_value, scale_value);
 }
 
 }
