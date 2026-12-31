@@ -28,3 +28,16 @@ def test_remote(start_cluster):
         )
         == "node1\t9000\t1\nnode2\t9000\t1\n"
     )
+
+
+@pytest.mark.parametrize(
+    "clause", ["LIMIT 2 BY dummy", "ORDER BY dummy SETTINGS extremes = 1"]
+)
+def test_limit_by_and_extremes(start_cluster, clause):
+    # Do not sort by `h`: a sort key is always sent to the initiator.
+    result = node1.query(
+        f"SELECT hostName() AS h FROM clusterAllReplicas('two_shards', system.one) {clause}"
+    )
+    # The extremes follow the rows after an empty line.
+    rows = result.split("\n\n")[0].splitlines()
+    assert sorted(rows) == ["node1", "node2"]

@@ -1087,9 +1087,10 @@ PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNo
             column.column = nullptr;
     }
 
-    /// At `WithMergeableState` a shard computes the projection only without aggregation and window functions.
+    /// Up to `WithMergeableState` only the first stage computes the projection, and only without aggregation and window functions.
     /// The initiator creates the other constants again, and a shard can name them differently.
-    if (planner_query_processing_info.getToStage() == QueryProcessingStage::WithMergeableState
+    if (planner_query_processing_info.isFirstStage()
+        && planner_query_processing_info.getToStage() == QueryProcessingStage::WithMergeableState
         && !aggregation_analysis_result_optional && !window_analysis_result_optional)
     {
         const auto & projection_nodes = query_node.getProjection().getNodes();

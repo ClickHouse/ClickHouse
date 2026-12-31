@@ -1,0 +1,45 @@
+-- LIMIT BY
+0	1	10
+1	2	20
+2	1	10
+3	2	20
+0	ENV1
+1	ENV2
+2	ENV1
+3	ENV2
+-- extremes
+0	1	10
+1	2	20
+2	1	10
+3	2	20
+
+0	1	10
+3	2	20
+0	ENV1
+1	ENV2
+2	ENV1
+3	ENV2
+
+0	ENV1
+3	ENV2
+-- Merge over two Distributed tables
+0	1	ENV1
+0	1	ENV1
+1	2	ENV2
+1	2	ENV2
+2	1	ENV1
+2	1	ENV1
+3	2	ENV2
+3	2	ENV2
+-- ALIAS column
+1	1
+1	2
+-- parallel replicas
+1	Q
+-- expressions the initiator can make itself
+0	a
+1	a
+2	a
+3	a
+-- shards that read with parallel replicas
+1	0
