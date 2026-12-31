@@ -1331,7 +1331,9 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
 
-    if (!no_destination)
+    if (no_destination)
+        streaming_insert_dependencies = insert_dependencies;
+    else
     {
         /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
         auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
@@ -1756,6 +1758,12 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     }
 
     return pipeline;
+}
+
+
+bool InterpreterInsertQuery::trySkipVirtualColumn(const String & virtual_column) const
+{
+    return streaming_insert_dependencies && streaming_insert_dependencies->trySkipVirtualColumn(virtual_column);
 }
 
 
