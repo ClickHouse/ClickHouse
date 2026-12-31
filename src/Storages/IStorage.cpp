@@ -68,12 +68,58 @@ void IStorage::checkAccessToReadSourcesOf(const StoragePtr & table, const Contex
         return;
 
     const auto id = table->getStorageID();
-    query_context->getAccess()->checkAnyAccessToColumns(id.database_name, id.table_name);
+    if (!table->isAnyColumnVisible(*query_context->getAccess()->getAccessRightsWithImplicit(), id))
+        query_context->checkAccess(AccessType::SELECT, id);
 
     const auto metadata = table->getInMemoryMetadataPtr(query_context, /*bypass_metadata_cache=*/ false);
     IdentifierResolver::checkAccessToTableMetadata(
         table, id, std::make_shared<StorageSnapshot>(*table, metadata), query_context);
     table->checkAccessToReadSources(query_context);
+}
+
+static bool isGrantedOnAnyColumnOf(
+    const StorageInMemoryMetadata & metadata, const AccessRights & rights, AccessType access_type, const StorageID & id)
+{
+    if (rights.isGranted(access_type, id.database_name, id.table_name))
+        return true;
+    if (!rights.isGrantedOnAnyColumn(access_type, id.database_name, id.table_name))
+        return false;
+
+    /// A grant can name a column that does not exist.
+    const auto & columns = metadata.getColumns();
+    for (const auto & column : columns)
+        if (rights.isGranted(access_type, id.database_name, id.table_name, column.name)
+            || !columns.getSubcolumnsWithExplicitGrant(rights, access_type, id.database_name, id.table_name, column.name).empty())
+            return true;
+    for (const auto & column : metadata.virtuals)
+        if (rights.isGranted(access_type, id.database_name, id.table_name, column.name))
+            return true;
+    return false;
+}
+
+bool IStorage::isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    /// The implicit `SELECT` on tables of `system` and `information_schema` does not imply `SHOW COLUMNS`.
+    return id.database_name == DatabaseCatalog::TEMPORARY_DATABASE
+        || rights.isGrantedOnAnyColumn(AccessType::SHOW_COLUMNS, id.database_name, id.table_name)
+        || rights.isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name);
+}
+
+bool IStorage::isAnyOwnColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    const auto own_metadata = IStorage::getInMemoryMetadataPtr(/*context=*/ nullptr, /*bypass_metadata_cache=*/ false);
+    return isGrantedOnAnyColumnOf(*own_metadata, rights, AccessType::SHOW_COLUMNS, id)
+        || isGrantedOnAnyColumnOf(*own_metadata, rights, AccessType::SELECT, id);
+}
+
+bool IStorage::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    const auto own_metadata = IStorage::getInMemoryMetadataPtr(/*context=*/ nullptr, /*bypass_metadata_cache=*/ false);
+    return std::ranges::any_of(own_metadata->virtuals, [&](const auto & column)
+    {
+        return rights.isGranted(AccessType::SHOW_COLUMNS, id.database_name, id.table_name, column.name)
+            || rights.isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name);
+    });
 }
 
 bool IStorage::hasSelectOnAnyColumn(const ContextPtr & context) const
@@ -82,20 +128,10 @@ bool IStorage::hasSelectOnAnyColumn(const ContextPtr & context) const
     const auto rights = context->getAccess()->getAccessRightsWithImplicit();
     if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name))
         return true;
-    if (!rights->isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name))
+    if (!rights->isGrantedOnAnyColumn(AccessType::SELECT, id.database_name, id.table_name) || !isAnyColumnVisible(*rights, id))
         return false;
-
-    /// A grant can name a column that does not exist.
     const auto metadata_snapshot = getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
-    const auto & columns = metadata_snapshot->getColumns();
-    for (const auto & column : columns)
-        if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name)
-            || !columns.getSubcolumnsWithExplicitGrant(*rights, AccessType::SELECT, id.database_name, id.table_name, column.name).empty())
-            return true;
-    for (const auto & column : metadata_snapshot->virtuals)
-        if (rights->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name))
-            return true;
-    return false;
+    return isGrantedOnAnyColumnOf(*metadata_snapshot, *rights, AccessType::SELECT, id);
 }
 
 void IStorage::checkSourceNamesCanBeTold(const ContextPtr & query_context) const

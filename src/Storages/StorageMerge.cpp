@@ -445,7 +445,7 @@ StoragePtr StorageMerge::traverseTablesUntil(F && predicate) const
 }
 
 template <typename F>
-StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate)
+StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate, bool with_external_databases)
 {
     /// One set per predicate type, i.e. per kind of walk: only the same walk on the same table is endless.
     static thread_local UnorderedSetWithMemoryTracking<const IStorage *> tables_in_walk;
@@ -453,7 +453,7 @@ StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_contex
         throwMergeTableCycle();
     SCOPE_EXIT({ if (ignore_self) tables_in_walk.erase(ignore_self); });
 
-    auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context);
+    auto database_table_iterators = database_name_or_regexp.getDatabaseIterators(query_context, with_external_databases);
 
     for (auto & iterator : database_table_iterators)
     {
@@ -475,6 +475,13 @@ StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_contex
     return {};
 }
 
+/// A view answers with the virtual columns and the processing stage of its target, so it is not asked if the user can see no column of it.
+static bool canAskForMetadata(const IStorage & table, const ContextPtr & query_context)
+{
+    return !table.as<StorageMaterializedView>()
+        || table.isAnyColumnVisible(*query_context->getAccess()->getAccessRightsWithImplicit(), table.getStorageID());
+}
+
 template <typename F>
 StoragePtr StorageMerge::traverseVisibleTablesUntil(const ContextPtr & query_context, F && predicate) const
 {
@@ -490,7 +497,7 @@ StoragePtr StorageMerge::traverseVisibleTablesUntil(const ContextPtr & query_con
             granted_show_on_all_tables = access->isGranted(AccessType::SHOW_TABLES, id.database_name);
         }
         return (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
-            && predicate(table);
+            && canAskForMetadata(*table, query_context) && predicate(table);
     });
 }
 
@@ -1075,7 +1082,8 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
             auto table = nested.get() == this ? nested : tableForRead(database, iterator->name(), nested, local_context);
             /// `ReadFromMerge::getSelectedTables` does not read a table that the user cannot see.
             if (table && table.get() != this
-                && access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name()))
+                && access->isGranted(AccessType::SHOW_TABLES, iterator->databaseName(), iterator->name())
+                && canAskForMetadata(*table, local_context))
             {
                 ++selected_table_size;
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
@@ -1157,7 +1165,7 @@ StorageMetadataHandle StorageMerge::getInMemoryMetadataPtr(ContextPtr query_cont
                 return false;
 
             const auto * view = table->as<StorageMaterializedView>();
-            return !view || view->tryGetVisibleTargetTable(query_context);
+            return !view || (canAskForMetadata(*table, query_context) && view->tryGetVisibleTargetTable(query_context));
         }))
         {
             const auto source_table_metadata = first_table->getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
@@ -3161,7 +3169,8 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                             /// Only a dotted name can be a subcolumn. Without one there is nothing to resolve, and taking the
                             /// snapshot here would refresh every data lake child before the time limit is checked between
                             /// the children in `createChildrenPlans`.
-                            if (std::ranges::any_of(columns_to_check, [](const String & column_name) { return column_name.contains('.'); }))
+                            if (canAskForMetadata(*storage, query_context)
+                                && std::ranges::any_of(columns_to_check, [](const String & column_name) { return column_name.contains('.'); }))
                             {
                                 /// A query referencing a subcolumn (e.g. `t.a` for a `Tuple` column `t`) keeps the
                                 /// subcolumn name here, but column-level grants are stored against top-level storage
@@ -3243,6 +3252,18 @@ DatabaseTablesIteratorPtr StorageMerge::DatabaseNameOrRegexp::getDatabaseIterato
     return database->getTablesIterator(local_context, table_name_match);
 }
 
+bool StorageMerge::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    if (IStorage::isAnyVirtualColumnVisible(rights, id))
+        return true;
+    if (database_name_or_regexp.isDatabaseMissing())
+        return false;
+    return traverseTablesUntilImpl(getContext(), this, database_name_or_regexp, [&](const StoragePtr & table)
+    {
+        return table->isAnyVirtualColumnVisible(rights, id);
+    }, /*with_external_databases=*/ false) != nullptr;
+}
+
 void StorageMerge::checkAccessToReadSources(const ContextPtr & query_context) const
 {
     checkStackSize();
@@ -3280,7 +3301,7 @@ bool StorageMerge::DatabaseNameOrRegexp::isDatabaseMissing() const
     return !database_is_regexp && !DatabaseCatalog::instance().isDatabaseExist(source_database_name_or_regexp);
 }
 
-StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDatabaseIterators(ContextPtr local_context) const
+StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDatabaseIterators(ContextPtr local_context, bool with_external_databases) const
 {
     try
     {
@@ -3298,7 +3319,8 @@ StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDat
     {
         /// database_name argument is not a regexp
         checkAccessToDatabase(local_context);
-        database_table_iterators.emplace_back(getDatabaseIterator(source_database_name_or_regexp, local_context));
+        if (with_external_databases || !DatabaseCatalog::instance().getDatabase(source_database_name_or_regexp)->isExternal())
+            database_table_iterators.emplace_back(getDatabaseIterator(source_database_name_or_regexp, local_context));
     }
     else
     {
@@ -3311,7 +3333,7 @@ StorageMerge::DatabaseTablesIterators StorageMerge::DatabaseNameOrRegexp::getDat
             if (db.first == DatabaseCatalog::TEMPORARY_DATABASE)
                 continue;
 
-            if (source_database_regexp->match(db.first))
+            if (source_database_regexp->match(db.first) && (with_external_databases || !db.second->isExternal()))
                 database_table_iterators.emplace_back(getDatabaseIterator(db.first, local_context));
         }
     }

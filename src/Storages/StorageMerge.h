@@ -61,6 +61,7 @@ public:
     bool supportsTruncate() const override { return false; }
 
     void checkAccessToReadSources(const ContextPtr & query_context) const override;
+    bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const override;
     void checkInsertIsAllowed(ContextPtr query_context) const override { database_name_or_regexp.checkAccessToDatabase(query_context); }
 
     /// The check is delayed to the read method. It checks the support of the tables used.
@@ -152,7 +153,7 @@ private:
 
         [[nodiscard]] DatabaseTablesIteratorPtr getDatabaseIterator(const String & database_name, ContextPtr context) const;
 
-        [[nodiscard]] DatabaseTablesIterators getDatabaseIterators(ContextPtr context) const;
+        [[nodiscard]] DatabaseTablesIterators getDatabaseIterators(ContextPtr context, bool with_external_databases = true) const;
 
         /// Checks only a database given by its name. The databases that a regexp matches are checked table by table.
         void checkAccessToDatabase(const ContextPtr & context) const;
@@ -186,7 +187,7 @@ private:
     void forEachTable(F && func) const;
 
     template <typename F>
-    static StoragePtr traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate);
+    static StoragePtr traverseTablesUntilImpl(const ContextPtr & query_context, const IStorage * ignore_self, const DatabaseNameOrRegexp & database_name_or_regexp, F && predicate, bool with_external_databases = true);
 
     /// Returns a unified column structure among multiple tables.
     static ColumnsDescription getColumnsDescriptionFromSourceTablesImpl(

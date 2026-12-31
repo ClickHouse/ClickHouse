@@ -276,9 +276,17 @@ void StorageBuffer::checkAccessToReadSources(const ContextPtr & query_context) c
     if (!destination_id)
         return;
     const auto access = query_context->getAccess();
-    if (!access->isAnyColumnVisible(destination_id.database_name, destination_id.table_name))
+    /// A read uses the columns of the destination by the names of the columns of this table.
+    const bool is_destination_hidden = !isAnyOwnColumnVisible(*access->getAccessRightsWithImplicit(), destination_id);
+    if (is_destination_hidden)
         checkSourceNamesCanBeTold(query_context);
     access->checkAnyAccessToTable(destination_id.database_name, destination_id.table_name, AccessType::SHOW_TABLES);
+    if (is_destination_hidden)
+    {
+        /// The lookup in an external database can fail with the address of its server.
+        if (const auto database = DatabaseCatalog::instance().tryGetDatabase(destination_id.database_name); database && database->isExternal())
+            query_context->checkAccess(AccessType::SELECT, destination_id);
+    }
     if (auto destination = getDestinationTable())
         checkAccessToReadSourcesOf(destination, query_context);
 }

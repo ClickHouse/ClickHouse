@@ -1565,16 +1565,28 @@ bool StorageMaterializedView::isTargetHidden(const ContextPtr & local_context) c
         access = std::make_shared<const ContextAccessWrapper>(access_control.getContextAccess(params), local_context);
     }
 
-    const auto target_id = getTargetTableId();
-    return !access->isAnyColumnVisible(target_id.database_name, target_id.table_name);
+    /// A read and a write use the columns of the target by the names of the columns of this view.
+    return !isAnyColumnVisible(*access->getAccessRightsWithImplicit(), getTargetTableId());
+}
+
+bool StorageMaterializedView::isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    return IStorage::isAnyColumnVisible(rights, id) && (isAnyOwnColumnVisible(rights, id) || isAnyVirtualColumnVisible(rights, id));
+}
+
+bool StorageMaterializedView::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    checkStackSize();
+    if (isTargetInExternalDatabase())
+        return false;
+    const auto target = DatabaseCatalog::instance().tryGetTable(getTargetTableId(), getContext());
+    return target && target->isAnyVirtualColumnVisible(rights, id);
 }
 
 void StorageMaterializedView::checkTargetIsNotHidden(const ContextPtr & local_context, const AccessFlags & access_if_hidden) const
 {
-    if (!isTargetAccessChecked(local_context))
-        return;
-    const auto target_id = getTargetTableId();
-    getContextForTarget(local_context)->getAccess()->checkAnyAccessToColumns(target_id.database_name, target_id.table_name, access_if_hidden);
+    if (isTargetHidden(local_context))
+        getContextForTarget(local_context)->checkAccess(access_if_hidden, getTargetTableId());
 }
 
 void StorageMaterializedView::checkInsertIsAllowed(ContextPtr local_context) const
@@ -1590,11 +1602,9 @@ void StorageMaterializedView::checkAccessToReadSources(const ContextPtr & local_
 
     if (isTargetAccessChecked(local_context))
     {
-        const auto context = getContextForTarget(local_context);
-        const auto target_id = getTargetTableId();
-        context->getAccess()->checkAnyAccessToColumns(target_id.database_name, target_id.table_name);
+        checkTargetIsNotHidden(local_context, AccessType::SELECT);
         if (const auto target = tryGetTargetTable())
-            checkAccessToReadSourcesOf(target, context);
+            checkAccessToReadSourcesOf(target, getContextForTarget(local_context));
     }
     else if (const auto target = tryGetTargetTable())
         target->checkAccessToReadSources(getContextForTargetSources(*target, local_context));

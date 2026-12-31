@@ -39,6 +39,7 @@ using StorageActionBlockType = size_t;
 /// `../protected/x` writes to `http://host/protected/x`.
 using PartitionedWriteAccessCheck = std::function<void(const ContextPtr & context, const String & uri)>;
 
+class AccessRights;
 class ASTCreateQuery;
 class ASTInsertQuery;
 
@@ -634,6 +635,17 @@ public:
     /// Checks that the user has any right on the names in this table's definition that a read resolves. Runs when a query binds
     /// the table, because methods without a context (`supportsPrewhere`, `isRemote`) answer from the objects behind those names.
     virtual void checkAccessToReadSources(const ContextPtr & /*context*/) const {}
+
+    /// Whether `rights` on the table `id` allow to see a column of this table. A user who sees none can neither read nor write it,
+    /// and is denied before this table is asked for metadata, which can come from another table or server.
+    /// A grant can name a column that does not exist. Only a materialized view does not count it.
+    virtual bool isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const;
+
+    /// The same for the columns in the definition of this table. `id` can be another table with columns of these names.
+    bool isAnyOwnColumnVisible(const AccessRights & rights, const StorageID & id) const;
+
+    /// The same for virtual columns. A table that takes them from another one counts only the ones of tables on this server.
+    virtual bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const;
 
     bool hasSelectOnAnyColumn(const ContextPtr & context) const;
 

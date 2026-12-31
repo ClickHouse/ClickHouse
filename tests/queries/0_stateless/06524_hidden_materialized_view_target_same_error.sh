@@ -34,6 +34,13 @@ do
         GRANT SELECT ON $own.source_$name TO $definer;
         GRANT INSERT ON $own.source_$name, SELECT, INSERT ON $own.view_$name, SELECT, INSERT ON $own.refreshable_view_$name, SELECT ON $own.view_none_$name, INSERT ON $own.alias_$name TO $reader;"
 done
+queries+="
+    CREATE TABLE alias_of_target ENGINE = Alias('$hidden', 'existing');
+    CREATE DATABASE ${hidden}_files ENGINE = Filesystem;
+    CREATE TABLE merge_of_target (x UInt8) ENGINE = Merge(REGEXP('^$hidden(_files)?\$'), '^existing\$');
+    CREATE MATERIALIZED VIEW view_over_alias TO alias_of_target SQL SECURITY NONE AS SELECT x FROM plain;
+    CREATE MATERIALIZED VIEW view_over_merge TO merge_of_target SQL SECURITY NONE AS SELECT x FROM plain;
+    GRANT SELECT(_part) ON $own.view_over_alias, SELECT(_part) ON $own.view_over_merge TO $reader;"
 ${CLICKHOUSE_CLIENT} -m -q "$queries DROP TABLE $hidden.dropped SYNC;"
 
 # The rows, or the error without the names of the tables.
@@ -86,17 +93,31 @@ section "A view without a check on its target"
 start query_result "$reader" "SELECT count() FROM view_none_existing"
 start query_result "$reader" "SELECT count() FROM view_none_dropped"
 
-section "The definer can see the name of the target, but none of its columns"
-finish
-${CLICKHOUSE_CLIENT} -q "GRANT SHOW TABLES ON $hidden.* TO $definer"
-for query in \
-    "SELECT x FROM view_%T" \
-    "EXPLAIN QUERY TREE SELECT x FROM view_%T" \
-    "SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)\$') WHERE _table = 'plain'" \
-    "INSERT INTO view_%T SELECT 1" \
-    "INSERT INTO source_%T SELECT 1"
+no_such_column='SELECT(no_such_column, `x.no_such_subcolumn`), INSERT(no_such_column), SHOW COLUMNS(no_such_column)'
+
+for right in "SHOW TABLES" "$no_such_column"
 do
-    start compare_tables "$reader" "$query" existing dropped
+    section "The definer can see the name of the target, but none of its columns: $right"
+    finish
+    ${CLICKHOUSE_CLIENT} -m -q "GRANT $right ON $hidden.existing TO $definer; GRANT $right ON $hidden.dropped TO $definer;"
+    for query in \
+        "SELECT x FROM view_%T" \
+        "SELECT _part FROM view_%T" \
+        "EXPLAIN QUERY TREE SELECT x FROM view_%T" \
+        "SELECT x FROM merge(currentDatabase(), '^(plain|view_%T)\$') WHERE _table = 'plain'" \
+        "INSERT INTO view_%T SELECT 1" \
+        "INSERT INTO source_%T SELECT 1"
+    do
+        start compare_tables "$reader" "$query" existing dropped
+    done
+done
+
+section "A right only on a virtual column, which a view, an Alias and a Merge take from another table"
+finish
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(_part) ON $hidden.existing TO $definer, $reader"
+for view in view_existing view_over_alias view_over_merge
+do
+    start results "$reader" "SELECT count(_part) FROM $view" "SELECT x FROM $view"
 done
 
 section "The definer has a right on the target"
@@ -113,6 +134,22 @@ done
 
 function server_that_does_not_answer()
 {
+    local queries_without_columns="
+        SELECT x FROM view;
+        SELECT x FROM over_view;
+        SELECT x FROM over_alias;
+        SELECT 'plain', x FROM merge('default', '^(plain|over_view|over_alias)\$') WHERE _table = 'plain';
+        SELECT x FROM as_reader_view;
+        SELECT x FROM as_reader_buffer;
+        EXPLAIN SELECT x FROM as_reader_buffer;
+        SELECT x FROM as_reader_buffer_over_table;
+        SELECT x FROM as_reader_merge;
+        INSERT INTO source SELECT 1;
+        INSERT INTO over_view SELECT 1;
+        INSERT INTO source_of_nested SELECT 1;
+        INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
+        SYSTEM REFRESH VIEW refreshable;
+        SYSTEM WAIT VIEW refreshable;"
     # This database is not created on the server, because there it breaks every other query that reads system.tables.
     local_dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.local"
     ${CLICKHOUSE_LOCAL} --path "$local_dir" --ignore-error -m -q "
@@ -150,7 +187,11 @@ function server_that_does_not_answer()
         CREATE TABLE buffer (x UInt8) ENGINE = Buffer('between', 'view', 1, 1, 1, 1, 1, 1, 1);
         CREATE VIEW as_reader_buffer DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM buffer;
         CREATE VIEW as_reader_view DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM between.view;
-        GRANT SELECT ON default.buffer TO reader;
+        CREATE TABLE buffer_over_table (x UInt8) ENGINE = Buffer('hidden', 't', 1, 1, 1, 1, 1, 1, 1);
+        CREATE VIEW as_reader_buffer_over_table DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM buffer_over_table;
+        CREATE TABLE merge_over_view (x UInt8) ENGINE = Merge('between', '^view\$');
+        CREATE VIEW as_reader_merge DEFINER = reader SQL SECURITY DEFINER AS SELECT x FROM merge_over_view;
+        GRANT SELECT ON default.buffer, SELECT ON default.buffer_over_table, SELECT ON default.merge_over_view TO reader;
         GRANT SELECT ON default.source, SELECT ON default.source_of_nested, SELECT ON default.plain TO definer;
         DROP DATABASE hidden;
         CREATE DATABASE hidden ENGINE = Remote('127.0.0.1:1', 'default', 'default', '');
@@ -193,19 +234,13 @@ function server_that_does_not_answer()
 
         SELECT 'The users can see the names, but no columns';
         GRANT SHOW TABLES ON hidden.*, SHOW TABLES ON between.* TO definer, reader;
-        SELECT x FROM view;
-        SELECT x FROM over_view;
-        SELECT x FROM over_alias;
-        SELECT 'plain', x FROM merge('default', '^(plain|over_view|over_alias)\$') WHERE _table = 'plain';
-        SELECT x FROM as_reader_view;
-        SELECT x FROM as_reader_buffer;
-        EXPLAIN SELECT x FROM as_reader_buffer;
-        INSERT INTO source SELECT 1;
-        INSERT INTO over_view SELECT 1;
-        INSERT INTO source_of_nested SELECT 1;
-        INSERT INTO source_of_nested SELECT 1 SETTINGS ignore_materialized_views_with_dropped_target_table = 1;
-        SYSTEM REFRESH VIEW refreshable;
-        SYSTEM WAIT VIEW refreshable;
+        $queries_without_columns
+
+        SELECT 'The users have rights only on columns that do not exist';
+        GRANT $no_such_column ON hidden.t TO definer, reader;
+        GRANT $no_such_column ON between.view TO definer, reader;
+        GRANT $no_such_column ON between.alias TO definer, reader;
+        $queries_without_columns
     " 2>&1 | grep -v -E '^(Received exception|$)' | sed 's/^Code.*DB::Exception: //'
     rm -rf "$local_dir"
 }
@@ -216,5 +251,6 @@ finish
 
 drop_objects "
     DROP DATABASE $hidden;
+    DROP DATABASE ${hidden}_files;
     DROP USER $definer, $reader;
 "

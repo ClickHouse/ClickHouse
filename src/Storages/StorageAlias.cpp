@@ -220,6 +220,16 @@ bool StorageAlias::isTargetTableGranted(ContextPtr query_context, AccessType acc
     return !filterColumnsGrantedThroughChain(query_context, access_type, {column_name}).empty();
 }
 
+bool StorageAlias::isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const
+{
+    checkStackSize();
+    const auto database = DatabaseCatalog::instance().tryGetDatabase(target_database);
+    if (!database || database->isExternal())
+        return false;
+    const auto target = tryGetTargetTable();
+    return target && target->isAnyVirtualColumnVisible(rights, id);
+}
+
 std::optional<IStorage::ColumnSizeByName> StorageAlias::tryGetColumnSizes(const ContextPtr & query_context) const
 {
     auto target = tryGetTargetTable();

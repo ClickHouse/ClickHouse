@@ -1420,21 +1420,6 @@ void ContextAccessWrapper::checkAnyAccessToTable(std::string_view database, std:
         checkAccess(access_if_hidden, database, table);
 }
 
-bool ContextAccessWrapper::isAnyColumnVisible(std::string_view database, std::string_view table) const
-{
-    if (database == DatabaseCatalog::TEMPORARY_DATABASE)
-        return true;
-
-    auto rights = getAccessRightsWithImplicit();
-    return rights->isGrantedOnAnyColumn(AccessType::SHOW_COLUMNS, database, table) || rights->isGrantedOnAnyColumn(AccessType::SELECT, database, table);
-}
-
-void ContextAccessWrapper::checkAnyAccessToColumns(std::string_view database, std::string_view table, const AccessFlags & access_if_hidden) const
-{
-    if (!isAnyColumnVisible(database, table))
-        checkAccess(access_if_hidden, database, table);
-}
-
 void ContextAccessWrapper::checkAnyAccessToDatabase(std::string_view database, const AccessFlags & access_if_hidden) const
 {
     if (!isDatabaseVisible(database))

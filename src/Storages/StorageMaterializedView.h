@@ -128,6 +128,8 @@ public:
     void checkInsertIsAllowed(ContextPtr local_context) const override;
 
     void checkAccessToReadSources(const ContextPtr & local_context) const override;
+    bool isAnyColumnVisible(const AccessRights & rights, const StorageID & id) const override;
+    bool isAnyVirtualColumnVisible(const AccessRights & rights, const StorageID & id) const override;
     /// False if the target does not exist or is hidden.
     bool targetReadsFromOtherTables(const ContextPtr & local_context) const;
 

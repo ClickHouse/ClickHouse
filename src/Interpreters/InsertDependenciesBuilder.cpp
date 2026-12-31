@@ -1762,7 +1762,7 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     /// The target of a view is resolved by the same identity as the `INSERT` check on it below: the definer
     /// of a `SQL SECURITY DEFINER` view, and nobody (no check) for `NONE` and for a view without `SQL SECURITY`.
     ContextPtr resolve_context = init_context;
-    bool check_target_after_lookup = false;
+    const StorageMaterializedView * check_target_after_lookup = nullptr;
     if (current != init_table_id && isView(parent))
     {
         const bool has_sql_security = metadata_snapshots.at(parent)->sql_security_type.has_value();
@@ -1773,16 +1773,16 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
         const auto & view = assert_cast<const StorageMaterializedView &>(*storages.at(parent));
         const bool skip_missing_target
             = parent != init_table_id && ignore_materialized_views_with_dropped_target_table && !view.isTargetInExternalDatabase();
-        const bool check_target = has_sql_security && !view.hasInnerTable();
-        check_target_after_lookup = check_target && skip_missing_target;
-        if (check_target && !check_target_after_lookup)
-            resolve_context->getAccess()->checkAnyAccessToColumns(current.database_name, current.table_name, AccessType::INSERT);
+        if (skip_missing_target)
+            check_target_after_lookup = &view;
+        else
+            view.checkInsertIsAllowed(resolve_context);
     }
 
     auto storage = current == init_table_id ? init_storage : DatabaseCatalog::instance().tryGetTable(current, resolve_context);
     /// Before the target is loaded or asked for its metadata, which can come from another table (e.g. of an `Alias`).
     if (check_target_after_lookup && storage && !storage->as<StorageMaterializedView>())
-        resolve_context->getAccess()->checkAnyAccessToColumns(current.database_name, current.table_name, AccessType::INSERT);
+        check_target_after_lookup->checkInsertIsAllowed(resolve_context);
     if (current != init_table_id)
         storage = resolveStorageProxyLoading(storage);
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;

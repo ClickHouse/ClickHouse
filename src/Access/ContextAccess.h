@@ -337,14 +337,8 @@ public:
     /// The same with all roles granted to the user and without the limit of the authentication method.
     bool isTableVisibleWithAllRoles(std::string_view database, std::string_view table) const;
 
-    /// Whether the user can see at least one column of the table. A user who cannot do it can neither read the table nor write to it.
-    /// Unlike the check of the columns, it needs no metadata, which can come from another table or server.
-    bool isAnyColumnVisible(std::string_view database, std::string_view table) const;
-
     /// Throws the denial of `access_if_hidden` unless the user has any right on the name.
     void checkAnyAccessToTable(std::string_view database, std::string_view table, const AccessFlags & access_if_hidden = AccessType::SELECT) const;
-    /// The same unless the user can see at least one column.
-    void checkAnyAccessToColumns(std::string_view database, std::string_view table, const AccessFlags & access_if_hidden = AccessType::SELECT) const;
     void checkAnyAccessToDatabase(std::string_view database, const AccessFlags & access_if_hidden = AccessType::SHOW_DATABASES) const;
 
     ALWAYS_INLINE void checkGrantOption(const AccessFlags & flags) const { access->checkGrantOption(context, flags); }
