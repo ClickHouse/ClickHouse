@@ -79,9 +79,28 @@ IcebergRESTCatalogWarehouseCredential IcebergRESTCatalogWarehouseCredential::fro
         credential.type = Type::Server;
         return credential;
     }
+    if (type == TYPE_STATIC_KEY)
+    {
+        /// For example, `role_arn` would be silently unused.
+        for (const auto & [key, value] : json)
+        {
+            if (key != "type" && key != "access_key_id" && key != "secret_access_key" && key != "session_token")
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential type '{}' has no field '{}'", TYPE_STATIC_KEY, key);
+        }
+        credential.type = Type::StaticKey;
+        credential.access_key_id = getRequiredString(json, "access_key_id");
+        credential.secret_access_key = getRequiredString(json, "secret_access_key");
+        credential.session_token = getOptionalString(json, "session_token");
+        return credential;
+    }
     if (type != TYPE_AWS_ROLE)
         throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Unsupported credential type '{}'. Supported types: {}, {}", type, TYPE_AWS_ROLE, TYPE_SERVER);
+            ErrorCodes::BAD_ARGUMENTS,
+            "Unsupported credential type '{}'. Supported types: {}, {}, {}",
+            type,
+            TYPE_AWS_ROLE,
+            TYPE_SERVER,
+            TYPE_STATIC_KEY);
 
     credential.role_arn = getRequiredString(json, "role_arn");
     credential.external_id = getOptionalString(json, "external_id");
@@ -95,6 +114,15 @@ Poco::JSON::Object::Ptr IcebergRESTCatalogWarehouseCredential::toJSON(bool hide_
     if (type == Type::Server)
     {
         json->set("type", TYPE_SERVER);
+        return json;
+    }
+    if (type == Type::StaticKey)
+    {
+        json->set("type", TYPE_STATIC_KEY);
+        json->set("access_key_id", hide_secrets ? HIDDEN : access_key_id);
+        json->set("secret_access_key", hide_secrets ? HIDDEN : secret_access_key);
+        if (!session_token.empty())
+            json->set("session_token", hide_secrets ? HIDDEN : session_token);
         return json;
     }
     json->set("type", TYPE_AWS_ROLE);
@@ -128,7 +156,7 @@ void IcebergRESTCatalogWarehouseDefinition::validate()
     if (!base_location.starts_with("s3://"))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'base_location' must be an s3:// URI");
 
-    if (!credential.usesServerIdentity() && credential.role_arn.empty())
+    if (credential.type == IcebergRESTCatalogWarehouseCredential::Type::AwsRole && credential.role_arn.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'role_arn' is required");
 }
 

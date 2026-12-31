@@ -24,6 +24,7 @@ public:
         String base_location_,
         KeeperIcebergRESTCatalogStorePtr store_,
         ObjectStoragePtr object_storage_,
+        /// Null if the credential of the warehouse does not support vending.
         IcebergRESTCatalog::CredentialVendorPtr credential_vendor_);
 
     /// Also the REST `prefix`.
@@ -79,10 +80,12 @@ public:
     using UpdateTablesResult = KeeperIcebergRESTCatalogStore::UpdateTablesResult;
     [[nodiscard]] UpdateTablesResult updateTables(const std::vector<TableUpdate> & updates) const;
 
+    [[nodiscard]] bool canVendCredentials() const { return credential_vendor != nullptr; }
     /// Temporary S3 credentials for the table at `location`.
     [[nodiscard]] IcebergRESTCatalog::VendedCredentials vendCredentials(const String & location, IcebergRESTCatalog::VendedAccessLevel access) const;
 
-    /// Checks that the role was assumed, then lists one key under `base_location`. This proves that the role can read the location.
+    /// Checks that there are credentials (for a role, that it was assumed), then lists one key under `base_location`.
+    /// This proves that the credentials can read the location.
     void checkStorageAccess() const;
 
 private:

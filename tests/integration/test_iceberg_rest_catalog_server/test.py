@@ -9,8 +9,10 @@ import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from urllib.parse import quote
 
+import boto3
 import pyarrow as pa
 import pytest
 import requests
@@ -1119,13 +1121,13 @@ def test_clickhouse_rest_catalog_client_location_not_a_uri(started_cluster):
 
 
 # The database takes storage keys from the catalog, because `vended_credentials` is on by default.
-def clickhouse_catalog_database_query(name, extra_settings=""):
+def clickhouse_catalog_database_query(name, extra_settings="", warehouse="my_warehouse"):
     return f"""
         DROP DATABASE IF EXISTS {name};
         SET allow_experimental_database_iceberg = 1;
         CREATE DATABASE {name}
         ENGINE = DataLakeCatalog
-        SETTINGS catalog_type = 'clickhouse', warehouse = 'my_warehouse',
+        SETTINGS catalog_type = 'clickhouse', warehouse = '{warehouse}',
             storage_endpoint = 'http://minio1:9001/{BUCKET}'{extra_settings}
         """
 
@@ -3572,3 +3574,170 @@ def test_server_vended_credentials_wrong_token(server_warehouse):
         node.exec_in_container(["bash", "-c", f"echo {WEB_IDENTITY_TOKEN} > {WEB_IDENTITY_TOKEN_FILE}"])
 
     assert "config" in load_server_table(server_warehouse, "events").json()
+
+
+def static_key_credential():
+    return {"type": "static_key", "access_key_id": sts_access_key, "secret_access_key": sts_secret_key}
+
+
+HIDDEN_STATIC_KEY_CREDENTIAL = {"type": "static_key", "access_key_id": "[HIDDEN]", "secret_access_key": "[HIDDEN]"}
+
+
+def create_static_key_warehouse(name, base_location=None, credential=None, expected_code=200):
+    body = {
+        "name": name,
+        "base_location": base_location or f"s3://{BUCKET}/{name}",
+        "credential": credential or static_key_credential(),
+    }
+    return catalog_request("POST", WAREHOUSES_URL, json=body, expected_code=expected_code)
+
+
+# STS refuses every `AssumeRole` request inside this block.
+@contextmanager
+def sts_unavailable():
+    set_sts_failure(True)
+    try:
+        yield
+    finally:
+        set_sts_failure(False)
+
+
+# A `static_key` warehouse with one namespace, `ns`.
+@pytest.fixture
+def static_key_warehouse(started_cluster):
+    name = f"static_key_{uuid.uuid4().hex[:8]}"
+    create_static_key_warehouse(name)
+    catalog_request("POST", f"/v1/{name}/namespaces", json={"namespace": ["ns"]})
+    yield name
+    for table in catalog_request("GET", server_tables_url(name)).json()["identifiers"]:
+        catalog_request("DELETE", server_tables_url(name, table["name"]), expected_code=204)
+    catalog_request("DELETE", f"/v1/{name}/namespaces/ns", expected_code=204)
+    delete_warehouse(name)
+
+
+def test_static_key_warehouse_needs_no_sts(started_cluster):
+    name = f"static_key_{uuid.uuid4().hex[:8]}"
+    expected = {"name": name, "base_location": f"s3://{BUCKET}/{name}", "credential": HIDDEN_STATIC_KEY_CREDENTIAL}
+
+    with sts_unavailable():
+        assert create_static_key_warehouse(name).json() == expected
+        assert catalog_request("GET", f"{WAREHOUSES_URL}/{name}").json() == expected
+
+        # The server writes the metadata file of a new table with the key of the warehouse.
+        catalog_request("POST", f"/v1/{name}/namespaces", json={"namespace": ["ns"]})
+        catalog_request("POST", server_tables_url(name), json={"name": "events", "schema": DEFAULT_SCHEMA})
+        assert catalog_request("GET", server_tables_url(name, "events")).json()["metadata"]["location"]
+
+    # Keeper holds the real key, so the catalog can use it after a restart.
+    assert stored_warehouse_definition(name)["credential"] == static_key_credential()
+
+    catalog_request("DELETE", server_tables_url(name, "events"), expected_code=204)
+    catalog_request("DELETE", f"/v1/{name}/namespaces/ns", expected_code=204)
+    delete_warehouse(name)
+
+
+def test_static_key_warehouse_validation(started_cluster):
+    name = f"static_key_{uuid.uuid4().hex[:8]}"
+    valid = static_key_credential()
+
+    def bad_request(credential):
+        response = create_static_key_warehouse(name, credential=credential, expected_code=400)
+        assert_error_shape(response, "BadRequestException")
+        message = response.json()["error"]["message"]
+        assert sts_secret_key not in message
+        return message
+
+    for field in ["access_key_id", "secret_access_key"]:
+        assert field in bad_request({key: value for key, value in valid.items() if key != field})
+        assert field in bad_request({**valid, field: ""})
+    # A field of another type would be silently unused.
+    assert "role_arn" in bad_request({**valid, "role_arn": CREDENTIAL["role_arn"]})
+    # The server checks the key against the location before it stores anything.
+    assert "SignatureDoesNotMatch" in bad_request({**valid, "secret_access_key": "wrong"})
+
+    assert not get_keeper().exists(f"{KEEPER_PARENT}/{name}")
+
+
+def test_static_key_warehouse_rotation(static_key_warehouse):
+    credential_url = f"{WAREHOUSES_URL}/{static_key_warehouse}/credential"
+
+    def create_table_in_warehouse(name):
+        catalog_request("POST", server_tables_url(static_key_warehouse), json={"name": name, "schema": DEFAULT_SCHEMA})
+
+    stored = stored_warehouse_definition(static_key_warehouse)
+    wrong = {**static_key_credential(), "secret_access_key": "wrong"}
+    catalog_request("PUT", credential_url, json={"credential": wrong}, expected_code=400)
+    assert stored_warehouse_definition(static_key_warehouse) == stored
+    create_table_in_warehouse("after_wrong_key")
+
+    # Temporary keys have a session token. MinIO refuses these keys without it.
+    client = boto3.client(
+        "sts",
+        endpoint_url=f"http://{cluster.minio_ip}:{cluster.minio_port}",
+        aws_access_key_id=sts_access_key,
+        aws_secret_access_key=sts_secret_key,
+        region_name="us-east-1",
+    )
+    keys = client.assume_role(RoleArn=CREDENTIAL["role_arn"], RoleSessionName="test")["Credentials"]
+    temporary = {"type": "static_key", "access_key_id": keys["AccessKeyId"], "secret_access_key": keys["SecretAccessKey"]}
+    catalog_request("PUT", credential_url, json={"credential": temporary}, expected_code=400)
+    temporary["session_token"] = keys["SessionToken"]
+    catalog_request("PUT", credential_url, json={"credential": temporary}, expected_code=204)
+    shown = catalog_request("GET", f"{WAREHOUSES_URL}/{static_key_warehouse}").json()["credential"]
+    assert shown == {**HIDDEN_STATIC_KEY_CREDENTIAL, "session_token": "[HIDDEN]"}
+    create_table_in_warehouse("with_session_token")
+
+    # The type can change in both directions. No field of the old type stays.
+    for credential in [CREDENTIAL, static_key_credential()]:
+        catalog_request("PUT", credential_url, json={"credential": credential}, expected_code=204)
+        assert stored_warehouse_definition(static_key_warehouse) == {**stored, "credential": credential}
+        create_table_in_warehouse(f"with_{credential['type']}")
+
+
+# `configs/s3.xml` sets another way to authenticate for each of these locations. The key of the warehouse wins.
+@pytest.mark.parametrize("server_setting", ["role_arn", "no_sign_request", "session_token"])
+def test_static_key_warehouse_ignores_server_s3_auth(started_cluster, server_setting):
+    name = f"static_key_{uuid.uuid4().hex[:8]}"
+    with sts_unavailable():
+        create_static_key_warehouse(name, base_location=f"s3://{BUCKET}/static_key_{server_setting}/{name}")
+    delete_warehouse(name)
+
+
+# The key of the warehouse gives access to every table and has no expiration time, so the catalog does not hand it out.
+def test_static_key_warehouse_vends_no_credentials(static_key_warehouse):
+    body = {"name": "events", "schema": DEFAULT_SCHEMA}
+    url = server_tables_url(static_key_warehouse)
+
+    # PyIceberg sends the header by default. A client with its own keys must be able to use the table.
+    created = catalog_request("POST", url, json=body, headers=VENDING_HEADERS)
+    loaded = catalog_request("GET", f"{url}/events", headers=VENDING_HEADERS)
+    for response in [created, loaded]:
+        assert_no_credentials(response.json())
+        assert sts_access_key not in response.text
+        assert sts_secret_key not in response.text
+
+    # This request asks for nothing but credentials.
+    response = catalog_request("GET", f"{url}/events/credentials", expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert "static_key" in response.json()["error"]["message"]
+    assert sts_secret_key not in response.text
+
+
+def test_static_key_warehouse_clickhouse_insert(static_key_warehouse):
+    catalog_request("POST", server_tables_url(static_key_warehouse), json={"name": "events", "schema": DEFAULT_SCHEMA})
+    db = "ch_static_key_warehouse_db"
+    table = f"{db}.`ns.events`"
+    client_keys = f"""
+        , vended_credentials = 0,
+        aws_access_key_id = '{minio_access_key}',
+        aws_secret_access_key = '{minio_secret_key}'
+    """
+
+    node.query(clickhouse_catalog_database_query(db, client_keys, warehouse=static_key_warehouse))
+    try:
+        # The catalog writes the metadata file of the commit with the key of the warehouse.
+        with sts_unavailable():
+            node.query(f"INSERT INTO {table} SETTINGS allow_insert_into_iceberg = 1 VALUES (1, 'a'), (2, 'b')")
+            assert node.query(f"SELECT id, name FROM {table} ORDER BY id") == "1\ta\n2\tb\n"
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db}")

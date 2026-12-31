@@ -1056,7 +1056,9 @@ std::optional<VendedCredentials> IcebergRESTCatalogService::vendCredentialsIfReq
     const String & location,
     VendedAccessLevel access) const
 {
-    if (!request.vend_credentials)
+    /// The header only says what the client supports. By the spec, the server may give no credentials.
+    /// PyIceberg always sends it, even when it has its own keys.
+    if (!request.vend_credentials || !request.warehouse.canVendCredentials())
         return std::nullopt;
     return vendCredentials(request, ns, table, location, access);
 }
