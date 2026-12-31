@@ -614,9 +614,17 @@ FunctionCast::WrapperType FunctionCast::createAggregateFunctionWrapper(
 
     if (cast_type == CastType::accurateOrNull && requested_result_is_nullable)
         return createToNullableColumnWrapper();
-    else
-        throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
-            from_type_untyped->getName(), to_type->getName());
+
+    /// The state version is ignored here: a difference in the version alone is converted above.
+    const auto * from_type = checkAndGetDataType<DataTypeAggregateFunction>(from_type_untyped.get());
+    if (from_type && from_type->getNameWithoutVersion() == to_type->getNameWithoutVersion())
+        throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+            "Conversion from {} to {} is not supported: the source states are {}, the target states are {}",
+            from_type->getName(), to_type->getName(),
+            from_type->getFunction()->getNormalizedStateType()->getName(), to_type->getFunction()->getNormalizedStateType()->getName());
+
+    throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Conversion from {} to {} is not supported",
+        from_type_untyped->getName(), to_type->getName());
 }
 
 namespace

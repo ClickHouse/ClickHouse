@@ -29,6 +29,27 @@ FROM remote('127.0.0.{1,2}', view(SELECT 128 AS x)) AS t1
 FULL JOIN (SELECT 2147483646 AS id) AS t2 USING (id)
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, prefer_localhost_replica = 0; -- { serverError CANNOT_CONVERT_TYPE }
 
+-- The names of the two types do not show the difference, so the message has the types of the states too.
+-- The names for `uniq` can differ in the state version, which is not the reason either.
+WITH x AS id
+SELECT max(x)
+FROM remote('127.0.0.{1,2}', view(SELECT 128 AS x)) AS t1
+FULL JOIN (SELECT 2147483646 AS id) AS t2 USING (id)
+SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, prefer_localhost_replica = 0, log_comment = '06564_message'; -- { serverError CANNOT_CONVERT_TYPE }
+
+WITH x AS id
+SELECT uniq(x)
+FROM remote('127.0.0.{1,2}', view(SELECT 128 AS x)) AS t1
+FULL JOIN (SELECT 2147483646 AS id) AS t2 USING (id)
+SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, prefer_localhost_replica = 0, log_comment = '06564_message'; -- { serverError CANNOT_CONVERT_TYPE }
+
+SYSTEM FLUSH LOGS query_log;
+SELECT extract(exception, 'the source states are .*, the target states are \\w+\\([^()]+\\)') AS message
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND log_comment = '06564_message'
+    AND is_initial_query AND exception_code != 0
+ORDER BY message;
+
 DROP TABLE b_alias;
 DROP TABLE d_alias;
 DROP TABLE t_alias;
