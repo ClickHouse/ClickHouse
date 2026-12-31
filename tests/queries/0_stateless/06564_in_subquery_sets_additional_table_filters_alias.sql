@@ -4,6 +4,8 @@
 
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS t_src;
+DROP TABLE IF EXISTS l;
+DROP TABLE IF EXISTS r;
 
 CREATE TABLE t (n UInt64) ENGINE = MergeTree ORDER BY n;
 CREATE TABLE t_src (n UInt64) ENGINE = MergeTree ORDER BY n;
@@ -63,6 +65,24 @@ SELECT count() FROM (EXPLAIN SELECT n IN (SELECT n FROM t AS a), n IN (SELECT n 
 SELECT count() FROM (EXPLAIN SELECT n IN (SELECT n FROM t AS a), n IN (SELECT n FROM t AS b) FROM t
     SETTINGS enable_parallel_replicas = 0, additional_table_filters = {'a': 'n = 1', 'b': 'n > 2'}) WHERE explain ILIKE '%CreatingSet %';
 
+CREATE TABLE l (n UInt64) ENGINE = ReplacingMergeTree ORDER BY n;
+CREATE TABLE r (n UInt64, v UInt64) ENGINE = ReplacingMergeTree(v) ORDER BY n;
+SYSTEM STOP MERGES r;
+INSERT INTO l VALUES (1);
+INSERT INTO r VALUES (1, 1);
+INSERT INTO r VALUES (1, 2);
+
+SELECT 'FINAL of a joined table: from the setting, explicit, none';
+SELECT count() FROM l FINAL LEFT JOIN r AS a ON l.n = a.n SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1;
+SELECT count() FROM l FINAL LEFT JOIN r AS a FINAL ON l.n = a.n;
+SELECT count() FROM l FINAL LEFT JOIN r AS a ON l.n = a.n;
+
+SELECT 'IN over a remote table, both orders';
+SELECT arraySort(groupArray(n)) FROM t
+WHERE n IN (SELECT n FROM remote('127.0.0.{1,2}', currentDatabase(), t) AS a) OR n IN (SELECT n FROM remote('127.0.0.{1,2}', currentDatabase(), t) AS b);
+SELECT arraySort(groupArray(n)) FROM t
+WHERE n IN (SELECT n FROM remote('127.0.0.{1,2}', currentDatabase(), t) AS b) OR n IN (SELECT n FROM remote('127.0.0.{1,2}', currentDatabase(), t) AS a);
+
 -- The shards see only the unique aliases of the tables and return one column for both expressions, so they stay equal here.
 SELECT n, n IN (SELECT n FROM t AS a) AS x, n IN (SELECT n FROM t AS b) AS y
 FROM remote('127.0.0.{1,2}', currentDatabase(), t) ORDER BY n FORMAT Null;
@@ -71,3 +91,5 @@ FROM remote('127.0.0.{1,2}', currentDatabase(), t) ORDER BY n FORMAT Null;
 
 DROP TABLE t;
 DROP TABLE t_src;
+DROP TABLE l;
+DROP TABLE r;

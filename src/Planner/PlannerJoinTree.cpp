@@ -2368,10 +2368,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         if (max_streams == 0)
             max_streams = 1;
 
-        if (table_node)
-            table_expression_query_info.table_expression_modifiers = table_node->getTableExpressionModifiers();
-        else
-            table_expression_query_info.table_expression_modifiers = table_function_node->getTableExpressionModifiers();
+        auto & modifiers = table_expression_query_info.table_expression_modifiers;
+        modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
+
+        /// The filter only tells tree nodes apart. For the storages, a table without other modifiers has none (see `SelectQueryInfo::isFinal`).
+        if (modifiers && !modifiers->getFilterSelectedByAlias().empty())
+        {
+            modifiers->setFilterSelectedByAlias({});
+            if (*modifiers == TableExpressionModifiers{})
+                modifiers.reset();
+        }
 
         bool need_rewrite_query_with_final = storage->needRewriteQueryWithFinal(table_expression_data.getColumnNames());
         if (need_rewrite_query_with_final)

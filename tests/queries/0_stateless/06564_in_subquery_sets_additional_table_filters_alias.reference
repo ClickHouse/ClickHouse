@@ -27,3 +27,10 @@ number of sets: no filters, equal filters, different filters
 1
 1
 2
+FINAL of a joined table: from the setting, explicit, none
+1
+1
+2
+IN over a remote table, both orders
+[1,3,4]
+[1,3,4]

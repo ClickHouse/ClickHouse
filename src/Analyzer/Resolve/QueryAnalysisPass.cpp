@@ -77,12 +77,23 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (node->as<QueryNode>() || node->as<UnionNode>())
-            enclosing_queries.push_back(node);
-        else if (auto * table_node = node->as<TableNode>())
-            recordFilter(*table_node);
-        else if (auto * table_function_node = node->as<TableFunctionNode>())
-            recordFilter(*table_function_node);
+        const auto * query_node = node->as<QueryNode>();
+        if (!query_node && !node->as<UnionNode>())
+            return;
+
+        /// Before `push_back`: only the queries around this one compare it or use its hash in names.
+        if (query_node)
+        {
+            for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+            {
+                if (auto * table_node = table_expression->as<TableNode>())
+                    recordFilter(*table_node);
+                else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
+                    recordFilter(*table_function_node);
+            }
+        }
+
+        enclosing_queries.push_back(node);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
