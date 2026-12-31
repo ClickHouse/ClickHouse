@@ -22,7 +22,7 @@ for VARIANT in null negative absent dangling; do
         CREATE TABLE ${TABLE} (a Int32, v Int32)
         ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')
         PARTITION BY (a)
-        SETTINGS allow_experimental_iceberg_compaction = 1, iceberg_compaction_delay_bias = 86400
+        SETTINGS allow_iceberg_compaction = 1, iceberg_compaction_delay_bias = 86400
     "
 
     ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_cache=0 \
@@ -55,7 +55,7 @@ PY
     ${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --send_logs_level=fatal --query "ATTACH TABLE ${TABLE}"
 
     if [[ "${VARIANT}" == "dangling" ]]; then
-        ERR=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --allow_experimental_iceberg_compaction=1 \
+        ERR=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --allow_iceberg_compaction=1 \
             --query "OPTIMIZE TABLE ${TABLE}" 2>&1)
         STATUS=$?
         after=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --query "SELECT count() FROM ${TABLE}" 2>&1)
@@ -68,7 +68,7 @@ PY
     else
         before=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --query "SELECT count() FROM ${TABLE}")
         # The skip is logged at `information`.
-        ERR=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --allow_experimental_iceberg_compaction=1 \
+        ERR=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --allow_iceberg_compaction=1 \
             --send_logs_level=information --query "OPTIMIZE TABLE ${TABLE}" 2>&1)
         STATUS=$?
         after=$(${CLICKHOUSE_CLIENT} --use_iceberg_metadata_files_cache=0 --query "SELECT count() FROM ${TABLE}")

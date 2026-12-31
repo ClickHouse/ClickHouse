@@ -690,8 +690,7 @@ bool IcebergMetadata::optimize(
     const Int64 current_snapshot_id = !metadata_object->has(f_current_snapshot_id) || metadata_object->isNull(f_current_snapshot_id)
         ? -1
         : metadata_object->getValue<Int64>(f_current_snapshot_id);
-    /// A rewrite republishes a snapshot chain built from append history, so on a table without a
-    /// current snapshot it would resurrect the rows that `SELECT` reads as gone.
+    /// Without a current snapshot the table reads as empty, whatever older snapshots it still lists.
     if (current_snapshot_id < 0)
     {
         LOG_INFO(log, "No current snapshot found, skipping compaction");
@@ -1543,7 +1542,6 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
 
 IcebergMetadata::IcebergHistory IcebergMetadata::getHistoryImpl(Poco::JSON::Object::Ptr metadata_object) const
 {
-
     /// History
     std::vector<Iceberg::IcebergHistoryRecord> iceberg_history;
 
