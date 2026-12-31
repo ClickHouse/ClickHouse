@@ -1189,7 +1189,6 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
                                         s3_settings->request_settings, read_settings_to_use,
                                         /*use_external_buffer=*/false, /*offset=*/0, /*read_until_position=*/0,
                                         /*restricted_seek=*/false, /*file_size=*/std::nullopt,
-                                        s3_storage->getCredentialsRefreshCallback(),
                                         /*blob_storage_log=*/nullptr, /*expected_etag=*/object_from.etag);
                                 },
                                 /*object_metadata=*/destination_metadata,

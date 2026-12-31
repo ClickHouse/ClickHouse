@@ -940,7 +940,7 @@ void S3ObjectStorage::copyObject( // NOLINT
                     current_client, src_bucket, src_key, source_version_id,
                     settings_ptr->request_settings, read_settings_to_use,
                     /*use_external_buffer=*/false, /*offset=*/0, /*read_until_position=*/0, /*restricted_seek=*/false,
-                    /*file_size=*/std::nullopt, credentials_refresh_callback,
+                    /*file_size=*/std::nullopt,
                     /*blob_storage_log=*/nullptr, /*expected_etag=*/source_if_match);
             },
             object_to_attributes,
