@@ -10,6 +10,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Storages/KeyDescription.h>
 #include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
@@ -177,6 +178,15 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         /* distributed_processing */ false,
         partition_by,
         order_by);
+
+    /// Without a partition strategy nothing else analyzes `PARTITION BY`, and a later `ALTER` fails on an invalid one.
+    /// A refreshable view re-creates its target from the stored definition, which is not a new one.
+    if (partition_by && !configuration->partition_strategy && !configuration->isDataLakeConfiguration()
+        && args.mode == LoadingStrictnessLevel::CREATE && !configuration->is_replayed_definition && !context->getParentTable())
+    {
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
+        KeyDescription::getKeyFromAST(partition_by, metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+    }
 
     if (configuration->isDataLakeConfiguration() && args.storage_def->settings)
     {
