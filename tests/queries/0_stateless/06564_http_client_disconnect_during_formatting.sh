@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 URL="${CLICKHOUSE_URL}&enable_http_compression=1&send_progress_in_http_headers=1&http_headers_progress_interval_ms=1"
 URL="${URL}&max_threads=4&output_format_parallel_formatting=0"
-URL="${URL}&http_response_buffer_size=0&max_execution_time=30"
+URL="${URL}&http_response_buffer_size=0&max_rows_to_read=0&max_execution_time=30"
 
 # One small block that is formatted to 2 GB of text, and an endless source that reports progress meanwhile.
 ${CLICKHOUSE_CURL} -sS --max-time 0.5 -H 'Accept-Encoding: zstd' "${URL}&http_wait_end_of_query=0&query_id=${CLICKHOUSE_DATABASE}_format" -d "
@@ -27,7 +27,7 @@ for _ in {1..90}
 do
     ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
     result=$(${CLICKHOUSE_CLIENT} -q "
-        SELECT replaceOne(query_id, currentDatabase(), 'query'), type
+        SELECT replaceOne(query_id, currentDatabase(), 'query'), type, errorCodeToName(exception_code)
         FROM system.query_log
         WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart'
             AND query_id IN (currentDatabase() || '_format', currentDatabase() || '_exception')
