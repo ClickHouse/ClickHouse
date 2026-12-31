@@ -31,6 +31,7 @@ function interrupt_export()
     echo "$name: client exited with $?"
     echo "$name: temporary files left: $(find "$CLICKHOUSE_TMP" -name "tmp_*.${file}" | wc -l)"
     echo "$name: first line: $(head -n 1 "${CLICKHOUSE_TMP}/${file}")"
+    echo "$name: has all 100 rows: $(( $(wc -l < "${CLICKHOUSE_TMP}/${file}") == 100 ))"
     rm -f "${CLICKHOUSE_TMP}/${file}"
 }
 
