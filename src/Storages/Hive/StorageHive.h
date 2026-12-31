@@ -36,6 +36,7 @@ public:
         const String & comment_,
         const ASTPtr & partition_by_ast_,
         std::unique_ptr<HiveSettings> storage_settings_,
+        bool use_query_settings_for_partition_values_,
         ContextPtr context_);
 
     String getName() const override { return "Hive"; }
@@ -154,6 +155,9 @@ private:
     ExpressionActionsPtr hivefile_minmax_idx_expr;
 
     std::shared_ptr<HiveSettings> storage_settings;
+
+    /// Queries to a persistent table must not read different values from one partition because of their settings.
+    const bool use_query_settings_for_partition_values;
 
     LoggerPtr log = getLogger("StorageHive");
 };

@@ -424,6 +424,7 @@ StorageHive::StorageHive(
     const String & comment_,
     const ASTPtr & partition_by_ast_,
     std::unique_ptr<HiveSettings> storage_settings_,
+    bool use_query_settings_for_partition_values_,
     ContextPtr context_)
     : IStorage(table_id_)
     , WithContext(context_->getGlobalContext())
@@ -432,6 +433,7 @@ StorageHive::StorageHive(
     , hive_table(hive_table_)
     , partition_by_ast(partition_by_ast_)
     , storage_settings(std::move(storage_settings_))
+    , use_query_settings_for_partition_values(use_query_settings_for_partition_values_)
 {
     /// Check hive metastore url.
     getContext()->getRemoteHostFilter().checkURL(parseURI(hive_metastore_url));
@@ -625,17 +627,15 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
     writeString("\n", wb);
 
     ReadBufferFromString buffer(wb.str());
-    /// The CSV row is built above, so the CSV settings of the query do not apply to it.
-    FormatSettings format_settings = getFormatSettings(context_);
-    format_settings.csv = getFormatSettings(getContext()).csv;
+    ContextPtr context = use_query_settings_for_partition_values ? context_ : getContext();
     auto format = FormatFactory::instance().getInput(
         "CSV",
         buffer,
         partition_key_expr->getSampleBlock(),
-        context_,
-        context_->getSettingsRef()[Setting::max_block_size],
-        format_settings,
-        FormatParserSharedResources::singleThreaded(context_->getSettingsRef()));
+        context,
+        context->getSettingsRef()[Setting::max_block_size],
+        std::nullopt,
+        FormatParserSharedResources::singleThreaded(context->getSettingsRef()));
     auto pipeline = QueryPipeline(std::move(format));
     auto reader = std::make_unique<PullingPipelineExecutor>(pipeline);
     Block block;
@@ -1145,6 +1145,7 @@ void registerStorageHive(StorageFactory & factory)
                 args.comment,
                 partition_by->ptr(),
                 std::move(hive_settings),
+                /*use_query_settings_for_partition_values_=*/ false,
                 args.getContext());
         },
         SecretArgumentsSpec{},

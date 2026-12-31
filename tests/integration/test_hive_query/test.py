@@ -37,6 +37,7 @@ def started_cluster():
             main_configs=["configs/config.xml"],
             extra_configs=["configs/hdfs-site.xml"],
             with_hive=True,
+            stay_alive=True,
         )
 
         logging.info("Starting cluster ...")
@@ -351,6 +352,37 @@ def test_hive_table_function_uses_query_format_settings(started_cluster):
         ).strip()
         == "4"
     )
+
+
+def test_hive_persistent_table_ignores_query_format_settings(started_cluster):
+    # These settings parse the partition value `true` as `false`.
+    swap_bool = " SETTINGS bool_true_representation = 'yes', bool_false_representation = 'true'"
+    columns = "id Nullable(String), score Nullable(Int32), flag Bool"
+    demo_flag = f"hive('thrift://hivetest:9083', 'test', 'demo_flag', '{columns}', 'flag')"
+    node = started_cluster.instances["h0_0_0"]
+
+    assert query_with_retry(node, f"SELECT count() FROM {demo_flag}").strip() == "1"
+
+    for definition in (
+        f"({columns}) ENGINE = Hive('thrift://hivetest:9083', 'test', 'demo_flag') PARTITION BY(flag)",
+        f"AS {demo_flag}",
+    ):
+        node.query("DROP TABLE IF EXISTS default.hive_flag")
+        node.query(f"CREATE TABLE default.hive_flag {definition}")
+        for settings in ("", swap_bool):
+            assert (
+                node.query(f"SELECT id, toUInt8(flag) FROM default.hive_flag WHERE flag{settings}")
+                == "a\t1\n"
+            )
+
+    # The server loads the table with a temporary context.
+    node.restart_clickhouse()
+    assert node.query(f"SELECT id, toUInt8(flag) FROM default.hive_flag{swap_bool}") == "a\t1\n"
+
+    # The table function reads the same partition with the settings of the query.
+    assert node.query(f"SELECT id, toUInt8(flag) FROM {demo_flag}{swap_bool}") == "a\t0\n"
+
+    node.query("DROP TABLE default.hive_flag")
 
 
 def test_hive_table_function_in_view_if_permitted(started_cluster):

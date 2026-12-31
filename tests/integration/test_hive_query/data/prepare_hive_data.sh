@@ -63,3 +63,7 @@ run_hive "set hive.exec.dynamic.partition.mode=nonstrict; insert into test.demo 
 run_hive "drop table if exists test.demo_orc; create table test.demo_orc(id string, score int) PARTITIONED BY(day string) ROW FORMAT SERDE 'org.apache.hadoop.hive.ql.io.orc.OrcSerde' STORED AS INPUTFORMAT 'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat' OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat'"
 run_hive "insert into test.demo_orc partition(day='2021-11-01') values ('a', 1), ('b', 2)"
 run_hive "insert into test.demo_orc partition(day='2021-11-01') values ('c', 10), ('d', 11)"
+
+# Partition value `true`, which a query can read as `false` through a format setting.
+run_hive "drop table if exists test.demo_flag; create table test.demo_flag(id string, score int) PARTITIONED BY(flag string) ROW FORMAT SERDE 'org.apache.hadoop.hive.ql.io.orc.OrcSerde' STORED AS INPUTFORMAT 'org.apache.hadoop.hive.ql.io.orc.OrcInputFormat' OUTPUTFORMAT 'org.apache.hadoop.hive.ql.io.orc.OrcOutputFormat'"
+run_hive "insert into test.demo_flag partition(flag='true') values ('a', 1)"
