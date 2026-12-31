@@ -901,9 +901,9 @@ void StorageMaterializedView::checkDependentViewsInsertIsAllowed(const StoragePt
             }
 
             /// Each view that writes into an `Alias` starts an insert of its own into the target of the `Alias`.
-            if (const auto * alias = dynamic_cast<const StorageAlias *>(destination.get()))
+            if (const auto * alias = dynamic_cast<const StorageAlias *>(destination.get()); alias && !ignore_write_errors)
             {
-                if (auto alias_target = alias->tryGetTargetTable(); alias_target && !ignore_write_errors)
+                if (auto alias_target = alias->tryGetTargetTable())
                     alias_inserts.push_back({alias_target, destination_context});
             }
 

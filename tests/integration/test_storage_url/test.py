@@ -1919,6 +1919,33 @@ def test_async_insert_into_iceberg_table_with_forbidden_header():
         node1.query("SYSTEM RELOAD CONFIG")
 
 
+def test_async_insert_ignores_view_into_alias_of_unreadable_file():
+    # Both insert modes skip a view behind an `Alias` whose target cannot be resolved.
+    # This is not a stateless test, since such a target fails every scan of `system.tables` on the server.
+    path = "/var/lib/clickhouse/user_files/alias_target.jsonl"
+
+    def write_target(content):
+        node1.exec_in_container(["bash", "-c", f"echo '{content}' > {path}"])
+
+    try:
+        write_target('{"id": 1}')
+        node1.query("CREATE DATABASE alias_files ENGINE = URL('file://')")
+        node1.query("CREATE TABLE alias_source (id Int32) ENGINE = Memory")
+        node1.query(f"CREATE TABLE alias_target ENGINE = Alias('alias_files', '{path}')")
+        node1.query("CREATE MATERIALIZED VIEW alias_view TO alias_target AS SELECT id FROM alias_source")
+        write_target("not json")
+        for async_insert in [0, 1]:
+            settings = {"async_insert": async_insert, "wait_for_async_insert": 1, "materialized_views_ignore_errors": 1}
+            node1.query("INSERT INTO alias_source VALUES (1)", settings=settings)
+        assert node1.query("SELECT count() FROM alias_source") == "2\n"
+    finally:
+        write_target('{"id": 1}')
+        for table in ["alias_view", "alias_target", "alias_source"]:
+            node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        node1.query("DROP DATABASE IF EXISTS alias_files")
+        node1.exec_in_container(["rm", "-f", path])
+
+
 DELTA_REGION_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_delta_region.xml"
 SERVER_CREDENTIALS_CONFIG_PATH = "/etc/clickhouse-server/users.d/s3_server_credentials.xml"
 
