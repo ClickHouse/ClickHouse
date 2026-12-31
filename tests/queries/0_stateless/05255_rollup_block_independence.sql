@@ -7,7 +7,7 @@
 -- today's merge.
 
 -- The settings every run shares are set once below, so that each query carries only what makes it
--- the case it is and the two arms of a comparison can be seen to differ only in how their input is
+-- the case it is and the two sides of a comparison can be seen to differ only in how their input is
 -- split. The large `max_bytes_before_external_group_by` is one of them and must stay non-zero:
 -- two-level aggregation, which is what splits the input of a single reading stream into several
 -- blocks, is only offered to a query that may spill. The limit itself is far above anything 30000
@@ -43,10 +43,12 @@ INSERT INTO rollup_partitioned SELECT number % 8, number % 11, number FROM numbe
 -- per-query one below decides whether the input is split, and the concurrent-read limits so that
 -- how many threads read a table is decided by its part count alone, on any disk. The one-block runs
 -- use one thread: several threads reading the eight-part table would aggregate its partitions
--- independently, or adaptively, and either way hand the rollup more than one block. The test
--- profile sets `max_rows_to_group_by`, and any such limit stops partitions being aggregated
--- independently, so it is reset.
+-- independently and hand the rollup more than one block. The test profile sets
+-- `max_rows_to_group_by`, and any such limit stops partitions being aggregated independently, so it
+-- is reset. The adaptive GROUP BY, which is on by default, hands over a small result as one block
+-- whatever the two-level threshold is, so it is off here and only the runs that test it turn it on.
 SET max_threads = 4;
+SET enable_adaptive_aggregator = 0;
 SET enable_parallel_replicas = 0;
 SET max_rows_to_group_by = 0;
 SET max_bytes_before_external_group_by = 1000000000;
@@ -140,22 +142,21 @@ SELECT 'many blocks = one block, independently aggregated partitions', (
         SETTINGS max_threads = 1, max_block_size = 1000000, group_by_two_level_threshold = 0)
 ) SETTINGS allow_aggregate_partitions_independently = 1;
 
--- The adaptive GROUP BY, which is on by default, is a second way to produce an input whose group
--- keys each land in one block only: every thread stops growing its own table at
--- `adaptive_aggregator_freeze_threshold` keys and the keys it sees afterwards are aggregated once
--- during the merge instead. It needs several reading threads, so this is the eight-part table, and
--- grouping by `v` makes almost every key distinct so that the algorithm does not hand the threads
--- back to the ordinary one for a stream of repeats.
+-- The adaptive GROUP BY is a second way to produce an input whose group keys each land in one block
+-- only: every thread stops growing its own table at `adaptive_aggregator_freeze_threshold` keys and
+-- the keys it sees afterwards are aggregated once during the merge instead. The eight-part table is
+-- read by several threads, so there are several such tables to merge, and grouping by `v` makes
+-- almost every key distinct so that the algorithm does not hand the threads back to the ordinary
+-- one for a stream of repeats.
 SELECT 'many blocks = one block, adaptive aggregation', (
     SELECT sum(cityHash64(toString((v, a, s, n)))) FROM (
         SELECT v, a, sum(v) AS s, count() AS n FROM rollup_partitioned GROUP BY v, a WITH ROLLUP
-        SETTINGS adaptive_aggregator_freeze_threshold = 0,
+        SETTINGS enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 0,
                  max_block_size = 100, group_by_two_level_threshold = 1)
 ) = (
     SELECT sum(cityHash64(toString((v, a, s, n)))) FROM (
         SELECT v, a, sum(v) AS s, count() AS n FROM rollup_partitioned GROUP BY v, a WITH ROLLUP
-        SETTINGS adaptive_aggregator_freeze_threshold = 0,
-                 max_threads = 1, max_block_size = 1000000, group_by_two_level_threshold = 0)
+        SETTINGS max_threads = 1, max_block_size = 1000000, group_by_two_level_threshold = 0)
 ) SETTINGS allow_aggregate_partitions_independently = 0;
 
 SELECT 'rollup with totals, two keys', a, b, sum(v) FROM rollup_blocks
@@ -205,7 +206,7 @@ FORMAT Null;
 SELECT v, a, sum(v) FROM rollup_partitioned GROUP BY v, a WITH ROLLUP
 SETTINGS log_comment = '05255-skip-6-sum-int64-adaptive', log_queries = 1,
          allow_aggregate_partitions_independently = 0,
-         adaptive_aggregator_freeze_threshold = 0,
+         enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 0,
          max_block_size = 100, group_by_two_level_threshold = 1
 FORMAT Null;
 
