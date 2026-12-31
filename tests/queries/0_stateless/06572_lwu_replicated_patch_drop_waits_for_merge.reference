@@ -1,0 +1,8 @@
+patch dropped on t_r1: 1
+DROP_PART
+MERGE_PARTS
+1	999
+2	200
+1	999
+2	200
+0
