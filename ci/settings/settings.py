@@ -85,7 +85,6 @@ EVENT_FEED_S3_PATH = "clickhouse-test-reports-private/slack_feed"
 
 # SSM parameter with the Slack bot token for CI notifications (`Slack` poster).
 SECRET_SLACK_BOT_TOKEN = "praktika_slack_app_token"
-CLOUD_INFRASTRUCTURE_CONFIG_PATH = "./ci/infrastructure/projects.py"
 
 # Report viewer page kept outside the vendored ci/praktika so this copy can
 # diverge from praktika's and is not clobbered by framework syncs.
