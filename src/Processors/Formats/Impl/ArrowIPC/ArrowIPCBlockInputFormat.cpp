@@ -1896,9 +1896,11 @@ Chunk ArrowIPC::buildChunk(
                     {
                         for (auto & choice : shared_choices | std::views::reverse)
                         {
-                            if (++choice.index < choice.count)
+                            ++choice.index;
+                            if (choice.index < choice.count)
                             {
-                                if (++shared_combinations > max_shared_combinations)
+                                ++shared_combinations;
+                                if (shared_combinations > max_shared_combinations)
                                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                         "Cannot resolve the map key lookup {}: the columns requested with the same "
                                         "case-insensitive names and different types make more than {} combinations of types "
