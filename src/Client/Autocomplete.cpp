@@ -568,10 +568,11 @@ bool Autocomplete::fetch(
     /// The server can take a while to answer if its query log is large. If `must_stop` is true in the
     /// meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
     /// connection is not just closed in the middle of the query: the server reports that as an error
-    /// in its log, while a query cancelled by its client is not an error for it. A server that does
-    /// not end the query in `CANCEL_WAIT_MILLISECONDS` is not waited for any longer: the caller
-    /// closes the connection then, or resynchronizes it if it is the one of the session.
+    /// in its log, while a query cancelled by its client is not an error for it. If the client is leaving
+    /// or the connection is local, a query that does not end in `CANCEL_WAIT_MILLISECONDS` is abandoned.
+    /// A network connection of the session is read to the end: a reconnect loses e.g. the temporary tables.
     std::optional<Stopwatch> cancelled;
+    const bool is_local_connection = dynamic_cast<const LocalConnection *>(&connection) != nullptr;
 
     const UInt64 receive_timeout_microseconds = static_cast<UInt64>(timeouts.receive_timeout.totalMicroseconds());
 
@@ -590,7 +591,7 @@ bool Autocomplete::fetch(
                     connection.sendCancel();
                     cancelled.emplace();
                 }
-                else if (cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
+                else if ((stop_requested || is_local_connection) && cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
                     return false;
             }
         } while (!connection.poll(STOP_CHECK_INTERVAL_MICROSECONDS) && silence.elapsedMicroseconds() < receive_timeout_microseconds);

@@ -592,12 +592,14 @@ def test_first_prompt_does_not_wait_long_for_history():
                 password=password,
             )
         # A query nested deeper than the default `max_parser_depth` is skipped, the others are learned.
-        instance.query(
-            "SELECT " + "(" * 200 + "1" + ")" * 200,
-            user="history_reader",
-            password=password,
-            settings={"max_parser_depth": 100000},
-        )
+        # Under TSan, `checkStackSize` allows 1/20 of the stack, which ends before the depth does.
+        if not instance.is_built_with_thread_sanitizer():
+            instance.query(
+                "SELECT " + "(" * 200 + "1" + ")" * 200,
+                user="history_reader",
+                password=password,
+                settings={"max_parser_depth": 100000},
+            )
         instance.query("SYSTEM FLUSH LOGS query_log")
 
         # The session has run nothing yet, so the hint after `SELECT ` comes from the history. The
@@ -637,7 +639,7 @@ def test_first_prompt_does_not_wait_long_for_history():
             instance.query("SYSTEM DISABLE FAILPOINT autocomplete_pause_before_parsing_history_query")
             sock.close()
 
-        # The user has at least three queries in the history, so reading it takes a minute or more.
+        # The user has at least two queries in the history, so reading it takes a minute or more.
         policy_time = instance.query("SELECT now64(6)").strip()
         instance.query(
             "CREATE ROW POLICY slow_history ON system.user_query_log USING sleepEachRow(30) = 0 TO history_reader"
