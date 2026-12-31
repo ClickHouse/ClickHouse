@@ -2493,7 +2493,7 @@ void StorageDistributed::checkTableCanBeRenamed(const StorageID & new_name) cons
         return;
 
     /// `ATTACH ... FROM` calls rename() with an unchanged StorageID only to move the data into
-    /// place, before the table is reachable. That is not a rename of a live table.
+    /// place, holding the exclusive table lock. That is not a rename of a live table.
     if (getStorageID() == new_name)
         return;
 
@@ -2558,8 +2558,8 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
 
 void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
 {
-    /// Only reached when nothing else uses the table: `ATTACH ... FROM` before the table is
-    /// reachable, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
+    /// Only reached when nothing else uses the table: `ATTACH ... FROM` under the exclusive table
+    /// lock, or the Ordinary-to-Atomic conversion (see checkTableCanBeRenamed). The queues
     /// were created from the old directory, and their pending files are absolute paths into it,
     /// so stop them before the move (the files stay on disk) and recreate them from the new
     /// directory afterwards, instead of repointing them.
@@ -2568,11 +2568,20 @@ void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
         cluster_nodes_data.clear();
     }
 
-    for (const DiskPtr & disk : data_volume->getDisks())
+    try
     {
-        disk->createDirectories(new_path_to_table_data);
-        disk->moveDirectory(relative_data_path, new_path_to_table_data);
-        LOG_DEBUG(log, "Moved data directory to {}", disk->getPath() + new_path_to_table_data);
+        for (const DiskPtr & disk : data_volume->getDisks())
+        {
+            disk->createDirectories(new_path_to_table_data);
+            disk->moveDirectory(relative_data_path, new_path_to_table_data);
+            LOG_DEBUG(log, "Moved data directory to {}", disk->getPath() + new_path_to_table_data);
+        }
+    }
+    catch (...)
+    {
+        /// The table stays attached to the old directory, so the files there must still be sent.
+        initializeFromDisk();
+        throw;
     }
 
     relative_data_path = new_path_to_table_data;

@@ -11,7 +11,11 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
     main_configs=["configs/config.d/overrides.xml"],
-    tmpfs=["/test_dist_conf_disk1:size=100M", "/test_dist_conf_disk2:size=100M"],
+    tmpfs=[
+        "/test_dist_conf_disk1:size=100M",
+        "/test_dist_conf_disk2:size=100M",
+        "/var/lib/clickhouse/user_files/other_fs:size=10M",
+    ],
 )
 
 
@@ -122,14 +126,22 @@ def test_attach_from_path_with_pending_queue(start_cluster):
     to the table's own path, so the queues must be recreated from the new location afterwards:
     otherwise they keep pointing at the files in `user_files`, which are gone, and the rows are
     never sent.
+
+    When the data cannot be moved, the query fails but the table stays attached to the source
+    directory, and the files there must still be sent.
     """
     staged_dir = "dist_spool_staged"
     staged_path = "/var/lib/clickhouse/user_files/" + staged_dir
+    other_fs_dir = "other_fs/dist_spool_staged"
+    other_fs_path = "/var/lib/clickhouse/user_files/" + other_fs_dir
 
     node.query("DROP TABLE IF EXISTS test.spool SYNC")
     node.query("DROP TABLE IF EXISTS test.recovered SYNC")
+    node.query("DROP TABLE IF EXISTS test.not_moved SYNC")
     node.query("DROP TABLE IF EXISTS test.spool_target")
-    node.exec_in_container(["bash", "-c", "rm -rf '{}'".format(staged_path)])
+    node.exec_in_container(
+        ["bash", "-c", "rm -rf '{}' '{}'".format(staged_path, other_fs_path)]
+    )
 
     # The target table is created only after the queue is checked, so that nothing is sent before.
     # `prefer_localhost_replica = 0` queues the row instead of inserting it locally.
@@ -150,9 +162,10 @@ def test_attach_from_path_with_pending_queue(start_cluster):
     data_path = node.query(
         "SELECT data_paths[1] FROM system.tables WHERE database = 'test' AND name = 'spool'"
     ).strip()
-    node.exec_in_container(
-        ["bash", "-c", "cp -a '{}' '{}'".format(data_path, staged_path)]
-    )
+    for path in (staged_path, other_fs_path):
+        node.exec_in_container(
+            ["bash", "-c", "cp -a '{}' '{}'".format(data_path, path)]
+        )
     node.query("DROP TABLE test.spool SYNC")
 
     node.query(
@@ -169,6 +182,15 @@ def test_attach_from_path_with_pending_queue(start_cluster):
         == "1\n"
     )
 
+    # A rename cannot cross filesystems. The capitalization of the error depends on the libc.
+    error = node.query_and_get_error(
+        "ATTACH TABLE test.not_moved FROM '{}/' (x UInt32) ENGINE = {}".format(
+            other_fs_dir, distributed_engine
+        )
+    )
+    assert "cross-device link" in error.lower(), error
+    node.query("SYSTEM STOP DISTRIBUTED SENDS test.not_moved")
+
     node.query("CREATE TABLE test.spool_target (x UInt32) ENGINE = Memory")
     node.query("SYSTEM FLUSH DISTRIBUTED test.recovered")
     assert node.query("SELECT * FROM test.spool_target") == "1\n"
@@ -180,6 +202,12 @@ def test_attach_from_path_with_pending_queue(start_cluster):
         == "0\t0\n"
     )
 
+    node.query("SYSTEM FLUSH DISTRIBUTED test.not_moved")
+    assert node.query("SELECT * FROM test.spool_target") == "1\n1\n"
+
     node.query("DROP TABLE test.recovered SYNC")
+    node.query("DROP TABLE test.not_moved SYNC")
     node.query("DROP TABLE test.spool_target")
-    node.exec_in_container(["bash", "-c", "rm -rf '{}'".format(staged_path)])
+    node.exec_in_container(
+        ["bash", "-c", "rm -rf '{}' '{}'".format(staged_path, other_fs_path)]
+    )
