@@ -208,7 +208,7 @@ BlobKillerRemovalResult removeBlobsBatch(
     {
         tryLogCurrentException(log);
         ProfileEvents::increment(ProfileEvents::BlobKillerThreadRemoveBlobsErrors);
-        result.slow_down = isSlowDownError(e.getS3ErrorCode());
+        result.slow_down = isSlowDownError(e.getS3ErrorCode(), e.getHTTPStatus());
         if (result.slow_down)
             ProfileEvents::increment(ProfileEvents::BlobKillerThreadSlowDownTasks);
     }
