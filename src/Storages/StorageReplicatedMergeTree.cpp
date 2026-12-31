@@ -2589,7 +2589,6 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
         size_t num_check_ops = 0;
         getOpsToCheckPartChecksumsAndCommit(zookeeper, part, hardlinked_files, replace_zero_copy_lock, ops, num_check_ops);
 
-        /// The quorum can be marked as failed while the part is fetched.
         if (check_failed_quorum)
             zkutil::addCheckNotExistsRequest(ops, *zookeeper, zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "failed_parts", part->name));
 
@@ -5808,7 +5807,7 @@ void StorageReplicatedMergeTree::failPendingQuorumInRange(const MergeTreePartInf
         if (shutdown_called || partial_shutdown_called)
             throw Exception(ErrorCodes::ABORTED, "Cannot fail a pending quorum because shutdown called");
 
-        /// Reaching a quorum changes `last_part`. The version of `status` is not enough: the next INSERT creates the node again with version 0.
+        /// The next INSERT creates `status` again with version 0, but reaching a quorum always changes `last_part`.
         Coordination::Stat last_part_stat;
         zookeeper->get(quorum_last_part_path, &last_part_stat);
 
@@ -5852,7 +5851,6 @@ void StorageReplicatedMergeTree::failPendingQuorumInRange(const MergeTreePartInf
             LOG_DEBUG(log, "Marked quorum for part {} as failed because the part is dropped", part_name);
             return;
         }
-        /// On these codes the state has changed: read it again.
         if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE && code != Coordination::Error::ZNODEEXISTS)
             throw Coordination::Exception::fromPath(code, quorum_status_path);
     }
