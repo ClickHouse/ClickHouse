@@ -22,9 +22,11 @@ CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill =
 
 function run_query()
 {
-    # Only workload pressure may request spills. Aggregation without keys cannot spill its state.
+    # Only workload pressure may request spills. Aggregation without keys cannot spill its state. The sizes and the
+    # limits follow the table of the ordinary build of a set; an adaptive set of the same keys is smaller.
     local settings=(
         --workload "$workload"
+        --enable_adaptive_set 0
         --max_bytes_before_external_set 0
         --max_bytes_ratio_before_external_set 0
         --enable_adaptive_aggregator 0

@@ -44,7 +44,7 @@ struct RuntimeBloomFilterHash
         return intHash64(key.items[0] ^ intHash64(key.items[1] ^ seed));
     }
 
-    /// `hashes[i]` = `ofPackedString` of the `PackedStringJoinKey` of row `begin + i` of `column`, for `i` < `count`.
+    /// `hashes[i]` = `ofPackedString` of the `PackedStringKey` of row `begin + i` of `column`, for `i` < `count`.
     static void ofPackedStrings(const ColumnString & column, size_t begin, size_t count, UInt64 * hashes);
 };
 

@@ -20,7 +20,7 @@ run_case()
 {
     local name="$1"
     local threshold="$2"
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_untracked_memory 0 --max_threads 1 \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --enable_adaptive_set 0 --max_untracked_memory 0 --max_threads 1 \
         --max_block_size 65536 --temporary_files_buffer_size 1048576 --max_rows_in_set 4500000 \
         --max_bytes_before_external_set "${threshold}" --max_bytes_ratio_before_external_set 0 --multiquery <<SQL
 SELECT '${name}', countIf(number IN (SELECT number FROM numbers(4500000))) FROM numbers(10000000);

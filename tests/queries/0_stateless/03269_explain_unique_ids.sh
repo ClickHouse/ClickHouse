@@ -9,8 +9,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy"
+# The processors of the ordinary build of the set give the unique ids of the reference.
 opts=(
     --max_threads=4
+    --enable_adaptive_set=0
 )
 
 $CLICKHOUSE_CLIENT -q "

@@ -42,10 +42,9 @@ QID_PREFIX="05325_${CLICKHOUSE_DATABASE}"
 
 # `max_block_size = 100000` makes the `numbers(100000)` subquery arrive as a single,
 # larger-than-4096 block, so the failpoint really fires inside the hashing loop.
-# `use_index_for_in_with_subqueries = 0` forces the runtime `CreatingSetsTransform`
-# instead of an in-place index build, `enable_add_distinct_to_in_subqueries = 0` keeps
-# the produced block from being re-chunked, and `max_threads = 1` keeps a single stream.
-SETTINGS="max_block_size = 100000, max_threads = 1, max_rows_in_set = 0, use_index_for_in_with_subqueries = 0, enable_add_distinct_to_in_subqueries = 0"
+# Disable adaptive sets and in-place index builds to exercise the insertion loop of `CreatingSetsTransform`.
+# Disable the preliminary `DISTINCT` and use a single stream to keep the block intact.
+SETTINGS="enable_adaptive_set = 0, max_block_size = 100000, max_threads = 1, max_rows_in_set = 0, use_index_for_in_with_subqueries = 0, enable_add_distinct_to_in_subqueries = 0"
 
 function cleanup()
 {

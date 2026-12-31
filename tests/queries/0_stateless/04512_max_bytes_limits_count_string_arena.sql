@@ -21,7 +21,7 @@ SETTINGS max_bytes_in_distinct = 1000000, distinct_overflow_mode = 'break', max_
 
 SELECT '-- IN set, throw: trips on string payload';
 SELECT count() FROM numbers(10) WHERE toString(number) IN (SELECT toString(number) || repeat('x', 1000) FROM numbers(10000))
-SETTINGS max_bytes_in_set = 1000000, set_overflow_mode = 'throw'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SETTINGS max_bytes_in_set = 1000000, set_overflow_mode = 'throw', enable_adaptive_set = 0; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- fixed-size keys are unaffected: the same limit passes without string keys';
 SELECT count() FROM (SELECT DISTINCT number FROM numbers(10000))

@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
-#include <Interpreters/HashJoin/KeyGetter.h>
+#include <Columns/ColumnString.h>
+#include <Interpreters/PackedStringKey.h>
 #include <Interpreters/RuntimeBloomFilterHash.h>
 
 #include <base/simd.h>
@@ -27,7 +28,7 @@ using SipHashStrings::chunk_rows;
 /// The bucket of a row is its number of 8-byte words, up to `SipHashStrings::exact_buckets`. A row is hashed when its
 /// bucket is at least `first_long_bucket`.
 constexpr uint8_t first_long_bucket = 2;
-static_assert(PackedStringJoinKey::max_inline_size == first_long_bucket * sizeof(UInt64) - 1);
+static_assert(PackedStringKey::max_inline_size == first_long_bucket * sizeof(UInt64) - 1);
 
 /// Writes `UnhashedPackedStringRef::buildShort` of the string into `key`. `size` must be at most 15. It reads 16 bytes from `data`.
 ALWAYS_INLINE void shortKey(const char * data, size_t size, UInt128 * key)
@@ -36,10 +37,11 @@ ALWAYS_INLINE void shortKey(const char * data, size_t size, UInt128 * key)
     memcpy(key, &ref, sizeof(ref));
 }
 
-/// Builds the keys of 1 to `chunk_rows` rows. Row `r` is the chars [offsets[r], offsets[r + 1]): for the rows
-/// of a `ColumnString` from row `begin` on, `offsets` is the offsets of the column plus `begin - 1`, and `skip` is the
-/// skip bytes of the column plus `begin`, see `buildRange`.
-void buildChunk(const char * chars, const UInt64 * offsets, const UInt8 * skip, size_t num_rows, UInt128 * __restrict keys)
+/// Builds the keys of 1 to `chunk_rows` rows under `hash_key`. Row `r` is the chars [offsets[r], offsets[r +
+/// 1]): for the rows of a `ColumnString` from row `begin` on, `offsets` is the offsets of the column plus
+/// `begin - 1`, and `skip` is the skip bytes of the column plus `begin`, see `buildRange`.
+void buildChunk(
+    const char * chars, const UInt64 * offsets, const UInt8 * skip, size_t num_rows, UInt128 * __restrict keys, SipHashKey hash_key)
 {
     uint8_t buckets[chunk_rows + 32];
     UInt32 long_rows[chunk_rows];
@@ -120,41 +122,91 @@ void buildChunk(const char * chars, const UInt64 * offsets, const UInt8 * skip, 
         }
     }
 
-    SipHashStrings::hashRows<PackedStringJoinKey::hashed_flag>(chars, offsets, long_rows, buckets, num_long, keys);
+    SipHashStrings::hashRows<PackedStringKey::hashed_flag>(chars, offsets, long_rows, buckets, num_long, keys, hash_key);
 }
 
 }
 
 #endif
 
-void PackedStringJoinKey::buildRange(
-    const char * chars, const IColumn::Offset * offsets, size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip)
+void PackedStringKey::buildRange(
+    const char * chars,
+    const IColumn::Offset * offsets,
+    size_t begin,
+    size_t end,
+    UInt128 * __restrict keys,
+    const UInt8 * skip,
+    SipHashKey hash_key)
 {
 #if CH_SIMD_ARM || defined(__AVX2__)
+    static constexpr UInt8 no_skip[chunk_rows]{};
     for (size_t chunk_begin = begin; chunk_begin < end; chunk_begin += chunk_rows)
         buildChunk(
-            chars, offsets + chunk_begin - 1, skip + chunk_begin, std::min(chunk_rows, end - chunk_begin), keys + (chunk_begin - begin));
+            chars,
+            offsets + chunk_begin - 1,
+            skip ? skip + chunk_begin : no_skip,
+            std::min(chunk_rows, end - chunk_begin),
+            keys + (chunk_begin - begin),
+            hash_key);
 
 #    ifndef NDEBUG
     for (size_t i = begin; i < end; ++i)
-        chassert(skip[i] || keys[i - begin] == build(chars + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1]));
+        chassert((skip && skip[i]) || keys[i - begin] == build(chars + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1], hash_key));
 #    endif
 #else
     for (size_t i = begin; i < end; ++i)
-        if (!skip[i])
-            keys[i - begin] = build(chars + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1]);
+        if (!skip || !skip[i])
+            keys[i - begin] = build(chars + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1], hash_key);
+#endif
+}
+
+void PackedStringKey::buildLongRows(
+    const char * chars,
+    const IColumn::Offset * offsets,
+    const UInt32 * rows,
+    size_t num_rows,
+    UInt128 * __restrict keys,
+    SipHashKey hash_key)
+{
+#if CH_SIMD_ARM || defined(__AVX2__)
+    size_t first = 0;
+    while (first < num_rows)
+    {
+        /// A chunk of `hashRows`: the listed rows among the `chunk_rows` rows from row `rows[first]` on.
+        const size_t chunk_begin = rows[first];
+        const UInt64 * chunk_offsets = offsets + chunk_begin - 1;
+        UInt32 chunk_row[chunk_rows];
+        uint8_t buckets[chunk_rows + 32];
+        UInt128 chunk_keys[chunk_rows];
+        size_t count = 0;
+        for (; first + count < num_rows && rows[first + count] - chunk_begin < chunk_rows; ++count)
+        {
+            const UInt32 row = static_cast<UInt32>(rows[first + count] - chunk_begin);
+            chunk_row[count] = row;
+            buckets[count] = SipHashStrings::lengthBucket(chunk_offsets[row + 1] - chunk_offsets[row]);
+        }
+        SipHashStrings::hashRows<hashed_flag>(chars, chunk_offsets, chunk_row, buckets, count, chunk_keys, hash_key);
+        for (size_t i = 0; i < count; ++i)
+            keys[first + i] = chunk_keys[chunk_row[i]];
+        first += count;
+    }
+#else
+    for (size_t j = 0; j < num_rows; ++j)
+    {
+        const size_t row = rows[j];
+        keys[j] = build(chars + offsets[ssize_t(row) - 1], offsets[row] - offsets[ssize_t(row) - 1], hash_key);
+    }
 #endif
 }
 
 void RuntimeBloomFilterHash::ofPackedStrings(const ColumnString & column, size_t begin, size_t count, UInt64 * hashes)
 {
     chassert(count <= max_packed_strings);
+
     /// The first `count` keys are written before they are read.
     std::array<UInt128, max_packed_strings> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    /// The offsets start at row `begin`, so `buildRange` reads the skip bytes from index 0.
-    static constexpr std::array<UInt8, max_packed_strings> no_skip{};
     const char * chars = reinterpret_cast<const char *>(column.getChars().data());
-    PackedStringJoinKey::buildRange(chars, column.getOffsets().data() + begin, 0, count, keys.data(), no_skip.data());
+    PackedStringKey::buildRange(chars, column.getOffsets().data(), begin, begin + count, keys.data(), nullptr);
     for (size_t i = 0; i < count; ++i)
         hashes[i] = ofPackedString(keys[i]);
 }

@@ -13,6 +13,8 @@ SET enable_parallel_replicas = 0;
 
 -- Small blocks complete the abandonment observation window early even on the small test table.
 SET max_block_size = 512;
+-- The pre-deduplication is a part of the ordinary build of a set: the adaptive build drops repeats its own way.
+SET enable_adaptive_set = 0;
 
 -- { echo }
 

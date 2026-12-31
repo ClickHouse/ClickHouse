@@ -1,0 +1,46 @@
+<test>
+    <!-- Lookups of 100M rows or more in an `IN` set built by all the threads that read the subquery. Each query includes
+         the build of its set. -->
+
+    <!-- `UInt64` keys in a hash table split into cache-sized partitions, half of the probes found. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE intHash64(number % 20000000) IN (SELECT intHash64(number) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- Dense keys in a bitmap. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE number % 40000000 IN (SELECT number * 3 FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- A small set of dense keys, 100,000 at one value in four: a bitmap too, which one thread fills. 500M probes, because
+         a lookup in so small a bitmap is cheap. -->
+    <query>SELECT count() FROM numbers_mt(500000000) WHERE number % 400000 IN (SELECT number * 4 FROM numbers(100000)) FORMAT Null</query>
+    <!-- A set of 2M `UInt64` keys from one stream, probed 160M times by 10,000 keys that it has. -->
+    <query>SELECT count() FROM numbers_mt(160000000) WHERE intHash64(number % 10000) IN (SELECT intHash64(number) FROM numbers(2000000)) FORMAT Null</query>
+    <!-- A small set of 100,000 keys behind a filter, probed by keys of which it has half: its table is more than a
+         quarter full, so the batch of lookups prefetches the cells of the keys ahead. -->
+    <query>SELECT count() FROM numbers_mt(300000000) WHERE intHash64(number % 200000) IN (SELECT intHash64(number) FROM numbers(100000)) FORMAT Null</query>
+    <!-- Probes that come in runs of equal values, which take the answer of the first value of their run. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE intHash64(intDiv(number, 64) % 20000000) IN (SELECT intHash64(number) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- Long strings, half of the probes found. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(intHash64(number % 20000000)) IN (SELECT toString(intHash64(number)) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- Long strings that the set does not have: a cheap tag of each string rejects most of them before their hash. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(intHash64(number) + 1) IN (SELECT toString(intHash64(number)) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- Short strings: 5,000 probe values against a set of 1M. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number % 5000 * 400) IN (SELECT toString(number) FROM numbers_mt(1000000)) FORMAT Null</query>
+    <!-- Tuples of a number and a long string that the set does not have: a cheap tag of each row rejects most of them
+         before the hash of the row. -->
+    <query>SELECT count() FROM numbers_mt(50000000) WHERE (number % 1000, concat('https://example.com/page/', toString(intHash64(number) + 1))) IN (SELECT number % 1000, concat('https://example.com/page/', toString(intHash64(number))) FROM numbers_mt(5000000)) FORMAT Null</query>
+    <!-- `FixedString` keys too long to pack that the set does not have: they are rows that carry tags too, so a cheap
+         tag of each row rejects most of them before the hash of the row. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toFixedString(toString(intHash64(number) + 1), 40) IN (SELECT toFixedString(toString(intHash64(number)), 40) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- A small set of 100,000 keys whose table cannot grow to 8 cells per key, probed by keys that it does not have: a
+         filter that the set fills with its table settles them in the cache. -->
+    <query>SELECT count() FROM numbers_mt(300000000) WHERE intHash64(number) IN (SELECT intHash64(number * 1000) FROM numbers(100000)) FORMAT Null</query>
+    <!-- A partitioned set with cells of 4 bytes, about the size of the second-level cache, probed by keys that it does not
+         have: a filter that the threads fill along with the buckets settles them in the cache. -->
+    <query>SELECT count() FROM numbers_mt(300000000) WHERE toUInt64(intHash32(number)) IN (SELECT toUInt64(intHash32(number * 1000)) FROM numbers(200000)) FORMAT Null</query>
+    <!-- Strings of up to 15 bytes carry no tag, so a filter of their hashes settles the probes that a set of strings does
+         not have: a small set of 50,000 strings fills it with its table, a partitioned set of 200,000 strings while
+         its threads fill its buckets. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number) IN (SELECT toString(number * 1000) FROM numbers(50000)) FORMAT Null</query>
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE toString(number) IN (SELECT toString(number * 1000) FROM numbers(200000)) FORMAT Null</query>
+    <!-- 4M tuples of two numbers packed into one key, probed by tuples that the set almost never has. Each number is
+         stored in its own bytes of the key, and a split block Bloom filter in the shared cache settles the probes that
+         would read the table from memory. -->
+    <query>SELECT count() FROM numbers_mt(100000000) WHERE (toUInt32(number % 10000), intHash64(number)) IN (SELECT toUInt32(number % 10000), intHash64(number * 8) FROM numbers_mt(4000000)) FORMAT Null</query>
+</test>

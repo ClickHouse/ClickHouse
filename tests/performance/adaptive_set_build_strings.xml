@@ -1,0 +1,16 @@
+<test>
+    <!-- The build of an `IN` set of strings by all the threads that read the subquery, instead of by one thread. One
+         probe row, so each query measures the build. -->
+
+    <!-- Strings of up to 20 digits, mostly 16 bytes or more: a keyed hash of each string, computed for several strings
+         at once. -->
+    <query>SELECT count() FROM numbers(1) WHERE toString(number) IN (SELECT toString(intHash64(number)) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- Strings of at most 15 bytes, which are kept exactly. -->
+    <query>SELECT count() FROM numbers(1) WHERE toString(number) IN (SELECT toString(number * 7) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- A number and a string: a hash of the whole row. -->
+    <query>SELECT count() FROM numbers(1) WHERE (number, toString(number)) IN (SELECT number, toString(intHash64(number)) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- `FixedString` of more than 32 bytes. -->
+    <query>SELECT count() FROM numbers(1) WHERE toFixedString(toString(number), 40) IN (SELECT toFixedString(toString(intHash64(number)), 40) FROM numbers_mt(10000000)) FORMAT Null</query>
+    <!-- `LowCardinality(String)` with 1M distinct values in 50M rows: the threads hash the values of the dictionaries. -->
+    <query>SELECT count() FROM numbers(1) WHERE toString(number) IN (SELECT toLowCardinality(toString(intHash64(number % 1000000))) FROM numbers_mt(50000000)) FORMAT Null</query>
+</test>

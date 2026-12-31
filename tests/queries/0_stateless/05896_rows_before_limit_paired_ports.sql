@@ -3,6 +3,8 @@
 
 SET exact_rows_before_limit = 1, output_format_write_statistics = 0;
 SET format_template_row_format = '${0:Raw}';
+-- The ports of `DelayedPorts` below come from the processors of the ordinary build of the `IN` set.
+SET enable_adaptive_set = 0;
 SET format_template_resultset_format = '${data}{"rows_before_limit_at_least":${rows_before_limit:Raw}}\n';
 
 -- `Offset` below `NegativeLimit`.

@@ -18,12 +18,15 @@ struct FutureSetSettings
     bool transform_null_in = false;
     /// The most values that the set keeps for index analysis; 0 keeps all of them.
     size_t max_size_for_index = 0;
+    /// Whether the threads that read the subquery build the set together.
+    bool enable_adaptive_set = false;
 
     /// Both thresholds of 0 disable automatic spilling; workload requests can still spill the set.
     size_t max_bytes_before_external_set = 0;
     double max_bytes_ratio_before_external_set = 0;
     size_t max_bytes_for_external_set_bloom_filter = 0;
     size_t max_bytes_for_external_set_cache = 0;
+    size_t max_external_merge_fan_in = 0;
     size_t max_block_size = 0;
     size_t min_free_disk_space = 0;
     String temporary_files_codec;

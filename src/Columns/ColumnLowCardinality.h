@@ -63,6 +63,8 @@ public:
     ColumnPtr convertToFullColumn() const { return getDictionary().getNestedColumn()->index(getIndexes(), 0); }
     ColumnPtr convertToFullColumnIfLowCardinality() const override { return convertToFullColumn(); }
 
+    ColumnPtr getValuesWithoutPositions() const override { return getMinimalDictionary(0, size()); }
+
     MutableColumnPtr cloneResized(size_t size) const override;
     size_t size() const override { return getIndexes().size(); }
 
