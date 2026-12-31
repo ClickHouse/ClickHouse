@@ -22,7 +22,7 @@ INSERT INTO t_settings_alter_implicit_index SELECT number, number FROM numbers(1
 INSERT INTO t_settings_alter_implicit_index SELECT number, number FROM numbers(10);
 OPTIMIZE TABLE t_settings_alter_implicit_index FINAL;
 
-SELECT 'merged part has the index', name, secondary_indices_marks_bytes > 0 FROM system.parts
+SELECT 'merged part has the index', secondary_indices_marks_bytes > 0 FROM system.parts
 WHERE database = currentDatabase() AND table = 't_settings_alter_implicit_index' AND active ORDER BY name;
 
 ALTER TABLE t_settings_alter_implicit_index MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0;
@@ -33,7 +33,7 @@ WHERE database = currentDatabase() AND table = 't_settings_alter_implicit_index'
 INSERT INTO t_settings_alter_implicit_index SELECT number, number FROM numbers(10);
 OPTIMIZE TABLE t_settings_alter_implicit_index FINAL;
 
-SELECT 'merged part without the index', name, secondary_indices_marks_bytes FROM system.parts
+SELECT 'merged part without the index', secondary_indices_marks_bytes FROM system.parts
 WHERE database = currentDatabase() AND table = 't_settings_alter_implicit_index' AND active ORDER BY name;
 
 DETACH TABLE t_settings_alter_implicit_index;

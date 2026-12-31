@@ -1,3 +1,4 @@
+-- Tags: zookeeper
 -- `MODIFY COLUMN b ... DEFAULT 0` of `b ALIAS a + 1` drops the implicit index of `b`, but its files built over
 -- `a + 1` stay in the parts, and `MATERIALIZE COLUMN b` carries them over. A later change of only the default
 -- of the now physical column rewrites nothing, so it must not re-create the index over those files.

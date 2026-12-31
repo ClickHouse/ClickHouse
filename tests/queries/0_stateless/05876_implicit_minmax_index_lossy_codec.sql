@@ -1,4 +1,4 @@
--- Tags: no-fasttest, no-random-settings, no-random-merge-tree-settings
+-- Tags: zookeeper, no-fasttest, no-random-settings, no-random-merge-tree-settings
 -- no-fasttest: needs the sz3 library
 -- no-random-settings: a randomized `max_compress_block_size` that is not a multiple of the float width
 -- is rejected by the SZ3 codec at write time

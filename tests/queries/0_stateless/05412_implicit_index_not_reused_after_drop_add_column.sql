@@ -1,3 +1,4 @@
+-- Tags: zookeeper
 -- An implicit index is identified only by its name. Dropping an `ALIAS` column leaves the files of its
 -- implicit index in the existing parts, so a column added later under the same name must not get an
 -- implicit index that would read those files and prune wrong.

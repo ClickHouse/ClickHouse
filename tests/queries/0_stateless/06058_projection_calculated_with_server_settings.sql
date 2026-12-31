@@ -12,6 +12,8 @@ CREATE TABLE t_projection_settings_create
 )
 ENGINE = MergeTree ORDER BY dt
 SETTINGS add_minmax_index_for_numeric_columns = 0, auto_statistics_types = '';
+-- Both queries of `system.projection_parts_columns` below expect two parts.
+SYSTEM STOP MERGES t_projection_settings_create;
 
 INSERT INTO t_projection_settings_create SELECT toDateTime64('2200-12-12 12:00:00', 3, 'UTC') + number * 300, number + 1 FROM numbers(2)
 SETTINGS to_start_of_interval_preserves_argument_type = 0, enable_extended_results_for_datetime_functions = 0;
@@ -30,6 +32,7 @@ DROP TABLE t_projection_settings_create;
 
 DROP TABLE IF EXISTS t_projection_settings_alter;
 CREATE TABLE t_projection_settings_alter (dt DateTime64(3, 'UTC'), v UInt64) ENGINE = MergeTree ORDER BY dt;
+SYSTEM STOP MERGES t_projection_settings_alter;
 ALTER TABLE t_projection_settings_alter ADD PROJECTION p (SELECT toStartOfInterval(dt, INTERVAL 300 SECOND) AS k, sum(v) GROUP BY k)
 SETTINGS to_start_of_interval_preserves_argument_type = 0;
 
