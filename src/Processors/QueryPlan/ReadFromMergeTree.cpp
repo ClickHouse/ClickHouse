@@ -33,6 +33,7 @@
 #include <Functions/indexHint.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
@@ -113,6 +114,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
 #include <Common/DateLUTImpl.h>
 
@@ -1305,11 +1307,34 @@ Pipe ReadFromMergeTree::readFromPool(
     return pipe;
 }
 
+/// A reverse read needs the final mark.
+static bool canHaveVirtualRowBound(const IMergeTreeDataPart & part, bool read_in_reverse)
+{
+    return !read_in_reverse || part.index_granularity->hasFinalMark();
+}
+
+/// Loads the indexes `indexWithVirtualRowBound` needs and that are not in memory at once: on remote storage each is a request of its own.
+static void loadIndexesForVirtualRows(const DataPartsVector & parts, bool read_in_reverse)
+{
+    DataPartsVector parts_to_load;
+    for (const auto & part : parts)
+        if (canHaveVirtualRowBound(*part, read_in_reverse) && !part->isIndexInMemory())
+            parts_to_load.push_back(part);
+
+    if (parts_to_load.size() < 2)
+        return;
+
+    ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::MERGETREE_INDEX);
+    for (const auto & part : parts_to_load)
+        runner.enqueueAndKeepTrack([part] { part->getIndex(); });
+    runner.waitForAllToFinishAndRethrowFirstError();
+}
+
 /// The index of `part` if it has the first `num_key_columns` PK columns, `nullptr` otherwise.
-/// `optimizeIndexColumns` may drop trailing PK columns, and a reverse read needs the final mark.
+/// `optimizeIndexColumns` may drop trailing PK columns.
 static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(const IMergeTreeDataPart & part, size_t num_key_columns, bool read_in_reverse)
 {
-    if (read_in_reverse && !part.index_granularity->hasFinalMark())
+    if (!canHaveVirtualRowBound(part, read_in_reverse))
         return nullptr;
     auto index = part.getIndex();
     if (index->size() < num_key_columns)
@@ -1557,26 +1582,39 @@ Pipe ReadFromMergeTree::readInOrder(
 
     const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
 
+    /// On followers, skip constructing source processors for parts the initiator's stream
+    /// doesn't own (`nullptr`). Projection parts are keyed by parent part info + projection name. If the
+    /// initiator didn't send a response (older protocol), `initiator_selected_parts` is
+    /// nullopt and we build sources for every part (legacy behavior).
+    auto get_selected_ranges = [&](const RangesInDataPart & part_with_ranges) -> const MarkRanges *
+    {
+        if (!initiator_selected_parts)
+            return &part_with_ranges.ranges;
+
+        const bool is_projection = part_with_ranges.data_part->isProjectionPart();
+        const auto & part_info_for_check = is_projection ? part_with_ranges.parent_part->info : part_with_ranges.data_part->info;
+        const String & projection_name_for_check = is_projection ? part_with_ranges.data_part->name : "";
+        const auto it = initiator_selected_parts->find({part_info_for_check, projection_name_for_check});
+        return it == initiator_selected_parts->end() ? nullptr : it->second;
+    };
+
+    if (use_virtual_row)
+    {
+        DataPartsVector parts_to_read;
+        for (const auto & part_with_ranges : parts_with_ranges)
+            if (get_selected_ranges(part_with_ranges))
+                parts_to_read.push_back(part_with_ranges.data_part);
+        loadIndexesForVirtualRows(parts_to_read, read_type == ReadType::InReverseOrder);
+    }
+
     Pipes pipes;
     for (size_t i = 0; i < parts_with_ranges.size(); ++i)
     {
         const auto & part_with_ranges = parts_with_ranges[i];
 
-        /// On followers, skip constructing source processors for parts the initiator's stream
-        /// doesn't own. Projection parts are keyed by parent part info + projection name. If the
-        /// initiator didn't send a response (older protocol), `initiator_selected_parts` is
-        /// nullopt and we build sources for every part (legacy behavior).
-        const MarkRanges * selected_ranges = &part_with_ranges.ranges;
-        if (initiator_selected_parts)
-        {
-            const bool is_projection = part_with_ranges.data_part->isProjectionPart();
-            const auto & part_info_for_check = is_projection ? part_with_ranges.parent_part->info : part_with_ranges.data_part->info;
-            const String & projection_name_for_check = is_projection ? part_with_ranges.data_part->name : "";
-            const auto it = initiator_selected_parts->find({part_info_for_check, projection_name_for_check});
-            if (it == initiator_selected_parts->end())
-                continue;
-            selected_ranges = it->second;
-        }
+        const MarkRanges * selected_ranges = get_selected_ranges(part_with_ranges);
+        if (!selected_ranges)
+            continue;
 
         UInt64 total_rows = part_with_ranges.getRowsCount();
         if (query_info.trivial_limit > 0 && query_info.trivial_limit < total_rows)
@@ -2788,6 +2826,16 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     /// Followers use all parts for every split and only need `num_streams` as the split count,
     /// since the initiator is the authority on split topology.
     const bool need_split = is_local_plan_initiator || !is_parallel_reading_from_replicas;
+
+    /// `readInOrder` runs once per split, so load the indexes of all splits here. A follower does not know its parts yet.
+    if (virtual_row_conversion && need_split)
+    {
+        DataPartsVector parts_to_read;
+        parts_to_read.reserve(parts_with_ranges.size());
+        for (const auto & part_with_ranges : parts_with_ranges)
+            parts_to_read.push_back(part_with_ranges.data_part);
+        loadIndexesForVirtualRows(parts_to_read, read_type == ReadType::InReverseOrder);
+    }
 
     /// Only the local-plan follower path needs all parts replicated across per-split pools
     /// (each split reads from a copy and filters down to its assigned subset). The legacy
@@ -5433,9 +5481,16 @@ bool ReadFromMergeTree::everyPartHasVirtualRowBound(bool read_in_reverse) const
     if (!analyzed_result_ptr && !indexes)
         return false;
 
+    const auto parts_with_ranges = getPartsForPrewhere(/*selectivity_estimator_columns=*/ nullptr).parts;
+    DataPartsVector parts;
+    parts.reserve(parts_with_ranges.size());
+    for (const auto & part_with_ranges : parts_with_ranges)
+        parts.push_back(part_with_ranges.data_part);
+    loadIndexesForVirtualRows(parts, read_in_reverse);
+
     const size_t num_key_columns = virtual_row_conversion->getRequiredColumnsWithTypes().size();
-    for (const auto & part : getPartsForPrewhere(/*selectivity_estimator_columns=*/ nullptr).parts)
-        if (!indexWithVirtualRowBound(*part.data_part, num_key_columns, read_in_reverse))
+    for (const auto & part : parts)
+        if (!indexWithVirtualRowBound(*part, num_key_columns, read_in_reverse))
             return false;
     return true;
 }
