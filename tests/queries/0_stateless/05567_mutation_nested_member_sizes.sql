@@ -198,6 +198,8 @@ OPTIMIZE TABLE ttl_missing FINAL; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
 ALTER TABLE ttl_missing MATERIALIZE TTL; -- { serverError UNFINISHED }
 KILL MUTATION WHERE database = currentDatabase() AND table = 'ttl_missing' SYNC FORMAT Null;
 SELECT `n.a`, `n.b` FROM ttl_missing;
+-- With this DEFAULT the TTL gives both arrays one element, so a background merge would succeed.
+SYSTEM STOP TTL MERGES ttl_missing;
 ALTER TABLE ttl_missing MODIFY COLUMN `n.b` DEFAULT [9];
 ALTER TABLE ttl_missing MATERIALIZE COLUMN `n.b`; -- { serverError UNFINISHED }
 KILL MUTATION WHERE database = currentDatabase() AND table = 'ttl_missing' SYNC FORMAT Null;
