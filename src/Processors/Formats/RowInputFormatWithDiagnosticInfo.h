@@ -13,7 +13,7 @@ class RowInputFormatWithDiagnosticInfo : public IRowInputFormat
 public:
     RowInputFormatWithDiagnosticInfo(SharedHeader header_, ReadBuffer & in_, const Params & params_);
 
-    std::pair<String, String> getDiagnosticAndRawDataImpl(bool is_errors_record);
+    std::pair<String, String> getDiagnosticAndRawDataImpl(bool is_errors_record, size_t bytes_read_before_buffer = 0);
     String getDiagnosticInfo() override;
     std::pair<String, String> getDiagnosticAndRawData() override;
 
@@ -29,12 +29,11 @@ protected:
 
     /// Print diagnostics for the row at the current position; `row_number` is its 1-based number
     /// (during diagnostics `getRowNum` already counts the failed row).
-    /// `is_errors_record` is true when diagnostics are collected to record the error to the errors file.
-    /// That replay moves the read position and does not restore it, so the delimiter handling before the replay
-    /// must stay unchanged until it does (https://github.com/ClickHouse/ClickHouse/issues/147846).
-    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number, bool is_errors_record) = 0;
+    virtual bool parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number) = 0;
     virtual void tryDeserializeField(const DataTypePtr & type, IColumn & column, size_t file_column) = 0;
     virtual bool isGarbageAfterField(size_t after_input_pos_idx, ReadBuffer::Position pos) = 0;
+    /// Replaces the buffer and keeps the parse state.
+    virtual void switchReadBuffer(ReadBuffer & in_) = 0;
 
 private:
     /// How many bytes were read, not counting those still in the buffer.

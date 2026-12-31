@@ -3,6 +3,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Resolve/IdentifierLookup.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Joins.h>
 
 #include <Interpreters/Context_fwd.h>
@@ -139,11 +140,13 @@ public:
     /// `replaced_storage` is the view source that the caller swaps into the query tree after the analysis.
     /// Checks access to the table metadata.
     /// `allow_compound_table_identifier_qualification` is the scope's value; the context can forbid it as well.
+    /// `allow_case_insensitive_fallback`: a table not found as written is looked up ignoring case (`enable_case_insensitive_syntax`).
     /// A name on which the user has no right is denied, or with `hidden_as_absent` treated as a missing table.
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
+        bool allow_case_insensitive_fallback = false,
         const StoragePtr & replaced_storage = nullptr,
         bool hidden_as_absent = false);
 
@@ -159,6 +162,7 @@ public:
         const Identifier & table_identifier,
         const ContextPtr & context,
         bool allow_compound_table_identifier_qualification,
+        bool allow_case_insensitive_fallback = false,
         const StoragePtr & replaced_storage = nullptr,
         bool hidden_as_absent = false);
 
@@ -203,7 +207,7 @@ public:
         const IdentifierResolveScope & scope);
 
     QueryTreeNodePtr tryResolveIdentifierFromCompoundExpression(
-        const Identifier & expression_identifier,
+        const IdentifierLookup & identifier_lookup,
         size_t identifier_bind_size,
         const QueryTreeNodePtr & compound_expression,
         const String & compound_expression_source,
@@ -234,6 +238,14 @@ private:
     static std::shared_ptr<TableNode> tryResolveTableIdentifier(
         const std::string & database_name,
         const std::string & table_name,
+        const ContextPtr & context,
+        const StoragePtr & replaced_storage,
+        bool hidden_as_absent);
+
+    /// The only visible table whose name is equal ignoring case; `database_names`, if not empty, are the real names of its database.
+    static std::shared_ptr<TableNode> tryResolveTableIdentifierCaseInsensitive(
+        const Identifier & table_identifier,
+        VectorWithMemoryTracking<String> database_names,
         const ContextPtr & context,
         const StoragePtr & replaced_storage,
         bool hidden_as_absent);

@@ -143,16 +143,16 @@ Building and saving the index could take a few minutes depending on number of CP
 
 _Approximate Nearest Neighbours_ or ANN refers to group of techniques (e.g., special data structures like graphs and random forests) which compute results much faster than exact vector search. The result accuracy is typically "good enough" for practical use. Many approximate techniques provide parameters to tune the trade-off between the result accuracy and the search time.
 
-Once the vector similarity index has been built, vector search queries will automatically use the index:
+The `datasets.dbpedia` table on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets) already has a vector similarity index. To try the index you just built, replace both occurrences of `datasets.dbpedia` with `dbpedia`.
 
 ```sql title="Query"
 SELECT
     id,
     title
-FROM dbpedia
+FROM datasets.dbpedia
 ORDER BY cosineDistance(vector, (
         SELECT vector
-        FROM dbpedia
+        FROM datasets.dbpedia
         WHERE id = '<dbpedia:Glacier_Express>'
     )) ASC
 LIMIT 20

@@ -63,6 +63,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LazilyReadFromMergeTree.h>
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -186,6 +187,9 @@ bool isNodeOverSortingKey(const ActionsDAG::Node * node, const NameSet & sorting
         return isNodeOverSortingKey(node->children.front(), sorting_key_set);
     if (sorting_key_set.contains(node->result_name))
         return true;
+    /// every NULL is one key for FINAL, but `assumeNotNull` returns the value stored under each one
+    if (QueryPlanOptimizations::nodeFunctionReadsUnspecifiedValueUnderNull(*node))
+        return false;
     if (node->type == ActionsDAG::ActionType::COLUMN)
         return true; // constants are fine
     if (node->type == ActionsDAG::ActionType::INPUT || node->type == ActionsDAG::ActionType::PLACEHOLDER)
@@ -3091,7 +3095,8 @@ static bool isPartitionKeyDeterminedByPrimaryKey(const MergeTreeData & data, con
             return false;
     }
 
-    return true;
+    /// likewise every NULL is one key, but `assumeNotNull` puts each into the partition of the value stored under it
+    return !QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key_expression->getActionsDAG());
 }
 
 bool ReadFromMergeTree::doNotMergePartsAcrossPartitionsFinal() const
@@ -4435,7 +4440,12 @@ void ReadFromMergeTree::deferFiltersAfterFinalIfNeeded()
                 return anyInTypeTree(*col.type, [](const IDataType & type) { return WhichDataType(type).isFloat(); });
             });
 
-        skip_partition_pruning = (!exprs_match && !columns_match) || reads_float_column;
+        /// So is a NULL key column whose stored value `assumeNotNull` puts into the partition expression. This holds even
+        /// when the sorting key has that expression: a sparse column does not store the value and reads back another one.
+        bool reads_value_under_null
+            = QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(partition_key.expression->getActionsDAG());
+
+        skip_partition_pruning = (!exprs_match && !columns_match) || reads_float_column || reads_value_under_null;
     }
 }
 
