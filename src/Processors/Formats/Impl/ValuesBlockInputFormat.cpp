@@ -189,61 +189,59 @@ static void skipHeredoc(ReadBuffer & buf)
 }
 
 /// Stops right after the closing bracket of the row.
-static bool skipToEndOfRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
+static bool skipToEndOfRow(ReadBuffer & buf, int balance)
 {
-    skipWhitespaceIfAny(*buf);
-    if (buf->eof() || *buf->position() == ';')
+    skipWhitespaceIfAny(buf);
+    if (buf.eof() || *buf.position() == ';')
         return false;
 
-    size_t chunk_begin_buf_count = buf->count();
-    while (!buf->eof())
+    while (!buf.eof())
     {
-        buf->position() = findRowSymbol(buf->position(), buf->buffer().end());
-        if (!buf->hasPendingData())
+        buf.position() = findRowSymbol(buf.position(), buf.buffer().end());
+        if (!buf.hasPendingData())
             continue;
 
-        const char c = *buf->position();
+        const char c = *buf.position();
         if (c == '(')
         {
-            ++buf->position();
+            ++buf.position();
             ++balance;
         }
         else if (c == ')')
         {
-            ++buf->position();
+            ++buf.position();
             /// Only a closing bracket ends a row: a comment before the row is not a row.
-            if (--balance <= 0 && buf->count() - chunk_begin_buf_count >= min_chunk_bytes)
+            if (--balance <= 0)
                 break;
         }
         else if (c == '\\')
         {
-            ++buf->position();
-            if (!buf->eof())
-                ++buf->position();
+            ++buf.position();
+            if (!buf.eof())
+                ++buf.position();
         }
         else if (c == '\'' || c == '"' || c == '`')
-            skipQuoted(*buf);
+            skipQuoted(buf);
         /// A `$` inside a word is a part of an identifier.
-        else if (c == '$' && (buf->position() == buf->buffer().begin() || !isWordCharASCII(buf->position()[-1])))
-            skipHeredoc(*buf);
-        else if (skipStringIfExists(*buf, "\xE2\x80\x98"))
-            findAndSkipNextDelimiter(*buf, "\xE2\x80\x99");
-        else if (skipStringIfExists(*buf, "\xE2\x80\x9C"))
-            findAndSkipNextDelimiter(*buf, "\xE2\x80\x9D");
-        else if (!skipSQLCommentIfExists(*buf))
-            ++buf->position();
+        else if (c == '$' && (buf.position() == buf.buffer().begin() || !isWordCharASCII(buf.position()[-1])))
+            skipHeredoc(buf);
+        else if (skipStringIfExists(buf, "\xE2\x80\x98"))
+            findAndSkipNextDelimiter(buf, "\xE2\x80\x99");
+        else if (skipStringIfExists(buf, "\xE2\x80\x9C"))
+            findAndSkipNextDelimiter(buf, "\xE2\x80\x9D");
+        else if (!skipSQLCommentIfExists(buf))
+            ++buf.position();
     }
 
     return true;
 }
 
-/// Can be used in fileSegmentationEngine for parallel parsing of Values
-bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance)
+bool ValuesBlockInputFormat::skipToNextRow(ReadBuffer & buf)
 {
-    if (!skipToEndOfRow(buf, min_chunk_bytes, balance))
+    if (!skipToEndOfRow(buf, 0))
         return false;
 
-    skipCommaAfterRow(*buf);
+    skipCommaAfterRow(buf);
     return true;
 }
 
@@ -271,7 +269,7 @@ Chunk ValuesBlockInputFormat::read()
             if (buf->eof() || *buf->position() == ';')
                 break;
             if (need_only_count)
-                skipToNextRow(buf.get(), 1, 0);
+                skipToNextRow(*buf);
             else
                 readRow(columns, rows_in_block);
         }
@@ -344,7 +342,7 @@ void ValuesBlockInputFormat::readUntilTheEndOfRowAndReTokenize(size_t current_co
     }
 
     /// The buffer keeps everything after the checkpoint in memory, so do not read the comments after the row here.
-    skipToEndOfRow(buf.get(), 0, 1);
+    skipToEndOfRow(*buf, 1);
     buf->makeContinuousMemoryFromCheckpointToPos();
     auto * row_end = buf->position();
     buf->rollbackToCheckpoint();

@@ -2329,19 +2329,10 @@ NO_INLINE bool skipSQLCommentIfExists(ReadBuffer & buf)
 
         const char first = *buf.position();
         ++buf.position();
-        if (buf.eof())
-            break;
-
-        if (first == '*' && *buf.position() == '/')
-        {
-            ++buf.position();
+        if (first == '*' && checkChar('/', buf))
             --nesting_level;
-        }
-        else if (first == '/' && *buf.position() == '*')
-        {
-            ++buf.position();
+        else if (first == '/' && checkChar('*', buf))
             ++nesting_level;
-        }
     }
     if (nesting_level)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Unterminated block comment: expected '*/' before end of input");
@@ -2351,14 +2342,9 @@ NO_INLINE bool skipSQLCommentIfExists(ReadBuffer & buf)
 
 void skipWhitespaceAndSQLComments(ReadBuffer & buf)
 {
-    while (true)
-    {
+    do
         skipWhitespaceIfAny(buf);
-        if (buf.eof() || (*buf.position() != '-' && *buf.position() != '/' && *buf.position() != '#'))
-            break;
-        if (!skipSQLCommentIfExists(buf))
-            break;
-    }
+    while (!buf.eof() && (*buf.position() == '-' || *buf.position() == '/' || *buf.position() == '#') && skipSQLCommentIfExists(buf));
 }
 
 
