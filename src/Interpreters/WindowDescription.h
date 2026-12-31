@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <WindowFunctions/IGeneralWindowFunction_fwd.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
@@ -16,8 +17,6 @@
 
 namespace DB
 {
-
-class ActionsDAG;
 
 struct WindowFunctionDescription
 {
@@ -103,19 +102,50 @@ struct WindowDescription
     // then by ORDER BY. This field holds this combined sort order.
     SortDescription full_sort_description;
 
-    std::vector<std::shared_ptr<const ActionsDAG>> partition_by_actions;
-    std::vector<std::shared_ptr<const ActionsDAG>> order_by_actions;
-
     WindowFrame frame;
 
     // The window functions that are calculated for this window.
     VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
 
     [[nodiscard]] std::string dump() const;
-    [[nodiscard]] String getRangeBeginBoundColumnName() const;
-    [[nodiscard]] String getRangeEndBoundColumnName() const;
 
     void checkValid() const;
+};
+
+/// `WindowFunctionDescription` with positions of the arguments instead of their names.
+struct PositionalWindowFunctionDescription
+{
+    String column_name;
+    AggregateFunctionPtr aggregate_function;
+    GeneralWindowFunctionPtr general_function;
+    Array function_parameters;
+    ColumnNumbers arguments;
+
+    [[nodiscard]] const DataTypePtr & getResultType() const;
+};
+
+/// `WindowDescription` for the columns of one header, which are found by their positions. The names of the columns come from
+/// the header, so it is valid only together with a header of the layout it was made for.
+struct PositionalWindowDescription
+{
+    String window_name;
+    PositionalSortDescription partition_by;
+    PositionalSortDescriptionWithFill order_by;
+    WindowFrame frame;
+    VectorWithMemoryTracking<PositionalWindowFunctionDescription> functions;
+
+    /// Finds the columns in `header`. Throws if there is no such column. A name that several columns have is the first of them.
+    PositionalWindowDescription(const WindowDescription & description, const Block & header);
+
+    /// Takes the names from `header`.
+    [[nodiscard]] WindowDescription getNamed(const Block & header) const;
+
+    /// Takes the names from `old_header`, and finds them in `new_header`.
+    void rebind(const Block & old_header, const Block & new_header);
+
+    /// The order of the input: `PARTITION BY`, then `ORDER BY`.
+    [[nodiscard]] PositionalSortDescription getFullSortDescription() const;
+    [[nodiscard]] bool hasSortDescription() const { return !partition_by.empty() || !order_by.columns.empty(); }
 };
 
 using WindowFunctionDescriptions = VectorWithMemoryTracking<WindowFunctionDescription>;

@@ -232,12 +232,12 @@ private:
 
 }
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionSliding(const AggregateFunctionPtr & function, const WindowDescription & window, UInt64 min_frame_rows)
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionSliding(const AggregateFunctionPtr & function, const WindowFrame & frame, UInt64 min_frame_rows)
 {
     if (min_frame_rows == 0)
         return nullptr;
 
-    if (window.frame.begin_type == WindowFrame::BoundaryType::Unbounded)
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded)
         return nullptr;
 
     if (function->getArgumentTypes().empty())

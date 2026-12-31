@@ -754,7 +754,7 @@ void hashStep(const DistinctStep & distinct, SipHash & hash)
 void hashStep(const WindowStep & window, SipHash & hash)
 {
     const Block * header = firstInputHeader(window);
-    const auto & description = window.getWindowDescription();
+    const auto description = window.getWindowDescription();
     hashSortDescription(description.partition_by, header, hash);
     hashSortDescription(description.order_by, header, hash);
     /// The boundaries' offsets are literals; their kinds are not.
@@ -764,8 +764,8 @@ void hashStep(const WindowStep & window, SipHash & hash)
     hash.update(description.frame.end_type);
     hash.update(description.frame.end_preceding);
 
-    hash.update(window.getWindowFunctions().size());
-    for (const auto & function : window.getWindowFunctions())
+    hash.update(description.window_functions.size());
+    for (const auto & function : description.window_functions)
     {
         hashString(function.getFunctionName(), hash);
         hashColumns(function.argument_names, header, hash);

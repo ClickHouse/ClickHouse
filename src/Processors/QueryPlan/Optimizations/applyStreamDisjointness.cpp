@@ -232,12 +232,12 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// `query_plan_enable_multithreading_after_window_functions` can resize to `max_threads`, mixing
         /// streams. A window without a full sort description (`OVER ()`) merges them into a single stream
         /// and prevents downstream steps from reusing their parallelism.
-        if (window->hasStreamsFanOut() || window->getWindowDescription().full_sort_description.empty())
+        if (window->hasStreamsFanOut() || !window->getDescription().hasSortDescription())
             return {};
 
         /// Window results are new inputs to subsequent expressions, independent of earlier column lineage.
         /// Recording them lets downstream consumers resolve keys that include window result columns.
-        for (const auto & function : window->getWindowFunctions())
+        for (const auto & function : window->getDescription().functions)
         {
             const auto & column = window->getOutputHeader()->getByName(function.column_name);
             property->column_actions.addOrReplaceInOutputs(property->column_actions.addInput(column));

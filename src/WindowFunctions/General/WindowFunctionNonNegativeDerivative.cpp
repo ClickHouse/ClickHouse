@@ -85,7 +85,7 @@ public:
     {
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }

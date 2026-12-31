@@ -25,7 +25,7 @@ public:
     [[nodiscard]] const Array & getParameters() const override;
     [[nodiscard]] const DataTypePtr & getResultType() const override;
 
-    [[nodiscard]] virtual WindowFunctionRequirements getRequirements(const WindowDescription & window) const = 0;
+    [[nodiscard]] virtual WindowFunctionRequirements getRequirements(const WindowFrame & frame) const = 0;
 
     [[nodiscard]] virtual size_t sizeOfState() const;
     [[nodiscard]] virtual size_t alignOfState() const;

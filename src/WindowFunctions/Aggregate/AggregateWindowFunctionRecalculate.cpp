@@ -64,7 +64,7 @@ private:
 
 }
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionRecalculate(const AggregateFunctionPtr & function, const WindowDescription &)
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionRecalculate(const AggregateFunctionPtr & function, const WindowFrame &)
 {
     return std::make_shared<AggregateWindowFunctionRecalculate>(function);
 }

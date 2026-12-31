@@ -17,7 +17,7 @@ class Block;
 class SlidingArguments
 {
 public:
-    SlidingArguments(const Block & input_header, const VectorWithMemoryTracking<WindowFunctionDescription> & functions);
+    explicit SlidingArguments(const VectorWithMemoryTracking<PositionalWindowFunctionDescription> & functions);
 
     void add(const Columns & materialized_columns, Int64 rows_count);
     void pop();

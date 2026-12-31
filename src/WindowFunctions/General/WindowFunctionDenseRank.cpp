@@ -30,7 +30,7 @@ public:
     {
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.peers_start = true};
     }

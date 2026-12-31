@@ -48,14 +48,13 @@ protected:
 
 /// The partition keys as distribution columns, or empty when the window cannot run per
 /// node: without `PARTITION BY` all rows form one partition, and only a single node keeps
-/// them together (empty distribution columns mean "any distribution"); a partition key
-/// that is not a column of the input header cannot be hashed by name; and a key whose
+/// them together (empty distribution columns mean "any distribution"); and a key whose
 /// hash disagrees with `compareAt` (floats, `JSON`, `Dynamic`: `-0.` and `0.` compare as
 /// one partition but hash differently) would split one logical partition across nodes
 /// and produce wrong window values.
 static DistributionColumns partitionKeyColumns(const WindowStep & window_step)
 {
-    const auto & partition_by = window_step.getWindowDescription().partition_by;
+    const auto & partition_by = window_step.getDescription().partition_by;
     if (partition_by.empty())
         return {};
 
@@ -63,11 +62,10 @@ static DistributionColumns partitionKeyColumns(const WindowStep & window_step)
     DistributionColumns columns;
     for (const auto & partition_column : partition_by)
     {
-        if (!input_header->has(partition_column.column_name))
+        const auto & column = input_header->getByPosition(partition_column.column_number);
+        if (QueryPlanOptimizations::keyTypeBreaksHashSharding(*column.type))
             return {};
-        if (QueryPlanOptimizations::keyTypeBreaksHashSharding(*input_header->getByName(partition_column.column_name).type))
-            return {};
-        columns.push_back(NameSet{partition_column.column_name});
+        columns.push_back(NameSet{column.name});
     }
     return columns;
 }
@@ -142,7 +140,6 @@ GroupExpressions WindowImplementation::applyImpl(GroupExpressionPtr expression, 
         auto new_step = std::make_unique<WindowStep>(
             window_step->getInputHeaders().at(0),
             window_step->getWindowDescription(),
-            window_step->getWindowFunctions(),
             /*streams_fan_out_=*/false,
             window_step->getSortSettings(),
             window_step->getFunctionSettings(),

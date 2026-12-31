@@ -7,6 +7,7 @@
 #include <Core/Names.h>
 #include <Core/SerializationVersions.h>
 #include <Common/IntervalKind.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
 #include <Columns/Collator.h>
@@ -175,6 +176,25 @@ public:
     std::shared_ptr<CompiledSortDescriptionFunctionHolder> compiled_sort_description_holder;
     size_t min_count_to_compile_sort_description = 3;
     bool compile_sort_description = false;
+};
+
+/// `PositionalSortDescription` with the rest of `SortDescription`: `WITH FILL` and the aliases. The sort does not use them.
+struct PositionalSortDescriptionWithFill
+{
+    PositionalSortDescription columns;
+    /// The keys are indexes in `columns`.
+    MapWithMemoryTracking<size_t, FillColumnDescription> fills;
+    MapWithMemoryTracking<size_t, String> aliases;
+
+    PositionalSortDescriptionWithFill() = default;
+    /// Finds the columns as `bindSortDescription` does.
+    PositionalSortDescriptionWithFill(const SortDescription & description, const Block & header);
+
+    /// Takes the names from `header`.
+    [[nodiscard]] SortDescription getNamed(const Block & header) const;
+
+    /// Takes the names from `old_header`, and finds them in `new_header`.
+    void rebind(const Block & old_header, const Block & new_header);
 };
 
 /// Finds the columns of `description` in `header`, and drops `WITH FILL` and the aliases. Throws if there is no such column.

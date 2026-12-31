@@ -1,5 +1,4 @@
 #pragma once
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 
@@ -18,24 +17,12 @@ class WindowStep : public ITransformingStep
 public:
     explicit WindowStep(const SharedHeader & input_header_,
             const WindowDescription & window_description_,
-            const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions_,
             bool streams_fan_out_,
             const SortingStep::Settings & sort_settings_,
             const WindowFunctionSettings & function_settings_,
             ContextPtr context_);
 
     [[nodiscard]] String getName() const override { return "Window"; }
-
-    [[nodiscard]] bool hasCorrelatedExpressions() const override
-    {
-        for (const auto & actions : window_description.partition_by_actions)
-            if (actions && actions->hasCorrelatedColumns())
-                return true;
-        for (const auto & actions : window_description.order_by_actions)
-            if (actions && actions->hasCorrelatedColumns())
-                return true;
-        return false;
-    }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
@@ -67,9 +54,10 @@ public:
 
     static QueryPlanStepPtr deserialize(Deserialization & ctx);
 
-    [[nodiscard]] const WindowDescription & getWindowDescription() const;
-
-    [[nodiscard]] const VectorWithMemoryTracking<WindowFunctionDescription> & getWindowFunctions() const { return window_functions; }
+    /// The positions are in the input header.
+    [[nodiscard]] const PositionalWindowDescription & getDescription() const { return window_description; }
+    /// The same with the names of the columns.
+    [[nodiscard]] WindowDescription getWindowDescription() const;
 
     [[nodiscard]] const SortingStep::Settings & getSortSettings() const { return sort_settings; }
 
@@ -85,8 +73,7 @@ public:
 private:
     void updateOutputHeader() override;
 
-    WindowDescription window_description;
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
+    PositionalWindowDescription window_description;
     bool streams_fan_out;
     SortingStep::Settings sort_settings;
     WindowFunctionSettings function_settings;

@@ -1313,7 +1313,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     if (!window_step)
         return;
 
-    const auto & window_description = window_step->getWindowDescription();
+    const auto window_description = window_step->getWindowDescription();
     const auto & partition_by = window_description.partition_by;
     const auto & full_sort_description = window_description.full_sort_description;
     /// Without `PARTITION BY` every row belongs to one global partition; it cannot be split by hashing.
@@ -1393,7 +1393,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     /// parallelism comes from the buckets themselves.
     const auto & window_input_header = root_child.step->getOutputHeader();
     auto bucket_window = std::make_unique<WindowStep>(
-        window_input_header, window_description, window_step->getWindowFunctions(), /*streams_fan_out_=*/false,
+        window_input_header, window_description, /*streams_fan_out_=*/false,
         window_step->getSortSettings(), window_step->getFunctionSettings(), window_step->getContext());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());

@@ -5,6 +5,6 @@
 namespace DB
 {
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionIntegerSum(const AggregateFunctionPtr & function, const WindowDescription & window);
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionIntegerSum(const AggregateFunctionPtr & function, const WindowFrame & frame);
 
 }

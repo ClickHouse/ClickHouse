@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Core/Block.h>
 #include <Core/Field.h>
 #include <IO/Operators.h>
 #include <Interpreters/WindowDescription.h>
@@ -44,7 +45,7 @@ void validateWindowFunctions(const WindowDescription & window)
     for (const auto & function : window.window_functions)
     {
         const auto & general = function.general_function;
-        if (general && general->getRequirements(window).order_by && window.order_by.empty())
+        if (general && general->getRequirements(window.frame).order_by && window.order_by.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Window function '{}' requires ORDER BY in its window definition", general->getName());
     }
 }
@@ -59,16 +60,6 @@ std::string WindowDescription::dump() const
     ss << "full_sort_description " << dumpSortDescription(full_sort_description) << "\n";
 
     return ss.str();
-}
-
-String WindowDescription::getRangeBeginBoundColumnName() const
-{
-    return "__window_range_begin_bound(" + window_name + ")";
-}
-
-String WindowDescription::getRangeEndBoundColumnName() const
-{
-    return "__window_range_end_bound(" + window_name + ")";
 }
 
 std::string WindowFrame::toString() const
@@ -238,6 +229,78 @@ void WindowFrame::checkValid() const
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
         "Window frame '{}' is invalid",
         toString());
+}
+
+const DataTypePtr & PositionalWindowFunctionDescription::getResultType() const
+{
+    return general_function ? general_function->getResultType() : aggregate_function->getResultType();
+}
+
+PositionalWindowDescription::PositionalWindowDescription(const WindowDescription & description, const Block & header)
+    : window_name(description.window_name)
+    , partition_by(bindSortDescription(description.partition_by, header))
+    , order_by(description.order_by, header)
+    , frame(description.frame)
+{
+    functions.reserve(description.window_functions.size());
+    for (const auto & function : description.window_functions)
+    {
+        ColumnNumbers arguments;
+        arguments.reserve(function.argument_names.size());
+        for (const auto & name : function.argument_names)
+            arguments.push_back(header.getPositionByName(name));
+
+        functions.push_back({
+            .column_name = function.column_name,
+            .aggregate_function = function.aggregate_function,
+            .general_function = function.general_function,
+            .function_parameters = function.function_parameters,
+            .arguments = std::move(arguments)});
+    }
+}
+
+WindowDescription PositionalWindowDescription::getNamed(const Block & header) const
+{
+    WindowDescription result;
+    result.window_name = window_name;
+    result.partition_by = getNamedSortDescription(partition_by, header);
+    result.order_by = order_by.getNamed(header);
+    result.full_sort_description = result.partition_by;
+    result.full_sort_description.insert(result.full_sort_description.end(), result.order_by.begin(), result.order_by.end());
+    result.frame = frame;
+
+    result.window_functions.reserve(functions.size());
+    for (const auto & function : functions)
+    {
+        auto & named = result.window_functions.emplace_back();
+        named.column_name = function.column_name;
+        named.aggregate_function = function.aggregate_function;
+        named.general_function = function.general_function;
+        named.function_parameters = function.function_parameters;
+        for (const size_t argument : function.arguments)
+        {
+            const auto & column = header.getByPosition(argument);
+            named.argument_names.push_back(column.name);
+            named.argument_types.push_back(column.type);
+        }
+    }
+    return result;
+}
+
+void PositionalWindowDescription::rebind(const Block & old_header, const Block & new_header)
+{
+    partition_by = rebindSortDescription(partition_by, old_header, new_header);
+    order_by.rebind(old_header, new_header);
+    for (auto & function : functions)
+        for (auto & argument : function.arguments)
+            argument = new_header.getPositionByName(old_header.getByPosition(argument).name);
+}
+
+PositionalSortDescription PositionalWindowDescription::getFullSortDescription() const
+{
+    PositionalSortDescription result = partition_by;
+    result.insert(result.end(), order_by.columns.begin(), order_by.columns.end());
+    return result;
 }
 
 void WindowDescription::checkValid() const
