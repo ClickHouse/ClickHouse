@@ -36,7 +36,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <IO/ReadBufferFromString.h>
 
-#include <algorithm>
 #include <bit>
 
 namespace DB
@@ -153,36 +152,22 @@ static char * findRowSymbol(char * pos, char * end)
     return findFarRowSymbol(pos, end);
 }
 
-/// Skip everything up to the end of `closing`. There are no escapes.
-static void skipPast(ReadBuffer & buf, std::string_view closing)
-{
-    while (!buf.eof())
-    {
-        buf.position() = std::find(buf.position(), buf.buffer().end(), closing.front());
-        if (!buf.hasPendingData())
-            continue;
-        if (skipStringIfExists(buf, closing))
-            return;
-        ++buf.position();
-    }
-}
-
 /// A doubled quote is skipped as two adjacent strings.
-template <char quote>
 static void skipQuoted(ReadBuffer & buf)
 {
+    const char quote = *buf.position();
     ++buf.position();
     while (!buf.eof())
     {
-        buf.position() = find_first_symbols<quote, '\\'>(buf.position(), buf.buffer().end());
+        buf.position() = find_first_symbols<'\'', '"', '`', '\\'>(buf.position(), buf.buffer().end());
         if (!buf.hasPendingData())
             continue;
 
-        const bool is_end = *buf.position() == quote;
+        const char c = *buf.position();
         ++buf.position();
-        if (is_end)
+        if (c == quote)
             return;
-        if (!buf.eof())
+        if (c == '\\' && !buf.eof())
             ++buf.position();
     }
 }
@@ -200,7 +185,7 @@ static void skipHeredoc(ReadBuffer & buf)
     if (!checkChar('$', buf))
         return;
     tag += '$';
-    skipPast(buf, tag);
+    findAndSkipNextDelimiter(buf, tag);
 }
 
 /// Stops right after the closing bracket of the row.
@@ -236,19 +221,15 @@ static bool skipToEndOfRow(ReadBuffer * buf, size_t min_chunk_bytes, int balance
             if (!buf->eof())
                 ++buf->position();
         }
-        else if (c == '\'')
-            skipQuoted<'\''>(*buf);
-        else if (c == '"')
-            skipQuoted<'"'>(*buf);
-        else if (c == '`')
-            skipQuoted<'`'>(*buf);
+        else if (c == '\'' || c == '"' || c == '`')
+            skipQuoted(*buf);
         /// A `$` inside a word is a part of an identifier.
         else if (c == '$' && (buf->position() == buf->buffer().begin() || !isWordCharASCII(buf->position()[-1])))
             skipHeredoc(*buf);
         else if (skipStringIfExists(*buf, "\xE2\x80\x98"))
-            skipPast(*buf, "\xE2\x80\x99");
+            findAndSkipNextDelimiter(*buf, "\xE2\x80\x99");
         else if (skipStringIfExists(*buf, "\xE2\x80\x9C"))
-            skipPast(*buf, "\xE2\x80\x9D");
+            findAndSkipNextDelimiter(*buf, "\xE2\x80\x9D");
         else if (!skipSQLCommentIfExists(*buf))
             ++buf->position();
     }

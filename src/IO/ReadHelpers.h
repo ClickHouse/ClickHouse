@@ -2333,6 +2333,10 @@ inline bool tryParse(T & res, std::string_view s)
 /// If it is split between buffers, it is skipped only for `PeekableReadBuffer`.
 bool skipStringIfExists(ReadBuffer & buf, std::string_view str);
 
+/// Skips to the position after the next `delimiter`, or to EOF if there is none.
+/// A delimiter that is split between buffers is found only for `PeekableReadBuffer`.
+void findAndSkipNextDelimiter(ReadBuffer & buf, std::string_view delimiter);
+
 /** Skip UTF-8 BOM if it is under cursor.
   * If BOM is split between buffers, it is skipped only for PeekableReadBuffer,
   *  because other buffers cannot return to the start of BOM if it is not there.

@@ -14,6 +14,7 @@
 #include <IO/readDecimalText.h>
 #include <IO/Operators.h>
 #include <Common/DateLUTImpl.h>
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <bit>
@@ -2443,28 +2444,18 @@ bool loadAtPositionSlow(ReadBuffer & in, Memory<> & memory, char * & current)
     return loaded_more;
 }
 
-/// Searches for delimiter in input stream and sets buffer position after delimiter (if found) or EOF (if not)
-static void findAndSkipNextDelimiter(PeekableReadBuffer & buf, const String & delimiter)
+void findAndSkipNextDelimiter(ReadBuffer & buf, std::string_view delimiter)
 {
     if (delimiter.empty())
         return;
 
     while (!buf.eof())
     {
-        void * pos = memchr(buf.position(), delimiter[0], buf.available());
-        if (!pos)
-        {
-            buf.position() += buf.available();
+        buf.position() = std::find(buf.position(), buf.buffer().end(), delimiter.front());
+        if (!buf.hasPendingData())
             continue;
-        }
-
-        buf.position() = static_cast<ReadBuffer::Position>(pos);
-
-        PeekableReadBufferCheckpoint checkpoint{buf};
-        if (checkString(delimiter, buf))
+        if (skipStringIfExists(buf, delimiter))
             return;
-
-        buf.rollbackToCheckpoint();
         ++buf.position();
     }
 }
