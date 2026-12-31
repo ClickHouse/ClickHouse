@@ -13,9 +13,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 KEEPER_PATH="/clickhouse/${CLICKHOUSE_DATABASE}/s3queue_idle_unregister"
 
+# Count only the registration of this server: with `Replicated` databases the table exists on
+# several servers, and all of them register in the same Keeper path. Each node stores the server UUID.
 function registered()
 {
-    $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '${KEEPER_PATH}/registry'"
+    $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '${KEEPER_PATH}/registry' AND position(value, toString(serverUUID())) > 0"
 }
 
 # wait_for <expected number of active registrations> <consecutive observations>
