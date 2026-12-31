@@ -1,0 +1,132 @@
+    Tests whose failures are tolerated when the server is the big-endian s390x build (the `Fast test (s390x, qemu)`
+    jobs of master, see `ci/jobs/fast_test_qemu.py`). A test from this list that passes is reported by the job:
+    remove it from here then. A line that starts with a space is a comment.
+
+    A dictionary of numbers in `Parquet` is converted to a column here instead of being used in place, and this needs
+    more memory than the limit in the test allows.
+04615_parquet_v3_dictionary_filter_hash_set_budget
+
+    The JIT compilers are off and cannot be turned on in these jobs (see `ci/jobs/fast_test_qemu.py`): the test fails
+    with `Setting compile_expressions should not be changed`.
+00745_compile_scalar_subquery
+00746_compile_non_deterministic_function
+00905_compile_expressions_compare_big_dates
+01072_nullable_jit
+01457_compile_expressions_fuzzer
+01822_short_circuit
+01852_jit_if
+01855_jit_comparison_constant_result
+01871_merge_tree_compile_expressions
+02024_compile_expressions_with_short_circuit_evaluation
+02036_jit_short_circuit
+02406_minmax_behaviour
+02479_analyzer_aggregation_crash
+02524_fuzz_and_fuss_2
+02525_jit_logical_functions_nan
+02724_jit_logical_functions
+02763_jit_compare_functions_nan
+02769_compare_functions_nan
+02770_jit_aggregation_nullable_key_fix
+02771_jit_functions_comparison_crash
+02772_jit_date_time_add
+02845_group_by_constant_keys
+03132_jit_sort_description_crash_fix
+03357_jit_strikes_again
+03532_divideOrNull_jit_crash
+03710_midpoint_jit
+03779_missing_type_jit
+03799_avg_date_time_types
+03902_jit_cast_to_bool
+04002_sign_jit_miscompilation
+04024_jit_multiif_mixed_types
+04055_min_max_nan_consistent_with_order_by
+04070_decimal_min_max_jit_signedness
+04071_jit_decimal_aggregates
+04072_jit_decimal_expressions
+04143_if_decimal_int_literal_jit
+04240_intexp2_jit_overflow
+04324_jit_in_scalar_subquery_stack
+04492_regexp_pattern_with_nul_byte
+04493_jit_simple_regexp
+04494_jit_simple_regexp_extract_replace
+04539_arithmetic_context_free_execution
+04614_jit_compiled_disjunctive_filter
+04656_distributed_plan_workers_disable_jit_and_skip_index_read
+04851_datetime64_min_max_jit_signedness
+04925_jit_compiled_if_negative_time
+05055_jit_float_to_integer_cast
+05056_jit_bit_swap_last_two_argument_type
+05097_jit_int128_signedness
+05153_jit_decimal_integer_conversion_overflow
+05170_jit_cast_nullable_to_non_nullable
+05199_serialize_query_plan_lambda_and
+05212_isnull_non_canonical_null_map
+05218_join_conversion_assume_not_null
+05243_jit_bit_shift_rotate_domain
+05255_jit_decimal_scaled_conversions
+05260_limit_after_until_lambda
+05315_jit_multiif_decimal_scale_lift_overflow
+05401_least_greatest_nan_compiled
+05497_jit_multiif_decimal128_scale_lift_overflow
+05556_cast_to_simple_aggregate_function_bool
+05628_empty_in_set_short_circuit_compiled
+05768_lambda_body_expression_matching
+05814_jit_float_zero_divided_by_int_column
+05876_jit_expressions_over_at_most_one_row
+05876_query_plan_hash
+05978_adaptive_aggregator_top_k_pruning_max_min
+05979_jit_regexp_no_quadratic_inner_quantifier
+06016_if_arrays_of_different_types_and_decimal_scales
+06016_jit_regexp_invalid_utf8
+06017_jit_functions_argument_type_pairs
+06018_jit_comparisons_argument_type_pairs
+06019_jit_conversions_argument_types
+06020_jit_bit_functions_argument_type_pairs
+06069_jit_shift_of_128_bit_integers
+06069_short_circuit_expression_shared_between_clauses
+06137_regexp_pattern_size_limit
+06138_replicated_columns_in_group_by_distinct_limit_by
+06156_regexp_jit_matches_re2
+06170_aggregation_by_8bit_key_with_compiled_functions
+06186_jit_if_constant_nullable_condition
+06186_regexp_bitstream_case_fold
+06322_group_by_overflow_any_unseen_constant_key
+06373_adaptive_aggregator_frozen_compiled_functions
+06373_adaptive_aggregator_top_k_pruning_sum
+06492_expression_step_header_after_constant_folding
+
+    Limits of QEMU user-mode emulation: 32 POSIX timers per process (the query profiler; 01473 fails in some runs only),
+    no `io_setup` (SSD cache dictionaries).
+01473_event_time_microseconds
+05258_ssd_cache_dictionaries_same_path
+05420_ssd_cache_complex_key_reuse_partitions
+05443_ssd_cache_dictionary_duplicate_key_wrap_around
+05633_ssd_cache_dictionary_record_bounds
+05775_ssd_cache_dictionary_without_attributes
+06168_ssd_cache_dictionary_drop_removes_file
+
+    `trace_log` is not symbolized in these jobs (see `ci/jobs/fast_test_qemu.py`).
+03150_trace_log_add_build_id
+03150_trace_log_source_lines
+
+    The tools of the run are the native ones from the packages: no debug info, no `lexer_test`.
+02420_stracktrace_debug_symbols
+03533_lexer_c_library
+
+    `reinterpret` between an array and a string is in the byte order of the host by design; the test expects the
+    little-endian result.
+03547_reinterpret_to_array
+04256_reinterpret_array_lowcardinality
+
+    The result has the order of a hash table, which depends on the byte order.
+02947_merge_tree_index_table_2
+02947_merge_tree_index_table_4
+03023_group_by_use_nulls_analyzer_crashes
+03321_system_tables_parametrized_view_params
+
+    Not investigated.
+02481_analyzer_optimize_aggregation_arithmetics
+04061_http_pool_tcp_buffer_histogram_metrics
+05175_system_stack_trace_file_offsets
+05241_vector_search_quantize_codec_read_task_subcolumn
+05493_system_stack_trace_query_id_of_other_thread

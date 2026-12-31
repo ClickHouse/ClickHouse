@@ -493,7 +493,8 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: -f requires an argument\n");
                 return 1;
             }
-            sql_files.push_back(args[++i]);
+            ++i;
+            sql_files.push_back(args[i]);
         }
         else if (arg == "-o" || arg == "--output-dir")
         {
@@ -502,7 +503,8 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: -o requires an argument\n");
                 return 1;
             }
-            output_dir = args[++i];
+            ++i;
+            output_dir = args[i];
         }
         else if (arg == "-p" || arg == "--path")
         {
@@ -511,7 +513,8 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: -p requires an argument\n");
                 return 1;
             }
-            data_path = args[++i];
+            ++i;
+            data_path = args[i];
         }
         else if (arg == "--prefix")
         {
@@ -520,7 +523,8 @@ int StorageMemoryProfiler::run(const VectorWithMemoryTracking<String> & args)
                 fmt::print(stderr, "Error: --prefix requires an argument\n");
                 return 1;
             }
-            profile_prefix = args[++i];
+            ++i;
+            profile_prefix = args[i];
         }
         else if (arg == "--no-system-tables")
         {

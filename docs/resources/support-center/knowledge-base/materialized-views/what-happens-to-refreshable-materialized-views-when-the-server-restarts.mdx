@@ -24,7 +24,7 @@ Staging the start as described below limits how many refreshes run at once, but 
 
 ## Keep every view stopped when the server comes up {#keep-every-view-stopped-when-the-server-comes-up}
 
-Set [`stop_refreshable_materialized_views_on_startup`](/reference/settings/session-settings/other#stop_refreshable_materialized_views_on_startup) in the server's own settings profile, which is the profile named by `system_profile`, falling back to `default_profile` and then to `default`. This setting is experimental:
+Set [`stop_refreshable_materialized_views_on_startup`](/reference/settings/session-settings/other#stop_refreshable_materialized_views_on_startup) in the server's own settings profile, which is the profile named by `system_profile`, falling back to `default_profile` and then to `default`. In versions before 27.1, this setting is experimental.
 
 ```xml title="/etc/clickhouse-server/users.d/refreshable_materialized_views.xml"
 <clickhouse>
