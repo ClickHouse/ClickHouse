@@ -86,6 +86,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -1922,6 +1923,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
     /// Do not fold a `multiIf`: the check for virtual columns needs every column that a stored default names.
     execution_context->setSetting("optimize_multiif_to_if", false);
 
@@ -2006,7 +2009,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
     actions.project(rename_pairs);
 
     for (const auto & action : actions.getNodes())
-        if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (action.isArrayJoin())
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
     if (reject_always_failing_defaults)

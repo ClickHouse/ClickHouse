@@ -127,7 +127,7 @@ String toHex(ChartColor color)
         "{:02x}{:02x}{:02x}", static_cast<UInt32>(color.red), static_cast<UInt32>(color.green), static_cast<UInt32>(color.blue));
 }
 
-void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, WriteBuffer & out)
+void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, const ChartBandColors * bands, WriteBuffer & out)
 {
     out << ".bg{fill:" << theme.surface << "}"
         << "text{fill:" << theme.secondary_text << "}"
@@ -137,6 +137,10 @@ void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, Wri
         << ".dot{stroke:" << theme.surface << "}";
     if (has_tiles)
         out << ".tiles :hover{stroke:" << theme.primary_text << "}";
+    if (bands)
+        for (size_t i = 0; i < ChartBandColors::count; ++i)
+            out << ".positive" << i << "{fill:#" << toHex(bands->positive[i]) << "}"
+                << ".negative" << i << "{fill:#" << toHex(bands->negative[i]) << "}";
     for (size_t i = 0; i < num_colors; ++i)
         out << ".s" << i << "{fill:#" << toHex(theme.series[i]) << "}"
             << ".l" << i << "{stroke:#" << toHex(theme.series[i]) << "}";
@@ -326,9 +330,9 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
     bool has_tiles = !scene.tiles.empty();
     if (has_tiles)
         out << ".tiles,.ramp{shape-rendering:crispEdges}";
-    writeThemeRules(LIGHT_THEME, num_colors, has_tiles, out);
+    writeThemeRules(LIGHT_THEME, num_colors, has_tiles, scene.bands.empty() ? nullptr : &LIGHT_BANDS, out);
     out << "@media (prefers-color-scheme:dark){";
-    writeThemeRules(DARK_THEME, num_colors, has_tiles, out);
+    writeThemeRules(DARK_THEME, num_colors, has_tiles, scene.bands.empty() ? nullptr : &DARK_BANDS, out);
     writeMixedTileRules(scene, out);
     out << "}</style>\n";
 
@@ -348,6 +352,17 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
     for (const auto & tiles : scene.tiles)
         writeTiles(tiles, out);
+
+    for (const auto & band : scene.bands)
+    {
+        out << R"(<path class=")" << (band.negative ? "negative" : "positive") << band.level;
+        if (band.series)
+            out << " m" << *band.series;
+        out << R"(" d="M)" << x(band.points.front().x) << " " << x(band.base);
+        for (const auto & point : band.points)
+            out << "L" << x(point.x) << " " << x(point.y);
+        out << "V" << x(band.base) << "Z\"/>\n";
+    }
 
     for (const auto & bar : scene.bars)
     {
