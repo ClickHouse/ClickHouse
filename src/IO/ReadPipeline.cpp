@@ -104,12 +104,17 @@ void ReadPipeline::needGather()
     gather = true;
 }
 
-void ReadPipeline::needFilesystemCache(FileCachePtr cache, FilesystemCacheSettings cache_settings, std::shared_ptr<FilesystemCacheLog> cache_log)
+void ReadPipeline::needFilesystemCache(
+    FileCachePtr cache,
+    String storage_hash,
+    FilesystemCacheSettings cache_settings,
+    std::shared_ptr<FilesystemCacheLog> cache_log)
 {
     filesystem_caches.push_back(FilesystemCacheStage{
         .cache = std::move(cache),
         .cache_log = std::move(cache_log),
         .cache_settings = std::move(cache_settings),
+        .storage_hash = std::move(storage_hash),
         .custom_cache_key = std::nullopt,
         .custom_origin = std::nullopt});
 }
@@ -125,6 +130,7 @@ void ReadPipeline::needFilesystemCache(
         .cache = std::move(cache),
         .cache_log = std::move(cache_log),
         .cache_settings = std::move(cache_settings),
+        .storage_hash = {},
         .custom_cache_key = std::move(cache_key),
         .custom_origin = std::move(origin)});
 }
@@ -324,7 +330,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         chassert(it->cache);
         cache_chain.push_back(std::make_shared<DiskCacheProvider>(
             it->cache, it->cache_settings, settings.local_throttler,
-            it->custom_cache_key, it->custom_origin));
+            it->storage_hash, it->custom_cache_key, it->custom_origin));
     }
 
     auto executor = std::make_unique<ReaderExecutor>(
@@ -408,6 +414,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
              cache_io_scheduling,
              cache = dc.cache,
              cache_log = dc.cache_log,
+             storage_hash = dc.storage_hash,
              custom_key = dc.custom_cache_key,
              custom_origin = dc.custom_origin,
              query_id](
@@ -417,7 +424,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
             if (!canUseFilesystemCache(object))
                 return prev_creator(restricted_seek, object);
 
-            auto cache_key = custom_key.value_or(FileCacheKey::fromPath(object.remote_path));
+            auto cache_key = custom_key.value_or(FileCacheKey::fromObject(storage_hash, object.remote_path));
             auto origin = custom_origin.value_or(cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
             /// Copy, not move: gather_creator may be called multiple times (once per object).
@@ -643,7 +650,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
         {
             const auto & dc = filesystem_caches[i];
             auto fs_cache_settings = dc.cache_settings;
-            auto cache_key = dc.custom_cache_key.value_or(FileCacheKey::fromPath(object.remote_path));
+            auto cache_key = dc.custom_cache_key.value_or(FileCacheKey::fromObject(dc.storage_hash, object.remote_path));
             auto origin = dc.custom_origin.value_or(dc.cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
             impl_creator = [
@@ -681,7 +688,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
         /// The impl_creator now produces the full inner cache chain.
         const auto & outermost = filesystem_caches.back();
         auto fs_cache_settings = outermost.cache_settings;
-        auto cache_key = outermost.custom_cache_key.value_or(FileCacheKey::fromPath(object.remote_path));
+        auto cache_key = outermost.custom_cache_key.value_or(FileCacheKey::fromObject(outermost.storage_hash, object.remote_path));
         auto origin = outermost.custom_origin.value_or(outermost.cache->getCommonOriginWithSegmentKeyType(object.local_path));
 
         return std::make_unique<CachedOnDiskReadBufferFromFile>(
