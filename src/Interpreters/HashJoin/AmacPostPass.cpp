@@ -105,7 +105,6 @@ size_t compactAmacFewMisses(JoinRightColumnsData & data, size_t missed)
     chassert(added.need_filter);
     chassert(added.matched_rows.size() == rows && refs.size() == rows && missed <= rows);
 
-    /// If no row was dropped, the refs are already in row order, and only the size of `matched_rows` matters.
     if (missed)
     {
         UInt64 * const positions = added.matched_rows.data();
