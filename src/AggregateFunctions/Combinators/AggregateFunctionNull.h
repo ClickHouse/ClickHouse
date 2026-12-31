@@ -35,8 +35,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-/// The result type of `-Null` and `-OrNull` over `function`: a result of `-SimpleState` stays a `SimpleAggregateFunction`,
-/// over a `Nullable` type; one that is the type of an argument does not.
+/// A result of `-SimpleState` stays a `SimpleAggregateFunction`, over a `Nullable` type. One that comes from an argument does not.
 DataTypePtr makeNullableResultType(const AggregateFunctionPtr & function);
 
 /// This class implements a wrapper around an aggregate function. Despite its name,
