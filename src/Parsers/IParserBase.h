@@ -4,7 +4,6 @@
 #include <Parsers/IParser.h>
 
 #include <map>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -44,7 +43,7 @@ public:
     /// The embedded documentation of the SQL statements (or clauses) parsed by this parser.
     /// A parser can document more than one statement.
     /// Example: `ParserDropQuery` documents `DROP`, `DETACH` and `TRUNCATE`.
-    [[nodiscard]] virtual MapWithMemoryTracking<String, Documentation> getDocumentation() const { return {}; }
+    virtual std::map<String, Documentation> getDocumentation() const { return {}; }
 
 protected:
     virtual bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) = 0;

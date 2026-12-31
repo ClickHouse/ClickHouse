@@ -1,5 +1,6 @@
 -- Tags: no-parallel-replicas
 
+SET enable_analyzer=1;
 SET optimize_move_to_prewhere=1;
 SET use_constant_folding_in_index_analysis=1;
 SET use_statistics_for_part_pruning=0;
@@ -11,7 +12,7 @@ CREATE TABLE partition_pk_folding (a UInt64, b UInt64)
 ENGINE = MergeTree
 ORDER BY b
 PARTITION BY a
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 
 INSERT INTO partition_pk_folding VALUES (1, 1), (1, 2), (1, 3);
 INSERT INTO partition_pk_folding VALUES (2, 4), (2, 5), (2, 6);

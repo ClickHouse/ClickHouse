@@ -2,8 +2,6 @@
 #include "config.h"
 
 #include <Common/Documentation.h>
-#include <Core/Defines.h>
-#include <DataTypes/DataTypeMapHelpers.h>
 #include <Storages/IndicesDescription.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>
@@ -13,7 +11,6 @@
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/VectorSearchUtils.h>
 
-#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -85,12 +82,6 @@ class Block;
 struct MergeTreeWriterSettings;
 struct MergeTreeDataPartChecksums;
 
-/// Is a value written with @from decoded identically when read back as @to? Used for the skip index
-/// granules and the column statistics of a part that stores a column with a type different from the
-/// current metadata (e.g. after extending an `Enum`). Fail-closed: a conversion not known to keep the
-/// representation is treated as incompatible.
-bool isRepresentationPreservingConversion(const IDataType * from, const IDataType * to);
-
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -107,7 +98,7 @@ struct IMergeTreeIndexGranule
 
     /// Serialize with multiple streams.
     /// By analogy with ISerialization::serializeBinaryBulkWithMultipleStreams.
-    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const;
+    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const;
 
     /// Version of the index to deserialize:
     ///
@@ -128,10 +119,10 @@ struct IMergeTreeIndexGranule
     /// By analogy with ISerialization::deserializeBinaryBulkWithMultipleStreams.
     virtual void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state);
 
-    [[nodiscard]] virtual bool empty() const = 0;
+    virtual bool empty() const = 0;
 
     /// The in-memory size of the granule. Not expected to be 100% accurate.
-    [[nodiscard]] virtual size_t memoryUsageBytes() const = 0;
+    virtual size_t memoryUsageBytes() const = 0;
 };
 
 using MergeTreeIndexGranulePtr = std::shared_ptr<IMergeTreeIndexGranule>;
@@ -142,42 +133,7 @@ using MergeTreeIndexGranules = std::vector<MergeTreeIndexGranulePtr>;
 struct IMergeTreeIndexBulkGranules
 {
     virtual ~IMergeTreeIndexBulkGranules() = default;
-
-    /// `granule_num` is the number the caller assigns to the granule; it does not have to be the index mark.
-    /// The numbers must ascend, and `IMergeTreeIndexCondition::getPossibleGranules` returns the same numbers.
     virtual void deserializeBinary(size_t granule_num, ReadBuffer & istr, MergeTreeIndexVersion version) = 0;
-    /// Number of index values read so far.
-    [[nodiscard]] virtual size_t numValues() const = 0;
-
-    /// Read up to `count` consecutive granules starting from `first_granule_num` from `istr` in one call.
-    /// Returns the number of granules read, which is at least one when `count` is not zero.
-    ///
-    /// A granule of an index like `set` stores a variable number of values, so the default implementation
-    /// loops over the per-granule API and stops once at least `DEFAULT_BLOCK_SIZE` values are read: the
-    /// batch stays bounded by the number of values rather than by the number of granules. Implementations
-    /// such as `minmax` can override it to read fixed-width values in bulk or stop at a byte limit.
-    /// Used by `MergeTreeIndexReader::readRange`.
-    [[nodiscard]] virtual size_t deserializeBinaryBulk(size_t first_granule_num, size_t count, ReadBuffer & istr, MergeTreeIndexVersion version)
-    {
-        size_t granules_read = 0;
-        while (granules_read < count)
-        {
-            deserializeBinary(first_granule_num + granules_read, istr, version);
-            ++granules_read;
-            if (numValues() >= DEFAULT_BLOCK_SIZE)
-                break;
-        }
-        return granules_read;
-    }
-
-    /// How many more granules can be added before the batch has to be evaluated. Zero means the batch is full.
-    /// `max_granules` limits a batch of an index with a fixed number of values per granule (e.g. `minmax`). The
-    /// default is for indexes like `set`: the batch is bounded only by the number of values, the same way as
-    /// in the default `deserializeBinaryBulk`, so that a small `max_granules` does not split it.
-    [[nodiscard]] virtual size_t batchCapacity(size_t /*max_granules*/) const
-    {
-        return numValues() >= DEFAULT_BLOCK_SIZE ? 0 : std::numeric_limits<size_t>::max();
-    }
 };
 
 using MergeTreeIndexBulkGranulesPtr = std::shared_ptr<IMergeTreeIndexBulkGranules>;
@@ -188,7 +144,7 @@ struct IMergeTreeIndexAggregator
 {
     virtual ~IMergeTreeIndexAggregator() = default;
 
-    [[nodiscard]] virtual bool empty() const = 0;
+    virtual bool empty() const = 0;
     virtual MergeTreeIndexGranulePtr getGranuleAndReset() = 0;
 
     /// Updates the stored info using rows of the specified block.
@@ -207,48 +163,28 @@ class IMergeTreeIndexCondition
 public:
     virtual ~IMergeTreeIndexCondition() = default;
     /// Checks if this index is useful for query.
-    [[nodiscard]] virtual bool alwaysUnknownOrTrue() const = 0;
+    virtual bool alwaysUnknownOrTrue() const = 0;
 
     using UpdatePartialDisjunctionResultFn = KeyCondition::UpdatePartialDisjunctionResultFn;
-    [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
+    virtual bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
-    [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
+    virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support filtering in bulk");
-    }
-
-    /// Whether `getPossibleGranules` can evaluate this condition, given that the index `supportsBulkFiltering`.
-    [[nodiscard]] virtual bool supportsBulkFiltering() const { return true; }
-
-    /// Whether to evaluate the granules of a part with `getPossibleGranules`, given the number of granules of the index in
-    /// the part. A condition whose bulk evaluation has a fixed cost may prefer `mayBeTrueOnGranule` for a small part.
-    [[nodiscard]] virtual bool useBulkFilteringForPart(size_t /*num_index_granules*/) const { return supportsBulkFiltering(); }
-
-    /// Whether bulk filtering stays as precise as `mayBeTrueOnGranule` with `use_skip_indexes_for_disjunctions`.
-    /// `getPossibleGranules` does not report the partial results of the atoms, so a rejected granule is recorded
-    /// with `reportBulkRejectedGranule` instead.
-    [[nodiscard]] virtual bool bulkFilteringPreservesPartialDisjunctions() const { return false; }
-
-    /// Record into the partial-disjunction bitset that `getPossibleGranules` rejected a granule, so that
-    /// `mergePartialResultsForDisjunctions` excludes its marks even when a later index restores them.
-    /// Called only when `bulkFilteringPreservesPartialDisjunctions`.
-    virtual void reportBulkRejectedGranule(const UpdatePartialDisjunctionResultFn & /*update_partial_disjunction_result_fn*/) const
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support partial disjunction results in bulk filtering");
     }
 
     /// Special method for vector similarity indexes:
     /// Returns the N nearest neighbors of a reference vector in the index granule.
     /// The nearest neighbors are returned as row positions.
     /// If VectorSearchParameters::return_distances = true, then the distances are returned as well.
-    [[nodiscard]] virtual NearestNeighbours calculateApproximateNearestNeighbors(MergeTreeIndexGranulePtr /*granule*/) const
+    virtual NearestNeighbours calculateApproximateNearestNeighbors(MergeTreeIndexGranulePtr /*granule*/) const
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "calculateApproximateNearestNeighbors is not implemented for non-vector-similarity indexes");
     }
 
     template <typename RPNElement>
-    [[nodiscard]] bool rpnEvaluatesAlwaysUnknownOrTrue(
+    bool rpnEvaluatesAlwaysUnknownOrTrue(
         const std::vector<RPNElement> & rpn, const std::unordered_set<typename RPNElement::Function> & matchingFunctions) const
     {
         std::vector<Internal::RPNEvaluationIndexUsefulnessState> rpn_stack;
@@ -302,7 +238,7 @@ public:
         return rpn_stack.front() != Internal::RPNEvaluationIndexUsefulnessState::TRUE;
     }
 
-    [[nodiscard]] virtual std::string getDescription() const = 0;
+    virtual std::string getDescription() const = 0;
 };
 
 using MergeTreeIndexConditionPtr = std::shared_ptr<IMergeTreeIndexCondition>;
@@ -322,8 +258,8 @@ struct IMergeTreeIndex
     virtual ~IMergeTreeIndex() = default;
 
     /// Returns the filename without extension. If escape_filenames is set (default since 26.1), the name is escaped.
-    [[nodiscard]] String getFileName() const;
-    [[nodiscard]] size_t getGranularity() const { return index.granularity; }
+    String getFileName() const;
+    size_t getGranularity() const { return index.granularity; }
 
     /// Returns substreams for serialization.
     /// Reimplement if you want new index format.
@@ -332,7 +268,7 @@ struct IMergeTreeIndex
     /// `getPhysicalFormat` should be reimplemented and `MergeTreeIndexFactory::registerPotentialSubstreams` called too,
     /// and check all previous extensions for substreams too
     /// (to avoid breaking backward compatibility).
-    [[nodiscard]] virtual MergeTreeIndexSubstreams getSubstreams() const { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}; }
+    virtual MergeTreeIndexSubstreams getSubstreams() const { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}; }
 
     /// Two distinct questions are asked about a part's copy of an index, and they must not be conflated:
     ///
@@ -352,17 +288,17 @@ struct IMergeTreeIndex
     /// checksums.txt) can still be discovered via the skp_idx.packed overlay.
     ///
     /// The physical question needs only the checksums and the storage, so it is answered without a part.
-    [[nodiscard]] virtual MergeTreeIndexFormat getPhysicalFormat(
+    virtual MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
         const IDataPartStorage & storage,
         const std::string & relative_path_prefix) const;
-    [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(const IMergeTreeDataPart & part, const std::string & relative_path_prefix) const;
-    [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(const IMergeTreeDataPartInfoForReader & part_info, const std::string & relative_path_prefix) const;
+    MergeTreeIndexFormat getPhysicalFormat(const IMergeTreeDataPart & part, const std::string & relative_path_prefix) const;
+    MergeTreeIndexFormat getPhysicalFormat(const IMergeTreeDataPartInfoForReader & part_info, const std::string & relative_path_prefix) const;
 
     /// Deliberately NON-virtual: the usability checks below must not be bypassable by a format
     /// override. Reimplement getPhysicalFormat() instead.
-    [[nodiscard]] MergeTreeIndexFormat getDeserializedFormat(const IMergeTreeDataPartInfoForReader & part_info, const std::string & relative_path_prefix) const;
-    [[nodiscard]] MergeTreeIndexFormat getDeserializedFormat(const IMergeTreeDataPart & part, const std::string & relative_path_prefix) const;
+    MergeTreeIndexFormat getDeserializedFormat(const IMergeTreeDataPartInfoForReader & part_info, const std::string & relative_path_prefix) const;
+    MergeTreeIndexFormat getDeserializedFormat(const IMergeTreeDataPart & part, const std::string & relative_path_prefix) const;
 
     /// True when @part's recorded physical types for the columns this index requires are
     /// representation-compatible with the types the current metadata snapshot declares, i.e. when
@@ -373,8 +309,8 @@ struct IMergeTreeIndex
     /// IDataType::equals() and therefore erases exactly those attributes. Ask this only about a part
     /// that HAS the index on disk: a required column whose type the part does not record is refused,
     /// because such a part can still carry the index's granules.
-    [[nodiscard]] bool isPartTypeCompatible(const IMergeTreeDataPartInfoForReader & part_info) const;
-    [[nodiscard]] bool isPartTypeCompatible(const IMergeTreeDataPart & part) const;
+    bool isPartTypeCompatible(const IMergeTreeDataPartInfoForReader & part_info) const;
+    bool isPartTypeCompatible(const IMergeTreeDataPart & part) const;
 
     /// Union of every checksummed or packed on-disk version present (unlike
     /// `getDeserializedFormat`, which returns only the preferred readable layout and reports
@@ -389,19 +325,19 @@ struct IMergeTreeIndex
     /// Superset: every substream any version of this index could have written, whatever a given
     /// part holds. Takes no part and must do no I/O, so it is safe during part destruction.
     /// A property of the index type, see `MergeTreeIndexFactory::getPotentialSubstreams`.
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const;
+    MergeTreeIndexSubstreams getPotentialSubstreams() const;
 
-    [[nodiscard]] virtual MergeTreeIndexGranulePtr createIndexGranule() const = 0;
+    virtual MergeTreeIndexGranulePtr createIndexGranule() const = 0;
 
     /// A more optimal filtering method
-    [[nodiscard]] virtual bool supportsBulkFiltering() const { return false; }
+    virtual bool supportsBulkFiltering() const { return false; }
 
-    [[nodiscard]] virtual MergeTreeIndexBulkGranulesPtr createIndexBulkGranules() const
+    virtual MergeTreeIndexBulkGranulesPtr createIndexBulkGranules() const
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Index does not support filtering in bulk");
     }
 
-    [[nodiscard]] virtual MergeTreeIndexAggregatorPtr createIndexAggregator() const = 0;
+    virtual MergeTreeIndexAggregatorPtr createIndexAggregator() const = 0;
 
     virtual MergeTreeIndexConditionPtr createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const = 0;
@@ -415,34 +351,21 @@ struct IMergeTreeIndex
             "createIndexCondition with vector search parameters is not implemented for index of type {}", index.type);
     }
 
-    [[nodiscard]] virtual bool isVectorSimilarityIndex() const { return false; }
-    [[nodiscard]] virtual bool isTextIndex() const { return false; }
+    virtual bool isVectorSimilarityIndex() const { return false; }
+    virtual bool isTextIndex() const { return false; }
 
     /// An inert index holds no on-disk data and cannot be (re)computed. It exists only so old
     /// tables that still reference a removed index type stay attachable. Merge and mutation must
     /// never schedule it for recalculation, otherwise those operations get wedged.
-    [[nodiscard]] virtual bool isInert() const { return false; }
+    virtual bool isInert() const { return false; }
 
-    /// Whether the condition of this index can be useful for a filter whose leaf nodes (inputs, constants,
-    /// placeholders) have these result names, decided without building it. Conservative: true if unsure.
-    [[nodiscard]] virtual bool mayBeUsefulForFilter(const NameSet & /*filter_leaf_names*/) const { return true; }
+    Names getColumnsRequiredForIndexCalc() const;
+    const NamesAndTypesList & getColumnsWithTypesRequiredForIndexCalc() const;
 
-    /// False when the index data usually does not compress (e.g. bloom filter bits), so a generic codec only
-    /// slows down reading it. The blocks of such an index that the part's codec does not compress well
-    /// are written with codec `NONE`.
-    [[nodiscard]] virtual bool isCompressible() const { return true; }
-
-    [[nodiscard]] Names getColumnsRequiredForIndexCalc() const;
-    [[nodiscard]] const NamesAndTypesList & getColumnsWithTypesRequiredForIndexCalc() const;
-
-    /// Tells whether a name shaped like a Map key subcolumn `<map>.key_<k>` belongs to a column or a
-    /// subcolumn of the table instead. It looks the name up in the metadata snapshot on demand rather
-    /// than collecting such names: an index condition is built per query (and per partition), and
-    /// the table may have thousands of columns.
-    [[nodiscard]] IsShadowingColumn getMapSubcolumnShadowingCheck() const;
+    NameSet getColumnsShadowingMapSubcolumns() const;
 
     /// Tells whether a name that looks like a subcolumn of a `JSON` column can belong to another column.
-    [[nodiscard]] IsShadowingJSONSubcolumn getJSONSubcolumnShadowingCheck() const;
+    IsShadowingJSONSubcolumn getJSONSubcolumnShadowingCheck() const;
 
     StorageMetadataPtr metadata_snapshot;
     const IndexDescription & index;
@@ -473,12 +396,12 @@ class MergeTreeIndexFactory : private boost::noncopyable
 public:
     static MergeTreeIndexFactory & instance();
 
-    using Validator = std::function<void(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings)>;
-    void validate(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings) const;
+    using Validator = std::function<void(const IndexDescription & index, bool attach, const MergeTreeSettings & settings)>;
+    void validate(const IndexDescription & index, bool attach, const MergeTreeSettings & settings) const;
 
     using Creator = std::function<MergeTreeIndexPtr(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings)>;
-    [[nodiscard]] MergeTreeIndexPtr get(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings) const;
-    [[nodiscard]] MergeTreeIndices getMany(StorageMetadataPtr metadata_snapshot, const std::vector<IndexDescription> & indices, const MergeTreeSettings & settings) const;
+    MergeTreeIndexPtr get(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings) const;
+    MergeTreeIndices getMany(StorageMetadataPtr metadata_snapshot, const std::vector<IndexDescription> & indices, const MergeTreeSettings & settings) const;
 
     /// Every substream an index of this type could have written, `.idx` unless registered. Builds no index.
     [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams(const std::string & index_type) const;
@@ -487,10 +410,10 @@ public:
     void registerValidator(const std::string & index_type, Validator validator);
     void registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams);
 
-    [[nodiscard]] std::vector<String> getAllRegisteredNames() const;
+    std::vector<String> getAllRegisteredNames() const;
 
     /// Returns the embedded documentation for a data skipping index type (empty if none was registered).
-    [[nodiscard]] Documentation getDocumentation(const std::string & index_type) const;
+    Documentation getDocumentation(const std::string & index_type) const;
 
 protected:
     MergeTreeIndexFactory();
@@ -507,14 +430,14 @@ private:
 };
 
 MergeTreeIndexPtr minmaxIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+void minmaxIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams();
 
 MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void setIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+void setIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 
 MergeTreeIndexPtr bloomFilterIndexTextCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void bloomFilterIndexTextValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+void bloomFilterIndexTextValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 /// Every granule of a text bloom filter index eagerly allocates one filter per indexed column, so the total size of the filters
 /// (not only the size of a single filter) is limited. The check is done only for indexes being declared or changed, not on `ATTACH`
 /// and not for indexes inherited unchanged from `old_index`, so that tables created before the check still load and can be altered.
@@ -522,22 +445,18 @@ void bloomFilterIndexTextValidator(const IndexDescription & index, bool is_store
 void bloomFilterIndexTextCheckTotalSize(const IndexDescription & index, const IndexDescription * old_index);
 
 MergeTreeIndexPtr bloomFilterIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void bloomFilterIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+void bloomFilterIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 
 #if USE_USEARCH
 MergeTreeIndexPtr vectorSimilarityIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void vectorSimilarityIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+void vectorSimilarityIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 #endif
 
 MergeTreeIndexPtr ginIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void ginIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+void ginIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
-void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
-/// Checks the properties of a text index that depend on the table settings.
-/// Properties inherited from `old_index` are accepted, so that existing tables can still be altered.
-void textIndexCheckProperties(
-    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings);
+void textIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings);
 MergeTreeIndexSubstreams textIndexPotentialSubstreams();
 
 String getIndexFileName(const String & index_name, bool escape_filename);

@@ -40,7 +40,6 @@ struct ConnectionInfo
     int32_t connection_timeout_ms = Coordination::DEFAULT_CONNECTION_TIMEOUT_MS;
     int32_t operation_timeout_ms = Coordination::DEFAULT_OPERATION_TIMEOUT_MS;
     bool use_compression = false;
-    bool pipelined_requests = true;
     bool use_xid_64 = false;
 
     size_t sessions = 1;
@@ -54,9 +53,9 @@ public:
     /// `hosts_strings` (from the command line) takes precedence over the config.
     void initialize(const Strings & hosts_strings, const Poco::Util::AbstractConfiguration * config, bool enable_tracing_);
 
-    [[nodiscard]] const std::vector<ConnectionInfo> & connectionInfos() const { return connection_infos; }
+    const std::vector<ConnectionInfo> & connectionInfos() const { return connection_infos; }
 
-    [[nodiscard]] std::shared_ptr<Coordination::ZooKeeper> getConnection(const ConnectionInfo & connection_info, size_t connection_info_idx) const;
+    std::shared_ptr<Coordination::ZooKeeper> getConnection(const ConnectionInfo & connection_info, size_t connection_info_idx) const;
 
 private:
     void parseHostsFromConfig(const Poco::Util::AbstractConfiguration & config);

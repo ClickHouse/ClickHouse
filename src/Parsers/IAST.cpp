@@ -1,6 +1,6 @@
 #include <Parsers/IAST.h>
-#include <Parsers/HiddenSecretsCollector.h>
 
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
@@ -13,14 +13,12 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Poco/String.h>
-#include <Common/SecretString.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -52,9 +50,8 @@ void intrusive_ptr_release(const IAST * p) noexcept
 
                 ASTs children;
                 children.swap(ptr->children);
-                void * storage = dynamic_cast<void *>(ptr);
                 ptr->~IAST();
-                LinkedList * elem = new (storage) LinkedList;
+                LinkedList * elem = new (dynamic_cast<void *>(ptr)) LinkedList;
                 elem->children.swap(children);
                 return elem;
             }
@@ -175,7 +172,7 @@ void IAST::updateTreeHashImpl(SipHash & hash_state, bool /*ignore_aliases*/) con
 
 size_t IAST::checkDepthImpl(size_t max_depth) const
 {
-    VectorWithMemoryTracking<std::pair<ASTPtr, size_t>> stack;
+    std::vector<std::pair<ASTPtr, size_t>> stack;
     stack.reserve(children.size());
 
     for (const auto & i: children)
@@ -235,13 +232,8 @@ String IAST::formatWithPossiblyHidingSensitiveData(
     settings.identifier_quoting_rule = identifier_quoting_rule;
     settings.identifier_quoting_style = identifier_quoting_style;
     settings.ignore_redundant_parentheses = ignore_redundant_parentheses;
-    if (!show_secrets)
-    {
-        HiddenSecretsCollector hidden_secrets;
-        return wipeSensitiveDataAndCutToLength(formatHidingSecrets(*this, settings, hidden_secrets), max_length, true);
-    }
     format(buf, settings);
-    return wipeSensitiveDataAndCutToLength(buf.str(), max_length, false);
+    return wipeSensitiveDataAndCutToLength(buf.str(), max_length, !show_secrets);
 #endif
 }
 
@@ -278,20 +270,16 @@ String IAST::formatForErrorMessage() const
         /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
 }
 
-template <typename StringType>
-StringType IAST::formatWithSecretsOneLine() const
+String IAST::formatWithSecretsOneLine() const
 {
-    return StringType(formatWithPossiblyHidingSensitiveData(
+    return formatWithPossiblyHidingSensitiveData(
         /*max_length=*/0,
         /*one_line=*/true,
         /*show_secrets=*/true,
         /*print_pretty_type_names=*/false,
         /*identifier_quoting_rule=*/IdentifierQuotingRule::WhenNecessary,
-        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks));
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks);
 }
-
-template String IAST::formatWithSecretsOneLine<String>() const;
-template SecretString IAST::formatWithSecretsOneLine<SecretString>() const;
 
 String IAST::formatWithSecretsMultiLine() const
 {
@@ -410,7 +398,6 @@ void IAST::FormatSettings::writeIdentifier(WriteBuffer & ostr, const String & na
             break;
         }
         case IdentifierQuotingStyle::BackticksSQLite:
-        case IdentifierQuotingStyle::BackticksMySQLRemote:
             if (must_quote)
                 writeBackQuotedStringSQLite(name, ostr);
             else

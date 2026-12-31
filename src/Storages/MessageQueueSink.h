@@ -13,7 +13,7 @@ class IRowOutputFormat;
 using IOutputFormatPtr = std::shared_ptr<IOutputFormat>;
 
 
-/// Storage sink for streaming engines like Kafka/RabbitMQ/NATS/Pulsar.
+/// Storage sink for streaming engines like Kafka/RabbitMQ/NATS.
 /// It implements formatting input data into messages.
 /// For row-based formats like TSV, CSV, JSONEachRow, etc, each message
 /// contains from 1 to max_rows_per_message rows.
@@ -29,16 +29,11 @@ using IOutputFormatPtr = std::shared_ptr<IOutputFormat>;
 /// passed to the producer (e.g. so a storage can turn them into message
 /// metadata — Kafka key, timestamp, headers). `format_column_indices`
 /// describes which columns of `header` map onto `format_header`, in order.
-/// The constructor without `format_column_indices` finds the columns of `format_header` in `header` by name.
-///
-/// `context` must have the format settings of the table applied: for the `Avro` format,
-/// `output_format_avro_rows_in_file` in it overrides `max_rows_per_message`.
 class MessageQueueSink final : public SinkToStorage
 {
 public:
     MessageQueueSink(
         SharedHeader header,
-        SharedHeader format_header_,
         const String & format_name_,
         size_t max_rows_per_message_,
         std::unique_ptr<IMessageProducer> producer_,
@@ -63,8 +58,11 @@ public:
 
     void onStart() override;
     void onFinish() override;
-    void onCancel() noexcept override;
     void onException(std::exception_ptr /* exception */) override;
+
+protected:
+    /// Do some specific initialization before consuming data.
+    void initialize() {}
 
 private:
     const String format_name;
@@ -83,8 +81,6 @@ private:
 
     /// Given the full set of input columns, returns the columns used by the formatter.
     Columns extractFormatColumns(const Columns & columns) const;
-
-    void cancelProducing() noexcept;
 };
 
 }

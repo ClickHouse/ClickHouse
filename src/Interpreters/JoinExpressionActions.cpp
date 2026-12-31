@@ -1,17 +1,14 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <ranges>
 #include <stack>
 #include <string_view>
-#include <tuple>
 #include <unordered_set>
 #include <Core/Block.h>
 #include <boost/noncopyable.hpp>
 #include <Functions/isNotDistinctFrom.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 #include <Functions/FunctionFactory.h>
@@ -21,7 +18,6 @@
 #include <fmt/ranges.h>
 
 #include <Interpreters/ActionsDAG.h>
-#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 
 namespace DB
 {
@@ -96,30 +92,84 @@ size_t BitSet::hashImpl() const
 
 struct JoinExpressionActions::Data : boost::noncopyable
 {
-    Data() = default;
+    using NodeToSourceMapping = std::unordered_map<NodeRawPtr, BitSet>;
 
-    Data(ActionsDAG && actions_dag_, InputSlots && input_slots_)
+    Data(ActionsDAG && actions_dag_, NodeToSourceMapping && expression_sources_)
         : actions_dag(std::move(actions_dag_))
-        , input_slots(std::move(input_slots_))
+        , expression_sources(std::move(expression_sources_))
     {
     }
 
     ActionsDAG actions_dag;
-    /// The only binding of each `INPUT` to a relation and a position of its header.
-    InputSlots input_slots;
-    /// The assignments of `setSourceRelations`, for nodes that read no input.
-    NodeToSourceMapping explicit_sources;
-    /// Derived from the slots, the assignments and the children. A change of one of them for an existing node clears it.
-    NodeToSourceMapping source_cache;
-
-    const BitSet & getSources(NodeRawPtr node);
+    NodeToSourceMapping expression_sources;
 };
+
+JoinExpressionActions::JoinExpressionActions()
+    : data(std::make_shared<Data>(ActionsDAG(), Data::NodeToSourceMapping()))
+{
+}
+
+JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Block & right_header)
+{
+    Data::NodeToSourceMapping expression_sources;
+    ActionsDAG actions_dag;
+
+    for (const auto & column : left_header)
+    {
+        const auto * node = &actions_dag.addInput(column.name, column.type);
+        expression_sources[node].set(0);
+    }
+
+    for (const auto & column : right_header)
+    {
+        const auto * node = &actions_dag.addInput(column.name, column.type);
+        expression_sources[node].set(1);
+    }
+
+    data = std::make_shared<Data>(std::move(actions_dag), std::move(expression_sources));
+}
+
+JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_)
+{
+    Data::NodeToSourceMapping expression_sources;
+
+    const auto & input_nodes = actions_dag_.getInputs();
+    if (input_nodes.size() != left_header.columns() + right_header.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
+                        actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
+
+    auto left_column_names = std::ranges::to<std::unordered_set<std::string_view>>(left_header | std::views::transform(&ColumnWithTypeAndName::name));
+    auto right_column_names = std::ranges::to<std::unordered_set<std::string_view>>(right_header | std::views::transform(&ColumnWithTypeAndName::name));
+
+    if (std::ranges::any_of(left_column_names, [&right_column_names](const auto & name) { return right_column_names.contains(name); }))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Left and right columns have same names: [{}], [{}]", left_header.dumpNames(), right_header.dumpNames());
+
+    for (size_t i = 0; i < input_nodes.size(); ++i)
+    {
+        BitSet rels;
+        if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} is not INPUT in dag: {}",
+                            i, actions_dag_.dumpDAG());
+        const auto & column_name = input_nodes[i]->result_name;
+        if (left_column_names.contains(column_name))
+            rels.set(0);
+        else if (right_column_names.contains(column_name))
+            rels.set(1);
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} from is not in headers: [{}] [{}], dag: {}",
+                            column_name, actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
+        expression_sources[input_nodes[i]] = rels;
+    }
+
+    data = std::make_shared<Data>(std::move(actions_dag_), std::move(expression_sources));
+}
 
 using NodeRawPtr = JoinExpressionActions::NodeRawPtr;
 
-const BitSet & JoinExpressionActions::Data::getSources(NodeRawPtr node)
+static const BitSet & getExpressionSourcesImpl(std::unordered_map<NodeRawPtr, BitSet> & expression_sources, const JoinActionRef & action)
 {
-    if (auto it = source_cache.find(node); it != source_cache.end())
+    const auto * node = action.getNode();
+    if (auto it = expression_sources.find(node); it != expression_sources.end())
         return it->second;
 
     std::stack<std::pair<NodeRawPtr, size_t>> stack;
@@ -129,38 +179,23 @@ const BitSet & JoinExpressionActions::Data::getSources(NodeRawPtr node)
     {
         auto & [current, child_idx] = stack.top();
 
-        if (source_cache.contains(current))
+        if (expression_sources.contains(current))
         {
             stack.pop();
             continue;
         }
 
         if (current->type == ActionsDAG::ActionType::INPUT)
-        {
-            auto slot = input_slots.find(current);
-            if (slot == input_slots.end())
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Unknown input node {} in expression sources", current->result_name);
-
-            source_cache[current].set(slot->second.relation);
-            stack.pop();
-            continue;
-        }
-
-        if (auto assigned = explicit_sources.find(current); assigned != explicit_sources.end())
-        {
-            source_cache[current] = assigned->second;
-            stack.pop();
-            continue;
-        }
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Unknown input node {} in expression sources", current->result_name);
 
         if (child_idx >= current->children.size())
         {
             BitSet sources;
             for (const auto & child : current->children)
-                sources |= source_cache.at(child);
+                sources = sources | expression_sources.at(child);
 
-            source_cache[current] = sources;
+            expression_sources[current] = sources;
             stack.pop();
             continue;
         }
@@ -168,129 +203,10 @@ const BitSet & JoinExpressionActions::Data::getSources(NodeRawPtr node)
         const auto * child = current->children[child_idx];
         child_idx++;
 
-        if (!source_cache.contains(child))
+        if (!expression_sources.contains(child))
             stack.push({child, 0});
     }
-    return source_cache.at(node);
-}
-
-JoinExpressionActions::JoinExpressionActions()
-    : data(std::make_shared<Data>())
-{
-}
-
-JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Block & right_header)
-{
-    InputSlots input_slots;
-    ActionsDAG actions_dag;
-
-    size_t relation = 0;
-    for (const auto * header : {&left_header, &right_header})
-    {
-        for (size_t position = 0; position < header->columns(); ++position)
-        {
-            const auto & column = header->getByPosition(position);
-            input_slots[&actions_dag.addInput(column.name, column.type)] = {relation, position};
-        }
-        ++relation;
-    }
-
-    data = std::make_shared<Data>(std::move(actions_dag), std::move(input_slots));
-}
-
-JoinExpressionActions::JoinExpressionActions(ActionsDAG && actions_dag_, InputSlots input_slots)
-    : data(std::make_shared<Data>(std::move(actions_dag_), InputSlots{}))
-{
-    rebindInputs(std::move(input_slots));
-}
-
-JoinExpressionActions::JoinExpressionActions(
-    const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_, int error_code)
-{
-    const auto & input_nodes = actions_dag_.getInputs();
-    if (input_nodes.size() != left_header.columns() + right_header.columns())
-        throw Exception(error_code, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
-                        actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
-
-    auto left_column_names = std::ranges::to<std::unordered_set<std::string_view>>(left_header | std::views::transform(&ColumnWithTypeAndName::name));
-    auto right_column_names = std::ranges::to<std::unordered_set<std::string_view>>(right_header | std::views::transform(&ColumnWithTypeAndName::name));
-
-    if (std::ranges::any_of(left_column_names, [&right_column_names](const auto & name) { return right_column_names.contains(name); }))
-        throw Exception(error_code, "Left and right columns have same names: [{}], [{}]",
-                        left_header.dumpNames(), right_header.dumpNames());
-
-    VectorWithMemoryTracking<JoinTableSide> input_sides;
-    input_sides.reserve(input_nodes.size());
-    for (size_t i = 0; i < input_nodes.size(); ++i)
-    {
-        if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
-            throw Exception(error_code, "Input node {} is not INPUT in dag: {}",
-                            i, actions_dag_.dumpDAG());
-        const auto & column_name = input_nodes[i]->result_name;
-        if (left_column_names.contains(column_name))
-            input_sides.push_back(JoinTableSide::Left);
-        else if (right_column_names.contains(column_name))
-            input_sides.push_back(JoinTableSide::Right);
-        else
-            throw Exception(error_code, "Input node {} from is not in headers: [{}] [{}], dag: {}",
-                            column_name, actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
-    }
-
-    *this = JoinExpressionActions(left_header, right_header, std::move(actions_dag_), input_sides, error_code);
-}
-
-JoinExpressionActions::JoinExpressionActions(
-    const Block & left_header,
-    const Block & right_header,
-    ActionsDAG && actions_dag_,
-    const VectorWithMemoryTracking<JoinTableSide> & input_sides,
-    int error_code)
-{
-    const auto & input_nodes = actions_dag_.getInputs();
-    if (input_nodes.size() != left_header.columns() + right_header.columns())
-        throw Exception(error_code, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
-                        actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
-
-    if (input_sides.size() != input_nodes.size())
-        throw Exception(error_code, "Got {} input sides for {} input nodes in dag: {}",
-                        input_sides.size(), input_nodes.size(), actions_dag_.dumpDAG());
-
-    /// Each header column is read by exactly one input.
-    std::array<std::unordered_map<std::string_view, size_t>, 2> unread_columns;
-    for (const auto & column : left_header)
-        ++unread_columns[0][column.name];
-    for (const auto & column : right_header)
-        ++unread_columns[1][column.name];
-
-    std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
-    for (size_t i = 0; i < input_nodes.size(); ++i)
-    {
-        if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
-            throw Exception(error_code, "Input node {} is not INPUT in dag: {}",
-                            i, actions_dag_.dumpDAG());
-        const bool is_left = input_sides[i] == JoinTableSide::Left;
-        const auto & column_name = input_nodes[i]->result_name;
-        auto & side_columns = unread_columns[is_left ? 0 : 1];
-        auto it = side_columns.find(column_name);
-        if (it == side_columns.end() || it->second == 0)
-            throw Exception(error_code, "Input node {} of the {} side has no unread column of that name in its header: [{}] [{}]",
-                            column_name, toString(input_sides[i]), left_header.dumpNames(), right_header.dumpNames());
-        --it->second;
-        side_inputs[is_left ? 0 : 1].push_back(input_nodes[i]);
-    }
-
-    InputSlots input_slots;
-    size_t relation = 0;
-    for (const auto * header : {&left_header, &right_header})
-    {
-        const auto header_columns = mapHeaderColumnsToInputs(side_inputs[relation], *header);
-        for (size_t position = 0; position < header_columns.size(); ++position)
-            if (!header_columns.passesThrough(position))
-                input_slots[side_inputs[relation][header_columns.read_by[position]]] = {relation, position};
-        ++relation;
-    }
-
-    data = std::make_shared<Data>(std::move(actions_dag_), std::move(input_slots));
+    return expression_sources.at(node);
 }
 
 std::shared_ptr<ActionsDAG> JoinExpressionActions::getActionsDAG() const
@@ -298,184 +214,27 @@ std::shared_ptr<ActionsDAG> JoinExpressionActions::getActionsDAG() const
     return std::shared_ptr<ActionsDAG>(data, &data->actions_dag);
 }
 
-const JoinExpressionActions::InputSlots & JoinExpressionActions::getInputSlots() const
+void JoinExpressionActions::resetNodeSources(NodeToSourceMapping expression_sources)
 {
-    return data->input_slots;
+    data->expression_sources = std::move(expression_sources);
 }
 
-JoinInputSlot JoinExpressionActions::getInputSlot(NodeRawPtr input) const
+void JoinExpressionActions::setNodeSources(const NodeToSourceMapping & expression_sources)
 {
-    auto it = data->input_slots.find(input);
-    if (it == data->input_slots.end())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} is not a bound input of the join expressions", input->result_name);
-    return it->second;
+    data->expression_sources.insert(expression_sources.begin(), expression_sources.end());
 }
 
-VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> JoinExpressionActions::inputsByRelation(const SharedHeaders & headers) const
+std::pair<ActionsDAG, JoinExpressionActions::NodeToSourceMapping> JoinExpressionActions::detachActionsDAG()
 {
-    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> result(headers.size());
-    for (size_t relation = 0; relation < headers.size(); ++relation)
-        result[relation].resize(headers[relation]->columns(), nullptr);
-
-    for (const auto * input : data->actions_dag.getInputs())
-    {
-        const auto slot = getInputSlot(input);
-        if (slot.relation >= headers.size() || slot.position >= headers[slot.relation]->columns())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Input {} of the join expressions reads position {} of relation {}, which does not exist",
-                input->result_name, slot.position, slot.relation);
-
-        const auto & column = headers[slot.relation]->getByPosition(slot.position);
-        if (column.name != input->result_name)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Input {} of the join expressions reads position {} of relation {}, which has column {}: [{}]",
-                input->result_name, slot.position, slot.relation, column.name, headers[slot.relation]->dumpNames());
-
-        chassert(column.type->equals(*input->result_type));
-
-        if (std::exchange(result[slot.relation][slot.position], input))
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Two inputs of the join expressions read column {} at position {} of relation {}",
-                input->result_name, slot.position, slot.relation);
-    }
-
-    return result;
-}
-
-void JoinExpressionActions::checkInputSlots(const SharedHeaders & headers) const
-{
-    std::ignore = inputsByRelation(headers);
-
-    size_t columns = 0;
-    for (const auto & header : headers)
-        columns += header->columns();
-
-    /// The slots are distinct and inside the headers, so an equal count means that an input reads every column.
-    if (data->actions_dag.getInputs().size() != columns)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The join expressions have {} inputs for the {} columns of the join inputs: {}",
-            data->actions_dag.getInputs().size(), columns, data->actions_dag.dumpDAG());
-}
-
-void JoinExpressionActions::rebindInputs(InputSlots input_slots)
-{
-    const auto & inputs = data->actions_dag.getInputs();
-    if (input_slots.size() != inputs.size()
-        || !std::ranges::all_of(inputs, [&](const auto * input) { return input_slots.contains(input); }))
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Got {} slots for the {} inputs of the join expressions: {}", input_slots.size(), inputs.size(), data->actions_dag.dumpDAG());
-
-    data->input_slots = std::move(input_slots);
-    data->source_cache.clear();
-
-    if (!data->explicit_sources.empty())
-    {
-        UnorderedSetWithMemoryTracking<NodeRawPtr> nodes;
-        for (const auto & node : data->actions_dag.getNodes())
-            nodes.insert(&node);
-        std::erase_if(data->explicit_sources, [&](const auto & assignment) { return !nodes.contains(assignment.first); });
-    }
-}
-
-bool JoinExpressionActions::removeUnusedActions(InputSlots input_slots)
-{
-    /// The folding cuts the edges of a node with a constant value, so its relations are taken before.
-    VectorWithMemoryTracking<std::pair<NodeRawPtr, BitSet>> sources_of_constants;
-    for (const auto & node : data->actions_dag.getNodes())
-        if (node.column && !node.children.empty())
-            if (const auto & sources = data->getSources(&node); sources.any())
-                sources_of_constants.emplace_back(&node, sources);
-
-    UnorderedSetWithMemoryTracking<NodeRawPtr> kept_inputs;
-    for (const auto & [input, _] : input_slots)
-        kept_inputs.insert(input);
-
-    const bool removed_any_action = data->actions_dag.removeUnusedActions(kept_inputs);
-
-    if (!sources_of_constants.empty())
-    {
-        UnorderedSetWithMemoryTracking<NodeRawPtr> remaining_nodes;
-        for (const auto & node : data->actions_dag.getNodes())
-            remaining_nodes.insert(&node);
-
-        for (auto & [node, sources] : sources_of_constants)
-            if (remaining_nodes.contains(node) && node->children.empty())
-                data->explicit_sources[node] = std::move(sources);
-    }
-
-    rebindInputs(std::move(input_slots));
-    return removed_any_action;
-}
-
-static BitSet swapFirstTwoRelations(const BitSet & sources)
-{
-    if ((sources & BitSet::allSet(2)) != sources)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected expression sources {}, should only have 0 and/or 1", toString(sources));
-
-    BitSet swapped;
-    swapped.set(1, sources.test(0));
-    swapped.set(0, sources.test(1));
-    return swapped;
-}
-
-void JoinExpressionActions::swapRelations()
-{
-    if (!data)
-        return;
-
-    for (auto & [input, slot] : data->input_slots)
-    {
-        if (slot.relation > 1)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} reads relation {}, expected 0 or 1", input->result_name, slot.relation);
-        slot.relation = 1 - slot.relation;
-    }
-
-    for (auto & [node, sources] : data->explicit_sources)
-        sources = swapFirstTwoRelations(sources);
-
-    data->source_cache.clear();
-}
-
-JoinExpressionActions::Detached JoinExpressionActions::detach()
-{
-    Detached detached{std::move(data->actions_dag), std::move(data->input_slots), std::move(data->explicit_sources)};
-    data = std::make_shared<Data>();
-    return detached;
-}
-
-void JoinExpressionActions::absorb(JoinExpressionActions && other, size_t relation_shift)
-{
-    auto detached = other.detach();
-    data->actions_dag.unite(std::move(detached.actions_dag));
-
-    for (auto & [input, slot] : detached.input_slots)
-        data->input_slots[input] = {slot.relation + relation_shift, slot.position};
-
-    for (auto & [node, sources] : detached.explicit_sources)
-    {
-        sources.shift(relation_shift);
-        data->explicit_sources[node] = std::move(sources);
-    }
-}
-
-void JoinExpressionActions::addSourceAssignments(NodeToSourceMapping assignments)
-{
-    if (assignments.empty())
-        return;
-
-    for (auto & [node, sources] : assignments)
-        data->explicit_sources[node] = std::move(sources);
-    data->source_cache.clear();
-}
-
-const JoinExpressionActions::NodeToSourceMapping & JoinExpressionActions::getSourceAssignments() const
-{
-    return data->explicit_sources;
+    auto actions_dag = std::move(data->actions_dag);
+    auto expression_sources = std::move(data->expression_sources);
+    data = std::make_shared<Data>(ActionsDAG(), Data::NodeToSourceMapping());
+    return std::make_pair(std::move(actions_dag), std::move(expression_sources));
 }
 
 JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActions::Data> data_)
     : node_ptr(node_)
-    , data(std::move(data_))
+    , data(data_)
 {
 #ifndef NDEBUG
     /// TODO: once we have map with sources initialized in advance we may do lookup there instead
@@ -545,74 +304,82 @@ JoinActionRef JoinExpressionActions::findNode(const String & column_name, bool i
     return JoinActionRef(nullptr);
 }
 
-JoinActionRef JoinExpressionActions::addInput(const String & column_name, const DataTypePtr & type, JoinInputSlot slot)
+JoinActionRef JoinExpressionActions::addInput(const String & column_name, const DataTypePtr & type, size_t source_relation)
 {
     const auto * actions_dag_node = &data->actions_dag.addInput(column_name, type);
-    data->input_slots[actions_dag_node] = slot;
+    data->expression_sources[actions_dag_node].set(source_relation);
     return JoinActionRef(actions_dag_node, data);
 }
 
-ActionsDAG JoinExpressionActions::getSubDAG(const JoinActionRef & action)
+ActionsDAG JoinExpressionActions::getSubDAG(JoinActionRef action)
 {
     return getSubDAG(std::views::single(action));
+}
+
+void JoinExpressionActions::swapExpressionSources()
+{
+    if (!data)
+        return;
+
+    for (auto & source : data->expression_sources)
+    {
+        /// Check that there are not more than 2 sources
+        if (source.second.count() > 2)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected expression source count {}, should be <=2", source.second.count());
+
+        /// Check that sources are 0 and/or 1
+        if ((source.second & BitSet::allSet(2)) != source.second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected expression sources {}, should only have 0 and/or 1", source.second);
+
+        BitSet swapped_sources;
+        /// Swap source 0 with source 1
+        swapped_sources.set(1, source.second.test(0));
+        /// Swap source 1 with source 0
+        swapped_sources.set(0, source.second.test(1));
+        source.second = swapped_sources;
+    }
 }
 
 JoinExpressionActions JoinExpressionActions::clone(ActionsDAG::NodeMapping & node_map) const
 {
     auto actions_dag = getActionsDAG()->clone(node_map);
-
-    const auto cloned = [&](NodeRawPtr node)
+    JoinExpressionActions::Data::NodeToSourceMapping new_expression_sources;
+    for (const auto & [node, source] : data->expression_sources)
     {
         auto it = node_map.find(node);
         if (it == node_map.end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find node {} in node map", node->result_name);
-        return it->second;
-    };
+        new_expression_sources[it->second] = source;
+    }
 
-    InputSlots input_slots;
-    for (const auto & [input, slot] : data->input_slots)
-        input_slots[cloned(input)] = slot;
-
-    auto result_data = std::make_shared<Data>(std::move(actions_dag), std::move(input_slots));
-    for (const auto & [node, sources] : data->explicit_sources)
-        result_data->explicit_sources[cloned(node)] = sources;
-
+    auto result_data = std::make_shared<Data>(std::move(actions_dag), std::move(new_expression_sources));
     return JoinExpressionActions(std::move(result_data));
 }
 
 const BitSet & JoinActionRef::getSourceRelations() const
 {
-    return getData()->getSources(getNode());
+    return getExpressionSourcesImpl(getData()->expression_sources, *this);
 }
 
 void JoinActionRef::setSourceRelations(const BitSet & source_relations) const
 {
     auto data_ptr = getData();
 
-    ActionsDAG::NodeRawConstPtrs subgraph;
-    UnorderedSetWithMemoryTracking<NodeRawPtr> visited;
-    std::stack<NodeRawPtr> stack;
-    stack.push(getNode());
+    const auto * node = getNode();
+    std::stack<const ActionsDAG::Node *> stack;
+    stack.push(node);
+
+    auto & expression_sources = data_ptr->expression_sources;
     while (!stack.empty())
     {
         const auto * current = stack.top();
         stack.pop();
-        if (!visited.insert(current).second)
-            continue;
-
-        /// An assignment must not hide the relation of an input.
-        if (current->type == ActionsDAG::ActionType::INPUT)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Cannot assign source relations to {}, because it reads input {}", node_ptr->result_name, current->result_name);
-
-        subgraph.push_back(current);
+        if (expression_sources[current] == source_relations)
+            break;
+        expression_sources[current] = source_relations;
         for (const auto * child : current->children)
             stack.push(child);
     }
-
-    for (const auto * node : subgraph)
-        data_ptr->explicit_sources[node] = source_relations;
-    data_ptr->source_cache.clear();
 }
 
 static std::string operatorToFunctionName(JoinConditionOperator op)
@@ -655,13 +422,13 @@ bool JoinActionRef::isFunction(JoinConditionOperator op) const
 
 bool JoinActionRef::fromLeft() const
 {
-    const auto & src_rels = getSourceRelations();
+    auto src_rels = getExpressionSourcesImpl(getData()->expression_sources, *this);
     return src_rels.count() == 1 && src_rels.test(0);
 }
 
 bool JoinActionRef::fromRight() const
 {
-    const auto & src_rels = getSourceRelations();
+    auto src_rels = getExpressionSourcesImpl(getData()->expression_sources, *this);
     return src_rels.count() == 1 && src_rels.test(1);
 }
 
@@ -694,11 +461,11 @@ std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> JoinActionRef::a
     return {op, lhs, rhs};
 }
 
-VectorWithMemoryTracking<JoinActionRef> JoinActionRef::getArguments(bool recursive) const
+std::vector<JoinActionRef> JoinActionRef::getArguments(bool recursive) const
 {
     UNUSED(recursive);
     const auto * node = getNode();
-    VectorWithMemoryTracking<JoinActionRef> arguments;
+    std::vector<JoinActionRef> arguments;
     auto data_ptr = getData();
     for (const auto & child : node->children)
         arguments.emplace_back(child, data_ptr);
@@ -721,7 +488,7 @@ std::shared_ptr<JoinExpressionActions::Data> JoinActionRef::getData() const
     return data_ptr;
 }
 
-std::shared_ptr<JoinExpressionActions::Data> JoinActionRef::getData(const VectorWithMemoryTracking<JoinActionRef> & actions)
+std::shared_ptr<JoinExpressionActions::Data> JoinActionRef::getData(const std::vector<JoinActionRef> & actions)
 {
     if (actions.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get actions DAG for empty actions");

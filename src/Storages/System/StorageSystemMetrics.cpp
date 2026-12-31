@@ -14,13 +14,13 @@ ColumnsDescription StorageSystemMetrics::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"metric", make_intrusive<DataTypeString>(), "Metric name."},
-        {"value", make_intrusive<DataTypeInt64>(), "Metric value."},
-        {"description", make_intrusive<DataTypeString>(), "Metric description."},
+        {"metric", std::make_shared<DataTypeString>(), "Metric name."},
+        {"value", std::make_shared<DataTypeInt64>(), "Metric value."},
+        {"description", std::make_shared<DataTypeString>(), "Metric description."},
     };
 
     description.setAliases({
-        {"name", make_intrusive<DataTypeString>(), "metric"}
+        {"name", std::make_shared<DataTypeString>(), "metric"}
     });
 
     return description;

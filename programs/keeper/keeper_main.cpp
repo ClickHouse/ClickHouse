@@ -20,7 +20,6 @@
 #include <Common/IO.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
 
-#include <base/clickhouseGetEnv.h>
 #include <base/coverage.h>
 #include <base/phdr_cache.h>
 #include <base/scope_guard.h>
@@ -96,21 +95,8 @@ static bool isClickHouseApp(std::string_view app_suffix, std::vector<char *> & a
 /// We absolutely discourage the ancient technique of loading
 /// 3rd-party uncontrolled dangerous libraries into the process address space,
 /// because it is insane.
-///
-/// Keep this guard identical to the one in `programs/main.cpp`. This file is linked into the
-/// `clickhouse` binary as part of `clickhouse-keeper-lib`, so a stub defined here but not there
-/// pulls this object file in and causes duplicate `main` and `inside_main` symbols.
-///
-/// We do allow `dlopen()` in case of OpenSSL FIPS build,
-/// because it requires a FIPS provider (i.e. fips.so), which is loaded dynamically.
-///
-/// `USE_GPU` lifts it for the same reason `programs/main.cpp` does - the CUDA runtime reaches a
-/// device only by `dlopen`.
-///
-/// Not on WebAssembly: see the comment in `programs/main.cpp`.
-#if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM))
-/// Exported even under `-fvisibility=hidden`: otherwise libc would use its real `dlopen`.
-#pragma GCC visibility push(default)
+
+#if !defined(USE_MUSL)
 extern "C"
 {
     void * dlopen(const char *, int);
@@ -138,7 +124,6 @@ extern "C"
         return "ClickHouse does not allow dynamic library loading";
     }
 }
-#pragma GCC visibility pop
 #endif
 
 /// Ignore messages which can be safely ignored, e.g. EAGAIN on pthread_create,
@@ -193,12 +178,12 @@ int main(int argc_, char ** argv_)
     updatePHDRCache();
 
 #if !defined(USE_MUSL)
-    checkHarmfulEnvironment(argv_);
+    checkHarmfulEnvironmentVariables(argv_);
 #endif
 
     /// This is used for testing. For example,
     /// clickhouse-local should be able to run a simple query without throw/catch.
-    if (clickhouseGetEnv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION"))
+    if (getenv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION")) // NOLINT(concurrency-mt-unsafe)
         DB::terminate_on_any_exception = true;
 
     /// Reset new handler to default (that throws std::bad_alloc)

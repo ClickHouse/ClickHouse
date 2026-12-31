@@ -35,7 +35,7 @@ class LinaAsStringSchemaReader final : public IExternalSchemaReader
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"line", make_intrusive<DataTypeString>()}};
+        return {{"line", std::make_shared<DataTypeString>()}};
     }
 };
 

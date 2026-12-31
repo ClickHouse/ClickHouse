@@ -9,7 +9,7 @@
 //#define DBMS_HASH_MAP_DEBUG_RESIZES
 
 #include <farmhash.h>
-#include <Common/wyhash.h>
+#include <wyhash.h>
 #include <base/types.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/SipHash.h>
@@ -173,11 +173,25 @@ namespace Hashes
         }
     };
 
+    #ifdef __SSE4_2__
+    #include <nmmintrin.h>
+    #endif
+
+    #if defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    #include <crc32-s390x.h>
+    #endif
     struct CRC32Hash
     {
         size_t operator()(Key x) const
         {
-            return intHashCRC32(x);
+    #ifdef __SSE4_2__
+            return _mm_crc32_u64(-1ULL, x);
+    #elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+           return s390x_crc32c(-1ULL, x);
+    #else
+            /// On other platforms we do not have CRC32. NOTE This can be confusing.
+            return intHash64(x);
+    #endif
         }
     };
 
@@ -283,7 +297,7 @@ namespace Hashes
 
     struct WyHash
     {
-        size_t operator()(Key x) const { return DB::wyhash(reinterpret_cast<const char *>(&x), sizeof(x), 0); }
+        size_t operator()(Key x) const { return wyhash(reinterpret_cast<const char *>(&x), sizeof(x), 0, _wyp); }
     };
 
     struct XXH3Hash

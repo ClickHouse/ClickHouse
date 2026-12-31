@@ -9,7 +9,6 @@ from ci.praktika.utils import Shell
 
 class FuzzerLogParser:
     UNKNOWN_ERROR = "Unknown error"
-    MEMORY_LIMIT_EXCEEDED = "Server unresponsive: memory limit exceeded"
     # Exception messages carry the trailing ", Stack trace (when copying this message,
     # always include the lines below):" marker, but the frames it promises are on the
     # following log lines. The failure name is built from the first line only, so the
@@ -535,7 +534,7 @@ class FuzzerLogParser:
             result_name = result_name.removeprefix("<Fatal> Application: ")
             result_name += f" (STID: {stack_trace_id})"
         elif is_memory_limit_exceeded:
-            result_name = self.MEMORY_LIMIT_EXCEEDED
+            result_name = "Server unresponsive: memory limit exceeded"
         elif is_oracle_mismatch:
             # The oracle kind is logged by `QueryOracleChecker` on a line of the
             # form "<kind> oracle mismatch!" after the "Fuzzed query:" line. Fold
@@ -1084,6 +1083,7 @@ if __name__ == "__main__":
     fuzzer_log = "./fuzzer.log"
     server_log = "./server.log"
     FTG = FuzzerLogParser(server_log, fuzzer_log, "none")
+    # FTG2 = FuzzerLogParser("", "", stack_trace_str="...")
     result_name, info, files = FTG.parse_failure()
     print("Result name:", result_name)
     print("Info:\n", info)

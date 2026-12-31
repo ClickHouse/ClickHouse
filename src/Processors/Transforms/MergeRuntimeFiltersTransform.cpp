@@ -29,13 +29,12 @@ extern const int LOGICAL_ERROR;
 namespace FailPoints
 {
 extern const char distributed_plan_runtime_filter_merge_pause_before_finalize[];
-extern const char distributed_plan_runtime_filter_pause_after_register[];
 extern const char distributed_plan_runtime_filter_merge_fails_before_finalize[];
 }
 
 SharedHeader runtimeFilterPartialsHeader()
 {
-    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), make_intrusive<DataTypeString>(), "partial")});
+    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnString::create(), std::make_shared<DataTypeString>(), "partial")});
 }
 
 Chunk makeRuntimeFilterPartialsChunk(const String & state, size_t num_destinations)
@@ -73,7 +72,6 @@ MergeRuntimeFiltersTransform::MergeRuntimeFiltersTransform(
     const DataTypePtr & filter_column_target_type_,
     const RuntimeFilterGeometry & geometry_,
     RuntimeFilterLookupPtr filter_lookup_,
-    UInt64 native_revision_,
     size_t num_forward_destinations_,
     UInt64 max_received_state_bytes_)
     : IProcessor(InputPorts(num_inputs, partials_header), {partials_header})
@@ -83,7 +81,6 @@ MergeRuntimeFiltersTransform::MergeRuntimeFiltersTransform(
     , filter_column_target_type(filter_column_target_type_)
     , geometry(geometry_)
     , filter_lookup(std::move(filter_lookup_))
-    , native_revision(native_revision_)
     , num_forward_destinations(num_forward_destinations_)
     , max_received_state_bytes(max_received_state_bytes_)
     , received(num_inputs, false)
@@ -199,11 +196,11 @@ void MergeRuntimeFiltersTransform::consume()
         if (!accumulated)
         {
             accumulated = std::make_unique<AdaptiveSetRuntimeFilter>(
-                AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry, native_revision));
+                AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry));
         }
         else
         {
-            accumulated->mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry, native_revision));
+            accumulated->mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry));
         }
     }
     current_chunk.clear();
@@ -239,12 +236,11 @@ void MergeRuntimeFiltersTransform::finalize()
         /// Every input has delivered, so the union is complete.
         registerCompleteRuntimeFilter(*filter_lookup, filter_key, filter_name, geometry, std::move(*accumulated), enable_index_analysis);
         accumulated.reset();
-        FailPointInjection::pauseFailPoint(FailPoints::distributed_plan_runtime_filter_pause_after_register);
         return;
     }
 
     WriteBufferFromOwnString out;
-    accumulated->serialize(out, native_revision);
+    accumulated->serialize(out);
     accumulated.reset();
 
     /// Cannot trigger with a valid geometry; checks for a sizing bug.

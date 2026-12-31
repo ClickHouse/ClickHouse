@@ -5,6 +5,7 @@
 -- union of their posting lists answers the predicate.
 
 SET explain_query_plan_default = 'legacy';
+SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
 SET query_plan_direct_read_from_text_index = 1;
 
@@ -167,9 +168,7 @@ CREATE TABLE tab_partial
 )
 ENGINE = MergeTree
 ORDER BY id
--- The implicit minmax index on `id` would be materialized in every part, so the
--- `secondary_indices_marks_bytes = 0` check below could not find the part without the text index.
-SETTINGS min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+SETTINGS min_bytes_for_wide_part = 0;
 
 SYSTEM STOP MERGES tab_partial;
 

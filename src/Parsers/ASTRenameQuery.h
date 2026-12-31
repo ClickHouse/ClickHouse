@@ -6,7 +6,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <IO/Operators.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -23,14 +22,14 @@ public:
         ASTPtr database;
         ASTPtr table;
 
-        [[nodiscard]] String getDatabase() const
+        String getDatabase() const
         {
             String name;
             tryGetIdentifierNameInto(database, name);
             return name;
         }
 
-        [[nodiscard]] String getTable() const
+        String getTable() const
         {
             String name;
             tryGetIdentifierNameInto(table, name);
@@ -45,10 +44,10 @@ public:
         bool if_exists{false};   /// If this directive is used, one will not get an error if the table/database/dictionary to be renamed/exchanged doesn't exist.
     };
 
-    using Elements = VectorWithMemoryTracking<Element>;
+    using Elements = std::vector<Element>;
 
-    bool exchange{false};   /// For EXCHANGE TABLES, EXCHANGE DICTIONARIES and EXCHANGE DATABASES
-    bool database{false};   /// For RENAME DATABASE and EXCHANGE DATABASES
+    bool exchange{false};   /// For EXCHANGE TABLES
+    bool database{false};   /// For RENAME DATABASE
     bool dictionary{false};   /// For RENAME DICTIONARY
 
     /// Special flag for CREATE OR REPLACE. Do not throw if the second table does not exist.
@@ -84,16 +83,6 @@ public:
                 elem.to.database = make_intrusive<ASTIdentifier>(database_name);
                 children.push_back(elem.to.database);
             }
-        }
-    }
-
-    void resetDatabases()
-    {
-        chassert(!database);
-        for (auto & elem : elements)
-        {
-            reset(elem.from.database);
-            reset(elem.to.database);
         }
     }
 
@@ -173,7 +162,7 @@ protected:
     {
         if (database)
         {
-            ostr << (exchange ? "EXCHANGE DATABASES " : "RENAME DATABASE ");
+            ostr << "RENAME DATABASE ";
 
             if (elements.at(0).if_exists)
                 ostr << "IF EXISTS ";
@@ -182,7 +171,7 @@ protected:
             /// getRewrittenASTWithoutOnCluster fills any missing one), so these are never null.
             chassert(elements.at(0).from.database);
             elements.at(0).from.database->format(ostr, settings, state, frame);
-            ostr << (exchange ? " AND " : " TO ");
+            ostr << " TO ";
             chassert(elements.at(0).to.database);
             elements.at(0).to.database->format(ostr, settings, state, frame);
             formatOnCluster(ostr, settings);

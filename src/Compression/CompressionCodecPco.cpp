@@ -5,9 +5,7 @@
 #include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
-#include <Compression/Pco.h>
 #include <Compression/registerCompressionCodecs.h>
-#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST.h>
@@ -21,11 +19,10 @@
 namespace DB
 {
 
-/// Compression codec of the pco (pcodec) format, which is specialized for sequences of fixed-width numbers.
-///
-/// The encoder is the `pco` Rust crate, the reference implementation (see contrib/pcodec).
-/// The decoder is our own, in C++ (see `Pco.h`). The Rust library has a decoder as well: while it is linked
-/// for the encoder, debug and sanitizer builds decode every block with it too and compare the results.
+/// Compression codec that links the `pco` (pcodec) Rust crate — the reference
+/// implementation, patched in the ClickHouse fork to add runtime CPU-feature
+/// dispatch of its hot loops (see contrib/pcodec). pcodec is specialized for
+/// sequences of fixed-width numbers.
 ///
 /// The block layout written by `doCompressData` mirrors the Gorilla/FPC codecs:
 ///   [1 byte] width-and-flags  [1 byte] bytes_to_skip  [skipped leading bytes]  [payload]
@@ -41,9 +38,9 @@ class CompressionCodecPco : public ICompressionCodec
 public:
     CompressionCodecPco(UInt8 data_bytes_size_, UInt8 pco_type_byte_, UInt8 compression_level_);
 
-    [[nodiscard]] uint8_t getMethodByte() const override;
+    uint8_t getMethodByte() const override;
 
-    [[nodiscard]] ASTPtr getCodecDescription() const override;
+    ASTPtr getCodecDescription() const override;
 
     void updateHash(SipHash & hash) const override;
 
@@ -56,13 +53,13 @@ public:
 protected:
     UInt32 doCompressData(const char * source, UInt32 source_size, char * dest) const override;
     UInt32 doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const override;
-    [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
+    UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
 
-    [[nodiscard]] bool isCompression() const override { return true; }
-    [[nodiscard]] bool isGenericCompression() const override { return false; }
+    bool isCompression() const override { return true; }
+    bool isGenericCompression() const override { return false; }
     /// An instance created without a column type (data_bytes_size == 0) can only decompress.
-    [[nodiscard]] bool requiresColumnTypeToCompress() const override { return data_bytes_size == 0; }
-    [[nodiscard]] String getDescription() const override
+    bool requiresColumnTypeToCompress() const override { return data_bytes_size == 0; }
+    String getDescription() const override
     {
         return "Lossless compression of numeric sequences (pcodec); excellent on numeric columns.";
     }
@@ -90,8 +87,7 @@ namespace
 /// (float vs signed-int vs unsigned-int) and width; any consistent choice round-trips losslessly,
 /// so types whose representation matches a supported width are accepted (Date, DateTime, Decimal,
 /// IPv4, Enum, etc. via their underlying integer).
-/// Returns nullopt if the codec is not applicable to the type and `throw_if_not_applicable` is false.
-std::optional<UInt8> getPcoTypeByte(const IDataType & column_type, bool throw_if_not_applicable)
+UInt8 getPcoTypeByte(const IDataType & column_type)
 {
     WhichDataType which(column_type);
 
@@ -101,24 +97,16 @@ std::optional<UInt8> getPcoTypeByte(const IDataType & column_type, bool throw_if
         return PCO_F64;
 
     if (!column_type.isValueRepresentedByNumber())
-    {
-        if (!throw_if_not_applicable)
-            return {};
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Codec 'PCO' is not applicable for {} because it is not a number", column_type.getName());
-    }
 
     size_t size = column_type.getSizeOfValueInMemory();
     if (size != 1 && size != 2 && size != 4 && size != 8)
-    {
-        if (!throw_if_not_applicable)
-            return {};
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Codec 'PCO' is only applicable for numeric types of size 1, 2, 4 or 8 bytes, but {} has size {}",
             column_type.getName(),
             size);
-    }
 
     bool is_signed = which.isInt() || which.isDate32() || which.isEnum() || which.isDecimal() || which.isDateTime64()
         || which.isTime() || which.isTime64() || which.isInt128() || which.isInt256() || which.isInterval();
@@ -286,7 +274,7 @@ UInt32 CompressionCodecPco::doDecompressData(const char * source, UInt32 source_
 
     UInt64 payload_len = source_size - 2 - bytes_to_skip;
     UInt64 expected = static_cast<UInt64>(uncompressed_size) - bytes_to_skip;
-    char * out = dest + bytes_to_skip;
+    auto * out = reinterpret_cast<uint8_t *>(dest) + bytes_to_skip;
 
     if (stored)
     {
@@ -301,28 +289,19 @@ UInt32 CompressionCodecPco::doDecompressData(const char * source, UInt32 source_
     }
 
     UInt64 n = expected / width;
-    const char * payload = source + 2 + bytes_to_skip;
     /// A typed instance also pins the exact pcodec number type its blocks embed (`pco_type_byte`), so a
     /// same-width stream of a different type fails closed too; the untyped instance passes 0 (no
     /// expectation) and the stream is validated against the declared width only.
-    Pco::decompress(payload, payload_len, out, n, width, pco_type_byte);
-
-#if defined(DEBUG_OR_SANITIZER_BUILD)
-    /// The stream is decoded. If the decoder of the Rust library reads it as well, the numbers must be the same.
-    if (expected)
-    {
-        PODArray<char> reference(expected);
-        int rc = pco_decompress(
-            width,
-            pco_type_byte,
-            reinterpret_cast<const uint8_t *>(payload),
-            payload_len,
-            reinterpret_cast<uint8_t *>(reference.data()),
-            n,
-            expected);
-        chassert(rc != PCO_OK || 0 == memcmp(reference.data(), out, expected), "The decoders of PCO disagree");
-    }
-#endif
+    int rc = pco_decompress(
+        width,
+        pco_type_byte,
+        reinterpret_cast<const uint8_t *>(source) + 2 + bytes_to_skip,
+        payload_len,
+        out,
+        n,
+        expected);
+    if (rc != PCO_OK)
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress PCO-encoded data: the embedded pco stream is corrupt or its type does not match");
 
     return uncompressed_size;
 }
@@ -336,7 +315,7 @@ void registerCodecPco(CompressionCodecFactory & factory)
         UInt8 pco_type_byte = 0;
         if (column_type)
         {
-            pco_type_byte = *getPcoTypeByte(*column_type, /*throw_if_not_applicable=*/ true);
+            pco_type_byte = getPcoTypeByte(*column_type);
             data_bytes_size = widthOfPcoType(pco_type_byte);
         }
 
@@ -362,8 +341,7 @@ void registerCodecPco(CompressionCodecFactory & factory)
 
         return std::make_shared<CompressionCodecPco>(data_bytes_size, pco_type_byte, level);
     };
-    factory.registerCompressionCodecWithType("PCO", method_code, codec_builder,
-        {.is_applicable_to_type = [](const IDataType & type) { return getPcoTypeByte(type, /*throw_if_not_applicable=*/ false).has_value(); }});
+    factory.registerCompressionCodecWithType("PCO", method_code, codec_builder);
 }
 
 }

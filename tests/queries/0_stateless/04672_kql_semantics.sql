@@ -1,7 +1,7 @@
 -- KQL scalar semantics that differ from the ClickHouse function they most resemble.
 -- Every expected value here is the one Microsoft's documentation gives for Kusto.
 
-SET enable_kusto_dialect = 1;
+SET allow_experimental_kusto_dialect = 1;
 SET dialect = 'kusto';
 
 print '-- integer division truncates --';
@@ -25,17 +25,7 @@ print '-- split takes the source first --';
 print split('a,b,c', ',');
 print split('a', ',');
 print array_length(split('a', ','));    -- 1
-print split('a,b,c', ',', 1);           -- ['b']
-print split('a,b,c', ',', 0);           -- ['a']
-print split('a,b,c', ',', 2);           -- ['c']
-print split('a,b,c', ',', 3);           -- []
-print split('a,b,c', ',', -1);          -- []
-print split('a,,c', ',', 1);            -- ['']
-print split('abc', '', 0);              -- ['abc']
-print array_length(split('a,b,c', ',', 1));  -- 1
-print split('a,b,c', ',', 1)[0];        -- 'b'
-datatable (s:string, pos:long) ['a,b', 0, 'c,d', 1, 'e,f', 2]
-| project selected = split(s, ',', pos);
+print split('a,b,c', ',', 1);           -- 'b'
 
 print '-- strcat renders every argument and treats null as empty --';
 print strcat('a', 'b', 'c');

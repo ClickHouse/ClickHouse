@@ -1,6 +1,5 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <IO/ReadBufferFromString.h>
@@ -59,14 +58,14 @@ ColumnPtr readArrayColumn(const String & offsets_data, const String & elements_d
         return path.back().type == ISerialization::Substream::ArraySizes ? &offsets_in : &elements_in;
     };
 
-    auto serialization = SerializationArray::create(SerializationNumber<UInt8>::create(), make_intrusive<DataTypeUInt8>());
+    auto serialization = SerializationArray::create(SerializationNumber<UInt8>::create());
     auto column = ColumnArray::create(ColumnUInt8::create());
     ISerialization::DeserializeBinaryBulkStatePtr state;
     serialization->deserializeBinaryBulkWithMultipleStreams(*column, limit, settings, state, nullptr);
     return column;
 }
 
-ColumnArray::OffsetsView offsetValues(const IColumn & column)
+const ColumnArray::Offsets & offsetValues(const IColumn & column)
 {
     return assert_cast<const ColumnArray::ColumnOffsets &>(column).getData();
 }
@@ -177,10 +176,7 @@ TEST(SerializationArrayOffsets, AccumulatesAcrossManyReads)
     {
         std::vector<UInt64> chunk;
         for (size_t i = 0; i < 16; ++i)
-        {
-            ++offset;
-            chunk.push_back(offset);
-        }
+            chunk.push_back(++offset);
         readOffsets(*offsets_column, absoluteOffsets(chunk), chunk.size());
     }
     ASSERT_EQ(offsetValues(*offsets_column).size(), 64u * 16u);

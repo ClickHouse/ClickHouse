@@ -9,7 +9,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/IInterpreterUnionOrSelectQuery.h>
 #include <Interpreters/PreparedSets.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/TableLockHolder.h>
@@ -43,8 +43,11 @@ using RowPolicyPtr = std::shared_ptr<const RowPolicy>;
   *
   * A query a user sends is never interpreted this way anymore - the analyzer
   * (`InterpreterSelectQueryAnalyzer`) has been the only query analysis a query is given since v26.9,
-  * and the code that gave it the other one was removed in v26.10. No internal caller is left either.
-  * This class does not support table joins. Do not add a new caller; use `InterpreterSelectQueryAnalyzer`.
+  * and the code that gave it the other one was removed in v26.10. What is left are the
+  * internal callers that compile a synthetic `SELECT` over a source they construct themselves, and do
+  * not go through query analysis at all: the projection machinery (`ProjectionDescription`,
+  * `optimizeUseAggregateProjection`) and the AST-based arms of `EXPLAIN SYNTAX` / `EXPLAIN AST`. Do not
+  * add a new caller; use `InterpreterSelectQueryAnalyzer`.
   */
 class InterpreterSelectQuery : public IInterpreterUnionOrSelectQuery
 {
@@ -102,33 +105,33 @@ public:
     /// Builds QueryPlan for current query.
     void buildQueryPlan(QueryPlan & query_plan) override;
 
-    [[nodiscard]] bool ignoreLimits() const override { return options.ignore_limits; }
-    [[nodiscard]] bool ignoreQuota() const override { return options.ignore_quota; }
+    bool ignoreLimits() const override { return options.ignore_limits; }
+    bool ignoreQuota() const override { return options.ignore_quota; }
 
     void ignoreWithTotals() override;
 
-    [[nodiscard]] ASTPtr getQuery() const { return query_ptr; }
+    ASTPtr getQuery() const { return query_ptr; }
 
-    [[nodiscard]] const SelectQueryInfo & getQueryInfo() const { return query_info; }
+    const SelectQueryInfo & getQueryInfo() const { return query_info; }
 
-    [[nodiscard]] SelectQueryExpressionAnalyzer * getQueryAnalyzer() const { return query_analyzer.get(); }
+    SelectQueryExpressionAnalyzer * getQueryAnalyzer() const { return query_analyzer.get(); }
 
-    [[nodiscard]] const ExpressionAnalysisResult & getAnalysisResult() const { return analysis_result; }
+    const ExpressionAnalysisResult & getAnalysisResult() const { return analysis_result; }
 
-    [[nodiscard]] const Names & getRequiredColumns() const { return required_columns; }
+    const Names & getRequiredColumns() const { return required_columns; }
 
-    [[nodiscard]] bool hasAggregation() const { return query_analyzer->hasAggregation(); }
+    bool hasAggregation() const { return query_analyzer->hasAggregation(); }
 
     static void addEmptySourceToQueryPlan(
         QueryPlan & query_plan, const Block & source_header, const SelectQueryInfo & query_info);
 
     Names getRequiredColumns() { return required_columns; }
 
-    [[nodiscard]] bool supportsTransactions() const override { return true; }
+    bool supportsTransactions() const override { return true; }
 
-    [[nodiscard]] FilterDAGInfoPtr getAdditionalQueryInfo() const { return additional_filter_info; }
+    FilterDAGInfoPtr getAdditionalQueryInfo() const { return additional_filter_info; }
 
-    [[nodiscard]] RowPolicyFilterPtr getRowPolicyFilter() const;
+    RowPolicyFilterPtr getRowPolicyFilter() const;
 
     static SortDescription getSortDescription(const ASTSelectQuery & query, const ContextPtr & context);
     static UInt64 getLimitForSorting(const ASTSelectQuery & query, const ContextPtr & context);
@@ -178,7 +181,7 @@ private:
     void applyFiltersToPrewhereInAnalysis(ExpressionAnalysisResult & analysis) const;
     /// Whether the row policy filter can be handed to the storage's read(). Shared by the
     /// push site and the apply-as-FilterStep fallback, which must stay exact complements.
-    [[nodiscard]] bool shouldPushRowLevelFilterToStorage() const;
+    bool shouldPushRowLevelFilterToStorage() const;
 
     Block getSampleBlockImpl();
 
@@ -192,6 +195,7 @@ private:
     void executeTotalsAndHaving(QueryPlan & query_plan, bool has_having, const ActionsAndProjectInputsFlagPtr & expression, bool remove_filter, bool overflow_row, bool final);
     void executeHaving(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression, bool remove_filter);
     /// FIXME should go through ActionsDAG to behave as a proper function
+    void executeWindow(QueryPlan & query_plan);
     void executeOrder(QueryPlan & query_plan);
     void executeWithFill(QueryPlan & query_plan);
     void executeMergeSorted(QueryPlan & query_plan, const std::string & description);
@@ -200,13 +204,13 @@ private:
     void executeLimit(QueryPlan & query_plan);
     void executeOffset(QueryPlan & query_plan);
     static void executeProjection(QueryPlan & query_plan, const ActionsAndProjectInputsFlagPtr & expression);
-    void executeDistinct(QueryPlan & query_plan, bool before_order, const Names & columns, bool pre_distinct);
+    void executeDistinct(QueryPlan & query_plan, bool before_order, Names columns, bool pre_distinct);
     void executeExtremes(QueryPlan & query_plan);
     void executeSubqueriesInSetsAndJoins(QueryPlan & query_plan);
     bool autoFinalOnQuery(ASTSelectQuery & select_query);
     std::optional<UInt64> getTrivialCount(UInt64 allow_experimental_parallel_reading_from_replicas);
     /// Check if we can limit block size to read based on LIMIT clause
-    [[nodiscard]] UInt64 maxBlockSizeByLimit() const;
+    UInt64 maxBlockSizeByLimit() const;
 
     enum class Modificator : uint8_t
     {

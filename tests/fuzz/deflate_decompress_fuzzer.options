@@ -1,4 +1,0 @@
-[libfuzzer]
-timeout = 20
-max_len = 65536
-use_value_profile = 1

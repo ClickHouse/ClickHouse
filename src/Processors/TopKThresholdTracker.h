@@ -19,8 +19,6 @@ public:
 
     virtual void testAndSet(const Field & value) = 0;
     virtual bool isValueInsideThreshold(const Field & value) const = 0;
-    /// Like `isValueInsideThreshold`, but a value equal to the threshold is outside.
-    virtual bool isValueStrictlyInsideThreshold(const Field & value) const = 0;
     virtual Field getValue() const = 0;
     virtual bool isSet() const = 0;
 
@@ -30,23 +28,9 @@ public:
     /// The type of the sort column the published values are taken from.
     const DataTypePtr & getDataType() const { return data_type; }
 
-    /// Compares two rows as the sorting transforms do: negative if row `lhs_row` of `lhs` sorts first.
-    int compareRows(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row) const;
-    /// The first row of the non-empty `column` that sorts first.
-    size_t findBestRow(const IColumn & column) const;
-
-    /// Changes every time a new threshold value is stored.
-    UInt64 getVersion() const { return version.load(std::memory_order_relaxed); }
-
-    /// Set when the reading step is cloned: then several sorts may publish to this tracker.
-    void setSharedByPlanCopies() { shared_by_plan_copies.store(true, std::memory_order_relaxed); }
-    bool isSharedByPlanCopies() const { return shared_by_plan_copies.load(std::memory_order_relaxed); }
-
 protected:
     SortColumnDescription sort_desc;
     DataTypePtr data_type;
-    std::atomic<UInt64> version{0};
-    std::atomic<bool> shared_by_plan_copies{false};
 };
 
 /// Lock-free tracker for types whose values are represented in a `Field` by a plain
@@ -59,7 +43,6 @@ public:
 
     void testAndSet(const Field & value) override;
     bool isValueInsideThreshold(const Field & value) const override;
-    bool isValueStrictlyInsideThreshold(const Field & value) const override;
 
     /// Returns the sentinel if no value was published yet; callers must check `isSet` first.
     Field getValue() const override { return threshold.load(std::memory_order_relaxed);}
@@ -76,7 +59,6 @@ public:
 
     void testAndSet(const Field & value) override;
     bool isValueInsideThreshold(const Field & value) const override;
-    bool isValueStrictlyInsideThreshold(const Field & value) const override;
     Field getValue() const override;
     bool isSet() const override { return is_set; }
 

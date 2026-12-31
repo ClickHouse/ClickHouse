@@ -28,14 +28,6 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-[additional&#95;table&#95;filters](/ja/reference/settings/session-settings/additional#additional_table_filters) のような `Map` 型の設定の値は、波括弧で囲んで記述するか、[map](/ja/reference/functions/regular-functions/tuple-map-functions#map) 関数の呼び出しとして記述します。いずれの形式でも、キーと値は文字列リテラルで指定します。
-
-```sql
--- These are equivalent:
-SET additional_table_filters = {'table_1': 'x != 2'}
-SET additional_table_filters = map('table_1', 'x != 2')
-```
-
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql

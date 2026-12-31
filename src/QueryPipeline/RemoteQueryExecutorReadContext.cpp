@@ -119,14 +119,13 @@ bool RemoteQueryExecutorReadContext::checkTimeout(bool blocking)
     size_t num_events = epoll.getManyReady(3, events, blocking ? -1 : 0);
 
     bool is_socket_ready = false;
-    bool is_timer_ready = false;
 
     for (size_t i = 0; i < num_events; ++i)
     {
         if (events[i].data.fd == connection_fd)
             is_socket_ready = true;
         if (events[i].data.fd == timer.getDescriptor())
-            is_timer_ready = true;
+            is_timer_alarmed = true;
         if (events[i].data.fd == pipe_fd[0])
             is_pipe_alarmed = true;
     }
@@ -134,14 +133,8 @@ bool RemoteQueryExecutorReadContext::checkTimeout(bool blocking)
     if (is_pipe_alarmed)
         return false;
 
-    /// Timer readiness is only meaningful together with socket readiness observed in the
-    /// SAME wake: if both are ready the packet is delivered and no timeout happened, so
-    /// the observation must not be remembered as connection state.
-    if (is_timer_ready && !is_socket_ready)
+    if (is_timer_alarmed && !is_socket_ready)
     {
-        /// A timeout is declared for this connection; cancelBefore relies on this to skip
-        /// waiting for a pending packet that can no longer arrive within the timeout.
-        is_timeout_declared = true;
         /// Socket timeout. Drain it in case of error, or it may be hide by timeout exception.
         timer.drain();
         const String exception_message = getSocketTimeoutExceededMessageByTimeoutType(timeout_type, timeout, connection_fd_description);
@@ -157,24 +150,23 @@ void RemoteQueryExecutorReadContext::cancelBefore()
     /// timeout because this will exceed the timeout.
     /// Anyway if the timeout is exceeded, then the connection will be shutdown
     /// (disconnected), so it will not left in an unsynchronised state.
-    bool send_cancel = false;
-    if (!is_timeout_declared)
+    if (!is_timer_alarmed)
     {
         /// If query wasn't sent, just complete sending it.
         if (!is_query_sent)
             suspend_when_query_sent = true;
 
         /// Wait for current pending packet, to avoid leaving connection in unsynchronised state.
-        /// Unless the caller told us not to, because the connection will be disconnected rather than
-        /// reused. The query is still sent in full, so that `Cancel` never lands in the middle of it.
-        while (is_in_progress.load(std::memory_order_relaxed) && !(is_query_sent && skip_drain_on_cancel.load(std::memory_order_relaxed)))
+        /// Unless the caller told us not to: a replica that has not announced yet has nothing to
+        /// send but its announcement, and waiting for it means waiting out that replica's whole
+        /// planning phase for a packet that will be discarded. The connection is disconnected by
+        /// `~RemoteQueryExecutor` in that case rather than reused, so it cannot be left
+        /// unsynchronised for anyone else.
+        while (!skip_drain_on_cancel.load(std::memory_order_relaxed) && is_in_progress.load(std::memory_order_relaxed))
         {
             checkTimeout(/* blocking= */ true);
             resumeUnlocked();
         }
-
-        /// The wait was skipped: destroying the coroutine mid-packet disconnects the connection, so send `Cancel` here.
-        send_cancel = is_in_progress.load(std::memory_order_relaxed) && !cancel_sent;
     }
 
     /// Send something to pipe to cancel executor waiting.
@@ -186,13 +178,6 @@ void RemoteQueryExecutorReadContext::cancelBefore()
 
         if (errno != EINTR)
             throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_SOCKET, "Cannot write to pipe");
-    }
-
-    /// After the wakeup, which a failed write must not skip.
-    if (send_cancel)
-    {
-        cancel_sent = true;
-        executor.getConnections().sendCancel(/* no_wait= */ true);
     }
 }
 

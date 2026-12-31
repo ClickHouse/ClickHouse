@@ -1,4 +1,5 @@
 ---
+slug: /integrations/postgresql/connecting-to-postgresql
 title: 'Connecting ClickHouse to PostgreSQL'
 keywords: ['clickhouse', 'postgres', 'postgresql', 'connect', 'integrate', 'table', 'engine']
 description: 'Page describing the various ways to connect PostgreSQL to ClickHouse'
@@ -269,7 +270,7 @@ clickhouse-client --user default --password ClickHouse123!
 
 2. Enable the PostgreSQL experimental feature for the database engine:
 ```sql
-SET enable_database_materialized_postgresql=1
+SET allow_experimental_database_materialized_postgresql=1
 ```
 
 3. Create the new database to be replicated and define the initial table:

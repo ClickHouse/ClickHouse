@@ -1,13 +1,8 @@
 #include <Processors/Transforms/DistinctSetFilter.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NullableUtils.h>
@@ -88,7 +83,7 @@ struct DistinctLowCardinalityFilter::DictionariesState
     };
 
     /// Per-dictionary state which may cover multiple `IColumn` instances.
-    UnorderedMapWithMemoryTracking<LCDictionaryKey, LCDictState, LCDictionaryKeyHash> lc_dict_states;
+    std::unordered_map<LCDictionaryKey, LCDictState, LCDictionaryKeyHash> lc_dict_states;
 };
 
 DistinctLowCardinalityFilter::DistinctLowCardinalityFilter()
@@ -224,7 +219,7 @@ namespace
 /// rows are inserted into the set). `mask[i] == 0` marks rows excluded from the deduplication - known
 /// duplicates by the `LowCardinality` dictionary index, or `NULL`-key rows in the `skip_null_keys` mode -
 /// which are never inserted; `mask` may be `nullptr`.
-template <typename Method, typename State>
+template <typename Method>
 void buildDistinctFilter(
     Method & method,
     const ColumnRawPtrs & key_columns,
@@ -232,10 +227,9 @@ void buildDistinctFilter(
     IColumn::Filter & filter,
     const size_t rows,
     SetVariants & variants,
-    const IColumn::Filter * mask,
-    bool asks_few_rows)
+    const IColumn::Filter * mask)
 {
-    State state(key_columns, key_sizes, /*context=*/ nullptr, {.skips_rows = mask != nullptr, .asks_few_rows = asks_few_rows});
+    typename Method::State state(key_columns, key_sizes, /*context=*/ nullptr);
 
     if (mask)
     {
@@ -373,7 +367,7 @@ namespace
 
 /// Keeps the set alive while its reader materializes owning columns one batch at a time.
 template <typename Method>
-class KeyExtractorImpl final : public SeenGroupExtractor
+class KeyExtractorImpl final : public DistinctSetFilter::KeyExtractor
 {
 public:
     KeyExtractorImpl(
@@ -383,7 +377,7 @@ public:
     {
     }
 
-    SeenGroups next(size_t max_rows, size_t max_bytes) override
+    MutableColumns next(size_t max_rows, size_t max_bytes) override
     {
         if (!data)
             return {};
@@ -394,15 +388,7 @@ public:
         if (reader.atEnd())
             data.reset();
 
-        /// A set retains each key once; the merge sees every key as one row seen before spilling.
-        const size_t rows = columns.front()->size();
-        auto seen_rows = ColumnConst::create(ColumnUInt8::create(1, UInt8{1}), rows);
-        return {.keys = std::move(columns), .seen_rows = std::move(seen_rows)};
-    }
-
-    [[nodiscard]] size_t getTotalByteCount() const override
-    {
-        return data ? data->getTotalByteCount() : 0;
+        return columns;
     }
 
 private:
@@ -412,21 +398,21 @@ private:
 
 }
 
-SpillKeyRepresentation DistinctSetFilter::getKeyRepresentation() const
+DistinctKeyRepresentation DistinctSetFilter::getKeyRepresentation() const
 {
     chassert(!data->empty());
-    return data->type == SetVariants::Type::hashed ? SpillKeyRepresentation::Hash128 : SpillKeyRepresentation::Columns;
+    return data->type == SetVariants::Type::hashed ? DistinctKeyRepresentation::Hash128 : DistinctKeyRepresentation::Columns;
 }
 
-std::unique_ptr<SeenGroupExtractor> DistinctSetFilter::extractSeenGroups() &&
+std::unique_ptr<DistinctSetFilter::KeyExtractor> DistinctSetFilter::extractKeys() &&
 {
     chassert(!skip_null_keys);
     chassert(getTotalRowCount() > 0);
 
-    if (getKeyRepresentation() == SpillKeyRepresentation::Hash128)
-        key_types = {make_intrusive<DataTypeUInt128>()};
+    if (getKeyRepresentation() == DistinctKeyRepresentation::Hash128)
+        key_types = {std::make_shared<DataTypeUInt128>()};
 
-    auto create_extractor = [this]<typename Method>(const Method & method) -> std::unique_ptr<SeenGroupExtractor>
+    auto create_extractor = [this]<typename Method>(const Method & method) -> std::unique_ptr<KeyExtractor>
     {
         return std::make_unique<KeyExtractorImpl<Method>>(
             method, std::move(data), std::move(key_types), std::move(key_sizes));
@@ -442,9 +428,6 @@ DistinctSetFilter::HashedKeyColumns DistinctSetFilter::getHashedKeyColumns(const
     for (const auto pos : key_columns_pos)
         keys.columns.push_back(columns[pos].get());
 
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(keys.columns, keys.holder);
-
     if (skip_null_keys)
         keys.null_map_holder = extractNestedColumnsAndNullMap(keys.columns, keys.null_map);
     return keys;
@@ -455,23 +438,10 @@ void DistinctSetFilter::initialize(const ColumnRawPtrs & key_columns)
     data->init(SetVariants::chooseMethod(key_columns, key_sizes));
 }
 
-void DistinctSetFilter::dropRepeatedRows(Chunk & chunk) const
-{
-    const size_t num_rows = chunk.getNumRows();
-    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, key_columns_pos);
-    if (!groups || groups->num_groups == num_rows)
-        return;
-
-    auto columns = chunk.detachColumns();
-    const size_t rows_left = filterRowsOfGroups(columns, *groups, 1);
-    chunk.setColumns(std::move(columns), rows_left);
-}
-
 void DistinctSetFilter::prepareForInsert(Chunk & chunk)
 {
     chassert(hasKeyColumns());
 
-    dropRepeatedRows(chunk);
     materializeChunk(chunk, non_constant_columns_pos);
     if (data->empty())
         initialize(getHashedKeyColumns(chunk.getColumns()).columns);
@@ -527,12 +497,6 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterWithInsertionCheck(Chun
 /// of the whole chunk without per-key budget checks.
 DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const InsertionCheck * can_insert)
 {
-    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
-    /// is prepared: `prepareForInsert` has dropped the repeated rows of it already.
-    const size_t num_input_rows = chunk.getNumRows();
-    if (!can_insert)
-        dropRepeatedRows(chunk);
-
     /// The hash-set methods require materialized keys. Header constants are excluded from the keys
     /// and can remain compact when filtering the output.
     materializeChunk(chunk, non_constant_columns_pos);
@@ -576,7 +540,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
 
         /// An empty mask means that this chunk contains no candidate rows.
         if (lc_mask && lc_mask->empty())
-            return {{}, num_input_rows};
+            return {{}, num_rows};
     }
 
     /// The `NULL`-key rows and the rows that are known duplicates by their `LowCardinality` index are
@@ -598,7 +562,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
 
     const auto old_set_size = data->getTotalRowCount();
     IColumn::Filter filter_values(num_rows);
-    size_t processed_rows = num_input_rows;
+    size_t processed_rows = num_rows;
 
     data->callOnMethod([&](auto & method)
     {
@@ -606,18 +570,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
             processed_rows = buildDistinctFilterWithInsertionCheck(
                 method, column_ptrs, key_sizes, filter_values, num_rows, *data, *can_insert);
         else
-        {
-            using Method = std::decay_t<decltype(method)>;
-            ColumnsHashing::withStateForAskedRows<typename Method::State>(
-                num_rows,
-                mask != nullptr,
-                [&] { return countBytesInFilter(*mask); },
-                [&]<typename State>(bool asks_few_rows) ALWAYS_INLINE
-                {
-                    buildDistinctFilter<Method, State>(
-                        method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask, asks_few_rows);
-                });
-        }
+            buildDistinctFilter(method, column_ptrs, key_sizes, filter_values, num_rows, *data, mask);
     });
 
     const auto new_set_size = data->getTotalRowCount();

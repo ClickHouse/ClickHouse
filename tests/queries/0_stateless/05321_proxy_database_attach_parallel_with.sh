@@ -6,6 +6,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_database_cluster=1"
+
 db="${CLICKHOUSE_DATABASE}_proxy"
 db_other="${CLICKHOUSE_DATABASE}_other"
 

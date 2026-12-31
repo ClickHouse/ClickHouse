@@ -1,6 +1,7 @@
 -- When PREWHERE is applied after FINAL, moving WHERE conditions to PREWHERE must be skipped,
 -- otherwise they escape the deferral and run before a deferred row policy
 SET explain_query_plan_default = 'legacy';
+SET enable_analyzer = 1;
 SET optimize_move_to_prewhere = 1;
 SET optimize_move_to_prewhere_if_final = 1;
 SET apply_row_policy_after_final = 1;
@@ -27,7 +28,7 @@ SELECT '= sorting-key-only row policy is not deferred, so the move happens =';
 DROP ROW POLICY pol_prewhere_final_defer ON t_prewhere_final_defer;
 CREATE ROW POLICY pol_prewhere_final_defer ON t_prewhere_final_defer USING k != 100 TO ALL;
 
-SELECT trimLeft(replaceRegexpAll(explain, '__table1\.|_UInt8|_UInt16', '')) FROM (EXPLAIN actions=1 SELECT k, cat FROM t_prewhere_final_defer FINAL WHERE k >= 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT replaceRegexpAll(explain, '__table1\.|_UInt8|_UInt16', '') FROM (EXPLAIN actions=1 SELECT k, cat FROM t_prewhere_final_defer FINAL WHERE k >= 1) WHERE explain LIKE '%Prewhere filter%';
 
 DROP ROW POLICY pol_prewhere_final_defer ON t_prewhere_final_defer;
 DROP TABLE t_prewhere_final_defer;

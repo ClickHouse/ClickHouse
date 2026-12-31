@@ -16,7 +16,7 @@ Sélectionne les séries temporelles ayant les k plus petites valeurs à chaque 
 Chaque ligne d&#39;entrée correspond à une série temporelle : `key` identifie la série et `values` contient ses valeurs alignées sur une grille
 temporelle commune ; les tableaux `values` de toutes les lignes doivent donc être de même taille. À chaque pas, les séries ayant les k plus petites
 valeurs non NULL pour ce pas sont sélectionnées (NaN est considéré comme supérieur à toute autre valeur). En cas d&#39;égalité, c&#39;est la
-série dont la `key` est la plus petite qui l&#39;emporte (les clés de types autres que UInt64 sont comparées comme dans `ORDER BY`).
+série dont la `key` est la plus petite qui l&#39;emporte.
 
 Cette fonction implémente l&#39;opérateur d&#39;agrégation `bottomk()` de PromQL et ne conserve qu&#39;un seul tas borné de taille `k` par
 pas : la taille de son état est donc indépendante du nombre de séries agrégées.
@@ -34,12 +34,12 @@ timeSeriesBottomKMasks(k, key, values)
 **Arguments**
 
 * `k` — Nombre de séries à sélectionner à chaque pas de temps : soit une valeur unique pour tous les pas de temps, soit un tableau contenant une valeur par pas de temps. Doit être identique pour toutes les lignes. [`UInt*`](/fr/reference/data-types/int-uint) ou [`Array(UInt*)`](/fr/reference/data-types/array)
-* `key` — Identifiant de la série temporelle : un UInt64 ou une valeur de tout autre type comparable, par exemple un tableau d&#39;étiquettes. Les clés d&#39;autres types sont comparées comme dans `ORDER BY`. [`UInt64`](/fr/reference/data-types/int-uint) ou [`Any`](/fr/reference/data-types/index)
+* `key` — Identifiant de la série temporelle. [`UInt64`](/fr/reference/data-types/int-uint)
 * `values` — Valeurs de la série temporelle alignées sur la grille temporelle, à raison d&#39;un élément par pas de temps. [`Array(Nullable(Float32))`](/fr/reference/data-types/array) ou [`Array(Nullable(Float64))`](/fr/reference/data-types/array) ou [`Array(Float32)`](/fr/reference/data-types/array) ou [`Array(Float64)`](/fr/reference/data-types/array)
 
 **Valeur renvoyée**
 
-Renvoie les séries sélectionnées, triées par ordre croissant de `key`, chacune accompagnée de son masque par pas de temps : `steps_mask[t] = 1` si la série est sélectionnée au pas de temps `t`. Les séries qui ne sont sélectionnées à aucun pas de temps ne sont pas renvoyées. `T` est le type de l&#39;argument `key` sans `Nullable` ni `LowCardinality`, comme pour les autres fonctions d&#39;agrégation (les lignes dont la `key` est NULL sont ignorées). [`Array(Tuple(key T, steps_mask Array(UInt8)))`](/fr/reference/data-types/array)
+Renvoie les séries sélectionnées, triées par ordre croissant de `key`, chacune accompagnée de son masque par pas de temps : `steps_mask[t] = 1` si la série est sélectionnée au pas de temps `t`. Les séries qui ne sont sélectionnées à aucun pas de temps ne sont pas renvoyées. [`Array(Tuple(key UInt64, steps_mask Array(UInt8)))`](/fr/reference/data-types/array)
 
 **Exemples**
 
