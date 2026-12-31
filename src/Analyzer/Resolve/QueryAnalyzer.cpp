@@ -7304,7 +7304,7 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
 
             if (!is_array_type && !is_map_type)
                 throw Exception(ErrorCodes::TYPE_MISMATCH,
-                    "ARRAY JOIN {} requires expression {} with Array or Map type. Actual: {}. In scope {}",
+                    "{} requires expression {} with Array or Map type. Actual: {}. In scope {}",
                     array_join_node_typed.formatASTForErrorMessage(),
                     expression->formatASTForErrorMessage(),
                     result_type->getName(),
@@ -7337,7 +7337,7 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
 
             if (array_join_column_names.contains(array_join_column_name))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "ARRAY JOIN {} multiple columns with name {}. In scope {}",
+                    "{} multiple columns with name {}. In scope {}",
                     array_join_node_typed.formatASTForErrorMessage(),
                     array_join_column_name,
                     scope.scope_node->formatASTForErrorMessage());
@@ -7883,7 +7883,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             auto * identifier_node = join_using_node->as<IdentifierNode>();
             if (!identifier_node)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "JOIN {} USING clause expected identifier. Actual: {}",
+                    "{} USING clause expected identifier. Actual: {}",
                     join_node_typed.formatASTForErrorMessage(),
                     join_using_node->formatASTForErrorMessage());
 
@@ -7891,7 +7891,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             if (join_using_identifiers.contains(identifier_full_name))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "JOIN {} identifier '{}' appears more than once in USING clause",
+                    "{} identifier '{}' appears more than once in USING clause",
                     join_node_typed.formatASTForErrorMessage(),
                     identifier_full_name);
 
@@ -7973,7 +7973,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                 }
 
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                    "JOIN {} using identifier '{}' cannot be resolved from left table expression{}. In scope {}",
+                    "{} using identifier '{}' cannot be resolved from left table expression{}. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     identifier_full_name,
                     extra_message,
@@ -8002,7 +8002,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             if (result_table_expressions.empty())
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                    "JOIN {} using identifier '{}' must be resolved into column node from left table expression. In scope {}",
+                    "{} using identifier '{}' must be resolved into column node from left table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     identifier_full_name,
                     scope.scope_node->formatASTForErrorMessage());
@@ -8015,14 +8015,14 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             auto result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
             if (!result_right_table_expression)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
-                    "JOIN {} using identifier '{}' cannot be resolved from right table expression. In scope {}",
+                    "{} using identifier '{}' cannot be resolved from right table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     right_name,
                     scope.scope_node->formatASTForErrorMessage());
 
             if (result_right_table_expression->getNodeType() != QueryTreeNodeType::COLUMN)
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                    "JOIN {} using identifier '{}' must be resolved into column node from right table expression. In scope {}",
+                    "{} using identifier '{}' must be resolved into column node from right table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     right_name,
                     scope.scope_node->formatASTForErrorMessage());
@@ -8059,7 +8059,7 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             if (!common_type)
                 throw Exception(ErrorCodes::NO_COMMON_TYPE,
-                    "JOIN {} cannot infer common type for {} and {} in USING for identifier '{}'. In scope {}",
+                    "{} cannot infer common type for {} and {} in USING for identifier '{}'. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     result_left_table_expression->getResultType()->getName(),
                     result_right_table_expression->getResultType()->getName(),
