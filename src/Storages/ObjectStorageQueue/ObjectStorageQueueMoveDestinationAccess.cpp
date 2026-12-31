@@ -108,6 +108,26 @@ void checkObjectStorageQueueS3MoveDestinationHost(
 #endif
 }
 
+bool objectStorageQueueS3MoveDestinationHasUserInfo(const String & move_uri)
+{
+#if USE_AWS_S3
+    if (move_uri.empty())
+        return false;
+    try
+    {
+        return S3::URI(move_uri).user_info_ignored;
+    }
+    catch (const Exception &)
+    {
+        /// A destination that does not parse fails at the move. It must not stop the load of the table.
+        return false;
+    }
+#else
+    UNUSED(move_uri);
+    return false;
+#endif
+}
+
 void checkObjectStorageQueueAzureMoveDestinationHost(
     const String & move_connection_string,
     const String & move_container,

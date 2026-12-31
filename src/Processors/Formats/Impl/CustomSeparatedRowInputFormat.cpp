@@ -134,6 +134,7 @@ void CustomSeparatedRowInputFormat::syncAfterError()
 {
     skipToNextRowOrEof(*buf, format_settings.custom.row_after_delimiter, format_settings.custom.row_between_delimiter, ignore_spaces);
     end_of_stream = buf->eof();
+    row_between_delimiter_already_skipped = !end_of_stream;
     /// It can happen that buf->position() is not at the beginning of row
     /// if some delimiters is similar to row_format.delimiters.back() and row_between_delimiter.
     /// It will cause another parsing error.
@@ -143,6 +144,7 @@ void CustomSeparatedRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
     buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
     RowInputFormatWithNamesAndTypes::setReadBufferWithoutBOMWrapping(*buf);
+    format_reader->resetState();
 }
 
 void CustomSeparatedRowInputFormat::resetReadBuffer()
@@ -534,6 +536,10 @@ void CustomSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
+}
+
+void CustomSeparatedFormatReader::resetState()
+{
     columns = 0;
     format_settings.csv.delimiter = default_csv_delimiter;
     format_settings.csv.custom_delimiter.clear();
