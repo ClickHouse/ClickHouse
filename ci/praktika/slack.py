@@ -143,6 +143,10 @@ class Slack:
             res = json.loads(body)
         except ValueError as e:
             raise SlackError(f"Slack API [{method}] returned invalid JSON: {e}") from e
+        if not isinstance(res, dict):
+            raise SlackError(
+                f"Slack API [{method}] returned a non-object response: {res!r}"
+            )
         if not res.get("ok", False):
             raise SlackError(
                 f"Slack API [{method}] failed: {res.get('error', 'unknown error')} "
