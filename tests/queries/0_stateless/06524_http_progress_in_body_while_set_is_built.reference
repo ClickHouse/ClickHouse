@@ -35,6 +35,7 @@ HTTP/1.1 200
 Error in the subquery
 HTTP/1.1 500
 Error in the subquery
+HTTP/1.1 500
 --- a format that the framing rejects
 HTTP/1.1 400
 is not compatible with framing formats

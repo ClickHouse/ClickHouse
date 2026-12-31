@@ -5615,7 +5615,9 @@ void executeQuery(
     /// see `OutputFormatForProgress`.
     auto create_output_format_before_execution = [&](const Block & header)
     {
-        if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
+        /// A response to `HEAD` has no body to carry the progress or a later error.
+        const auto & client_info = context->getClientInfo();
+        if (client_info.interface != ClientInfo::Interface::HTTP || client_info.http_method == ClientInfo::HTTPMethod::HEAD)
             return;
 
         const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get());
