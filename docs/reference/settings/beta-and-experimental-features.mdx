@@ -106,6 +106,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [ai_function_text_default_credentials](/reference/settings/session-settings/ai-function#ai_function_text_default_credentials) | `` |
 | [ai_function_embedding_default_credentials](/reference/settings/session-settings/ai-function#ai_function_embedding_default_credentials) | `` |
 | [use_ai_call_result_cache](/reference/settings/session-settings/use#use_ai_call_result_cache) | `1` |
+| [allow_nlp_functions](/reference/settings/session-settings/allow#allow_nlp_functions) | `0` |
 | [enable_elasticsearch](/reference/settings/session-settings/enable#enable_elasticsearch) | `0` |
 | [enable_pco_codec](/reference/settings/session-settings/enable#enable_pco_codec) | `0` |
 | [enable_zxc_codec](/reference/settings/session-settings/enable#enable_zxc_codec) | `0` |
@@ -190,8 +191,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_subcolumn_codecs](/reference/settings/session-settings/enable#enable_subcolumn_codecs) | `0` |
 | [enable_materialized_postgresql_table](/reference/settings/session-settings/enable#enable_materialized_postgresql_table) | `0` |
 | [enable_funnel_functions](/reference/settings/session-settings/enable#enable_funnel_functions) | `0` |
-| [allow_experimental_nlp_functions](/reference/settings/session-settings/allow-experimental#allow_experimental_nlp_functions) | `0` |
-| [allow_experimental_hash_functions](/reference/settings/session-settings/allow-experimental#allow_experimental_hash_functions) | `0` |
+| [allow_hash_functions](/reference/settings/session-settings/allow#allow_hash_functions) | `0` |
 | [enable_keyed_recursive_cte](/reference/settings/session-settings/enable#enable_keyed_recursive_cte) | `0` |
 | [enable_ipcrypt](/reference/settings/session-settings/enable#enable_ipcrypt) | `0` |
 | [enable_xgboost](/reference/settings/session-settings/enable#enable_xgboost) | `0` |
@@ -217,7 +217,6 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [enable_streaming_queries](/reference/settings/session-settings/enable#enable_streaming_queries) | `0` |
 | [enable_database_materialized_postgresql](/reference/settings/session-settings/enable#enable_database_materialized_postgresql) | `0` |
 | [enable_database_hms_catalog](/reference/settings/session-settings/enable#enable_database_hms_catalog) | `0` |
-| [enable_prql_dialect](/reference/settings/session-settings/enable#enable_prql_dialect) | `0` |
 | [enable_polyglot_dialect](/reference/settings/session-settings/enable#enable_polyglot_dialect) | `0` |
 | [enable_json_ast_dialect](/reference/settings/session-settings/enable#enable_json_ast_dialect) | `0` |
 | [polyglot_dialect](/reference/settings/session-settings/other#polyglot_dialect) | `` |
@@ -228,7 +227,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [logsql_message_column](/reference/settings/session-settings/logsql#logsql_message_column) | `_msg` |
 | [allow_delta_lake_create_table](/reference/settings/session-settings/allow#allow_delta_lake_create_table) | `0` |
 | [enable_cleanup_old_data_files_compaction](/reference/settings/session-settings/enable#enable_cleanup_old_data_files_compaction) | `0` |
-| [allow_experimental_iceberg_compaction](/reference/settings/session-settings/allow-experimental#allow_experimental_iceberg_compaction) | `0` |
+| [allow_iceberg_compaction](/reference/settings/session-settings/allow#allow_iceberg_compaction) | `0` |
 | [iceberg_manifest_min_count_to_compact](/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact) | `100` |
 | [allow_iceberg_remove_orphan_files](/reference/settings/session-settings/allow#allow_iceberg_remove_orphan_files) | `0` |
 | [iceberg_orphan_files_older_than_seconds](/reference/settings/session-settings/iceberg#iceberg_orphan_files_older_than_seconds) | `259200` |
@@ -243,7 +242,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [distributed_plan_force_exchange_kind](/reference/settings/session-settings/distributed-plan#distributed_plan_force_exchange_kind) | `` |
 | [distributed_plan_exchange_compression_method](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_compression_method) | `LZ4` |
 | [distributed_plan_exchange_zstd_compression_level](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level) | `1` |
-| [distributed_plan_exchange_max_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_packet_bytes) | `268435456` |
+| [distributed_plan_exchange_max_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_packet_bytes) | `1073741824` |
 | [distributed_execution_formats_version](/reference/settings/session-settings/distributed#distributed_execution_formats_version) | `0` |
 | [distributed_plan_exchange_max_held_state_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes) | `65536` |
 | [distributed_plan_max_rows_to_broadcast](/reference/settings/session-settings/distributed-plan#distributed_plan_max_rows_to_broadcast) | `20000` |

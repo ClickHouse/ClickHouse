@@ -188,13 +188,10 @@ struct FunctionConvertSettings
     }
 
     /// A value a nested JSON CAST writes as text must not depend on the user's presentation settings
-    /// (they would change the stored value and diverge from the parser route), so normalize them to
-    /// shortest-lossless float text and canonical Boolean tokens.
+    /// (they would change the stored value and diverge from the parser route).
     static FormatSettings normalizeNestedConversionFormatSettings(FormatSettings fs)
     {
-        fs.float_precision = 0;
-        fs.bool_true_representation = "true";
-        fs.bool_false_representation = "false";
+        fs.useDefaultValueOutputSettings();
         return fs;
     }
 
@@ -218,7 +215,7 @@ struct FunctionConvertSettings
         , input_format_ipv6_default_on_conversion_error(false)
         , check_conversion_from_numbers_to_enum(base.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
-              base.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
+              normalizeNestedConversionFormatSettings(base.format_settings).date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
@@ -6591,6 +6588,25 @@ private:
         return [function_adaptor](
                    ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
         { return function_adaptor->execute(arguments, result_type, input_rows_count, /* dry_run = */ false); };
+    }
+
+    /// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:
+    /// the conversion can throw on a value, and the value under a NULL is any value.
+    template <typename Function>
+    static WrapperType createConvertFunctionAdaptor(std::shared_ptr<Function> function, WrapperType adaptor, bool skips_source_nulls)
+    {
+        if (!skips_source_nulls)
+            return adaptor;
+
+        return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+        {
+            if (nullable_source)
+            {
+                if (auto null_map = nullable_source->tryGetNullMapData())
+                    return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
+            }
+            return adaptor(arguments, result_type, nullable_source, input_rows_count);
+        };
     }
 
     static WrapperType createToNullableColumnWrapper()
