@@ -1,5 +1,7 @@
 -- Join table, filter by table name
 2	b
+-- Join table, filter on an ALIAS column
+2	b
 -- the kind of the Join table does not limit a filtered join
 1	
 2	b

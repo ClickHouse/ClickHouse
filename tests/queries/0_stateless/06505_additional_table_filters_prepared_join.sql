@@ -11,7 +11,7 @@ INSERT INTO probe VALUES (1), (2), (5);
 CREATE TABLE source (k UInt64, v String) ENGINE = Memory;
 INSERT INTO source VALUES (1, 'a'), (2, 'b'), (3, 'c');
 
-CREATE TABLE join_inner (k UInt64, v String) ENGINE = Join(ALL, INNER, k);
+CREATE TABLE join_inner (k UInt64, v String, a UInt64 ALIAS k + 1) ENGINE = Join(ALL, INNER, k);
 INSERT INTO join_inner SELECT * FROM source;
 
 CREATE TABLE join_left (k UInt64, v String) ENGINE = Join(ALL, LEFT, k);
@@ -26,6 +26,10 @@ SOURCE(CLICKHOUSE(TABLE 'source' DB currentDatabase())) LAYOUT(CACHE(SIZE_IN_CEL
 SELECT '-- Join table, filter by table name';
 SELECT p.k, j.v FROM probe AS p ALL INNER JOIN join_inner AS j ON p.k = j.k ORDER BY p.k
 SETTINGS additional_table_filters = {'join_inner': 'k != 1'};
+
+SELECT '-- Join table, filter on an ALIAS column';
+SELECT p.k, j.v FROM probe AS p ALL INNER JOIN join_inner AS j ON p.k = j.k ORDER BY p.k
+SETTINGS additional_table_filters = {'join_inner': 'a != 2'};
 
 SELECT '-- the kind of the Join table does not limit a filtered join';
 SELECT p.k, j.v FROM probe AS p ALL LEFT JOIN join_inner AS j ON p.k = j.k ORDER BY p.k
