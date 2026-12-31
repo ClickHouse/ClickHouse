@@ -1315,6 +1315,9 @@ class JSONExtractStringsImpl
 public:
     using Element = typename JSONParser::Element;
 
+    /// Keep all keys constant when the JSON is constant too. `fuseJSONDefaults` emits at most 16 keys.
+    static constexpr size_t number_of_constant_arguments = 16;
+
     static DataTypePtr getReturnType(const char * name, const ColumnsWithTypeAndName & arguments)
     {
         if (arguments.size() < 3)
@@ -2172,7 +2175,7 @@ SELECT JSONExtractBool('{"passed": true}', 'passed') AS res;
         factory.registerFunction<JSONOverloadResolver<NameJSONExtractBool, JSONExtractBoolImpl>>(documentation);
     }
 
-    factory.registerFunction<JSONOverloadResolver<NameJSONExtractStrings, JSONExtractStringsImpl>>({});
+    factory.registerFunction<JSONOverloadResolver<NameJSONExtractStrings, JSONExtractStringsImpl>>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
 
     /// JSONExtractString
     {
