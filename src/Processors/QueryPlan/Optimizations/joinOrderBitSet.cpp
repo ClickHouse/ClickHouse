@@ -96,35 +96,26 @@ VectorWithMemoryTracking<JoinActionRef *> getApplicableExpressions(
 namespace
 {
 
-/// Effective NDV of an equivalence class on one side of a join: take `max` across columns of the
-/// same relation (not yet equated), then `min` across distinct relations already joined on `side`.
-std::optional<ColumnDistinctValues> classSideDistinctValues(
+ColumnDistinctValues classSideDistinctValues(
     const QueryGraph & query_graph,
     const PlanMemo & dp_table,
     const EquivalenceClasses<JoinActionRef>::Class & equiv_class,
-    const BitSet & side)
+    const BitSet & side,
+    bool & present)
 {
-    VectorWithMemoryTracking<std::pair<UInt64, ColumnDistinctValues>> per_relation;
+    UnorderedMapWithMemoryTracking<UInt64, ColumnDistinctValues> per_relation;
     for (const auto & member : equiv_class)
     {
-        auto relation = member.getSourceRelations().getSingleBit();
-        if (!relation || !side.test(*relation))
+        auto rel = member.getSourceRelations().getSingleBit();
+        if (!rel || !side.test(*rel))
             continue;
         auto stats = getColumnStats(query_graph, dp_table, member.getSourceRelations(), member.getColumnName());
-        auto it = std::ranges::find(per_relation, *relation, &std::pair<UInt64, ColumnDistinctValues>::first);
-        if (it == per_relation.end())
-        {
-            per_relation.emplace_back(*relation, stats);
-        }
-        else
-        {
-            if (stats.ndv)
-                it->second.ndv = std::max(it->second.ndv.value_or(0), *stats.ndv);
-            it->second.upper_bound = std::max(it->second.upper_bound, stats.upper_bound);
-        }
+        auto & dst = per_relation[*rel];
+        if (stats.ndv)
+            dst.ndv = std::max(dst.ndv.value_or(0), *stats.ndv);
+        dst.upper_bound = std::max(dst.upper_bound, stats.upper_bound);
     }
-    if (per_relation.empty())
-        return std::nullopt;
+    present = !per_relation.empty();
     NarrowedDistinctValues narrowed;
     for (const auto & [_, stats] : per_relation)
         narrowed.add(stats);
@@ -144,55 +135,46 @@ SelectivityEstimate computeSelectivity(
     const BitSet & left,
     const BitSet & right)
 {
-    SelectivityEstimate estimate;
     const auto & equivalences = query_graph.column_equivalences;
-    using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
-    auto side_of = [&](std::optional<UInt64> rel) -> const BitSet *
+    if (equivalences.getMembersInOrder().empty())
+        return DB::computeSelectivity(query_graph, dp_table, expression_selectivity, edges);
+
+    SelectivityEstimate estimate;
+    auto resolve = [&](const JoinActionRef & ref, const BitSet & side)
     {
-        if (!rel)
-            return nullptr;
-        if (left.test(*rel))
-            return &left;
-        if (right.test(*rel))
-            return &right;
-        return nullptr;
-    };
-    auto resolve_side = [&](const JoinActionRef & ref, const ConstClassPtr & cls, const BitSet & side) -> ColumnDistinctValues
-    {
-        if (cls)
-            if (auto narrowed = classSideDistinctValues(query_graph, dp_table, *cls, side))
-                return *narrowed;
+        if (auto cls = equivalences.getClass(ref.resolveAliases()))
+        {
+            bool present = false;
+            auto narrowed = classSideDistinctValues(query_graph, dp_table, *cls, side, present);
+            if (present)
+                return narrowed;
+        }
         return getColumnStats(query_graph, dp_table, ref.getSourceRelations(), ref.getColumnName());
     };
 
     for (const auto * edge : edges)
     {
         auto [op, lhs, rhs] = edge->asBinaryPredicate();
-        if (op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals)
+        auto lhs_rel = lhs.getSourceRelations().getSingleBit();
+        auto rhs_rel = rhs.getSourceRelations().getSingleBit();
+        if ((op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals) && lhs_rel && rhs_rel)
         {
-            const BitSet * lhs_side = side_of(lhs.getSourceRelations().getSingleBit());
-            const BitSet * rhs_side = side_of(rhs.getSourceRelations().getSingleBit());
-            if (lhs_side && rhs_side && lhs_side != rhs_side)
+            const bool lhs_left = left.test(*lhs_rel);
+            const bool rhs_left = left.test(*rhs_rel);
+            if (lhs_left != rhs_left && (lhs_left ? right.test(*rhs_rel) : right.test(*lhs_rel)))
             {
-                auto lhs_class = equivalences.getClass(lhs.resolveAliases());
-                auto rhs_class = equivalences.getClass(rhs.resolveAliases());
-                if (lhs_class && lhs_class == rhs_class)
-                    continue;
-                if (lhs_class || rhs_class)
-                {
-                    applyEquiKeyDistinctValues(
-                        estimate, resolve_side(lhs, lhs_class, *lhs_side), resolve_side(rhs, rhs_class, *rhs_side));
-                    continue;
-                }
+                applyEquiKeyDistinctValues(estimate, resolve(lhs, lhs_left ? left : right), resolve(rhs, rhs_left ? left : right));
+                continue;
             }
         }
         mergeSelectivity(estimate, DB::computeSelectivity(query_graph, dp_table, expression_selectivity, *edge));
     }
 
     /// Also account for transitively-equivalent columns spanning both sides.
+    using ConstClassPtr = EquivalenceClasses<JoinActionRef>::ConstClassPtr;
     UnorderedSetWithMemoryTracking<ConstClassPtr> visited;
 
-    for (const auto & [member, equiv_class] : equivalences.getMembersInOrder())
+    for (const auto & [member, equiv_class] : query_graph.column_equivalences.getMembersInOrder())
     {
         auto member_rel = member.getSourceRelations().getSingleBit();
         if (!member_rel || !left.test(*member_rel))
@@ -201,10 +183,12 @@ SelectivityEstimate computeSelectivity(
         if (!equiv_class || !visited.insert(equiv_class).second)
             continue;
 
-        auto left_ndv = classSideDistinctValues(query_graph, dp_table, *equiv_class, left);
-        auto right_ndv = classSideDistinctValues(query_graph, dp_table, *equiv_class, right);
-        if (left_ndv && right_ndv)
-            applyEquiKeyDistinctValues(estimate, *left_ndv, *right_ndv);
+        bool has_left = false;
+        bool has_right = false;
+        auto left_ndv = classSideDistinctValues(query_graph, dp_table, *equiv_class, left, has_left);
+        auto right_ndv = classSideDistinctValues(query_graph, dp_table, *equiv_class, right, has_right);
+        if (has_left && has_right)
+            applyEquiKeyDistinctValues(estimate, left_ndv, right_ndv);
     }
 
     return estimate;

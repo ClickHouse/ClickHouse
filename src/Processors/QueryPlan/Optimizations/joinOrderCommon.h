@@ -154,7 +154,10 @@ inline SelectivityEstimate computeSelectivity(
 
     auto lhs_ndv = getColumnStats(query_graph, dp_table, lhs.getSourceRelations(), lhs.getColumnName());
     auto rhs_ndv = getColumnStats(query_graph, dp_table, rhs.getSourceRelations(), rhs.getColumnName());
-    applyEquiKeyDistinctValues(estimate, lhs_ndv, rhs_ndv);
+    applyEquiKeyDistinctValues(
+        estimate,
+        std::max(lhs_ndv.ndv.value_or(0), rhs_ndv.ndv.value_or(0)),
+        std::max(lhs_ndv.upper_bound, rhs_ndv.upper_bound));
     return estimate;
 }
 
@@ -174,7 +177,13 @@ inline SelectivityEstimate computeSelectivity(
 {
     SelectivityEstimate estimate;
     for (const auto & edge : edges)
-        mergeSelectivity(estimate, computeSelectivity(query_graph, dp_table, expression_selectivity, *edge));
+    {
+        auto edge_estimate = computeSelectivity(query_graph, dp_table, expression_selectivity, *edge);
+        estimate.value = std::min(estimate.value, edge_estimate.value);
+        estimate.reported_value = std::min(estimate.reported_value, edge_estimate.reported_value);
+        estimate.reliable |= edge_estimate.reliable;
+        estimate.has_equi |= edge_estimate.has_equi;
+    }
     return estimate;
 }
 
