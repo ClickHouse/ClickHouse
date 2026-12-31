@@ -22,6 +22,10 @@ refresh	db	server default
 --- a dictionary keeps the database of its own SETTINGS
 dict_definer	rdb
 dict_none	rdb
+--- the database setting of the definer names a missing database: only names without a database need it
+dict_missing	rdb
+refreshable_missing	db
+v_missing	2
 --- a view that hides rows stays sealed: rdb has a table of the same name without a row policy
 1
 --- parallel replicas over the view: a table with a database is found from rdb

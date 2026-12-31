@@ -13,6 +13,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTIdentifier.h>
@@ -339,8 +340,12 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
             dropParallelReplicasCustomKey(*new_context);
 
         /// As `executeQuery` does: the `database` setting of the definer's profile is equivalent to `USE`.
+        /// The database may be missing: a dictionary and a refresh replace it with a database of their own.
         if (const String database = new_context->getSettingsRef()[Setting::database]; !database.empty() && database != new_context->getCurrentDatabase())
-            new_context->setCurrentDatabase(database);
+        {
+            DatabaseCatalog::assertNotTemporaryDatabase(database);
+            new_context->setCurrentDatabaseUnchecked(database);
+        }
     }
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.

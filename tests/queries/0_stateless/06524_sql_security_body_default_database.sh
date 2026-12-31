@@ -17,6 +17,7 @@ definer_db="definer_db_${u}"
 definer_setting="definer_setting_${u}"
 definer_mv="definer_mv_${u}"
 definer_pr="definer_pr_${u}"
+definer_missing="definer_missing_${u}"
 reader="reader_${u}"
 is_allowed="is_allowed_${u}"
 local_dir="${CLICKHOUSE_TMP}/${u}"
@@ -28,14 +29,15 @@ cleanup()
     ${CLICKHOUSE_CLIENT} --query "
         DROP DICTIONARY IF EXISTS ${db}.dict_definer SYNC;
         DROP DICTIONARY IF EXISTS ${db}.dict_none SYNC;
+        DROP DICTIONARY IF EXISTS ${db}.dict_missing SYNC;
         DROP TABLE IF EXISTS ${db}.refreshable_mv, ${db}.mv, ${db}.v_definer, ${db}.v_definer_db, ${db}.v_definer_setting,
             ${db}.v_none, ${db}.v_invoker, ${db}.v_join, ${db}.v_function, ${db}.v_parameterized, ${db}.names_parameterized,
-            ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in, ${db}.v_pr_bare, ${db}.v_pr_loop SYNC;
+            ${db}.v_plain, ${db}.v_pr, ${db}.v_pr_in, ${db}.v_pr_bare, ${db}.v_pr_loop, ${db}.v_missing, ${db}.refreshable_missing SYNC;
         DROP ROW POLICY IF EXISTS policy_${u} ON ${db}.plain;
         DROP TABLE IF EXISTS ${db}.data, ${db}.names_join, ${db}.names_allowed, ${db}.src, ${db}.dst, ${db}.plain, ${db}.pr SYNC;
         DROP FUNCTION IF EXISTS ${is_allowed};
         DROP DATABASE IF EXISTS ${rdb} SYNC;
-        DROP USER IF EXISTS ${definer}, ${definer_db}, ${definer_setting}, ${definer_mv}, ${definer_pr}, ${reader};
+        DROP USER IF EXISTS ${definer}, ${definer_db}, ${definer_setting}, ${definer_mv}, ${definer_pr}, ${definer_missing}, ${reader};
     "
 }
 
@@ -153,6 +155,21 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE DICTIONARY ${db}.dict_none ${definition} SQL SECURITY NONE;
     WITH dictGet('${db}.dict_definer', 'd', toUInt64(1)) AS d SELECT 'dict_definer', $(name_of d);
     WITH dictGet('${db}.dict_none', 'd', toUInt64(1)) AS d SELECT 'dict_none', $(name_of d);
+"
+
+echo "--- the database setting of the definer names a missing database: only names without a database need it"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE USER ${definer_missing} SETTINGS database = 'missing_${u}';
+    GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE ON ${db}.* TO ${definer_missing};
+    GRANT TABLE ENGINE ON MergeTree TO ${definer_missing};
+    CREATE DICTIONARY ${db}.dict_missing ${definition} DEFINER = ${definer_missing} SQL SECURITY DEFINER;
+    CREATE MATERIALIZED VIEW ${db}.refreshable_missing REFRESH EVERY 1 YEAR ENGINE = MergeTree ORDER BY d
+        DEFINER = ${definer_missing} SQL SECURITY DEFINER AS SELECT currentDatabase() AS d;
+    CREATE VIEW ${db}.v_missing DEFINER = ${definer_missing} SQL SECURITY DEFINER AS SELECT value FROM ${db}.data;
+    SYSTEM WAIT VIEW ${db}.refreshable_missing;
+    WITH dictGet('${db}.dict_missing', 'd', toUInt64(1)) AS d SELECT 'dict_missing', $(name_of d);
+    SELECT 'refreshable_missing', $(name_of d) FROM ${db}.refreshable_missing;
+    SELECT 'v_missing', count() FROM ${db}.v_missing;
 "
 
 echo "--- a view that hides rows stays sealed: rdb has a table of the same name without a row policy"
