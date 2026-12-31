@@ -52,13 +52,13 @@ extern "C" [[gnu::weak]] void __sanitizer_print_stack_trace();
 static ContextMutablePtr context;
 static std::string_view current_input;
 
-/// Prints each different place that throws a `LOGICAL_ERROR` once, `tests/fuzz/runner.py` collects these reports.
+/// `tests/fuzz/runner.py` parses this output.
 static void reportLogicalError(std::string_view format_string, int code, bool /* remote */, const Exception::Trace & trace)
 {
     if (code != ErrorCodes::LOGICAL_ERROR)
         return;
 
-    /// The constructors of the exception and a check that many functions share take up to 9 frames, the caller comes next.
+    /// The exception constructors and a shared check take up to 9 frames, the caller comes next.
     static constexpr size_t max_frames = 12;
     static std::mutex mutex;
     static std::set<Exception::Trace> reported; // STYLE_CHECK_ALLOW_STD_CONTAINERS

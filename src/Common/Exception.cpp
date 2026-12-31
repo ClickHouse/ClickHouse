@@ -90,7 +90,6 @@ void abortOnFailedAssertion(const String & description)
 bool terminate_on_any_exception = false;
 std::atomic_bool abort_on_logical_error = false;
 #if USE_FUZZING_MODE
-/// Set by a fuzzer for whose input a LOGICAL_ERROR is a valid answer. It reports the errors from `Exception::callback`.
 std::atomic_bool continue_after_logical_error = false;
 #endif
 static int terminate_status_code = 128 + SIGABRT;
