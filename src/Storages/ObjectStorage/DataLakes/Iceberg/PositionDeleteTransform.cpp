@@ -129,7 +129,9 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
 
         auto object_path = position_deletes_object.file_path;
-        auto object_metadata = getObjectMetadataForRead(*object_storage, RelativePathWithMetadata(object_path), /*with_tags=*/ false);
+        auto object_metadata = iceberg_object_info->position_delete_metadata_from_table(position_deletes_object);
+        if (!object_metadata)
+            object_metadata = getObjectMetadataForRead(*object_storage, RelativePathWithMetadata(object_path), /*with_tags=*/ false);
         auto object_info = RelativePathWithMetadata{object_path, object_metadata};
 
 

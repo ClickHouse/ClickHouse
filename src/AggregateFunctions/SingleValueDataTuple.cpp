@@ -82,7 +82,10 @@ SingleValueTupleLayout::SingleValueTupleLayout(const DataTypeTuple & type)
             element.nullable = element_type->isNullable();
             element.type = nested_type;
             if (element.nullable)
-                element.null_offset = block_size++;
+            {
+                element.null_offset = block_size;
+                ++block_size;
+            }
         }
         element.serialization = element.type->getDefaultSerialization();
         has_destructor |= element.kind == Kind::Field;

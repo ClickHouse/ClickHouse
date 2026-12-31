@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <limits>
 #include <Common/Base64.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Poco/String.h>
@@ -150,6 +151,9 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Arrow Flight host {} contains characters which gRPC would read as URI syntax. "
             "Specify a plain host name or IP address and a port", quoteString(host));
+
+    /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
     /// An IPv6 address is enclosed in brackets in a gRPC target.
     const String target = getTarget();

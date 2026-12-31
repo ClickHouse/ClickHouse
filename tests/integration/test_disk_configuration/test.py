@@ -23,6 +23,9 @@ def start_cluster():
             "node1",
             main_configs=[
                 "configs/config.d/storage_configuration.xml",
+                # The substitutions file for `include` in the definitions of dynamic disks.
+                "configs/config.d/include_from_path.xml",
+                "configs/config.d/include_from.xml",
                 "configs/config.d/remote_servers.xml",
             ],
             with_zookeeper=True,
@@ -540,3 +543,81 @@ def test_merge_tree_setting_override(start_cluster):
 
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
     wait_blobs_count_synchronization(minio, 0, bucket="root", path="data2")
+
+
+def test_merge_tree_custom_disk_include(start_cluster):
+    """`include` in the definition of a dynamic disk adds the elements of a section of the substitutions file
+    of the server (`include_from`) to the configuration of the disk. It is allowed by `dynamic_disk_allow_include`,
+    which is checked for a query but not when the table is loaded at startup.
+    """
+    node = cluster.instances["node1"]
+    minio = cluster.minio_client
+    allow_include = {"dynamic_disk_allow_include": 1}
+    # An S3 disk with an `include` takes a part of its configuration from the server.
+    allow_include_s3 = {
+        "dynamic_disk_allow_include": 1,
+        "s3_allow_server_credentials_in_user_queries": 1,
+    }
+
+    # The keys of the encrypted disk come from the section `disk_encrypted_keys`.
+    encrypted_disk = f"""disk(
+        type = encrypted,
+        disk = disk(
+            type = s3,
+            endpoint = 'http://minio1:9001/root/data/',
+            access_key_id = 'minio',
+            secret_access_key = '{minio_secret_key}'),
+        path = 'encrypted_test/',
+        include = 'disk_encrypted_keys',
+        algorithm = 'AES_256_CTR')"""
+    # The endpoint of the S3 disk comes from the section `include_endpoint`.
+    s3_disk = f"""disk(
+        type = s3,
+        include = 'include_endpoint',
+        access_key_id = 'minio',
+        secret_access_key = '{minio_secret_key}')"""
+
+    def create_query(table, disk):
+        return f"CREATE TABLE {table} (id Int32, data String) ENGINE = MergeTree ORDER BY id SETTINGS disk = {disk}"
+
+    node.query("DROP TABLE IF EXISTS test_include_encrypted SYNC")
+    node.query("DROP TABLE IF EXISTS test_include_s3 SYNC")
+    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
+
+    try:
+        # Disabled by default.
+        error = node.query_and_get_error(create_query("test_include_encrypted", encrypted_disk))
+        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_include" in error, error
+
+        node.query(create_query("test_include_encrypted", encrypted_disk), settings=allow_include)
+        node.query("INSERT INTO test_include_encrypted VALUES (1, 'test_data'), (2, 'more_data')")
+        assert node.query("SELECT data FROM test_include_encrypted ORDER BY id") == "test_data\nmore_data\n"
+
+        # The section can supply the credentials too, so the disk counts as one that uses the credentials of the server.
+        error = node.query_and_get_error(create_query("test_include_s3", s3_disk), settings=allow_include)
+        assert "ACCESS_DENIED" in error and "include" in error, error
+
+        objects = list_object_names(minio, "data/")
+        node.query(create_query("test_include_s3", s3_disk), settings=allow_include_s3)
+        node.query("INSERT INTO test_include_s3 VALUES (1, 'test_data')")
+        assert node.query("SELECT data FROM test_include_s3") == "test_data\n"
+        # The data is at the endpoint of the section.
+        assert list_object_names(minio, "data/") - objects
+
+        # The tables are loaded at startup with the default settings.
+        node.restart_clickhouse()
+        assert node.query("SELECT data FROM test_include_encrypted ORDER BY id") == "test_data\nmore_data\n"
+        assert node.query("SELECT data FROM test_include_s3") == "test_data\n"
+
+        # An `ATTACH` query is checked like a `CREATE` query.
+        node.query("DETACH TABLE test_include_encrypted")
+        error = node.query_and_get_error("ATTACH TABLE test_include_encrypted")
+        assert "ACCESS_DENIED" in error and "dynamic_disk_allow_include" in error, error
+        node.query("ATTACH TABLE test_include_encrypted", settings=allow_include)
+        assert node.query("SELECT count() FROM test_include_encrypted") == "2\n"
+    finally:
+        node.query("ATTACH TABLE IF NOT EXISTS test_include_encrypted", settings=allow_include, ignore_error=True)
+        node.query("DROP TABLE IF EXISTS test_include_encrypted SYNC")
+        node.query("DROP TABLE IF EXISTS test_include_s3 SYNC")
+
+    wait_blobs_count_synchronization(minio, 0, bucket="root", path="data")
