@@ -103,7 +103,7 @@ constexpr size_t STOP_CHECK_INTERVAL_MICROSECONDS = 100000;
 /// A server looks for the cancellation about ten times a second.
 constexpr UInt64 CANCEL_WAIT_MILLISECONDS = 1000;
 
-/// How long the prompt may wait for the history that is read through the connection of the session.
+/// How long the first prompt of the embedded client may wait for the history.
 constexpr UInt64 HISTORY_READ_TIME_LIMIT_MILLISECONDS = 3000;
 
 /// The model is on by default, so a failure to read the history is reported to users who have
@@ -568,11 +568,9 @@ bool Autocomplete::fetch(
     /// The server can take a while to answer if its query log is large. If `must_stop` is true in the
     /// meantime, the query is cancelled, and the rest of the exchange is read and dropped. The
     /// connection is not just closed in the middle of the query: the server reports that as an error
-    /// in its log, while a query cancelled by its client is not an error for it. If the client is leaving
-    /// or the connection is local, a query that does not end in `CANCEL_WAIT_MILLISECONDS` is abandoned.
-    /// A network connection of the session is read to the end: a reconnect loses e.g. the temporary tables.
+    /// in its log, while a query cancelled by its client is not an error for it. A query that does not
+    /// end in `CANCEL_WAIT_MILLISECONDS` is abandoned.
     std::optional<Stopwatch> cancelled;
-    const bool is_local_connection = dynamic_cast<const LocalConnection *>(&connection) != nullptr;
 
     const UInt64 receive_timeout_microseconds = static_cast<UInt64>(timeouts.receive_timeout.totalMicroseconds());
 
@@ -591,7 +589,7 @@ bool Autocomplete::fetch(
                     connection.sendCancel();
                     cancelled.emplace();
                 }
-                else if ((stop_requested || is_local_connection) && cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
+                else if (cancelled->elapsedMilliseconds() > CANCEL_WAIT_MILLISECONDS)
                     return false;
             }
         } while (!connection.poll(STOP_CHECK_INTERVAL_MICROSECONDS) && silence.elapsedMicroseconds() < receive_timeout_microseconds);
@@ -726,8 +724,14 @@ void Autocomplete::load(
     {
         last_exchange_ended_in_sync = false;
 
+        /// Only the embedded client has a time limit here: it reads the history before its first prompt.
+        const bool has_time_limit = dynamic_cast<const LocalConnection *>(&connection) != nullptr;
+
         /// Captures nothing by reference: the context of the query keeps a copy, which can outlive the model.
-        const auto must_stop = [watch = Stopwatch()] { return watch.elapsedMilliseconds() >= HISTORY_READ_TIME_LIMIT_MILLISECONDS; };
+        const auto must_stop = [has_time_limit, watch = Stopwatch()]
+        {
+            return has_time_limit && watch.elapsedMilliseconds() >= HISTORY_READ_TIME_LIMIT_MILLISECONDS;
+        };
 
         /// The scalar subquery of the query of the history runs inside `sendQuery` of a `LocalConnection`.
         connection.setCancelCallback(must_stop);
@@ -736,7 +740,7 @@ void Autocomplete::load(
         if (!fetch(connection, timeouts, client_info, settings, must_stop, history))
         {
             history.clear();
-            /// Otherwise `clickhouse-client` reads the history again at every prompt.
+            /// Otherwise the history is read again at every prompt.
             last_error = ErrorCodes::OK;
         }
     }
