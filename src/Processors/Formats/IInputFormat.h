@@ -77,6 +77,9 @@ struct FileBucketInfo
 };
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
 
+/// The rows of all buckets, if known.
+std::optional<size_t> getNumRowsOfBuckets(const VectorWithMemoryTracking<FileBucketInfoPtr> & buckets);
+
 /// Interface for splitting a file into buckets.
 struct IBucketSplitter
 {
@@ -199,6 +202,10 @@ public:
 
     virtual size_t getApproxBytesReadForChunk() const { return 0; }
 
+    /// Number of rows skipped because of `input_format_allow_errors_num` / `input_format_allow_errors_ratio`
+    /// since the last `resetParser`.
+    virtual size_t getNumSkippedRowsWithErrors() const { return 0; }
+
     /// The approximate number of rows that the format read to produce the last chunk, including the rows that it
     /// filtered out, e.g. by `PREWHERE`. 0 if the format does not count them: then the rows of the chunk count.
     virtual size_t getApproxRowsReadForChunk() const { return 0; }
@@ -210,7 +217,8 @@ public:
 
     /// The approximate number of rows that the format will read from its input, once it knows it, e.g. a Parquet file
     /// after its footer is read: the rows of the row groups left after pruning. `std::nullopt` if the format can't tell,
-    /// or doesn't know yet. Used as the total rows to read of the progress bar.
+    /// doesn't know yet, or may still skip some of the rows: the total rows to read of the progress bar must not be too high,
+    /// because `max_rows_to_read` and `max_estimated_execution_time` check it.
     virtual std::optional<size_t> getApproxTotalRowsToRead() const { return std::nullopt; }
 
     /// Query parameters make sense only for the Values format, where the data may contain expressions.

@@ -245,7 +245,8 @@ public:
 
             while (n && std::holds_alternative<InlineSet>(storage))
             {
-                insertSingleLevel(*values++);
+                insertSingleLevel(*values);
+                ++values;
                 --n;
             }
             if (!n)
@@ -709,7 +710,10 @@ private:
 
         res.keys.resize(size);
         for (i = 0; i < size; ++i)
-            res.keys[positions[buckets[i]]++] = keys[i];
+        {
+            res.keys[positions[buckets[i]]] = keys[i];
+            ++positions[buckets[i]];
+        }
     }
 
     /// Merge the sets of `places` into the first one in parallel, when some of them are single-level.

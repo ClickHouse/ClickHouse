@@ -319,7 +319,8 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
             do
             {
                 format_reader->skipFieldDelimiter();
-                format_reader->skipField(file_column++);
+                format_reader->skipField(file_column);
+                ++file_column;
             }
             while (!format_reader->checkForEndOfRow());
         }
@@ -487,7 +488,7 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::tryDeserializeField(cons
 }
 
 template <typename FormatReaderImpl>
-bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out)
+bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number)
 {
     if (in->eof())
     {
@@ -498,7 +499,9 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::parseRowAndPrintDiagnost
     if (!format_reader->tryParseSuffixWithDiagnosticInfo(out))
         return false;
 
-    if (likely(getRowNum() != 0) && !format_reader->parseRowBetweenDelimiterWithDiagnosticInfo(out))
+    /// Same as `readRow`: row 1 is preceded by the delimiter only after a header.
+    if (likely(row_number != 1 || with_names || with_types || is_header_detected)
+        && !format_reader->parseRowBetweenDelimiterWithDiagnosticInfo(out))
         return false;
 
     if (!format_reader->parseRowStartWithDiagnosticInfo(out))
@@ -551,6 +554,13 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::setReadBufferWithoutBOMW
 {
     IInputFormat::setReadBufferWithoutBOMWrapping(in_);
     format_reader->setReadBuffer(*in);
+}
+
+template <typename FormatReaderImpl>
+void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::switchReadBuffer(ReadBuffer & in_)
+{
+    in = &in_;
+    format_reader->setReadBuffer(in_);
 }
 
 std::unique_ptr<DelimitedTextBatchReader> FormatWithNamesAndTypesReader::createBatchReader(const DataTypes &, const Serializations &, const ColumnMapping &)

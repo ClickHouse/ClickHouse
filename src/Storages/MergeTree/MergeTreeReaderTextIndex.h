@@ -13,12 +13,14 @@
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslBTreeMap.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <roaring/roaring.hh>
 
 namespace DB
 {
 
 class TextIndexAnalyzer;
+enum class TextIndexColumnSource : uint8_t;
 class MergeTreeIndexConditionText;
 
 using PostingsBlocksMap = AbslFlatHashMap<std::string_view, AbslBTreeMap<size_t, PostingListPtr>>;
@@ -98,8 +100,8 @@ private:
     [[nodiscard]] MergeTreeDataPartPtr getDataPart() const;
 
     void readGranule();
-    /// Sets per-column flags from the analyzer's verdict.
-    void classifyVirtualColumns();
+    /// Fills `column_sources` and builds the fallback path if it is needed.
+    void initializeColumnSources();
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
     /// Returns the postings folded by the index analysis for the query of the column, if they answer it
     /// completely (no postings of the query are read per mark) and lazy mode is off, and nullptr otherwise.
@@ -153,11 +155,8 @@ private:
     /// Physical columns that fallback_reader reads (union across all fallback expressions).
     NamesAndTypesList fallback_columns_list;
     /// Per-virtual-column compiled expression of the original search predicate.
-    /// Executed on the physical columns when use_fallback[i] is true.
+    /// Executed on the physical columns when the source of the column is `Predicate`.
     AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
-    /// Per-virtual-column flag: true if this column's query was abandoned during the scan
-    /// and the predicate must be evaluated directly via fallback_expressions.
-    std::vector<bool> use_fallback;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
 
@@ -171,8 +170,8 @@ private:
     const PostingList empty_postings;
 
     bool is_initialized = false;
-    /// Virtual columns that are always true.
-    std::vector<bool> is_always_true;
+    /// Per virtual column. Empty until the first read after `granule` is set.
+    VectorWithMemoryTracking<TextIndexColumnSource> column_sources;
     std::unique_ptr<MergeTreeIndexDeserializationState> deserialization_state;
     std::optional<PostingsSerialization> postings_serialization;
 

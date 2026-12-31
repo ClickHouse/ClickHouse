@@ -20,6 +20,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/DecimalScaleBounds.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
@@ -497,7 +498,7 @@ struct FixedStringOperationImpl
     template <OpCase op_case>
     static void NO_INLINE process(
         const UInt8 * __restrict a, const UInt8 * __restrict b, UInt8 * __restrict result,
-        size_t size, [[maybe_unused]] size_t N)
+        size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             for (size_t i = 0; i < size; ++i)
@@ -658,12 +659,22 @@ private:
     {
         UInt64 res = 0;
         while (start_a < end_a && start_b < end_b)
-            res += Op::template apply<UInt8>(*start_a++, *start_b++);
+        {
+            res += Op::template apply<UInt8>(*start_a, *start_b);
+            ++start_a;
+            ++start_b;
+        }
 
         while (start_a < end_a)
-            res += Op::template apply<UInt8>(*start_a++, 0);
+        {
+            res += Op::template apply<UInt8>(*start_a, 0);
+            ++start_a;
+        }
         while (start_b < end_b)
-            res += Op::template apply<UInt8>(0, *start_b++);
+        {
+            res += Op::template apply<UInt8>(0, *start_b);
+            ++start_b;
+        }
         return res;
     }
 };
@@ -967,7 +978,30 @@ private:
         else
             size = a.size();
 
-        if constexpr (is_plus_minus_compare)
+        if constexpr (is_compare && check_overflow)
+        {
+            if (scale_a != 1)
+            {
+                const DecimalScaleBounds<NativeResultType> bounds(scale_a);
+                for (size_t i = 0; i < size; ++i)
+                    c[i] = compareScaled(
+                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        bounds);
+                return;
+            }
+            if (scale_b != 1)
+            {
+                const DecimalScaleBounds<NativeResultType> bounds(scale_b);
+                for (size_t i = 0; i < size; ++i)
+                    c[i] = compareScaled(
+                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        bounds);
+                return;
+            }
+        }
+        else if constexpr (is_plus_minus_compare)
         {
             if (scale_a != 1)
             {
@@ -1146,6 +1180,19 @@ private:
         }
         else
             return Op::template apply<NativeResultType>(a, b);
+    }
+
+    /// A product that does not fit is beyond every value of `other`, so its sign decides.
+    static NativeResultType compareScaled(NativeResultType value, NativeResultType other, const DecimalScaleBounds<NativeResultType> & bounds)
+    {
+        NativeResultType scaled;
+        if (bounds.mulOverflow(value, scaled))
+        {
+            if (IsOperation<Operation>::greatest == (value > 0))
+                throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+            return other;
+        }
+        return Op::template apply<NativeResultType>(scaled, other);
     }
 
     template <bool scale_left, bool may_check_overflow = true>
@@ -2747,6 +2794,33 @@ public:
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
+        {
+            /// Not for `Decimal`: the rescaling of the arguments can throw.
+            return std::ranges::all_of(sample_columns, [](const auto & argument)
+            {
+                const WhichDataType which(removeLowCardinalityAndNullable(argument.type));
+                return which.isInteger() || which.isFloat();
+            });
+        }
+        else
+            return false;
+    }
+
+    [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        if constexpr (std::string_view(Name::name) == "bitXor")
+        {
+            const WhichDataType left(removeLowCardinalityAndNullable(sample_columns[0].type));
+            const WhichDataType right(removeLowCardinalityAndNullable(sample_columns[1].type));
+            return (left.isInteger() && right.isInteger()) || (left.isFixedString() && right.isFixedString());
+        }
+        else
+            return false;
+    }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         /// `gcd` and `lcm` throw for a zero value of either argument, so a constant argument does not make them safe.
@@ -2755,6 +2829,17 @@ public:
 
         if (interval_function_can_throw)
             return true;
+
+        /// `least` and `greatest` of values with different scales throw only for the rows where the result does not fit.
+        if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
+        {
+            const auto left = removeLowCardinalityAndNullable(arguments[0].type);
+            const auto right = removeLowCardinalityAndNullable(arguments[1].type);
+            const auto is_wide_decimal = [](const DataTypePtr & type) { return isDecimal(type) && type->getSizeOfValueInMemory() > sizeof(Int64); };
+            if (check_decimal_overflow && !isFloat(left) && !isFloat(right) && (is_wide_decimal(left) || is_wide_decimal(right))
+                && tryGetDecimalScale(*left).value_or(0) != tryGetDecimalScale(*right).value_or(0))
+                return true;
+        }
 
         /// An integer division of a floating-point value throws for an infinite or too large value or quotient.
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
@@ -4257,12 +4342,6 @@ template <typename LeftColumnType, typename A, typename B>
 
         /// Process special case when operation is divide, intDiv or modulo and denominator
         /// is Nullable(Something) to prevent division by zero error.
-        ///
-        /// `division_by_nullable` is captured at build time from the original arguments. When the
-        /// function is invoked recursively with already-stripped element types (e.g. from
-        /// `executeArrayWithNumericImpl` for `intDiv(Array, Nullable(N))`, where the framework
-        /// wraps a non-Nullable `Array` result), `right_argument.type` is no longer Nullable.
-        /// The Nullable special-case has already been handled by the outer call, so skip it here.
         if (division_by_nullable && !right_nullmap && right_argument.type->isNullable())
         {
             bool is_const = checkColumnConst<ColumnNullable>(right_argument.column.get());
@@ -4271,10 +4350,6 @@ template <typename LeftColumnType, typename A, typename B>
 
             /// Without a null map the denominator has no NULLs, so there are no rows to skip.
             auto res = executeImpl2(createBlockWithNestedColumns(arguments), removeNullable(result_type), input_rows_count, nullable_column->tryGetNullMapData());
-            /// When the framework declared a non-Nullable result type (e.g. `Array` via `makeNullableSafe`),
-            /// `wrapInNullable` would produce a `ColumnNullable` that disagrees with `result_type`.
-            if (!result_type->isNullable())
-                return res;
             return wrapInNullable(res, arguments, result_type, input_rows_count);
         }
 
@@ -4510,14 +4585,16 @@ template <typename LeftColumnType, typename A, typename B>
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// `intDivOrZero` that throws for some rows can throw for a value that no row uses: an unreferenced
-        /// `LowCardinality` dictionary entry or a value behind a NULL.
-        if constexpr (IsOperation<Op>::int_div_or_zero)
+        /// `intDivOrZero`, `least` and `greatest` that throw for some rows can throw for a value that no row uses: an unreferenced
+        /// `LowCardinality` dictionary entry or a value behind a NULL. So can `divide` with an array and a `Decimal`.
+        if constexpr (IsOperation<Op>::int_div_or_zero || IsOperation<Op>::least || IsOperation<Op>::greatest || IsOperation<Op>::div_floating)
         {
+            /// This decides the result for a NULL if it is an array, so it must not depend on whether an argument is constant.
             DataTypesWithConstInfo types;
             for (const auto & argument : arguments)
-                types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
-            if (types.size() == 2 && isSuitableForShortCircuitArgumentsExecution(types))
+                types.push_back({argument.type, !array_element_function && argument.column && isColumnConst(*argument.column)});
+            if (types.size() == 2 && (!IsOperation<Op>::div_floating || array_element_function)
+                && isSuitableForShortCircuitArgumentsExecution(types))
                 return false;
         }
         return canBeExecutedOnDefaultArguments() && !prepared_tuple_function && !prepared_tuple_and_number_function
@@ -5389,10 +5466,11 @@ public:
             /// `LowCardinality(Nullable(...))` denominator the NULL-masking variant was not selected and
             /// the NULL rows divided by the nested default `0`, throwing `Division by zero` on data
             /// where the plain `Nullable(...)` denominator returns NULL.
+            /// An array result has no null map, so there the default implementation for nulls skips the rows with NULL.
             const auto left_type = recursiveRemoveLowCardinality(arguments[0].type);
             const auto right_type = recursiveRemoveLowCardinality(arguments[1].type);
 
-            division_by_nullable = !left_type->onlyNull() && !right_type->onlyNull() && right_type->isNullable()
+            division_by_nullable = !left_type->onlyNull() && !right_type->onlyNull() && right_type->isNullable() && !isArray(return_type)
                 && (IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo
                     || (IsOperation<Op>::div_floating
                         && (isDecimalOrNullableDecimal(left_type) || isDecimalOrNullableDecimal(right_type))));
