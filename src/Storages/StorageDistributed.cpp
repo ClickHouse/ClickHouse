@@ -2563,23 +2563,37 @@ void StorageDistributed::renameOnDisk(const String & new_path_to_table_data)
     /// were created from the old directory, and their pending files are absolute paths into it,
     /// so stop them before the move (the files stay on disk) and recreate them from the new
     /// directory afterwards, instead of repointing them.
+    const auto disks = data_volume->getDisks();
     {
         std::lock_guard lock(cluster_nodes_mutex);
         cluster_nodes_data.clear();
     }
 
+    size_t num_moved_disks = 0;
     try
     {
-        for (const DiskPtr & disk : data_volume->getDisks())
+        for (const DiskPtr & disk : disks)
         {
             disk->createDirectories(new_path_to_table_data);
             disk->moveDirectory(relative_data_path, new_path_to_table_data);
+            ++num_moved_disks;
             LOG_DEBUG(log, "Moved data directory to {}", disk->getPath() + new_path_to_table_data);
         }
     }
     catch (...)
     {
-        /// The table stays attached to the old directory, so the files there must still be sent.
+        /// The table stays attached to the old directory on every disk, so the files must be there to be sent.
+        for (size_t i = 0; i < num_moved_disks; ++i)
+        {
+            try
+            {
+                disks[i]->moveDirectory(new_path_to_table_data, relative_data_path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Cannot move the data directory back from " + disks[i]->getPath() + new_path_to_table_data);
+            }
+        }
         initializeFromDisk();
         throw;
     }
