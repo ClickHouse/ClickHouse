@@ -146,13 +146,10 @@ void addOpenTelemetryTraceContextHeaders(Poco::Net::HTTPRequest & request)
     else
         request.set("traceparent", current_trace_context.composeTraceparentHeader());
 
-    /// Client-provided tracestate may be kept for internal span logging even if
-    /// it is not safe as an HTTP header.
-    const auto & tracestate = current_trace_context.tracestate;
-    if (!tracestate.empty()
-        && !tracestate.contains('\r')
-        && !tracestate.contains('\n')
-        && !is_forbidden("tracestate"))
+    /// Client-provided tracestate may be kept for internal span logging even if it is not safe
+    /// as an HTTP header, and it is bounded so that it cannot exceed the header size limit of the storage.
+    const auto tracestate = current_trace_context.composeTracestateHeader();
+    if (!tracestate.empty() && !is_forbidden("tracestate"))
         request.set("tracestate", tracestate);
     else
         request.erase("tracestate");

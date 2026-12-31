@@ -569,6 +569,51 @@ TEST(IOTestAwsS3Client, SkipsInvalidOpenTelemetryTracestate)
     }
 }
 
+TEST(IOTestAwsS3Client, BoundsOversizedOpenTelemetryTracestate)
+{
+    TestPocoHTTPServer http;
+    DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientOpenTelemetryTraceContext/test.txt");
+    auto client = createTestS3ClientWithHeaders(uri);
+    ASSERT_TRUE(client);
+
+    DB::OpenTelemetry::TracingContext tracing_context;
+    String error;
+    ASSERT_TRUE(tracing_context.parseTraceparentHeader("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", error)) << error;
+
+    /// 32 members of 2 + 1 + 254 characters each: far above the propagation limit.
+    /// They are all longer than 128 characters, so they are all removed, except the short ones.
+    String expected;
+    for (size_t i = 0; i < 32; ++i)
+    {
+        if (i)
+            tracing_context.tracestate += ',';
+        tracing_context.tracestate += fmt::format("{:02}={}", i, String(254, 'x'));
+        if (i % 8 == 0)
+        {
+            const auto short_member = fmt::format("s{:02}={}", i, String(100, 'y'));
+            tracing_context.tracestate += "," + short_member;
+            if (expected.size() + 1 + short_member.size() <= DB::OpenTelemetry::TracingContext::MAX_PROPAGATED_TRACESTATE_SIZE)
+                expected += (expected.empty() ? "" : ",") + short_member;
+        }
+    }
+    ASSERT_GT(tracing_context.tracestate.size(), 8192);
+    ASSERT_EQ(expected.size(), 4 * 104 + 3);
+
+    {
+        DB::OpenTelemetry::TracingContextHolder tracing_context_holder(
+            "IOTestAwsS3Client::BoundsOversizedOpenTelemetryTracestate",
+            tracing_context,
+            std::weak_ptr<DB::OpenTelemetrySpanLog>{});
+
+        doReadRequest(client, uri);
+
+        const auto & headers = http.getLastRequestHeader();
+        ASSERT_TRUE(headers.has("traceparent"));
+        ASSERT_TRUE(headers.has("tracestate"));
+        EXPECT_EQ(headers.get("tracestate"), expected);
+    }
+}
+
 TEST(IOTestAwsS3Client, DoesNotSendForbiddenOpenTelemetryTraceHeaders)
 {
     auto global_context = getContext().context;
