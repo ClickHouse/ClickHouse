@@ -52,6 +52,10 @@ bool isFunctionComposition(const ASTFunction & function);
   */
 using IsHigherOrderFunction = std::function<bool(const String & function_name)>;
 
+/// Returns 0 for the anonymous placeholder `_`, N for a numbered placeholder `_N`
+/// (a positive integer without leading zeros), and nothing for any other name.
+std::optional<size_t> parsePlaceholderName(const String & name);
+
 /** Collect the names of placeholder identifiers (`_` or `_N`) that occur free in an expression,
   * i.e. are not bound by an enclosing lambda inside the expression. The scan does not descend
   * into subqueries (placeholders are not supported there) and does not descend into nested

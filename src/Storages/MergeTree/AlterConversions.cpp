@@ -6,11 +6,14 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MutationCommands.h>
 #include <Analyzer/Identifier.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
+#include <Functions/UserDefined/FunctionProperties.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTFunction.h>
@@ -720,13 +723,13 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
 namespace
 {
 
-/// Collects the storage columns, physical or virtual, that the identifiers of an expression over the table may read.
-/// An ALIAS column reads what its definition reads, a flattened Nested group its columns. A lambda parameter reads nothing
-/// inside its lambda, and a name that resolves to none of these, such as an alias defined in the expression, reads nothing.
-class ColumnsReadByExpressionCollector
+/// Collects the storage columns, physical or virtual, that the identifiers of a mutation command may read.
+/// An ALIAS column reads what its definition reads, a flattened Nested group its columns. A lambda parameter inside its lambda,
+/// an alias defined in the command and a deterministic function read nothing. A command with any other name is refused.
+class ColumnsReadByCommandCollector
 {
 public:
-    ColumnsReadByExpressionCollector(const StorageInMemoryMetadata & metadata_, const StorageID & table_id_, const ContextPtr & context_)
+    ColumnsReadByCommandCollector(const StorageInMemoryMetadata & metadata_, const StorageID & table_id_, const ContextPtr & context_)
         : metadata(metadata_)
         , table_id(table_id_)
         , context(context_)
@@ -737,10 +740,38 @@ public:
     {
     }
 
-    void collect(const IAST & ast, NameOrderedSet & columns)
+    void collect(const MutationCommand & command, NameOrderedSet & columns)
     {
-        if (const auto * function = ast.as<ASTFunction>();
-            function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+        const auto alter = command.ast();
+        for (const IAST * expressions : {alter->update_assignments, alter->predicate})
+            if (expressions)
+                collectExpressionAliases(*expressions);
+        for (const IAST * expressions : {alter->update_assignments, alter->predicate})
+            if (expressions)
+                collect(*expressions, columns);
+    }
+
+private:
+    void collectExpressionAliases(const IAST & ast)
+    {
+        if (auto alias = ast.tryGetAlias(); !alias.empty())
+            expression_aliases.insert(std::move(alias));
+        for (const auto & child : ast.children)
+            collectExpressionAliases(*child);
+    }
+
+    void collect(const IAST & ast, NameOrderedSet & columns, bool can_be_table = false)
+    {
+        const auto * function = ast.as<ASTFunction>();
+        const bool has_two_arguments = function && function->arguments && function->arguments->children.size() == 2;
+        if (has_two_arguments && functionIsInOrGlobalInOperator(function->name))
+        {
+            collect(*function->arguments->children[0], columns);
+            collect(*function->arguments->children[1], columns, /*can_be_table=*/ true);
+            return;
+        }
+
+        if (has_two_arguments && function->name == "lambda")
         {
             const auto & arguments = function->arguments->children;
             const size_t enclosing_parameters = lambda_parameters.size();
@@ -760,7 +791,8 @@ public:
             return;
         }
 
-        if (const auto * identifier = ast.as<ASTIdentifier>())
+        /// Also an `ASTTableIdentifier`.
+        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
         {
             /// Inside a lambda body a name bound by it is the parameter, or a subcolumn of it, even if a column of that name exists.
             const auto & name_parts = identifier->name_parts;
@@ -782,9 +814,20 @@ public:
             if (name_parts[0] == table_id.database_name)
             {
                 const size_t parts = numberOfPartsMatchingTableName(full_name, 1, table_id.table_name, allow_table_paths);
-                if (parts > 0 && parts + 1 < name_parts.size())
-                    addNameAfterQualifier(name_parts, parts + 1, columns);
+                if (parts > 0 && parts + 1 < name_parts.size() && addNameAfterQualifier(name_parts, parts + 1, columns))
+                    return;
             }
+
+            /// The analyzer binds other names too: `currentDatabase` and `arrayMap(rand, arr)` call a function, `x IN t` reads a table,
+            /// also when the database of `t` is named like an alias.
+            const auto properties = tryGetFunctionProperties(identifier->name(), context);
+            const bool reads_nothing = properties
+                ? properties->is_deterministic
+                : expression_aliases.contains(name_parts.front()) || parsePlaceholderName(name_parts.front());
+            if (can_be_table || !reads_nothing)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "ALTER UPDATE/ALTER DELETE statement uses the name '{}', which is neither a column of the table "
+                    "nor a deterministic function, and cannot be applied on fly", identifier->name());
             return;
         }
 
@@ -792,7 +835,6 @@ public:
             collect(*child, columns);
     }
 
-private:
     bool addNameAfterQualifier(const std::vector<String> & name_parts, size_t qualifier_parts, NameOrderedSet & columns)
     {
         String name;
@@ -871,11 +913,13 @@ private:
                 "and cannot be applied on fly",
                 column.name, *nondeterministic.nondeterministic_function_name);
 
-        /// A definition is authored at table scope, so the enclosing lambdas do not bind its names.
-        std::vector<String> enclosing_lambda_parameters;
-        lambda_parameters.swap(enclosing_lambda_parameters);
+        /// A definition is authored at table scope: the enclosing lambdas do not bind its names, and the whole name always goes first.
+        auto enclosing_lambda_parameters = std::exchange(lambda_parameters, {});
+        const bool enclosing_prefer_name_after_table_qualifier = std::exchange(prefer_name_after_table_qualifier, false);
+        collectExpressionAliases(*expression);
         collect(*expression, columns);
-        lambda_parameters.swap(enclosing_lambda_parameters);
+        lambda_parameters = std::move(enclosing_lambda_parameters);
+        prefer_name_after_table_qualifier = enclosing_prefer_name_after_table_qualifier;
     }
 
     const StorageInMemoryMetadata & metadata;
@@ -886,6 +930,8 @@ private:
     bool allow_table_paths;
     /// Each definition is walked once, which bounds diamond-shaped chains of aliases.
     NameSet followed_aliases;
+    /// A name kept here by mistake makes the read fail in the analyzer, and never changes its result.
+    NameSet expression_aliases;
     std::vector<String> lambda_parameters;
 };
 
@@ -899,7 +945,7 @@ MutationCommands AlterConversions::filterMutationCommands(
     const ContextPtr & context) const
 {
     /// The read set is keyed on storage columns, so a command contributes the storage columns its identifiers read.
-    ColumnsReadByExpressionCollector collector(*metadata_snapshot, table_id, context);
+    ColumnsReadByCommandCollector collector(*metadata_snapshot, table_id, context);
     MutationCommands filtered_commands;
 
     /// We need to read all columns that are used in mutation.
@@ -910,7 +956,7 @@ MutationCommands AlterConversions::filterMutationCommands(
         NameOrderedSet source_columns;
         if (command.type == MutationCommand::Type::DELETE)
         {
-            collector.collect(*command.ast()->predicate, source_columns);
+            collector.collect(command, source_columns);
             filtered_commands.push_back(command);
         }
         else if (command.type == MutationCommand::Type::UPDATE)
@@ -931,7 +977,6 @@ MutationCommands AlterConversions::filterMutationCommands(
                     }
                     else if (read_columns_set.contains(assignment.column_name))
                     {
-                        collector.collect(*expr, source_columns);
                         new_updated_columns.emplace(assignment.column_name, expr->clone());
                     }
                 }
@@ -940,14 +985,14 @@ MutationCommands AlterConversions::filterMutationCommands(
             if (has_lightweight_delete)
             {
                 auto new_command = createLightweightDeleteCommand(command);
-                collector.collect(*new_command.ast()->predicate, source_columns);
+                collector.collect(new_command, source_columns);
                 filtered_commands.push_back(std::move(new_command));
             }
 
             if (!new_updated_columns.empty())
             {
                 auto new_command = createCommandWithUpdatedColumns(command, new_updated_columns);
-                collector.collect(*new_command.ast()->predicate, source_columns);
+                collector.collect(new_command, source_columns);
                 filtered_commands.push_back(std::move(new_command));
             }
         }

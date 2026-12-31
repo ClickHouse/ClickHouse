@@ -251,6 +251,42 @@ SELECT id, b, c FROM t_alias_rand ORDER BY id SETTINGS apply_mutations_on_fly = 
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_alias_rand' SYNC FORMAT Null;
 DROP TABLE t_alias_rand;
 
+SELECT 'a name can also call a function or read a table';
+
+DROP TABLE IF EXISTS t_names;
+DROP TABLE IF EXISTS t_names_set;
+
+CREATE TABLE t_names_set (x UInt64) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE t_names
+(
+    id UInt8, a Array(UInt64), user String, al String ALIAS currentDatabase,
+    b String, c String, d Array(UInt32), e UInt8, j UInt8, f Array(String), g Array(UInt64), h String, i Array(UInt64)
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_names (id, a, user) VALUES (1, [1, 2], 'u');
+SYSTEM STOP MERGES t_names;
+
+ALTER TABLE t_names UPDATE a = [7, 8], user = 'v' WHERE 1;
+-- The result of the first five depends on more than the columns: `j` also reads the table, although its database is named like an alias.
+ALTER TABLE t_names UPDATE
+    b = al, c = currentDatabase, d = arrayMap(rand, a), e = id IN t_names_set,
+    j = (id AS {CLICKHOUSE_DATABASE:Identifier}) IN t_names_set,
+    f = arrayMap(toString, a), g = arrayMap(_ + 1, a), h = user, i = arrayMap(now -> now * 2, a)
+WHERE 1;
+SELECT b FROM t_names; -- { serverError BAD_ARGUMENTS }
+SELECT c FROM t_names; -- { serverError BAD_ARGUMENTS }
+SELECT d FROM t_names; -- { serverError BAD_ARGUMENTS }
+SELECT e FROM t_names; -- { serverError BAD_ARGUMENTS }
+SELECT j FROM t_names; -- { serverError BAD_ARGUMENTS }
+SELECT f, g, h, i FROM t_names;
+
+SYSTEM START MERGES t_names;
+ALTER TABLE t_names UPDATE a = a WHERE 1 SETTINGS mutations_sync = 2;
+SELECT f, g, h, i FROM t_names;
+
+DROP TABLE t_names;
+DROP TABLE t_names_set;
+
 SELECT 'a qualified name reads only the column the analyzer binds it to';
 
 DROP TABLE IF EXISTS t_collision;
@@ -276,6 +312,29 @@ SELECT id, b FROM t_collision ORDER BY id;
 SELECT id, d FROM t_collision ORDER BY id;
 
 DROP TABLE t_collision;
+
+SELECT 'a definition of an ALIAS binds the whole name first with any settings';
+
+DROP TABLE IF EXISTS t_definition;
+
+CREATE TABLE t_definition (id UInt8, x UInt64, `t_definition.x` UInt64, b UInt64, al UInt64 ALIAS t_definition.x)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_definition (id, x, `t_definition.x`) VALUES (1, 1, 5), (2, 2, 6);
+SYSTEM STOP MERGES t_definition;
+
+SET analyzer_compatibility_prefer_alias_over_subcolumn = 1;
+ALTER TABLE t_definition UPDATE `t_definition.x` = 10 WHERE id = 1;
+ALTER TABLE t_definition UPDATE b = al WHERE 1;
+SELECT id, b FROM t_definition ORDER BY id;
+ALTER TABLE t_definition DELETE WHERE al = 10;
+SELECT id FROM t_definition ORDER BY id;
+SET analyzer_compatibility_prefer_alias_over_subcolumn = DEFAULT;
+
+SYSTEM START MERGES t_definition;
+ALTER TABLE t_definition UPDATE id = id WHERE 1 SETTINGS mutations_sync = 2;
+SELECT id, b FROM t_definition ORDER BY id;
+
+DROP TABLE t_definition;
 
 SELECT 'an ALIAS prefix and a Nested group bind what the analyzer binds';
 

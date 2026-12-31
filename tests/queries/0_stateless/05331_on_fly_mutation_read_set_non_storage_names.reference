@@ -84,6 +84,9 @@ alias over a nondeterministic function is not applied on the fly
 2
 1	0	0
 2	0	0
+a name can also call a function or read a table
+['7','8']	[8,9]	v	[14,16]
+['7','8']	[8,9]	v	[14,16]
 a qualified name reads only the column the analyzer binds it to
 1	7
 2	8
@@ -93,6 +96,11 @@ a qualified name reads only the column the analyzer binds it to
 2	8
 1	0
 2	0
+a definition of an ALIAS binds the whole name first with any settings
+1	10
+2	6
+2
+2	6
 an ALIAS prefix and a Nested group bind what the analyzer binds
 1	10
 2	2
