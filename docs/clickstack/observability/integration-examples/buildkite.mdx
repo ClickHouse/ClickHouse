@@ -19,7 +19,7 @@ The Buildkite agent can trace every job it runs, with spans for checkout, hooks,
 
 ## Prerequisites {#prerequisites}
 
-- **Version:** Buildkite agent v4 for traces, logs, and metrics. On v3, traces need v3.101.0 or later and logs need v3.135.0 or later; v3 agents don't send metrics.
+- **Version:** Buildkite agent v4 for traces, logs, and metrics. On v3, traces need v3.101.0 or later and logs need v3.135.0 or later; v3 agents don't send OpenTelemetry metrics.
 - **Plan:** any Buildkite plan. [Build and step spans](#build-and-step-spans) come from a separate Buildkite service, which needs an Enterprise plan on Buildkite's 2026 plans.
 - **Tested with:** Buildkite agent 4.25.0 and 3.138.4, December 2026.
 - Self-hosted agents, so you can set their environment.
@@ -36,14 +36,14 @@ The Buildkite agent can trace every job it runs, with spans for checkout, hooks,
 </Tab>
 <Tab title="Self-managed" id="self-managed">
 
-Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`. If your collector doesn't require authentication, leave out the `OTEL_EXPORTER_OTLP_HEADERS` variable. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, put that token after `authorization=` without the `Bearer%20` prefix.
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`. If your collector doesn't require authentication, leave out the `OTEL_EXPORTER_OTLP_HEADERS` variable. If you secured the ClickStack collector with `OTLP_AUTH_TOKEN`, put that token after `authorization=`, without `Bearer`.
 
 </Tab>
 </Tabs>
 
 ## Configure the agent {#configure-agent}
 
-Set these environment variables for the agent process, for example in its container or service definition, then restart the agent. The agent sends over gRPC unless you set the protocol. Use the base endpoint; the agent adds `/v1/traces`, `/v1/logs`, and `/v1/metrics` itself.
+Set these environment variables for the agent process, then restart the agent. The agent sends over gRPC unless you set the protocol. Use the base endpoint. The agent adds `/v1/traces`, `/v1/logs`, and `/v1/metrics` itself.
 
 <Tabs>
 <Tab title="Agent v4">
@@ -54,7 +54,7 @@ export BUILDKITE_OPENTELEMETRY_METRICS='true'
 export BUILDKITE_JOB_LOGS_OTLP='true'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
-export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
+export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer YOUR_API_KEY'
 ```
 
 </Tab>
@@ -65,30 +65,56 @@ export BUILDKITE_TRACING_BACKEND='opentelemetry'
 export BUILDKITE_JOB_LOGS_OTLP='true'
 export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
-export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
+export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer YOUR_API_KEY'
 ```
 
 </Tab>
 </Tabs>
 
-`%20` encodes the space between `Bearer` and the key in the header variable.
+Buildkite's Linux packages run the agent with systemd. There, put the variables in a drop-in file, for example `/etc/systemd/system/buildkite-agent.service.d/opentelemetry.conf`, with one line for each:
 
-`BUILDKITE_JOB_LOGS_OTLP` exports each line of job output as a log record, next to the normal job log in Buildkite. The agent redacts the secrets it knows about first; anything else a build prints is exported. Leave the variable out to send traces only.
+```ini
+[Service]
+Environment="OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
+Environment="OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer YOUR_API_KEY"
+```
+
+Keep the double quotes, because the header has a space. Don't write the space as `%20`, because systemd ignores a line that contains it. Run `systemctl daemon-reload` before you restart the agent.
+
+You can also turn the exports on with flags or in the agent's configuration file, `buildkite-agent.cfg`: `opentelemetry-tracing=true`, `opentelemetry-metrics=true`, and `job-logs-otlp=true` on v4, or `tracing-backend=opentelemetry` and `job-logs-otlp=true` on v3. The endpoint, protocol, and key are environment variables either way.
+
+### Protect the key {#redact-key}
+
+Jobs inherit the agent's environment. A job that prints its environment shows your API key in its log, and any code that a job runs can read the key.
+
+To hide the key in job logs, add `OTEL_EXPORTER_OTLP_HEADERS` to the agent's list of redacted variables. The setting replaces the default list, so this example repeats the defaults:
+
+```shell
+export BUILDKITE_REDACTED_VARS='*_PASSWORD,*_SECRET,*_TOKEN,*_PRIVATE_KEY,*_SSH_KEY,*_ACCESS_KEY,*_SECRET_KEY,*_CONNECTION_STRING,*_API_KEY,OTEL_EXPORTER_OTLP_HEADERS'
+```
+
+Redacting doesn't stop a job from reading the key. If your agents run code that you don't trust, such as pull requests from forks, keep the key off their machines. Run an [OpenTelemetry Collector](/clickstack/observability/ingesting-data/opentelemetry#forward-from-a-collector) elsewhere that holds the key, set `OTEL_EXPORTER_OTLP_ENDPOINT` on the agents to that collector's address, and leave out `OTEL_EXPORTER_OTLP_HEADERS`.
+
+### Job output {#job-output}
+
+`BUILDKITE_JOB_LOGS_OTLP` exports each line of job output as a log record, next to the normal job log in Buildkite. The agent redacts the variables in its list first. Anything else a build prints is exported. Leave the variable out to send traces only.
 
 ## Verify {#verify}
 
 Run a build, then open **Search** in ClickHouse Observability and select your traces source. The agent reports as service `buildkite-agent`. Each job is a trace whose top span is named after your organization, pipeline, and step, with child spans such as `checkout` and `command`.
 
-In your logs source, search for the same service to see the job's output, with attributes such as `buildkite.pipeline.slug` and `buildkite.build.number`. On v4 agents, open **Chart Explorer** and look for `jobs.finished` and `jobs.duration` in your metrics source.
+In your logs source, search for the same service to see the job's output, with attributes such as `buildkite.pipeline.slug` and `buildkite.build.number`. On v4 agents, open **Chart Explorer** and look for `jobs.finished`, `jobs.duration`, and `queue.duration` in your metrics source.
 
 ## Build and step spans {#build-and-step-spans}
 
 Agent spans show where a job spent its time. Buildkite can also send a span for each build and step, including how long jobs waited for an agent, from its own OpenTelemetry tracing notification service. That service needs an Enterprise plan on Buildkite's 2026 plans; organizations on older plans keep their access.
 
-To set it up, follow [OpenTelemetry tracing](https://buildkite.com/docs/pipelines/integrations/observability/opentelemetry) in the Buildkite docs, with your OTLP HTTP endpoint and an `Authorization` header that holds `Bearer` followed by your API key.
+To set it up, follow [OpenTelemetry tracing](https://buildkite.com/docs/pipelines/integrations/observability/opentelemetry) in the Buildkite docs. Enter your endpoint without a path, and an `Authorization` header that holds `Bearer` followed by your API key.
+
+On v3 agents, also set `BUILDKITE_TRACING_PROPAGATE_TRACEPARENT=true`, so that the agent's spans join the same trace. If your agents belong to a cluster and run 3.136.1 or later, they can [get their tracing settings from this service](https://buildkite.com/docs/pipelines/security/clusters/manage#automatically-configure-agent-opentelemetry-tracing-for-a-cluster), without the variables above.
 
 ## Troubleshooting {#troubleshooting}
 
 - **Nothing arrives.** Check that `OTEL_EXPORTER_OTLP_PROTOCOL` is `http/protobuf` and that the endpoint has no path.
-- **You see `401 Unauthorized`.** Check that the header value reads `authorization=Bearer%20` followed by your API key. For metrics, the error shows in the agent's log; for job logs, it shows as a warning at the end of the job's output in Buildkite.
+- **You see `401 Unauthorized`.** Check that the header value reads `authorization=Bearer`, a space, and your API key. For metrics, the error shows in the agent's log; for job logs, it shows as a warning at the end of the job's output in Buildkite.
 - **Traces arrive but logs don't.** Check that `BUILDKITE_JOB_LOGS_OTLP` is set and that the agent is v3.135.0 or later.
