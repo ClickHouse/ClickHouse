@@ -2394,7 +2394,7 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |TIME(p),TIME     |Int64      |
 |TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
 |TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
-|CHAR(n)     |FixedString(n)      |
+|CHAR(n)     |String      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |

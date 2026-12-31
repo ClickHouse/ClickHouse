@@ -86,6 +86,7 @@ namespace TimeSeriesSetting
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool time_series_prefer_recent_samples_table;
 }
 
@@ -1792,6 +1793,8 @@ void StorageTimeSeriesSelector::readImpl(
     auto modified_context = Context::createCopy(context);
     /// The generated query names resolved tables: they are read as written.
     modified_context->setAllowCompoundTableIdentifierQualification(false);
+    if (modified_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        modified_context->setSetting("enable_case_insensitive_syntax", false);
     ContextPtr interpreter_context = modified_context;
     applySettingsForSelectFromTagsTable(*modified_context);
 
