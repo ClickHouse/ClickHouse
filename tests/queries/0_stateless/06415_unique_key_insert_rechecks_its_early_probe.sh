@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
-# UNIQUE KEY: an INSERT probes before it takes the partition's write lock. In each case another write commits between
+# UNIQUE KEY: an INSERT probes before it takes the partition's write lock. In each case but the last another write commits between
 # that probe and the lock. The INSERT writes key 1, which exists, and key 3.
 # Red if key 1 is there twice (`overwrite`) or the new row is lost (`ignore`).
 # no-parallel: the failpoints are server-wide.
@@ -73,6 +73,13 @@ finish() {
     query "SELECT '$1', groupArray((k, v)) FROM (SELECT k, v FROM uk_early ORDER BY k, v)"
 }
 
+# Prints the bitmaps in the INSERT's part (the newest one) and `CHECK TABLE`.
+show_on_disk() {
+    query "SELECT '$1 bitmaps', unique_key_bitmap_versions FROM system.parts
+        WHERE database = currentDatabase() AND table = 'uk_early' AND active ORDER BY min_block_number DESC LIMIT 1"
+    query "CHECK TABLE uk_early SETTINGS check_query_single_value_result = 1"
+}
+
 # 1. A merge replaces the part that holds key 1: the row is found again in the merged part.
 create overwrite
 query "SYSTEM ENABLE FAILPOINT $BEFORE_LOCK"
@@ -80,7 +87,9 @@ start_insert
 wait_for_pause $BEFORE_LOCK
 query "SYSTEM START MERGES uk_early"
 query "OPTIMIZE TABLE uk_early FINAL"
+query "SYSTEM STOP MERGES uk_early"
 finish "merge"
+show_on_disk "merge"
 
 # 2. Another INSERT writes the same two keys. Its part is active and not committed during the first probe.
 create overwrite
@@ -127,5 +136,23 @@ query "SYSTEM START MERGES uk_early"
 query "OPTIMIZE TABLE uk_early FINAL"
 finish "merge while queued"
 from_insert_log "'fewer than 2 parts under the lock', toUInt64(extract(message, '([0-9]+) of them under')) < 2" "under the partition guard"
+
+# 6. A DELETE kills the row that the INSERT was to replace: red if the bitmap written before the lock stays in the part.
+create overwrite
+query "SYSTEM ENABLE FAILPOINT $BEFORE_LOCK"
+start_insert
+wait_for_pause $BEFORE_LOCK
+query "DELETE FROM uk_early WHERE k = 1"
+finish "delete under overwrite"
+show_on_disk "delete under overwrite"
+
+# 7. Nothing else is written: red if the INSERT does not write its bitmap before the lock, or writes it twice.
+create overwrite
+query "SYSTEM ENABLE FAILPOINT $BEFORE_LOCK"
+start_insert
+wait_for_pause $BEFORE_LOCK
+from_insert_log "'bitmaps written before the lock', count()" "wrote a %-row delete bitmap"
+finish "no change"
+from_insert_log "'bitmaps written', count()" "wrote a %-row delete bitmap"
 
 query "DROP TABLE uk_early SYNC"

@@ -24,11 +24,9 @@
 #include <poll.h>
 #endif
 
-#if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <Poco/Net/SSLException.h>
 #include <Common/Crypto/X509Certificate.h>
-#endif
 
 static constexpr UInt64 HTTP_MAX_CHUNK_SIZE = 100ULL << 30;
 
@@ -154,7 +152,6 @@ bool HTTPServerRequest::checkPeerConnected() const
     return socket->connectionOpen();
 }
 
-#if USE_SSL
 bool HTTPServerRequest::havePeerCertificate() const
 {
     if (!secure)
@@ -178,25 +175,20 @@ X509Certificate HTTPServerRequest::peerCertificate() const
 
     return X509Certificate(secure_socket->peerCertificate());
 }
-#endif
 
 std::string HTTPServerRequest::getTLSServerNameIndication() const
 {
-#if USE_SSL
     if (secure)
         if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
             return secure_socket->getServerNameIndication();
-#endif
     return {};
 }
 
 TLSConnectionParameters HTTPServerRequest::getTLSConnectionParameters() const
 {
-#if USE_SSL
     if (secure)
         if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
             return DB::getTLSConnectionParameters(secure_socket->ssl());
-#endif
     return {};
 }
 
