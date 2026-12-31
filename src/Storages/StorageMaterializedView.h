@@ -195,8 +195,7 @@ private:
 
     void checkStatementCanBeForwarded() const;
 
-    /// `createRefreshContext` and `prepareRefresh` of one refresh take the same metadata snapshot: the refresh can wait
-    /// between the two calls, and an `ALTER` can replace the definer and the query during that wait.
+    /// One refresh passes the same `view_metadata` here and to `prepareRefresh`: an `ALTER` can run between the two calls.
     ContextMutablePtr createRefreshContext(const StorageInMemoryMetadata & view_metadata, const String & log_comment) const;
     /// Prepare to refresh a refreshable materialized view: create temporary table (if needed) and
     /// form the insert-select query.
