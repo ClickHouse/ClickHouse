@@ -24,6 +24,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/ProfileEvents.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ASTFromJSON.h>
@@ -82,6 +83,21 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int SYNTAX_ERROR;
+}
+
+LocalQueryState::~LocalQueryState()
+{
+    /// The teardown allocates, and an exception must not leave a destructor.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    /// The threads of an abandoned query use the fields of the state, so they are stopped before the fields are destroyed.
+    executor.reset();
+    pushing_executor.reset();
+    pushing_async_executor.reset();
+    /// The processors can own threads too, and those can read from the input pipeline.
+    io.resetPipeline(/*cancel=*/ false);
+    input_pipeline_executor.reset();
+    input_pipeline.reset();
 }
 
 LocalConnection::LocalConnection(ContextPtr context_, ReadBuffer * in_, bool send_progress_, bool send_profile_events_, const String & server_display_name_)
