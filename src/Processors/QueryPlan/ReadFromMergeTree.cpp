@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
@@ -533,6 +534,12 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_TABLE;
 }
+
+/// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
+static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+/// Version of the `ReadFromMergeTree` step which carries the read-in-order soft-limit threshold (`query_task_size_limit`)
+/// of a bucketed read.
+static constexpr UInt64 STEP_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT = 3;
 
 namespace FailPoints
 {
@@ -5501,7 +5508,12 @@ String ReadFromMergeTree::getParallelReplicasStreamId() const
             return *read_id;
     }
 
-    return data.getStorageID().getFullTableName();
+    return data.getStorageID().getFullTableName() + query_info.parallel_replicas_read_suffix;
+}
+
+void ReadFromMergeTree::setParallelReplicasReadSuffix(size_t read_number)
+{
+    query_info.parallel_replicas_read_suffix = fmt::format("#read_{}", read_number);
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -9337,12 +9349,20 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         /// above: an outer `LIMIT` that could not be pushed into the reader leaves
         /// `input_order_info->limit` zero while still sizing the first in-order task by the limit
         /// (`has_soft_limit_below_one_block` in `readInOrder`). Without it the worker reads a whole
-        /// range where the coordinator asked for a single one. Step version 2 of this step.
-        if (ctx.step_version >= 2)
+        /// range where the coordinator asked for a single one. Step version 3 of this step.
+        if (ctx.step_version >= STEP_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT)
             writeVarUInt(query_task_size_limit, ctx.out);
     }
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        writeStringBinary(query_info.parallel_replicas_read_suffix, ctx.out);
+    else if (!query_info.parallel_replicas_read_suffix.empty())
+        /// A parallel replicas plan is written with the newest version, and a replica that can't read it is excluded.
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A parallel replicas read with the suffix '{}' is written with step version {}",
+            query_info.parallel_replicas_read_suffix, ctx.step_version);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
@@ -9440,12 +9460,15 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         readVarUInt(input_order_prefix_size, ctx.in);
         readIntBinary(input_order_direction, ctx.in);
         readVarUInt(input_order_limit, ctx.in);
-        if (ctx.step_version >= 2)
+        if (ctx.step_version >= STEP_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT)
             readVarUInt(input_order_task_size_limit, ctx.in);
     }
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        readStringBinary(query_info.parallel_replicas_read_suffix, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
@@ -9546,7 +9569,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
                 /// exactly what the coordinator passed: `query_task_size_limit` is `query_limit` when it is
                 /// set and the read limit otherwise, so feeding it back here reproduces
                 /// `query_task_size_limit` on the worker. A peer that predates step
-                /// version 2 sends nothing, which leaves the threshold at zero, i.e. the pre-branch sizing.
+                /// version 3 sends nothing, which leaves the threshold at zero, i.e. the pre-branch sizing.
                 if (!read_from_merge_tree_step->requestReadingInOrder(
                         input_order_prefix_size, static_cast<int>(input_order_direction), input_order_limit,
                         input_order_task_size_limit))
@@ -9579,12 +9602,14 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it. Version 2 appends the read-in-order soft-limit threshold to the read-in-order contract of a
-    /// bucketed read.
+    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read. Version 3
+    /// appends the read-in-order soft-limit threshold to the read-in-order contract of a bucketed read.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT}});
+        {{1, 0},
+         {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM},
+         {STEP_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT}});
 }
 
 }

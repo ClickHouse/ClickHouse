@@ -363,16 +363,16 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, DeserializationOnEmptyTableIsEmpt
     }
 }
 
-/// Step version 2 (the read-in-order soft-limit threshold) belongs to plan version 24: a peer at plan
-/// version 23 (the released 26.12) knows only step versions 0 and 1 and would reject the whole stream
-/// with `INCORRECT_DATA`.
+/// Step version 3 (the read-in-order soft-limit threshold, after version 2 with the parallel replicas read
+/// suffix) belongs to plan version 24: a peer at plan version 23 (the released 26.12) knows only step
+/// versions 0 and 1 and would reject the whole stream with `INCORRECT_DATA`.
 TEST(ReadFromMergeTreeQueryConditionCacheFlag, StepVersionBoundaries)
 {
     EXPECT_EQ(stepVersionFor(22), 1u);
     EXPECT_EQ(stepVersionFor(23), 1u);
-    EXPECT_EQ(stepVersionFor(24), 2u);
+    EXPECT_EQ(stepVersionFor(24), 3u);
     EXPECT_EQ(stepVersionFor(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT - 1), 1u);
-    EXPECT_EQ(stepVersionFor(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT), 2u);
+    EXPECT_EQ(stepVersionFor(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT), 3u);
     EXPECT_NO_THROW(stepRegistry().checkVersionReadable(step_name, stepVersionFor(22)));
     EXPECT_NO_THROW(stepRegistry().checkVersionReadable(step_name, stepVersionFor(23)));
 }
