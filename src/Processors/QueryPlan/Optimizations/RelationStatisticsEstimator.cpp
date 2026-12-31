@@ -884,8 +884,7 @@ RelationStats estimateUnionStats(QueryPlan::Node & node, const UnionStep & union
 }
 
 /// The statistics of an `INTERSECT` or `EXCEPT`. The output has a part of the rows of the first input, and that of an
-/// `INTERSECT` is not larger than any input. How large the part is, is unknown, so the estimate is the middle between the
-/// fewest and the most possible rows.
+/// `INTERSECT` is not larger than any input. The estimate is the middle between the fewest and the most possible rows.
 RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const IntersectOrExceptStep & step, RelationStatsOptions options)
 {
     auto result = estimateRelationStatsUnderFilter(
@@ -953,8 +952,7 @@ RelationStats estimateRelationStatsUnderFilter(
         return {};
 
     /// A filter above an array join can read its output, which the statistics of the input do not describe.
-    /// A filter above an aggregation (`HAVING`) drops groups, not input rows. How many is unknown, so the estimate is half
-    /// of the groups, the middle between none and all of them.
+    /// A filter above an aggregation (`HAVING`) drops an unknown part of the groups, not input rows, so the estimate is half of them.
     /// The transport of runtime filters takes the estimate as a hard limit, so there it stays unknown.
     const bool is_filtered_aggregation = !options.for_runtime_filter_transport && filter && !prunesNothingAtPlanTime(filter)
         && (kind == UnaryStepStatsKind::Aggregating || kind == UnaryStepStatsKind::MergingAggregated);
