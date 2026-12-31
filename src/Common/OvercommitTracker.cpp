@@ -54,7 +54,8 @@ OvercommitResult OvercommitTracker::needToStopQuery(MemoryTracker * tracker, Int
     DB::ProcessList::Lock global_lock(process_list->getMutex());
     std::unique_lock lk(overcommit_m);
 
-    size_t id = next_id++;
+    size_t id = next_id;
+    ++next_id;
 
     auto max_wait_time = tracker->getOvercommitWaitingTime();
 

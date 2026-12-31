@@ -374,7 +374,7 @@ protected:
 
             if (metadata->isVirtualColumn(name))
                 columns.push_back(fillVirtualColumn(name, type, buffer.data.rows()));
-            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::All, name)))
+            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name)))
                 columns.push_back(std::move(physical_column));
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column or subcolumn '{}' not found in Buffer table", name);
@@ -605,8 +605,12 @@ void StorageBuffer::read(
                         {
                             if (output != &predicate)
                                 new_outputs.push_back(output);
-                            else if (++occurrences == 1)
-                                new_outputs.push_back(&alias);
+                            else
+                            {
+                                ++occurrences;
+                                if (occurrences == 1)
+                                    new_outputs.push_back(&alias);
+                            }
                         }
                         if (occurrences > 1 || !remove_filter_column)
                             new_outputs.push_back(&predicate);
@@ -733,7 +737,8 @@ void StorageBuffer::read(
             /// Each buffer has one block, and it not guaranteed that rows in each block are sorted by order keys
             pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<PartialSortingTransform>(header, query_info.input_order_info->sort_description_for_merging, 0);
+                return std::make_shared<PartialSortingTransform>(
+                    header, bindSortDescription(query_info.input_order_info->sort_description_for_merging, *header), 0);
             });
         }
     }
@@ -1623,7 +1628,7 @@ void StorageBuffer::writeBlockToDestination(
         if (!column.type->equals(*header_column.type))
         {
             LOG_WARNING(log, "Destination table {} have different type of column {} ({} != {}). Block of data is converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column.name), header_column.type->getName(), column.type->getName());
-            column.column = castColumn(column, header_column.type);
+            column.column = castColumn(column, header_column.type, insert_context);
             column.type = header_column.type;
         }
         block_to_push.insert(std::move(column));
@@ -1841,10 +1846,13 @@ void registerStorageBuffer(StorageFactory & factory)
 
         size_t i = 0;
 
-        String destination_database = checkAndGetLiteralArgument<String>(engine_args[i++], "destination_database");
-        String destination_table = checkAndGetLiteralArgument<String>(engine_args[i++], "destination_table");
+        String destination_database = checkAndGetLiteralArgument<String>(engine_args[i], "destination_database");
+        ++i;
+        String destination_table = checkAndGetLiteralArgument<String>(engine_args[i], "destination_table");
+        ++i;
 
-        UInt64 num_buckets = checkUnderflowAndGetUInt64(engine_args[i++], "num_buckets");
+        UInt64 num_buckets = checkUnderflowAndGetUInt64(engine_args[i], "num_buckets");
+        ++i;
         if (num_buckets == 0)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'num_buckets' must be a positive integer, got '{}'",
@@ -1855,18 +1863,33 @@ void registerStorageBuffer(StorageFactory & factory)
         StorageBuffer::Thresholds max;
         StorageBuffer::Thresholds flush;
 
-        min.time =  checkUnderflowAndGetUInt64(engine_args[i++], "min_time");
-        max.time =  checkUnderflowAndGetUInt64(engine_args[i++], "max_time");
-        min.rows =  checkUnderflowAndGetUInt64(engine_args[i++], "min_rows");
-        max.rows =  checkUnderflowAndGetUInt64(engine_args[i++], "max_rows");
-        min.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "min_bytes");
-        max.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "max_bytes");
+        min.time =  checkUnderflowAndGetUInt64(engine_args[i], "min_time");
+        ++i;
+        max.time =  checkUnderflowAndGetUInt64(engine_args[i], "max_time");
+        ++i;
+        min.rows =  checkUnderflowAndGetUInt64(engine_args[i], "min_rows");
+        ++i;
+        max.rows =  checkUnderflowAndGetUInt64(engine_args[i], "max_rows");
+        ++i;
+        min.bytes = checkUnderflowAndGetUInt64(engine_args[i], "min_bytes");
+        ++i;
+        max.bytes = checkUnderflowAndGetUInt64(engine_args[i], "max_bytes");
+        ++i;
         if (engine_args.size() > i)
-            flush.time = checkUnderflowAndGetUInt64(engine_args[i++], "flush_time");
+        {
+            flush.time = checkUnderflowAndGetUInt64(engine_args[i], "flush_time");
+            ++i;
+        }
         if (engine_args.size() > i)
-            flush.rows = checkUnderflowAndGetUInt64(engine_args[i++], "flush_rows");
+        {
+            flush.rows = checkUnderflowAndGetUInt64(engine_args[i], "flush_rows");
+            ++i;
+        }
         if (engine_args.size() > i)
-            flush.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "flush_bytes");
+        {
+            flush.bytes = checkUnderflowAndGetUInt64(engine_args[i], "flush_bytes");
+            ++i;
+        }
 
         /// If destination_id is not set, do not write data from the buffer, but simply empty the buffer.
         StorageID destination_id = StorageID::createEmpty();
@@ -1920,6 +1943,7 @@ void registerStorageBuffer(StorageFactory & factory)
     {
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -2000,8 +2024,9 @@ Note that the Buffer table does not support an index. In other words, data in th
 
 If the set of columns in the Buffer table does not match the set of columns in a subordinate table, a subset of columns that exist in both tables is inserted.
 
-If the types do not match for one of the columns in the Buffer table and a subordinate table, an error message is entered in the server log, and the buffer is cleared.
-The same happens if the subordinate table does not exist when the buffer is flushed.
+If a column has a different type in the subordinate table, a flush converts its values. If a value cannot be converted, the flush fails, and an error message is entered in the server log. All rows of the flush stay in the buffer, and the flush is retried. They are lost if the Buffer table is dropped or detached, or the server is stopped, before a flush succeeds.
+
+If the subordinate table does not exist when the buffer is flushed, an error message is entered in the server log, and the buffer is cleared.
 
 Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed. The flush runs with the settings of the profile named by the `buffer_profile` configuration parameter, except `readonly`, `allow_ddl` and `allow_introspection_functions`, which restrict access and are taken from the profile of the user.
 

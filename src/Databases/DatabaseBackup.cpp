@@ -739,6 +739,8 @@ VectorWithMemoryTracking<String> DatabaseBackup::authorizeBackup(const Configura
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = query_context;
     backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    /// Only a new definition is authorized here, so its locator is checked like the one of a `BACKUP` or `RESTORE` query.
+    BackupFactory::instance().checkNewLocator(backup_open_params.backup_info, query_context);
     auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
     auto chain = getBackupChain(*opened_backup);
     if (!config.pinned_backup_chain.empty())
@@ -987,7 +989,8 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
 
         /// Positional argument: the slot is counted over positionals only, and its visibility follows
         /// the signature rule computed above.
-        const size_t slot = positional_slot++;
+        const size_t slot = positional_slot;
+        ++positional_slot;
         if (slot >= first_hidden_slot)
         {
             replacement += HIDDEN_SECRET_LITERAL;
@@ -1099,6 +1102,28 @@ The backup destination can be any valid backup [destination](/concepts/features/
 
 - `database_name_inside_backup` — Name of the database inside the backup.
 - `backup_destination` — Backup destination.
+
+## Limitations {#limitations}
+
+A `Backup` database contains only the tables with an engine of the [`MergeTree` family](/reference/engines/table-engines/mergetree-family/index). Other objects in the backup are skipped:
+
+- Views, materialized views, and dictionaries.
+- Tables with any other engine, for example `Log`, `Memory`, or `Join`.
+- `MergeTree` family tables with the deprecated syntax, for example `ENGINE = MergeTree(date, id, 8192)`.
+
+`CREATE DATABASE` still succeeds, and the other tables can be used. The server writes one message for each skipped object to the server log, at the `Information` level.
+
+To get a skipped object, restore it from the same backup with [`RESTORE`](/concepts/features/backup-restore/overview#syntax):
+
+```sql
+RESTORE TABLE database_name_inside_backup.table_name AS default.table_name
+FROM Disk('disk_name', 'backup_name');
+```
+
+`RESTORE` cannot return the data of every skipped table:
+
+- `BACKUP` does not save the data of some engines, such as `Join`, `Set`, and `File`. Only the definition of such a table is restored.
+- The data of a table with the deprecated syntax cannot be restored. Convert the table to the current syntax before the backup.
 
 ## Settings {#settings}
 

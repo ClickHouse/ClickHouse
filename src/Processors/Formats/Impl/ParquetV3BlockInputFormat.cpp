@@ -237,7 +237,8 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
             });
 
         auto new_reader = std::make_unique<Parquet::ReadManager>();
-        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources);
+        auto & ext = *static_cast<Parquet::SharedResourcesExt *>(parser_shared_resources->opaque.get());
+        new_reader->reader.prefetcher.init(in, read_options, parser_shared_resources, /*is_cancelled=*/ nullptr, &ext.remote_read_cost_model);
         /// The code that split the file into buckets may have parsed the footer already.
         const bool has_bucket_footer = buckets_to_read && buckets_to_read->file_footer;
         auto load_footer = [&]
@@ -494,25 +495,6 @@ void ParquetCachedStatisticsFilter::countSkippedFile(size_t num_pruned_row_group
     }
 }
 
-/// The rows that the reader reads: those of the row groups left after pruning by statistics, or with lazy materialization,
-/// the requested rows in them. Row groups and pages that are skipped only while reading (by Bloom filters, dictionaries,
-/// the page index or TopN) are included, so this is an upper bound.
-static size_t approxRowsToRead(const Parquet::Reader & reader)
-{
-    const bool lazy_materialization = reader.format_filter_info && reader.format_filter_info->rows_to_read;
-    size_t rows = 0;
-    for (const auto & row_group : reader.row_groups)
-    {
-        if (!row_group.need_to_process)
-            continue;
-        if (lazy_materialization)
-            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
-        else
-            rows += size_t(row_group.meta->num_rows);
-    }
-    return rows;
-}
-
 Chunk ParquetV3BlockInputFormat::read()
 {
     if (need_only_count)
@@ -588,9 +570,8 @@ Chunk ParquetV3BlockInputFormat::read()
     }
 
     initializeIfNeeded();
-    /// Not with min / max from statistics, which reads no rows.
-    if (!approx_total_rows_to_read && !min_max_from_statistics && !reader->reader.min_max_chunk.has_value())
-        approx_total_rows_to_read = approxRowsToRead(reader->reader);
+    /// Unset with min / max from statistics, which reads no rows.
+    approx_total_rows_to_read = reader->reader.approx_total_rows_to_read;
     if (reader->reader.min_max_chunk.has_value())
     {
         Chunk chunk = std::move(*reader->reader.min_max_chunk);
@@ -856,7 +837,8 @@ Chunk ParquetFullyCachedInputFormat::read()
             reader.intersectColumnIndexResultsAndInitSubgroups(row_group);
         while (next_row_subgroup < row_group.subgroups.size())
         {
-            auto & row_subgroup = row_group.subgroups[next_row_subgroup++];
+            auto & row_subgroup = row_group.subgroups[next_row_subgroup];
+            ++next_row_subgroup;
             if (row_subgroup.filter.rows_pass == 0)
             {
                 row_subgroup.freeStorage();
@@ -875,7 +857,7 @@ Chunk ParquetFullyCachedInputFormat::read()
 
 std::optional<size_t> ParquetFullyCachedInputFormat::getApproxTotalRowsToRead() const
 {
-    return approxRowsToRead(reader);
+    return reader.approx_total_rows_to_read;
 }
 
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
@@ -940,15 +922,15 @@ void ParquetFileBucketInfo::serialize(WriteBuffer & buffer, size_t protocol_vers
 
 void ParquetFileBucketInfo::deserialize(ReadBuffer & buffer, size_t protocol_version)
 {
+    /// The count comes from the peer, so the list grows as the elements arrive.
     size_t size_chunks = 0;
     readVarUInt(size_chunks, buffer);
     row_group_ids = RowGroupIndices{};
-    row_group_ids.resize(size_chunks);
     size_t bucket = 0;
     for (size_t i = 0; i < size_chunks; ++i)
     {
         readVarUInt(bucket, buffer);
-        row_group_ids[i] = bucket;
+        row_group_ids.push_back(bucket);
     }
 
     byte_range.reset();

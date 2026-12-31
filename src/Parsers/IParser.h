@@ -23,6 +23,7 @@ struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
 struct FailedDataTypeReadings;
+struct FailedEvalQueryReadings;
 
 namespace ErrorCodes
 {
@@ -95,7 +96,8 @@ struct Expected
     /// The caller must allocate and manage the map's lifetime.
     LiteralTokenMap * literal_token_map = nullptr;
 
-    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse; copies share it.
+    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse, and of brackets after SOME and ALL
+    /// whose array reading failed; copies share it.
     std::shared_ptr<FailedKeywordReadings> failed_keyword_readings;
 
     /// Positions of opening brackets where `ParserSubquery` failed in this parse; copies share it.
@@ -109,6 +111,9 @@ struct Expected
 
     /// Keep decimal numeric literals until the partition key type is known.
     bool preserve_partition_number_literals = false;
+
+    /// Positions where the table function `eval` failed to read its argument as a query in this parse; copies share it, also during that reading.
+    std::shared_ptr<FailedEvalQueryReadings> failed_eval_query_readings;
 
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState

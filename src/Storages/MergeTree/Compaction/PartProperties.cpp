@@ -31,7 +31,7 @@ std::optional<PartProperties::GeneralTTLInfo> buildGeneralTTLInfo(StorageMetadat
         .has_any_non_finished_row_delete_ttls = part->ttl_infos.hasAnyNonFinishedRowDeleteTTLs(),
         .has_any_non_finished_group_by_ttls = part->ttl_infos.hasAnyNonFinishedGroupByTTLs(),
         .has_any_non_finished_column_ttls = part->ttl_infos.hasAnyNonFinishedColumnTTLs(),
-        .part_max_ttl = part->ttl_infos.part_max_ttl,
+        .drop_ttl = part->ttl_infos.getDropTTL(metadata_snapshot->hasRowsTTL()),
         .row_delete_min_ttl = part->ttl_infos.getMinimalNonFinishedRowDeleteTTL(),
         .group_by_min_ttl = part->ttl_infos.getMinimalNonFinishedGroupByTTL(),
         .group_by_min_of_max_ttl = part->ttl_infos.getMinimalNonFinishedGroupByMaxTTL(),

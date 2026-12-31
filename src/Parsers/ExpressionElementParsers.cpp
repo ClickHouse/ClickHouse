@@ -1314,6 +1314,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma>(last_token))
                 return fail();
             stack.push_back({pos->type, pos->begin});
+            literal.has_round_bracket |= pos->type == OpeningRoundBracket;
             if constexpr (build_text)
                 literal.text += tokenText(pos);
         }
@@ -2622,8 +2623,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
     if (allowed_transformers.isSet(ColumnTransformer::EXCEPT) && except.ignore(pos, expected))
     {
-        if (strict.ignore(pos, expected))
-            is_strict = true;
+        const bool is_strict = strict.ignore(pos, expected);
 
         ASTs identifiers;
         ASTPtr regexp_node;
@@ -2667,8 +2667,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
     if (allowed_transformers.isSet(ColumnTransformer::REPLACE) && replace.ignore(pos, expected))
     {
-        if (strict.ignore(pos, expected))
-            is_strict = true;
+        const bool is_strict = strict.ignore(pos, expected);
 
         ASTs replacements;
         ParserExpression element_p;
