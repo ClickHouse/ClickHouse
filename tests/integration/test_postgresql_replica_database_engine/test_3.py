@@ -563,6 +563,62 @@ def test_replica_identity_full_after_restart(started_cluster):
     pg_manager.drop_materialized_db()
 
 
+def test_replica_identity_full_generated_primary_key(started_cluster):
+    table = "test_replica_identity_full_generated_pk"
+    # PostgreSQL does not send stored generated columns in logical replication,
+    # even with REPLICA IDENTITY FULL, so the primary key `id` is never received.
+    pg_manager.create_postgres_table(
+        table,
+        "",
+        """CREATE TABLE "{}" (base integer NOT NULL, id integer GENERATED ALWAYS AS (base * 2) STORED PRIMARY KEY, v text)""",
+    )
+    pg_manager.execute(f"ALTER TABLE {table} REPLICA IDENTITY FULL")
+    pg_manager.execute(f"INSERT INTO {table} (base, v) VALUES (1, 'initial'), (3, 'initial')")
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        settings=[
+            f"materialized_postgresql_tables_list = '{table}'",
+            "materialized_postgresql_backoff_min_ms = 100",
+            "materialized_postgresql_backoff_max_ms = 100",
+        ],
+    )
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        order_by="id",
+    )
+
+    # The first change sends a Relation message without the generated primary key.
+    # The table must not be skipped from replication because of it.
+    pg_manager.execute(f"INSERT INTO {table} (base, v) VALUES (2, 'inserted')")
+    expected = "1\t2\tinitial\n2\t4\tinserted\n3\t6\tinitial\n"
+
+    # Since PostgreSQL 18, UPDATE and DELETE are refused for a table whose replica
+    # identity contains unpublished generated columns.
+    pg_manager.execute("SHOW server_version_num")
+    if int(pg_manager.cursor.fetchone()[0]) < 180000:
+        pg_manager.execute(f"UPDATE {table} SET v = 'updated' WHERE base = 1")
+        pg_manager.execute(f"DELETE FROM {table} WHERE base = 3")
+        expected = "1\t2\tupdated\n2\t4\tinserted\n"
+
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        order_by="id",
+    )
+    assert (
+        instance.query(f"SELECT base, id, v FROM test_database.{table} ORDER BY base")
+        == expected
+    )
+
+    assert not instance.contains_in_log(f"Table {table} is skipped from replication stream")
+
+    pg_manager.drop_materialized_db()
+
+
 def test_toast_in_replica_identity(started_cluster):
     table = "test_toast_in_replica_identity"
     other_table = "test_toast_in_replica_identity_other"

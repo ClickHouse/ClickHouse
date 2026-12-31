@@ -1242,11 +1242,22 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
                 /// with `TABLE OVERRIDE ... ORDER BY`. Do not use the former replica identity index either:
                 /// PostgreSQL forgets it when the replica identity is switched to FULL, so it cannot be found
                 /// again after a restart.
+                bool has_generated_key_column = false;
                 for (const auto & key_column : storage_data.identity_columns)
                 {
                     auto it = std::find_if(columns.begin(), columns.end(), [&](const auto & column) { return column.name == key_column; });
                     if (it == columns.end())
                     {
+                        /// PostgreSQL does not send stored generated columns in logical replication, even with
+                        /// REPLICA IDENTITY FULL. Such a column is a function of the columns that are sent, and the
+                        /// nested table computes it from them by its default expression (checked above).
+                        const auto & attributes_it = storage_data.columns_attributes.find(key_column);
+                        if (attributes_it != storage_data.columns_attributes.end() && !attributes_it->second.attr_def.empty())
+                        {
+                            has_generated_key_column = true;
+                            continue;
+                        }
+
                         log_table_structure_changed(fmt::format("replica identity column {} was not received", key_column));
                         markTableAsSkipped(relation_id, table_name);
                         return;
@@ -1254,7 +1265,17 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
                     key_column_indices.push_back(static_cast<size_t>(std::distance(columns.begin(), it)));
                 }
 
-                if (key_column_indices.empty())
+                /// A generated key column is determined by the columns it is computed from, which are among the
+                /// received ones. The old row of REPLICA IDENTITY FULL carries all of them, so use every received
+                /// column to identify a row.
+                if (has_generated_key_column)
+                {
+                    key_column_indices.clear();
+                    for (size_t i = 0; i < columns.size(); ++i)
+                        key_column_indices.push_back(i);
+                }
+
+                if (storage_data.identity_columns.empty() || key_column_indices.empty())
                 {
                     log_table_structure_changed("replica identity is FULL and the table has no primary key");
                     markTableAsSkipped(relation_id, table_name);
