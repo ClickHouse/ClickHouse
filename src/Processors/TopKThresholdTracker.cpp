@@ -3,6 +3,8 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Columns/Collator.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Core/CompareHelper.h>
@@ -60,6 +62,14 @@ int ITopKThresholdTracker::compareRows(const IColumn & lhs, size_t lhs_row, cons
 size_t ITopKThresholdTracker::findBestRow(const IColumn & column) const
 {
     chassert(!column.empty());
+    /// Without NULLs the nested column has the same order, and its type may have a vectorized search below.
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        const auto * null_map = nullable->tryGetNullMapColumn();
+        if (!null_map || memoryIsZero(null_map->getData().data(), 0, null_map->size()))
+            return findBestRow(nullable->getNestedColumn());
+    }
+
     if (!sort_desc.collator)
     {
         if (auto best_row = findBestRowOfNumbers<
