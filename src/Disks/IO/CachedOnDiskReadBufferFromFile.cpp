@@ -426,7 +426,7 @@ std::shared_ptr<ReadBufferFromFileBase> getCacheReadBuffer(
     /// Leaving the segment in place also closes the concurrent-reader windows around detachment: every read
     /// of the truncated file re-detects the short size and bypasses, so no reader is left with a stale
     /// descriptor. The corrupted entry lingers (reads keep bypassing) until a path that already holds the
-    /// cache lock -- eviction, `LockedKey::sync`, or metadata reload -- removes it; external truncation is
+    /// cache lock -- eviction, `CacheMetadata::sync`, or metadata reload -- removes it; external truncation is
     /// rare, so the small accounting drift until then is acceptable.
     ///
     /// The recovery is gated on `hasSizeInFileName`: it applies only to a segment whose size was trusted
@@ -1626,6 +1626,16 @@ size_t CachedOnDiskReadBufferFromFile::readFromFileSegment(
                 ErrorCodes::LOGICAL_ERROR,
                 "Internal buffer cannot be empty (use external buffer: {}; {})",
                 info.use_external_buffer, getInfoForLog(&state, info, offset));
+        }
+
+        if (state.read_type == ReadType::CACHED)
+        {
+            /// The bytes after the write offset can belong to an append in progress: a read that overlaps it
+            /// can see the new file size, but not the data yet.
+            const size_t write_offset = file_segment.getCurrentWriteOffset();
+            chassert(offset < write_offset);
+            if (write_offset - offset < state.buf->internalBuffer().size())
+                state.buf->set(state.buf->internalBuffer().begin(), write_offset - offset);
         }
 
         auto result = state.buf->next();

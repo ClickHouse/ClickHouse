@@ -23,7 +23,7 @@ INSERT INTO t_stream_watermark_push_down SELECT toDateTime64('2020-01-01 00:00:0
 INSERT INTO t_stream_watermark_push_down SELECT toDateTime64('2020-01-01 00:00:00', 3) + number, map('env', if(number < 10 and number % 2 = 0, 'prod', 'staging')) FROM numbers(100);
 INSERT INTO t_stream_watermark_push_down SELECT toDateTime64('2020-01-01 00:00:00', 3) + number, map('env', if(number < 10 and number % 2 = 0, 'prod', 'staging')) FROM numbers(100);
 
-SELECT ts FROM (SELECT ts FROM t_stream_watermark_push_down STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(5) PREWHERE ('prod') IN (map[materialize('env')])) ORDER BY ts
+SELECT ts FROM t_stream_watermark_push_down STREAM WATERMARK FOR ts AS ts - toIntervalSecond(5) PREWHERE ('prod') IN (map[materialize('env')]) LIMIT 15
 SETTINGS log_comment = '05042_streaming_queries_watermark_filter_push_down';
 
 SYSTEM FLUSH LOGS query_log;

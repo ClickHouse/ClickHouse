@@ -5,6 +5,7 @@
 #include <Interpreters/SetSpillable.h>
 #include <Interpreters/Cache/IQueryConditionCacheSink.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <optional>
 #include <utility>
 
 namespace DB
@@ -41,6 +42,17 @@ public:
         bool update_row_numbers_info_ = false,
         std::optional<bool> optimize_constant_columns_after_filter_ = std::nullopt);
 
+    /// For an expression whose inputs are bound: `input_positions_[i]` is the position in `header_` that input `i` of
+    /// the expression reads, if any, and the filter column is output `filter_output_` of the expression. The names
+    /// choose neither the columns nor the filter column.
+    FilterTransform(
+        SharedHeader header_, SharedHeader transformed_header_, ExpressionActionsPtr expression_,
+        const VectorWithMemoryTracking<std::optional<size_t>> & input_positions_, size_t filter_output_,
+        bool remove_filter_column_, bool on_totals_ = false, std::shared_ptr<std::atomic<size_t>> rows_filtered_ = nullptr,
+        std::optional<std::pair<UInt64, String>> condition_ = std::nullopt,
+        bool update_row_numbers_info_ = false,
+        std::optional<bool> optimize_constant_columns_after_filter_ = std::nullopt);
+
     /// Records the marks without matches into `sink` instead of the global query condition cache (a stateless worker
     /// sends them to the coordinator). Has no effect without a `condition`.
     void setQueryConditionCacheSink(QueryConditionCacheSinkPtr sink)
@@ -64,9 +76,27 @@ public:
     static bool canUseType(const DataTypePtr & type);
 
 private:
+    /// What the expression reads and where the filter column is in the header after the expression.
+    struct Binding
+    {
+        VectorWithMemoryTracking<ssize_t> input_positions;
+        size_t filter_column_position = 0;
+    };
+
+    static Binding bindByNames(
+        const Block & header, const Block & transformed_header, const ExpressionActions * expression, const String & filter_column_name);
+
+    FilterTransform(
+        SharedHeader header_, SharedHeader transformed_header_, ExpressionActionsPtr expression_, Binding binding_,
+        bool remove_filter_column_, bool on_totals_, std::shared_ptr<std::atomic<size_t>> rows_filtered_,
+        std::optional<std::pair<UInt64, String>> condition_,
+        bool update_row_numbers_info_,
+        std::optional<bool> optimize_constant_columns_after_filter_);
+
     ExpressionActionsPtr expression;
     SetSpillables set_spillables;
-    String filter_column_name;
+    /// The input header is fixed, so the mapping from the inputs of the expression to its columns is too.
+    VectorWithMemoryTracking<ssize_t> input_positions;
     bool remove_filter_column;
     bool on_totals;
     /// When set, compose the applied filter into the chunk's `ChunkInfoRowNumbers` (if present) so
