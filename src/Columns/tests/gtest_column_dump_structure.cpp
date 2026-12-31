@@ -8,7 +8,7 @@ using namespace DB;
 
 TEST(IColumn, dumpStructure)
 {
-    auto type_lc = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    auto type_lc = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     ColumnPtr column_lc = type_lc->createColumn();
     String expected_structure = "LowCardinality(size = 0, UInt8(size = 0), Unique(size = 1, String(size = 1)))";
 

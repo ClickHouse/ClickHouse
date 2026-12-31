@@ -16,7 +16,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & value)
+static bool tryExtractConstValueFromCondition(const ASTPtr & condition, bool & value)
 {
     /// numeric constant in condition
     if (const auto * literal = condition->as<ASTLiteral>())
@@ -29,7 +29,7 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
         }
         if (literal->value.getType() == Field::Types::Null)
         {
-            value = 0;
+            value = false;
             return true;
         }
     }
@@ -53,13 +53,7 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
                     {
                         const auto & type_str = type_literal->value.safeGet<std::string>();
                         if (type_str == "UInt8" || type_str == "Nullable(UInt8)")
-                        {
-                            if (!tryExtractConstValueFromCondition(expr_list->children.at(0), value))
-                                return false;
-
-                            value = static_cast<UInt8>(value);
-                            return true;
-                        }
+                            return tryExtractConstValueFromCondition(expr_list->children.at(0), value);
                     }
                 }
             }
@@ -71,12 +65,7 @@ static bool tryExtractConstValueFromCondition(const ASTPtr & condition, Int64 & 
                 if (expr_list->children.size() != 1)
                     throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} must have exactly two arguments", function->name);
 
-                if (!tryExtractConstValueFromCondition(expr_list->children.at(0), value))
-                    return false;
-
-                if (function->name == "toUInt8" || function->name == "toInt8")
-                    value = static_cast<UInt8>(value);
-                return true;
+                return tryExtractConstValueFromCondition(expr_list->children.at(0), value);
             }
         }
     }
@@ -105,7 +94,7 @@ void OptimizeIfWithConstantConditionVisitorData::visit(ASTFunction & function_no
     ASTPtr then_expr = args->children[1];
     ASTPtr else_expr = args->children[2];
 
-    Int64 condition = 0;
+    bool condition = false;
     if (tryExtractConstValueFromCondition(condition_expr, condition))
     {
         ASTPtr replace_ast = condition ? then_expr : else_expr;

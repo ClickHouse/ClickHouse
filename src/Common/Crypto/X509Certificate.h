@@ -47,21 +47,21 @@ public:
     static X509Certificate::List fromFile(const std::string & path);
     static X509Certificate::List fromBuffer(const std::string & buffer);
 
-    [[nodiscard]] uint64_t version() const;
-    [[nodiscard]] std::string serialNumber() const;
-    [[nodiscard]] std::string signatureAlgorithm() const;
-    [[nodiscard]] std::string issuerName() const;
-    [[nodiscard]] std::string subjectName() const;
-    [[nodiscard]] std::string issuerName(unsigned nid) const;
-    [[nodiscard]] std::string subjectName(unsigned nid) const;
-    [[nodiscard]] std::string commonName() const;
-    [[nodiscard]] std::string publicKeyAlgorithm() const;
-    [[nodiscard]] std::string validFrom() const;
-    [[nodiscard]] std::string expiresOn() const;
+    uint64_t version() const;
+    std::string serialNumber() const;
+    std::string signatureAlgorithm() const;
+    std::string issuerName() const;
+    std::string subjectName() const;
+    std::string issuerName(uint nid) const;
+    std::string subjectName(uint nid) const;
+    std::string commonName() const;
+    std::string publicKeyAlgorithm() const;
+    std::string validFrom() const;
+    std::string expiresOn() const;
 
     /// Validity period as Unix timestamps (seconds since epoch).
-    [[nodiscard]] time_t notBefore() const;
-    [[nodiscard]] time_t notAfter() const;
+    time_t notBefore() const;
+    time_t notAfter() const;
 
     class Subjects
     {
@@ -76,15 +76,11 @@ public:
     private:
         std::array<container, size_t(Type::SAN) + 1> subjects;
 
-        static void canonicalizeSANTypePrefix(String & subject);
-
     public:
-        [[nodiscard]] const container & at(Type type_) const;
+        const container & at(Type type_) const;
         bool empty();
 
         void insert(const String & subject_type_, String && subject);
-        /// A SAN subject with a recognized type prefix ("DNS:", "URI:", "EMAIL:") in any case
-        /// is stored with the prefix in canonical uppercase form.
         void insert(Type type_, String && subject);
 
         static X509Certificate::Subjects::Type parseSubjectType(const String & type_);
@@ -93,7 +89,7 @@ public:
         bool operator==(const X509Certificate::Subjects & rhs) const;
     };
 
-    [[nodiscard]] Subjects extractAllSubjects() const;
+    Subjects extractAllSubjects() const;
 
 private:
     X509 * certificate;

@@ -27,6 +27,7 @@ SET enable_join_runtime_filters = 0;
 SET query_plan_join_swap_table = 'false';
 SET query_plan_optimize_join_order_randomize = 0;
 SET use_statistics = 1;
+SET use_statistics_cache = 1;
 SET max_threads = 1;
 SET merge_tree_min_bytes_per_task_for_remote_reading = 1024;
 SET automatic_parallel_replicas_min_bytes_per_replica = 0;
@@ -35,10 +36,6 @@ SET automatic_parallel_replicas_max_duplicated_read_ratio = 1;
 -- before the cost model, where its reads are to be declined.
 SET optimize_move_to_prewhere = 1;
 
--- With `query_plan_merge_filters = 0`, plan-based parallel replicas does not match the plans of these queries, and then
--- collects no statistics: the expression left by PREWHERE under a filter is not merged into it, see
--- https://github.com/ClickHouse/ClickHouse/pull/129107
-SET parallel_replicas_plan_based = 0;
 SET enable_parallel_replicas = 1;
 SET automatic_parallel_replicas_mode = 1;
 SET parallel_replicas_local_plan = 1;

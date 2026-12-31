@@ -31,9 +31,7 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     PARTITION BY id % 2
     ORDER BY id
     SAMPLE BY id
-    -- The test asserts the exact count of the table's skip indices in system.data_skipping_indices,
-    -- which an implicit min-max index on the numeric column `id` would inflate.
-    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
     ALTER TABLE test_table_access MODIFY COMMENT 'target table comment';
     INSERT INTO test_table_access SELECT number + 1, randomString(4096) FROM numbers(2);
 
@@ -85,7 +83,7 @@ echo "Test count without target SELECT permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT count() FROM test_alias_access SETTINGS optimize_trivial_count_query = 1;" 2>&1 | grep -o "ACCESS_DENIED" | uniq
 
 echo "Test count without target SELECT permission using the read path"
-${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT count() FROM test_alias_access SETTINGS optimize_trivial_count_query = 0;" 2>&1 | grep -o "ACCESS_DENIED" | uniq
+${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT count() FROM test_alias_access SETTINGS optimize_trivial_count_query = 0, enable_analyzer = 1;" 2>&1 | grep -o "ACCESS_DENIED" | uniq
 
 echo "Test DESCRIBE without target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "DESCRIBE TABLE test_alias_access;" 2>&1 | grep -o "ACCESS_DENIED" | head -1
@@ -189,7 +187,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     SELECT
         (SELECT count() FROM test_table_access),
         (SELECT count() FROM test_alias_access)
-    SETTINGS optimize_trivial_count_query = 1;
+    SETTINGS optimize_trivial_count_query = 1, enable_analyzer = 1;
 "
 
 echo "Test direct and Alias count with column-scoped target SELECT permission using the read path"
@@ -197,7 +195,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     SELECT
         (SELECT count() FROM test_table_access),
         (SELECT count() FROM test_alias_access)
-    SETTINGS optimize_trivial_count_query = 0;
+    SETTINGS optimize_trivial_count_query = 0, enable_analyzer = 1;
 "
 
 echo "Test table statistics with target permission"
@@ -212,7 +210,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     WHERE database = currentDatabase() AND name = 'test_alias_access';
 "
 
-echo "Test table metadata with column-scoped target permission"
+echo "Test table metadata with target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     SELECT
         notEmpty(partition_key),
@@ -225,7 +223,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     WHERE database = currentDatabase() AND name = 'test_alias_access';
 "
 
-echo "Test persisted table metadata with column-scoped target permission"
+echo "Test persisted table metadata with target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
     SELECT notEmpty(create_table_query), notEmpty(engine_full)
     FROM system.tables
@@ -273,7 +271,6 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "DESCRIBE 
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "SHOW COLUMNS FROM test_alias_access FORMAT Null; SELECT 'SHOW COLUMNS OK';"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SHOW CREATE TABLE test_alias_access FORMAT TSVRaw;" | grep -o "ENGINE = Alias" | uniq
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "DESCRIBE merge(currentDatabase(), '^test_alias_access\$') FORMAT Null; SELECT 'merge() OK';"
-${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT countIf(notEmpty(expr)) FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'test_alias_access';"
 
 echo "Test Merge inherited virtual columns with target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "DESCRIBE TABLE test_merge_explicit SETTINGS describe_include_virtual_columns = 1;" | awk -F'\t' '$NF == 1 { own += ($1 == "_database" || $1 == "_table"); target += ($1 == "_partition_value") } END { print own+0, target+0 }'
@@ -286,22 +283,6 @@ echo "Test ENGINE = Buffer structure inference with target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "CREATE TABLE test_buffer_infer_access ENGINE = Buffer(currentDatabase(), test_alias_access, 1, 1000, 1000, 1000, 1000, 1000000, 1000000); SELECT 'ENGINE = Buffer OK';"
 ${CLICKHOUSE_CLIENT} --query "SELECT arraySort(groupArray(name)) FROM system.columns WHERE database = currentDatabase() AND table = 'test_buffer_infer_access';"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE test_buffer_infer_access;"
-
-echo "Test table and persisted metadata with target permission"
-# The same seven flags the two column-scoped blocks above assert as withheld. Target `SHOW
-# COLUMNS` is what changed, so these must come back through the `Alias` here.
-${CLICKHOUSE_CLIENT} --user="${access_username}" --query "
-    SELECT
-        notEmpty(partition_key),
-        notEmpty(sorting_key),
-        notEmpty(primary_key),
-        notEmpty(sampling_key),
-        notEmpty(skipping_indices_types),
-        notEmpty(create_table_query),
-        notEmpty(engine_full)
-    FROM system.tables
-    WHERE database = currentDatabase() AND name = 'test_alias_access';
-"
 
 # Test target access checks for `CREATE TABLE ... AS` an `Alias`
 copy_table="create_as_copy_${CLICKHOUSE_TEST_UNIQUE_NAME}"

@@ -37,10 +37,6 @@
         v2 += v1; v1 = std::rotl(v1, 17); v1 ^= v2; v2 = std::rotl(v2, 32); \
     } while(0)
 
-/// The whole algorithm is built on wrapping addition of 64-bit words, so the check for unsigned
-/// integer overflow has to be switched off for everything below.
-#pragma clang attribute push (__attribute__((__no_sanitize__("unsigned-integer-overflow"))), apply_to = function)
-
 class SipHash
 {
 private:
@@ -155,7 +151,6 @@ public:
     }
 
     template <typename Transform = void, typename T>
-    requires (!std::is_convertible_v<const T &, std::string_view>)
     ALWAYS_INLINE void update(const T & x)
     {
         if constexpr (std::endian::native == std::endian::big)
@@ -221,18 +216,20 @@ inline CityHash_v1_0_2::uint128 getSipHash128AsPair(SipHash & sip_hash)
     return result;
 }
 
-/// The bytes of the hash in the little-endian order, as hexadecimal digits: the same string on every platform.
 inline String getSipHash128AsHexString(const UInt128 & hash)
 {
-    UInt128 little_endian_hash = hash;
-    DB::transformEndianness<std::endian::little>(little_endian_hash);
+    String result;
 
-    /// The bytes are read through `uint8_t`, a character type that may alias the words of the hash. `UInt8` is `char8_t`,
-    /// which may not: the compiler is free to take the bytes read through it for something else than the hash
-    /// (for s390x it did, and the string was all zeros).
-    String result(2 * sizeof(little_endian_hash), '\0');
-    DB::encodeHexStringLower(
-        reinterpret_cast<uint8_t *>(result.data()), reinterpret_cast<const uint8_t *>(&little_endian_hash), sizeof(little_endian_hash));
+    const auto * hash_data = reinterpret_cast<const UInt8 *>(&hash);
+    const auto hash_size = sizeof(hash);
+    result.resize(hash_size * 2);
+    for (size_t i = 0; i < hash_size; ++i)
+    {
+        if constexpr (std::endian::native == std::endian::big)
+            writeHexByteLowercase(hash_data[hash_size - 1 - i], &result[2 * i]);
+        else
+            writeHexByteLowercase(hash_data[i], &result[2 * i]);
+    }
     return result;
 }
 
@@ -251,47 +248,6 @@ inline UInt128 sipHash128Keyed(UInt64 key0, UInt64 key1, const char * data, cons
 inline UInt128 sipHash128(const char * data, const size_t size)
 {
     return sipHash128Keyed(0, 0, data, size);
-}
-
-/// The same as `sipHash128`, for data that is followed by at least 7 readable bytes, such as a value of a padded column
-/// (`PaddedPODArray`). The last partial word is read with one load and a mask, instead of a jump on its length to a
-/// load of every byte, which is mispredicted when the lengths of the strings vary.
-inline UInt128 sipHash128Padded(const char * data, const size_t size)
-{
-    UInt64 v0 = 0x736f6d6570736575ULL;
-    UInt64 v1 = 0x646f72616e646f6dULL;
-    UInt64 v2 = 0x6c7967656e657261ULL;
-    UInt64 v3 = 0x7465646279746573ULL;
-
-    const char * end = data + size;
-    for (; end - data >= 8; data += 8)
-    {
-        const UInt64 word = unalignedLoadLittleEndian<UInt64>(data);
-        v3 ^= word;
-        SIPROUND;
-        SIPROUND;
-        v0 ^= word;
-    }
-
-    /// The remaining bytes in the low bytes, and the size modulo 256 in the high byte, as in `SipHash::finalize`.
-    const size_t remaining = end - data;
-    UInt64 last = remaining ? unalignedLoadLittleEndian<UInt64>(data) & ((1ULL << (remaining * 8)) - 1) : 0;
-    last |= static_cast<UInt64>(static_cast<UInt8>(size)) << 56;
-    v3 ^= last;
-    SIPROUND;
-    SIPROUND;
-    v0 ^= last;
-
-    v2 ^= 0xff;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-    SIPROUND;
-
-    UInt128 res;
-    res.items[UInt128::_impl::little(0)] = v0 ^ v1;
-    res.items[UInt128::_impl::little(1)] = v2 ^ v3;
-    return res;
 }
 
 inline String sipHash128String(const char * data, const size_t size)
@@ -340,5 +296,3 @@ inline UInt64 sipHash64(const std::string & s)
 {
     return sipHash64(s.data(), s.size());
 }
-
-#pragma clang attribute pop

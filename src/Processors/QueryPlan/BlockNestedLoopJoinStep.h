@@ -5,7 +5,6 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -21,7 +20,7 @@ public:
     BlockNestedLoopJoinStep(
         const SharedHeader & left_header_,
         const SharedHeader & right_header_,
-        BoundJoinPredicate predicate_,
+        ExpressionActionsPtr predicate_,
         JoinKind kind_,
         JoinStrictness strictness_,
         const SizeLimits & size_limits_,
@@ -43,12 +42,12 @@ public:
     /// Whether the step can execute this join type.
     static bool isSupportedJoinType(JoinKind kind, JoinStrictness strictness);
 
-    [[nodiscard]] String getName() const override { return "BlockNestedLoopJoin"; }
+    String getName() const override { return "BlockNestedLoopJoin"; }
 
     /// The join the step executes. It never swaps its inputs, so its left input is the probe side and
     /// its right one the build side.
-    [[nodiscard]] JoinKind getKind() const { return kind; }
-    [[nodiscard]] JoinStrictness getStrictness() const { return strictness; }
+    JoinKind getKind() const { return kind; }
+    JoinStrictness getStrictness() const { return strictness; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings &) override;
 
@@ -57,23 +56,23 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
-    [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
-    [[nodiscard]] String getStepGroupName(size_t group) const override;
+    std::vector<size_t> getStepGroups() const override;
+    String getStepGroupName(size_t group) const override;
 
-    [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
+    StepAnalysisReport getAnalysisReport(StepProcessors step_processors) const override;
 
 private:
     void updateOutputHeader() override;
 
-    [[nodiscard]] const String & getConditionName() const;
+    const String & getConditionName() const;
 
     /// Appends the stage that emits the build rows no probe row matched, held back until every probe
     /// stream has finished.
     void addUnmatchedBuildRowsStage(
         QueryPipelineBuilder & pipeline, const BlockNestedLoopJoinDataPtr & data, size_t max_streams) const;
 
-    /// The whole ON condition. Its inputs read the columns of the input headers.
-    BoundJoinPredicate predicate;
+    /// The whole ON condition, with its inputs resolved against the input headers.
+    BlockNestedLoopPredicate predicate;
 
     JoinKind kind;
     JoinStrictness strictness;

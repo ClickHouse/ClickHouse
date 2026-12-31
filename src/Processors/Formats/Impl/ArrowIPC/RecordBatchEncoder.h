@@ -12,7 +12,6 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <bit>
 #include <optional>
 
 namespace DB::ArrowIPC
@@ -25,10 +24,7 @@ namespace DB::ArrowIPC
 class RecordBatchEncoder
 {
 public:
-    explicit RecordBatchEncoder(const FormatSettings & settings_, std::endian byte_order_ = std::endian::little)
-        : settings(settings_), byte_order(byte_order_)
-    {
-    }
+    explicit RecordBatchEncoder(const FormatSettings & settings_) : settings(settings_) { }
 
     struct EncodedBatch
     {
@@ -47,10 +43,6 @@ public:
     /// Appends a buffer to the body (8-byte aligned start) and records its {offset, length}.
     void appendBuffer(const void * data, size_t length);
 
-    /// Appends a buffer of numbers in `byte_order`.
-    template <typename T>
-    void appendValues(const T * values, size_t count);
-
 private:
     void encodeField(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end);
     /// `null_map_column` (the outer `ColumnNullable`'s null map, or null for a non-nullable column) lets
@@ -61,10 +53,6 @@ private:
     /// Encodes a Variant column as an Arrow dense union (no validity buffer; a types and an offsets
     /// buffer, the variant children in global order, and a trailing single-element null child).
     void encodeVariant(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end);
-    /// Encodes a Variant column as a `Utf8` column holding the JSON text of each value
-    /// (`output_format_arrow_variant_as_json_string`). A NULL value is an Arrow null if `nullable`, and the text `null`
-    /// otherwise (for a map key, which Arrow does not allow to be nullable).
-    void encodeVariantAsJSONText(const IColumn & column, const DataTypePtr & type, size_t begin, size_t end, bool nullable);
     /// Writes a column with no first-class Arrow mapping as a variable-width Arrow column (an int32
     /// offsets buffer and the concatenated per-row serialized values). `arrowOpaqueValueIsText` chooses
     /// between `serializeText` and `serializeBinary`, and thereby between the `Utf8` and `Binary` Arrow
@@ -83,10 +71,9 @@ private:
     /// empty buffer otherwise. Returns the null count.
     Int64 appendValidity(const IColumn * null_map_column, size_t begin, size_t end);
     /// Emits a `List`/`Map` offsets buffer, rebased so that the range's first row starts at 0.
-    void appendOffsets(IColumn::OffsetsView ch_offsets, size_t begin, size_t end);
+    void appendOffsets(const IColumn::Offsets & ch_offsets, size_t begin, size_t end);
 
     const FormatSettings & settings;
-    const std::endian byte_order;
     VectorWithMemoryTracking<flatbuf::FieldNode> nodes;
     VectorWithMemoryTracking<flatbuf::Buffer> buffers;
     PODArray<char> body;

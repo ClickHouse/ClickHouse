@@ -1,8 +1,5 @@
 #pragma once
-#include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -33,6 +30,8 @@ struct SerializedSetsRegistry
     bool for_autopr_plan_matching = false;
 };
 
+class ColumnSet;
+
 struct DeserializedSetsRegistry
 {
     struct Hashing
@@ -40,8 +39,7 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    /// The registry co-owns the columns: the `ActionsDAG` node of a column can be removed before the set is made.
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet::MutablePtr>, Hashing> sets;
+    std::unordered_map<FutureSet::Hash, std::list<ColumnSet *>, Hashing> sets;
 };
 
 }

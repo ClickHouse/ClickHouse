@@ -1,9 +1,8 @@
--- Tags: no-parallel-replicas, no-msan
--- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
-SET force_primary_key_reverse_order = 0;
+-- Tags: no-parallel-replicas
 
 -- Tests arbitrary LIKE/ILIKE patterns on a text index with the `array` tokenizer, where a token is the value.
 
+SET enable_analyzer = 1;
 SET explain_query_plan_default = 'legacy';
 SET enable_full_text_index = 1;
 SET use_skip_indexes_on_data_read = 1;

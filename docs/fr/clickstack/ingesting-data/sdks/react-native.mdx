@@ -34,7 +34,7 @@ import { HyperDXRum } from '@hyperdx/otel-react-native';
 HyperDXRum.init({
   url: '<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>',
   service: 'my-rn-app',
-  apiKey: '<YOUR_INGESTION_API_KEY>',
+  apiKey: '<YOUR_INGESTION_API_KEY>', // Omit for Managed ClickStack
   tracePropagationTargets: [/api.myapp.domain/i], // Set to link traces from frontend to backend requests
 });
 ```
@@ -42,7 +42,7 @@ HyperDXRum.init({
 ### Associer des informations utilisateur ou des métadonnées (facultatif) {#attach-user-information-metadata}
 
 L’association d’informations utilisateur vous permettra de rechercher/filtrer des sessions et des événements
-dans l’interface utilisateur de ClickStack. Cela peut être appelé à tout moment pendant la session du client. La
+dans HyperDX. Cela peut être appelé à tout moment pendant la session du client. La
 session client en cours et tous les événements envoyés après cet appel seront associés
 aux informations utilisateur.
 

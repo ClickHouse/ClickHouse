@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/Profiling/Time/TimeIntervals.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <functional>
 #include <queue>
 #include <algorithm>
@@ -15,16 +14,13 @@ TimeIntervals collapseSortedIntervals(TimeIntervals sorted)
         if (write > 0 && sorted[read].start <= sorted[write - 1].end)
             sorted[write - 1].end = std::max(sorted[write - 1].end, sorted[read].end);
         else
-        {
-            sorted[write] = sorted[read];
-            ++write;
-        }
+            sorted[write++] = sorted[read];
     }
     sorted.resize(write);
     return sorted;
 }
 
-TimeIntervals mergeSortedIntervals(const VectorWithMemoryTracking<TimeIntervals> & sorted_sequences)
+TimeIntervals mergeSortedIntervals(const std::vector<TimeIntervals> & sorted_sequences)
 {
     /// Cursor into one input sequence: which sequence, and the next unread position in it.
     struct Cursor
@@ -44,13 +40,13 @@ TimeIntervals mergeSortedIntervals(const VectorWithMemoryTracking<TimeIntervals>
              > sorted_sequences[rhs.sequence][rhs.position].start;
     };
 
-    VectorWithMemoryTracking<Cursor> initial;
+    std::vector<Cursor> initial;
 
     for (size_t i = 0; i < sorted_sequences.size(); ++i)
         if (!sorted_sequences[i].empty())
         initial.push_back({i, 0});
 
-    std::priority_queue<Cursor, VectorWithMemoryTracking<Cursor>, decltype(later_start)> heads(later_start, std::move(initial));
+    std::priority_queue<Cursor, std::vector<Cursor>, decltype(later_start)> heads(later_start, std::move(initial));
 
 
     TimeIntervals merged;
@@ -61,15 +57,14 @@ TimeIntervals mergeSortedIntervals(const VectorWithMemoryTracking<TimeIntervals>
         heads.pop();
         merged.push_back(sorted_sequences[current.sequence][current.position]);
 
-        ++current.position;
-        if (current.position < sorted_sequences[current.sequence].size())
+        if (++current.position < sorted_sequences[current.sequence].size())
             heads.push(current);
     }
 
     return merged;
 }
 
-TimeIntervals uniteSortedIntervals(const VectorWithMemoryTracking<TimeIntervals> & sorted_sequences)
+TimeIntervals uniteSortedIntervals(const std::vector<TimeIntervals> & sorted_sequences)
 {
     return collapseSortedIntervals(mergeSortedIntervals(sorted_sequences));
 }

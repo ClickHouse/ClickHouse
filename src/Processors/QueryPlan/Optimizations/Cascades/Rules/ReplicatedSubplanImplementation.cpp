@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
@@ -29,9 +28,9 @@ static bool isReplicationSafe(const IQueryPlanStep & step)
         /// can produce different rows from identical inputs.
         if (join.strictness == JoinStrictness::Any || join.strictness == JoinStrictness::RightAny)
             return false;
-        /// A hash join is otherwise deterministic; only a function in the join condition or
-        /// residual filter could make per-node results differ.
-        return QueryPlanOptimizations::dagGivesSameValuesOnEachServer(join_step->getActionsDAG());
+        /// A hash join is otherwise deterministic; only a non-deterministic function in the
+        /// join condition or residual filter could make per-node results differ.
+        return !QueryPlanOptimizations::dagContainsNonDeterministicFunction(join_step->getActionsDAG());
     }
     return false;
 }
@@ -44,9 +43,9 @@ static bool isReplicationSafe(const IQueryPlanStep & step)
 class ReplicatedSubplanImplementation : public IOptimizationRule
 {
 public:
-    [[nodiscard]] String getName() const override { return "ReplicatedSubplan"; }
+    String getName() const override { return "ReplicatedSubplan"; }
 
-    [[nodiscard]] bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & required_properties, const Memo & /*memo*/) const override
+    bool checkPattern(GroupExpressionPtr expression, const ExpressionProperties & required_properties, const Memo & /*memo*/) const override
     {
         return required_properties.distribution.is_replicated
             && required_properties.distribution.node_count > 1
@@ -55,11 +54,11 @@ public:
             && isReplicationSafe(*expression->getQueryPlanStep());
     }
 
-    [[nodiscard]] Promise getPromise() const override { return 5000; }
-    [[nodiscard]] bool isTransformation() const override { return false; }
+    Promise getPromise() const override { return 5000; }
+    bool isTransformation() const override { return false; }
 
 protected:
-    GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
+    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
     {
         DistributionDescription replicated_distribution;
         replicated_distribution.node_count = required_properties.distribution.node_count;

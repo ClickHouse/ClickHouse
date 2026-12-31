@@ -61,8 +61,7 @@ TEST_P(SplitByNonAlphaTokenizerTest, next)
 
     for (const auto & expected_token : param.tokens)
     {
-        ++i;
-        SCOPED_TRACE(i);
+        SCOPED_TRACE(++i);
         ASSERT_TRUE(tokenizer.nextInString(data->data(), data->size(), pos, token_start, token_len));
 
         EXPECT_EQ(expected_token, std::string_view(data->data() + token_start, token_len))

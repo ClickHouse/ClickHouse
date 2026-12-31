@@ -57,7 +57,8 @@ namespace XML
         /// if the parser reads external parameter entities), and external general entities
         /// referenced within the document element (if the parser reads external general entities).
         /// The application may request that the parser locate the entity itself, that it use an
-        /// alternative URI, or that it use data provided by the application (as an input).
+        /// alternative URI, or that it use data provided by the application (as a character or
+        /// byte input stream).
         ///
         /// Application writers can use this method to redirect external system identifiers to
         /// secure and/or local URIs, to look up public identifiers in a catalogue, or to read an

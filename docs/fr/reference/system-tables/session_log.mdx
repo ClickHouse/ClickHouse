@@ -75,8 +75,6 @@ Cette table peut être vidée (TRUNCATE) ou supprimée (DROP) à tout moment san
 * `certificate_issuer` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Autorité émettrice du certificat client TLS. Vide si aucun certificat n’a été présenté.
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/fr/reference/data-types/nullable)) — Date et heure à partir desquelles le certificat client TLS est valide. NULL si aucun certificat n’a été présenté.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/fr/reference/data-types/nullable)) — Date et heure après lesquelles le certificat client TLS expire. NULL si aucun certificat n’a été présenté.
-* `tls_sni` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — Nom de serveur demandé par le client dans l’extension Server Name Indication (SNI) de la poignée de main TLS. Il indique le nom d’hôte utilisé par le client pour s’adresser au serveur. Vide si la connexion n’était pas sécurisée ou si le client n’a envoyé aucun SNI.
-* `http_host` ([LowCardinality(String)](/fr/reference/data-types/lowcardinality)) — En-tête HTTP `Host` de la requête HTTP par laquelle la connexion a été établie. Il indique le nom d’hôte (et, le cas échéant, le port) utilisé par le client pour s’adresser au serveur. Vide si la connexion n’a pas été établie via HTTP.
 
 ## Exemple {#example}
 

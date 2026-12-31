@@ -1,8 +1,6 @@
 #pragma once
 
-#include <atomic>
 #include <functional>
-#include <mutex>
 
 #include <Storages/StorageProxy.h>
 #include <Common/Exception.h>
@@ -26,8 +24,6 @@ public:
         StorageInMemoryMetadata cached_metadata;
         cached_metadata.setColumns(std::move(cached_columns));
         setInMemoryMetadata(cached_metadata);
-        const auto own_metadata = IStorage::getInMemoryMetadataPtr(nullptr, false);
-        metadata_before_load = own_metadata;
     }
 
     std::string getName() const override
@@ -84,61 +80,31 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        {
-            /// A concurrent `renameInMemory` either runs before this block, and `getStorageID` returns the new
-            /// name, or after it, and finds the loaded table.
-            std::lock_guard rename_lock{rename_mutex};
-            nested_storage->renameInMemory(getStorageID());
-            nested = nested_storage;
-            is_loaded.store(true, std::memory_order_release);
-        }
+        nested_storage->renameInMemory(getStorageID());
+        nested = nested_storage;
         get_nested = {};
         return nested;
     }
 
-    /// The loaded storage, or nullptr if the table has not been loaded yet. Unlike `tryGetNested`,
-    /// never waits for a load in progress: the database calls this with its own mutex held, see
-    /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
-    [[nodiscard]] StoragePtr getLoadedTable() const
-    {
-        if (!is_loaded.load(std::memory_order_acquire))
-            return nullptr;
-        /// Assigned once, before `is_loaded` is set, and never changed after that.
-        return nested;
-    }
-
-    /// `SYSTEM START ...` addressed to the proxy has to wake up the background work of the loaded storage.
-    void onActionLockRemove(StorageActionBlockType action_type) override
-    {
-        if (auto loaded = getLoadedTable())
-            loaded->onActionLockRemove(action_type);
-    }
-
-    /// Only asked about a table that is about to be read or written inside a transaction, or written
-    /// to on a read-only disk, so loading it costs nothing.
-    [[nodiscard]] bool supportsTransactions() const override { return getNested()->supportsTransactions(); }
-    [[nodiscard]] bool isStaticStorage() const override { return getNested()->isStaticStorage(); }
-
     bool storesDataOnDisk() const override { return true; }
-    /// Report the restrictive answer instead of loading the nested table just to inspect its on-disk data.
-    bool hasUnreplicatedTableDataOnDisk() const override { return true; }
     StoragePolicyPtr getStoragePolicy() const override { return nullptr; }
     bool isView() const override { return false; }
 
     /// Startup is deferred until first access via `getNested`.
     void startup() override { }
 
-    /// Not under `nested_mutex`: these can wait for work, such as `QueryRunner` jobs, that needs this proxy.
     void shutdown(bool is_drop) override
     {
-        if (auto nested_storage = tryGetNested())
-            nested_storage->shutdown(is_drop);
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            nested->shutdown(is_drop);
     }
 
     void flushAndPrepareForShutdown() override
     {
-        if (auto nested_storage = tryGetNested())
-            nested_storage->flushAndPrepareForShutdown();
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            nested->flushAndPrepareForShutdown();
     }
 
     void drop() override
@@ -173,42 +139,10 @@ public:
         }
     }
 
-    /// A table that is not loaded yet is refreshed when its first snapshot is taken.
-    void updateExternalDynamicMetadataIfExists(ContextPtr query_context) override
-    {
-        if (auto loaded = tryGetNested())
-            loaded->updateExternalDynamicMetadataIfExists(query_context);
-    }
-
-    /// A query must read with the metadata and the data it was analyzed with, whatever is altered or inserted in between.
-    StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
-    {
-        auto storage = getNested();
-        const auto snapshot = storage->getStorageSnapshot(resolveMetadata(*storage, base_metadata, query_context), query_context);
-        return std::make_shared<StorageSnapshot>(*this, snapshot->metadata, snapshot->data);
-    }
-
-    StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & base_metadata, ContextPtr query_context) const override
-    {
-        auto storage = getNested();
-        const auto snapshot = storage->getStorageSnapshotWithoutData(resolveMetadata(*storage, base_metadata, query_context), query_context);
-        return std::make_shared<StorageSnapshot>(*this, snapshot->metadata, snapshot->data);
-    }
-
-    QueryProcessingStage::Enum getQueryProcessingStage(
-        ContextPtr context,
-        QueryProcessingStage::Enum to_stage,
-        const StorageSnapshotPtr & storage_snapshot,
-        SelectQueryInfo & info) const override
-    {
-        auto storage = getNested();
-        return storage->getQueryProcessingStage(context, to_stage, getNestedSnapshot(*storage, storage_snapshot), info);
-    }
-
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
-        const StorageSnapshotPtr & storage_snapshot,
+        const StorageSnapshotPtr & /*storage_snapshot*/,
         SelectQueryInfo & query_info,
         ContextPtr context,
         QueryProcessingStage::Enum processed_stage,
@@ -216,7 +150,9 @@ public:
         size_t num_streams) override
     {
         auto storage = getNested();
-        storage->read(query_plan, column_names, getNestedSnapshot(*storage, storage_snapshot), query_info, context,
+        const auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
+        auto nested_snapshot = storage->getStorageSnapshot(nested_metadata, context);
+        storage->read(query_plan, column_names, nested_snapshot, query_info, context,
                       processed_stage, max_block_size, num_streams);
     }
 
@@ -231,26 +167,12 @@ public:
         return storage->write(query, nested_metadata, context, async_insert);
     }
 
-    StorageWriteSessionPtr beginWrite(
-        const ASTPtr & query,
-        const StorageMetadataPtr & /*metadata_snapshot*/,
-        ContextPtr context,
-        bool async_insert) override
-    {
-        /// The same metadata as in `write`.
-        auto storage = getNested();
-        auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
-        return storage->beginWrite(query, nested_metadata, context, async_insert);
-    }
-
-    /// Not under `nested_mutex`: `DatabaseAtomic::renameTable` calls this while holding the database mutex,
-    /// and `getNested` holds `nested_mutex` while loading the table, which may lock the database mutex.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{rename_mutex};
+        std::lock_guard lock{nested_mutex};
         IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
-        if (auto loaded = getLoadedTable())
-            loaded->renameInMemory(new_table_id);
+        if (nested)
+            nested->renameInMemory(new_table_id);
     }
 
     /// A table that is still a stand-in has nothing to answer with, and is deliberately not loaded to ask.
@@ -279,15 +201,6 @@ public:
         return std::nullopt;
     }
 
-    std::optional<MinMaxCountStatistics>
-    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
-    {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            return nested->getMinMaxCountStatistics(columns, nullptr, query_context);
-        return std::nullopt;
-    }
-
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override
     {
         std::lock_guard lock{nested_mutex};
@@ -313,32 +226,9 @@ public:
     }
 
 private:
-    /// The methods of a table expect a snapshot with that table as its `storage`.
-    static StorageSnapshotPtr getNestedSnapshot(const IStorage & storage, const StorageSnapshotPtr & storage_snapshot)
-    {
-        return std::make_shared<StorageSnapshot>(storage, storage_snapshot->metadata, storage_snapshot->data);
-    }
-
-    /// `metadata_before_load` has only the columns of the `CREATE` query: no keys, no indexes.
-    /// A data lake table has no table state until it is refreshed, and another query may have loaded it without a refresh yet.
-    StorageMetadataPtr resolveMetadata(IStorage & storage, const StorageMetadataPtr & base_metadata, ContextPtr query_context) const
-    {
-        const bool is_never_refreshed = storage.isDataLake() && !base_metadata->datalake_table_state;
-        if (base_metadata != metadata_before_load && !is_never_refreshed)
-            return base_metadata;
-        storage.updateExternalDynamicMetadataIfExists(query_context);
-        const auto loaded_metadata = storage.getInMemoryMetadataPtr(query_context, false);
-        return StorageMetadataPtr(loaded_metadata);
-    }
-
-    StorageMetadataPtr metadata_before_load; /// Reported by `getInMemoryMetadataPtr` until the table is loaded.
     mutable std::recursive_mutex nested_mutex; /// Guards both `get_nested` and `nested`.
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
-    mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
-    /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
-    /// so that the loaded table cannot miss a concurrent rename. Taken after `nested_mutex` or a database mutex.
-    mutable std::mutex rename_mutex;
     LoggerPtr log;
 };
 

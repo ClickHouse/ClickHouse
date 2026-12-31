@@ -66,16 +66,10 @@ static void addRootPath(String & path, const String & root_path)
         path = root_path + path;
 }
 
-void removeRootPath(String & path, const String & root_path)
+static void removeRootPath(String & path, const String & root_path)
 {
     if (root_path.empty())
         return;
-
-    if (path == root_path)
-    {
-        path = "/";
-        return;
-    }
 
     if (path.size() <= root_path.size())
         throw Exception::fromMessage(Error::ZDATAINCONSISTENCY, "Received path is not longer than root_path");
@@ -146,7 +140,6 @@ void RemoveRecursiveRequest::addRootPath(const String & root_path) { Coordinatio
 void ExistsRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }
 void GetRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }
 void SetRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }
-void IncrementRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }
 void ListRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }
 void ListWithOptionsRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }
 void CheckRequest::addRootPath(const String & root_path) { Coordination::addRootPath(path, root_path); }

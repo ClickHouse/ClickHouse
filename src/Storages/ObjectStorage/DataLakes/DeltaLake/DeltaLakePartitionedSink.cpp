@@ -10,12 +10,8 @@
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
 #include <Common/Hex.h>
-#include <Common/isValidUTF8.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
-
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesDecimal.h>
 
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -39,7 +35,6 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN;
-    extern const int FAULT_INJECTED;
 }
 
 namespace Setting
@@ -52,7 +47,6 @@ namespace Setting
 namespace FailPoints
 {
     extern const char delta_lake_write_cancel_in_commit_window[];
-    extern const char delta_lake_write_throw_before_commit[];
 }
 
 namespace
@@ -159,7 +153,6 @@ namespace
 DeltaLakePartitionedSink::DeltaLakePartitionedSink(
     DeltaLake::WriteTransactionPtr delta_transaction_,
     const Names & partition_columns_,
-    const NameSet & utc_adjusted_timestamp_columns_,
     ObjectStoragePtr object_storage_,
     ContextPtr context_,
     SharedHeader sample_block_,
@@ -186,7 +179,7 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
 {
     delta_transaction->validateSchema(getHeader());
 
-    /// Each partition value is cast to the Delta write-schema type (like the data columns) so an out-of-range key is rejected (accurate) or truncated (plain) instead of being committed verbatim.
+    /// Per partition column: `toString(<cast>(<column>))` casts to the Delta write-schema type (like the data columns) so an out-of-range key is rejected (accurate) or truncated (plain) instead of being committed verbatim.
     const auto & write_schema = delta_transaction->getWriteSchema();
     partition_value_actions.reserve(partition_columns.size());
     partition_column_nullable.reserve(partition_columns.size());
@@ -202,37 +195,8 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
             accurate_write_cast ? "accurateCast" : "_CAST",
             make_intrusive<ASTIdentifier>(column),
             make_intrusive<ASTLiteral>(schema_column->type->getName()));
-
-        /// The Delta form of each type: `boolean` the literals (not `bool_true_representation`'s
-        /// tokens), `decimal` exactly `scale` fractional digits, a UTC-adjusted `timestamp` the
-        /// protocol's ISO8601 `Z`, and the zone-less `timestamp_ntz` the space form it can parse.
-        const auto & value_type = removeNullable(schema_column->type);
-        ASTPtr text_ast;
-        if (isBool(value_type))
-            /// `if` is not usable here: a NULL condition takes the `false` branch, committing a value.
-            text_ast = makeASTFunction(
-                "multiIf",
-                makeASTFunction("isNull", value_ast),
-                make_intrusive<ASTLiteral>(Field()),
-                value_ast,
-                make_intrusive<ASTLiteral>("true"),
-                make_intrusive<ASTLiteral>("false"));
-        else if (isDecimal(value_type))
-            text_ast = makeASTFunction(
-                "toDecimalString",
-                value_ast,
-                make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(getDecimalScale(*value_type)))));
-        else if (isDateTime64(value_type) && utc_adjusted_timestamp_columns_.contains(column))
-            text_ast = makeASTFunction(
-                "formatDateTime",
-                value_ast,
-                make_intrusive<ASTLiteral>("%Y-%m-%dT%H:%i:%S.%fZ"),
-                make_intrusive<ASTLiteral>("UTC"));
-        else if (isDateTime64(value_type))
-            text_ast = makeASTFunction("toString", value_ast, make_intrusive<ASTLiteral>("UTC"));
-        else
-            text_ast = makeASTFunction("toString", value_ast);
-        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(text_ast));
+        ASTPtr to_string_ast = makeASTFunction("toString", std::move(value_ast));
+        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(to_string_ast));
 
         partition_column_nullable.push_back(schema_column->type->isNullable());
     }
@@ -291,7 +255,7 @@ void DeltaLakePartitionedSink::onException(std::exception_ptr)
 
 void DeltaLakePartitionedSink::consume(Chunk & chunk)
 {
-    /// Serialized value of each partition column, preserving nulls.
+    /// Serialized (toString) value of each partition column, preserving nulls.
     const Columns partition_value_columns = computePartitionValueColumns(chunk);
 
     /// Not all columns are serialized using the format writer
@@ -334,13 +298,6 @@ void DeltaLakePartitionedSink::consume(Chunk & chunk)
                     ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
                     "Cannot write {} partition value into non-nullable DeltaLake partition column '{}'",
                     is_null ? "NULL" : "empty-string", partition_columns[col]);
-
-            /// Partition values are stored in the Delta log, which is UTF-8 JSON.
-            if (!is_null_equivalent && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Cannot write a partition value that is not valid UTF-8 into DeltaLake partition column '{}'",
-                    partition_columns[col]);
 
             PartitionValue pv;
             pv.name = partition_columns[col];
@@ -487,12 +444,6 @@ void DeltaLakePartitionedSink::onFinish()
     fiu_do_on(FailPoints::delta_lake_write_cancel_in_commit_window, {
         if (auto query_context = CurrentThread::tryGetQueryContext())
             query_context->killCurrentQuery();
-    });
-
-    /// Test-only hook: fail between the finalized data files and the commit, exercising the
-    /// cleanup of already-uploaded files for a failed commit.
-    fiu_do_on(FailPoints::delta_lake_write_throw_before_commit, {
-        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the Delta commit");
     });
 
     try

@@ -54,12 +54,12 @@ public:
     {
     }
 
-    [[nodiscard]] const String & getKey() const
+    const String & getKey() const
     {
         return key;
     }
 
-    [[nodiscard]] String getValue() const
+    String getValue() const
     {
         return std::visit([]<typename T>(T && v)
         {
@@ -125,10 +125,10 @@ struct Span
     bool addAttributeIfNotEmpty(std::string_view name, std::string_view value) noexcept;
     bool addAttribute(std::string_view name, std::function<String()> value_supplier) noexcept;
     bool addAttribute(const Exception & e) noexcept;
-    bool addAttribute(const std::exception_ptr & e) noexcept;
+    bool addAttribute(std::exception_ptr e) noexcept;
     bool addAttribute(const ExecutionStatus & e) noexcept;
 
-    [[nodiscard]] bool isTraceEnabled() const
+    bool isTraceEnabled() const
     {
         return trace_id != UUID();
     }
@@ -214,7 +214,7 @@ struct TracingContextHolder
         const Settings & _settings,
         const std::weak_ptr<OpenTelemetrySpanLog> & _log)
         : TracingContextHolder(_operation_name,
-            std::move(_parent_trace_context),
+            _parent_trace_context,
             &_settings,
             _log)
     {
@@ -274,7 +274,7 @@ public:
     /// Emits the span if `finish` has not been called before.
     ~ManualSpan();
 
-    [[nodiscard]] bool isTraceEnabled() const
+    bool isTraceEnabled() const
     {
         return span.isTraceEnabled();
     }
@@ -301,19 +301,13 @@ public:
     /// status is a no-op, so a backstop cannot overwrite an outcome recorded on the main path.
     void finish(SpanStatus status, String status_message = {}) noexcept;
 
-    /// Same, with the end time given by the caller: for an operation that ended before its owner
-    /// observed the end, e.g. a stage whose last task finished while the owner waited on another stage.
-    void finish(SpanStatus status, std::chrono::system_clock::time_point finish_time) noexcept;
-
     /// For parenting spans created elsewhere under this one (`ParentSpanGuard`, a seeded `TracingContextOnThread`).
-    [[nodiscard]] UInt64 getSpanId() const
+    UInt64 getSpanId() const
     {
         return span.span_id;
     }
 
 private:
-    void emit(std::chrono::system_clock::time_point finish_time) noexcept;
-
     Span span;
 
     /// The span log captured at construction: by the time the span is finished, the ambient

@@ -18,8 +18,9 @@
   * (falling back to RE2 for a pattern we could have handled) are harmless, false positives
   * (accepting a pattern whose semantics we get wrong) are bugs.
   *
-  * Results are those of RE2 in UTF-8 mode: a quantified set with bytes >= 0x80 matches code points (see `Op::set`).
-  * Any other construct that would require Unicode-aware matching makes the parser bail out.
+  * Semantics are byte-wise (Latin-1), matching how RE2 is used by the affected functions when
+  * the pattern stays in the supported subset; any construct that would require Unicode-aware
+  * matching makes the parser bail out.
   */
 namespace DB::RegexpJIT
 {
@@ -30,7 +31,7 @@ struct CharSet
     std::array<uint64_t, 4> bitmap{};
 
     void add(uint8_t c) { bitmap[c >> 6] |= (1ULL << (c & 63u)); }
-    [[nodiscard]] bool contains(uint8_t c) const { return (bitmap[c >> 6] >> (c & 63u)) & 1u; }
+    bool contains(uint8_t c) const { return (bitmap[c >> 6] >> (c & 63u)) & 1u; }
 
     void addRange(uint8_t lo, uint8_t hi)
     {
@@ -50,7 +51,7 @@ struct CharSet
             bitmap[i] |= other.bitmap[i];
     }
 
-    [[nodiscard]] bool intersects(const CharSet & other) const
+    bool intersects(const CharSet & other) const
     {
         for (size_t i = 0; i < 4; ++i)
             if (bitmap[i] & other.bitmap[i])
@@ -58,7 +59,7 @@ struct CharSet
         return false;
     }
 
-    [[nodiscard]] size_t count() const
+    size_t count() const
     {
         size_t n = 0;
         for (auto word : bitmap)
@@ -68,7 +69,7 @@ struct CharSet
 
     /// True if every member is a single ASCII byte (no byte >= 0x80). Such a set matches the same span
     /// byte-wise as RE2 matches code-point-wise, so any quantifier (including fixed counts) is safe.
-    [[nodiscard]] bool isAsciiOnly() const { return bitmap[2] == 0 && bitmap[3] == 0; }
+    bool isAsciiOnly() const { return bitmap[2] == 0 && bitmap[3] == 0; }
 
     /// Fold ASCII case: if a letter is present, add its other case. Used for case-insensitive matching.
     void foldAsciiCase()
@@ -101,7 +102,6 @@ struct Op
     std::vector<uint8_t> literal;
 
     /// OpKind::CharQuant
-    /// A set with a byte >= 0x80 has all of them and matches code points as RE2 does (`Compiler::Add_80_10ffff`).
     CharSet set;
     uint32_t min = 1;
     uint32_t max = 1;                       /// UINT32_MAX means unbounded.
@@ -127,7 +127,6 @@ struct RegexpProgram
     bool anchored_end = false;     /// Whole pattern ends with `$`.
     bool case_insensitive = false;
     bool dot_all = false;          /// `(?s)` - `.` matches newline too.
-    bool matches_code_points = false; /// Has a quantified set with non-ASCII bytes, see `Op::set`.
 };
 
 struct ParseFlags

@@ -43,6 +43,8 @@ TEST(HexTest, HexingIntegral)
 
 TEST(HexTest, HexingWideInteger512)
 {
+    using UInt512 = wide::integer<512, unsigned>;
+
     /// Build a 512-bit value from four 128-bit chunks.
     UInt128 chunk0 = (UInt128{0x0123456789abcdef} << 64) | 0xfedcba9876543210;
     UInt128 chunk1 = (UInt128{0x1020304050607080} << 64) | 0x90a0b0c0d0e0f000;
@@ -317,7 +319,7 @@ struct DefaultHexTrait
     }
 };
 
-#if USE_X86_64_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
+#if USE_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
 
 struct X86V3HexTrait
 {
@@ -362,7 +364,7 @@ protected:
 
 using HexImplementations = ::testing::Types<
     DefaultHexTrait
-#if USE_X86_64_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
+#if USE_MULTITARGET_CODE && (defined(__x86_64__) || defined(_M_X64))
     , X86V3HexTrait
 #endif
     >;

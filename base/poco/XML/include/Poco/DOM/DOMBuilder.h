@@ -48,10 +48,6 @@ namespace XML
     /// must be supplied to the DOMBuilder.
     {
     public:
-        static constexpr std::size_t MAX_DEPTH = 500;
-        /// The maximum number of nested elements. The destructor of a document
-        /// and most walks over it recurse once per level.
-
         DOMBuilder(XMLReader & xmlReader, NamePool * pNamePool = 0);
         /// Creates a DOMBuilder using the given XMLReader.
         /// If a NamePool is given, it becomes the Document's NamePool.
@@ -108,8 +104,6 @@ namespace XML
         Document * _pDocument;
         AbstractContainerNode * _pParent;
         AbstractNode * _pPrevious;
-        const Locator * _pLocator;
-        std::size_t _depth;
         bool _inCDATA;
         bool _namespaces;
     };

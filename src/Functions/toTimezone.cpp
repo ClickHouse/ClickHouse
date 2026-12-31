@@ -20,8 +20,8 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 namespace
@@ -31,9 +31,9 @@ class ExecutableFunctionToTimeZone final : public IExecutableFunction
 public:
     explicit ExecutableFunctionToTimeZone() = default;
 
-    [[nodiscard]] String getName() const override { return "toTimezone"; }
+    String getName() const override { return "toTimezone"; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
     {
         return arguments[0].column;
     }
@@ -105,10 +105,6 @@ public:
         : allow_nonconst_timezone_arguments(allow_nonconst_timezone_arguments_)
     {}
 
-    /// Not declarative: the timezone argument's constness requirement is
-    /// gated by the `allow_nonconst_timezone_arguments` setting, which the DSL
-    /// cannot express. With the setting enabled, a non-constant timezone is
-    /// accepted and the result becomes tz-less `DateTime`/`DateTime64`.
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (arguments.size() != 2)
@@ -124,10 +120,10 @@ public:
         String time_zone_name = extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, allow_nonconst_timezone_arguments);
 
         if (which_type.isDateTime())
-            return make_intrusive<DataTypeDateTime>(time_zone_name);
+            return std::make_shared<DataTypeDateTime>(time_zone_name);
 
         const auto * date_time64 = assert_cast<const DataTypeDateTime64 *>(arguments[0].type.get());
-        return make_intrusive<DataTypeDateTime64>(date_time64->getScale(), time_zone_name);
+        return std::make_shared<DataTypeDateTime64>(date_time64->getScale(), time_zone_name);
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override

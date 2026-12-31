@@ -42,8 +42,8 @@ ALTER TABLE $db.records ADD COLUMN tup Tuple(x String) DEFAULT tuple(public), AD
 EOF
 ${CLICKHOUSE_CLIENT} --query "SELECT a1, a2, a3, a4 FROM $db.records"
 
-echo "-- allowed: a grant on the column covers its subcolumns"
-${CLICKHOUSE_CLIENT} --query "GRANT SELECT(t) ON $db.records TO $user"
+echo "-- allowed: a grant on the subcolumn, which is checked by its own name"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(\`t.a\`) ON $db.records TO $user"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "ALTER TABLE $db.records ADD COLUMN a5 String ALIAS t.a"
 ${CLICKHOUSE_CLIENT} --query "SELECT a5 FROM $db.records"
 

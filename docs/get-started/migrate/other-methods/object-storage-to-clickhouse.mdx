@@ -2,18 +2,13 @@
 title: 'Move data from cloud object storage to ClickHouse Cloud'
 description: 'Moving data from object storage to ClickHouse Cloud'
 keywords: ['object storage', 's3', 'azure blob', 'gcs', 'migration']
+slug: /integrations/migration/object-storage-to-clickhouse
 doc_type: 'guide'
 ---
 
-<div className="ch-image-md">
+import { Image } from "/snippets/components/Image.jsx";
 
-<Frame>
-
-![Migrating Self-managed ClickHouse](/images/integrations/migration/object-storage-01.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/migration/object-storage-01.webp" size='md' alt='Migrating Self-managed ClickHouse'/>
 
 If you use a Cloud Object Storage as a data lake and wish to import this data into ClickHouse Cloud,
 or if your current database system is able to directly offload data into a Cloud Object Storage, then you can use one of the

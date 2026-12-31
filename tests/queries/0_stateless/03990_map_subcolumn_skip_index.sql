@@ -5,8 +5,7 @@
 -- m['key'] is rewritten to m.key_key. The index analysis must handle both forms.
 SET explain_query_plan_default = 'legacy';
 
--- Skip index granule counts and row order in NOT IN queries depend on physical storage order
-SET force_primary_key_reverse_order = 0;
+SET enable_analyzer = 1;
 SET optimize_functions_to_subcolumns = 1;
 
 -- ==========================================

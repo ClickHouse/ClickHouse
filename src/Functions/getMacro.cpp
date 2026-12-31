@@ -1,16 +1,16 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessType.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Functions/IFunction.h>
-#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Access/ContextAccess.h>
 #include <Common/Macros.h>
 #include <Core/Field.h>
+#include <Common/quoteString.h>
 
 
 namespace DB
@@ -18,6 +18,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
 
@@ -33,68 +34,54 @@ class FunctionGetMacro final : public IFunction
 private:
     MultiVersion<Macros>::Version macros;
     bool is_distributed;
-    FunctionAccessCheck access_check;
-    bool can_read_all_macros;
 
 public:
     static constexpr auto name = "getMacro";
+    /// The function is `SELECT substitution FROM system.macros WHERE macro = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It reads the macros directly and cannot apply
+    /// row policies on `system.macros`, so it is rejected if one applies.
     static FunctionPtr create(ContextPtr context)
     {
-        return std::make_shared<FunctionGetMacro>(context);
+        context->checkAccess(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "macros", Strings{"macro", "substitution"});
+        auto row_policy_filter = context->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "macros", RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED, "Cannot call function '{}' because a row policy is applied on table {}.{}",
+                name, backQuoteIfNeed(DatabaseCatalog::SYSTEM_DATABASE), backQuoteIfNeed("macros"));
+        return std::make_shared<FunctionGetMacro>(context->getMacros(), context->isDistributed());
     }
 
-    explicit FunctionGetMacro(const ContextPtr & context)
-        : macros(context->getMacros())
-        , is_distributed(context->isDistributed())
-        , access_check(context)
-        , can_read_all_macros(context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"}))
+    explicit FunctionGetMacro(MultiVersion<Macros>::Version macros_, bool is_distributed_)
+        : macros(std::move(macros_)), is_distributed(is_distributed_)
     {
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    /// The function is `SELECT substitution FROM system.macros WHERE macro = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads. It reads the macros directly and cannot apply
-    /// row policies on `system.macros`, so it is rejected if one applies.
-    void checkAccessOnBuild() const override
-    {
-        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "macros", Strings{"macro", "substitution"});
-        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "macros");
-    }
+    bool isDeterministic() const override { return false; }
 
-    /// A name that is not a constant when the query is analyzed is not known to be public.
-    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
-    {
-        const IColumn * column = arguments.empty() ? nullptr : arguments[0].column.get();
-        if (!column || !isColumnConst(*column) || column->isNullAt(0))
-            checkCanRead({});
-        else
-            checkCanRead(column->getDataAt(0));
-    }
-
-    [[nodiscard]] bool isDeterministic() const override { return false; }
-
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     /// getMacro may return different values on different shards/replicas, so it's not constant for distributed query
-    [[nodiscard]] bool isSuitableForConstantFolding() const override { return !is_distributed; }
+    bool isSuitableForConstantFolding() const override { return !is_distributed; }
 
-    [[nodiscard]] bool isServerConstant() const override { return true; }
+    bool isServerConstant() const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(String) -> String";
+        if (!isString(arguments[0]))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must have String type", getName());
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IColumn * arg_column = arguments[0].column.get();
         const ColumnString * arg_string = checkAndGetColumnConstData<ColumnString>(arg_column);
@@ -102,19 +89,7 @@ public:
         if (!arg_string)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The argument of function {} must be constant String", getName());
 
-        const std::string_view macro_name = arg_string->getDataAt(0);
-        checkCanRead(macro_name);
-        return result_type->createColumnConst(input_rows_count, macros->getValue(macro_name));
-    }
-
-private:
-    /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
-    void checkCanRead(std::optional<std::string_view> macro_name) const
-    {
-        if (!can_read_all_macros && !(macro_name && macros->isPublic(*macro_name)))
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "Not enough privileges. To read a macro that is not in the server setting `public_macros`, "
-                "it's necessary to have the grant SELECT(macro, substitution) ON system.macros");
+        return result_type->createColumnConst(input_rows_count, macros->getValue(arg_string->getDataAt(0)));
     }
 };
 
@@ -127,7 +102,7 @@ Returns the value of a macro from the server configuration file.
 Macros are defined in the [`<macros>`](/reference/settings/server-settings/settings/other#macros) section of the configuration file and can be used to distinguish servers by convenient names even if they have complicated hostnames.
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
-Every user can read the macros listed in the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros) (by default `replica`, `shard` and `cluster`). The other macros require the `SELECT` privilege on `system.macros`, which shows them only to the users who have it.
+Requires the `SELECT` privilege on `system.macros`, just like reading that table.
 Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax = "getMacro(name)";

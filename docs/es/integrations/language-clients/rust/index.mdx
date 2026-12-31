@@ -39,12 +39,12 @@ Véase también: [la página de crates.io](https://crates.io/crates/clickhouse).
 
 ## Características de Cargo {#cargo-features}
 
-* `lz4` (habilitada de forma predeterminada) — habilita las variantes `Compression::Lz4` y `Compression::Lz4Hc(_)`. Si está habilitada, `Compression::Lz4` se usa de forma predeterminada para todas las consultas, excepto para `WATCH`.
+* `lz4` (habilitada de forma predeterminada) — habilita las variantes `Compression::Lz4` y `Compression::Lz4Hc(_)`. Si está habilitada, `Compression::Lz4` se usa de forma predeterminada para todas las consultas, excepto para `WATCH`, que solo es aceptada por versiones de ClickHouse anteriores a v26.9.
 * `native-tls` — admite URL con el esquema `HTTPS` mediante `hyper-tls`, que enlaza con OpenSSL.
 * `rustls-tls` — admite URL con el esquema `HTTPS` mediante `hyper-rustls`, que no enlaza con OpenSSL.
 * `inserter` — habilita `client.inserter()`.
 * `test-util` — agrega mocks. Consulta [el ejemplo](https://github.com/ClickHouse/clickhouse-rs/tree/main/examples/mock.rs). Úsalo solo en `dev-dependencies`.
-* `watch` — habilita la funcionalidad `client.watch`. Consulta la sección correspondiente para más detalles.
+* `watch` — habilita la funcionalidad `client.watch`. Emite una consulta `WATCH`, que se eliminó en ClickHouse v26.9 junto con `WINDOW VIEW`, por lo que solo funciona con servidores anteriores.
 * `uuid` — agrega `serde::uuid` para trabajar con el crate [uuid](https://docs.rs/uuid).
 * `time` — agrega `serde::time` para trabajar con el crate [time](https://docs.rs/time).
 
@@ -143,10 +143,10 @@ while let Some(row) = cursor.next().await? { .. }
 * Se pueden usar los prácticos métodos `fetch_one::<Row>()` y `fetch_all::<Row>()` para obtener la primera fila o todas las filas, respectivamente.
 * `sql::Identifier` se puede usar para vincular nombres de tablas.
 
-Nota: como toda la respuesta se envía en streaming, los cursores pueden devolver un error incluso después de producir algunas filas. Si esto ocurre en su caso de uso, puede probar `query(...).with_option("wait_end_of_query", "1")` para habilitar el búfer de respuesta en el Servidor. [Más detalles](/es/concepts/features/connect-to-clickhouse/protocols/http#response-buffering). La opción `buffer_size` también puede ser útil.
+Nota: como toda la respuesta se envía en streaming, los cursores pueden devolver un error incluso después de producir algunas filas. Si esto ocurre en su caso de uso, puede probar `query(...).with_option("wait_end_of_query", "1")` para habilitar el búfer de respuesta en el servidor. [Más detalles](/es/concepts/features/interfaces/http#response-buffering). La opción `buffer_size` también puede ser útil.
 
 <Warning>
-  Use `wait_end_of_query` con precaución al seleccionar filas, ya que puede aumentar el consumo de memoria en el Servidor y probablemente reduzca el rendimiento general.
+  Use `wait_end_of_query` con precaución al seleccionar filas, ya que puede aumentar el consumo de memoria en el servidor y probablemente reduzca el rendimiento general.
 </Warning>
 
 ### Insertar filas {#inserting-rows}
@@ -169,7 +169,7 @@ insert.end().await?;
 
 * Si no se llama a `end()`, el `INSERT` se cancela.
 * Las filas se envían progresivamente en flujo para distribuir la carga de red.
-* ClickHouse inserta lotes de forma atómica solo si todas las filas caben en la misma partición y su número es inferior a [`max_insert_block_size`](/es/reference/settings/session-settings/max-insert#max_insert_block_size).
+* ClickHouse inserta lotes de forma atómica solo si todas las filas caben en la misma partición y su número es inferior a [`max_insert_block_size`](/es/reference/settings/session-settings#max_insert_block_size).
 
 ### Async insert (agrupación por lotes del lado del servidor) {#async-insert-server-side-batching}
 
@@ -516,7 +516,7 @@ struct MyRow {
 
 ## Simulación {#mocking}
 
-El crate proporciona utilidades para simular el servidor de CH y probar consultas DDL, `SELECT`, `INSERT` y `WATCH`. Esta funcionalidad puede habilitarse con la feature `test-util`. Úsela **solo** como dependencia de desarrollo.
+El crate proporciona utilidades para simular el servidor de CH y probar consultas DDL, `SELECT`, `INSERT` y `WATCH` (`WATCH` solo es aceptada por versiones de ClickHouse anteriores a la v26.9). Esta funcionalidad puede habilitarse con la feature `test-util`. Úsela **solo** como dependencia de desarrollo.
 
 Consulte [el ejemplo](https://github.com/ClickHouse/clickhouse-rs/tree/main/examples/mock.rs).
 
@@ -561,6 +561,7 @@ struct EventLog {
 ## Limitaciones conocidas {#known-limitations}
 
 * Los tipos de datos `Variant`, `Dynamic` y `JSON` (nuevo) aún no se admiten.
+* El enlace de parámetros del lado del servidor aún no se admite; consulta [este issue](https://github.com/ClickHouse/clickhouse-rs/issues/142) para seguir su evolución.
 
 ## Contáctanos {#contact-us}
 
