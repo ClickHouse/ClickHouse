@@ -1,0 +1,13 @@
+The quorum is reached after the drop, before the replicas execute it
+UNKNOWN_STATUS_OF_INSERT
+last_part before the drop is executed: 1
+last_part after the drop is executed: 0
+r1: 0
+r2: 0
+The quorum is failed while the part is being fetched
+UNKNOWN_STATUS_OF_INSERT
+failed during the fetch: 1
+r2 has the part: 0
+r2: 0
+r1	42	after
+r2	42	after
