@@ -1,7 +1,7 @@
 ---
 title: "Delete service JWT provider"
 openapi: "/_specs/cloud-openapi.json DELETE /v1/organizations/{organizationId}/services/{serviceId}/jwtProviders/{jwtProviderName}"
-description: "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Removes a JWT authentication provider from the service. Tokens issued by the provider are no longer accepted.\n\nErrors:\n- 400: invalid provider name.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist, is not visible to the caller, or has no provider with this name."
+description: "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Removes a JWT authentication provider from the service. Tokens issued by the provider are no longer accepted.\n\nErrors:\n- 400: invalid provider name, or the service is on restricted-access BYOC infrastructure.\n- 401: missing, invalid, or disabled API key.\n- 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).\n- 404: service does not exist, is not visible to the caller, or has no provider with this name."
 tag: "Beta"
 ---
 
@@ -12,7 +12,7 @@ tag: "Beta"
 **This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Removes a JWT authentication provider from the service. Tokens issued by the provider are no longer accepted.
 
 Errors:
-- 400: invalid provider name.
+- 400: invalid provider name, or the service is on restricted-access BYOC infrastructure.
 - 401: missing, invalid, or disabled API key.
 - 403: caller lacks `control-plane:service:manage` on the service, or the organization does not have the JWT authentication providers feature (Enterprise tier).
 - 404: service does not exist, is not visible to the caller, or has no provider with this name.
