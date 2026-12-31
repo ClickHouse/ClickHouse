@@ -15,14 +15,14 @@ SET log_query_plans = 1;
 SELECT count() FROM numbers(10)
 SETTINGS log_query_plans_max_size = 1048576, log_comment = '05628_small' FORMAT Null;
 
--- A folded constant lands in the plan's `Output`, which no per-step cap covers, so this is the
--- shape that makes a plan large without the query itself looking large.
-SELECT repeat('0123456789', 100000) AS x FROM numbers(1)
+-- Folded constants land in the plan's `Output`. Each one is shorter than the cap on one pretty
+-- expression, but together they make the plan large.
+SELECT repeat('0123456789', 90) AS x0, repeat('0123456789', 91) AS x1, repeat('0123456789', 92) AS x2, repeat('0123456789', 93) AS x3, repeat('0123456789', 94) AS x4, repeat('0123456789', 95) AS x5, repeat('0123456789', 96) AS x6, repeat('0123456789', 97) AS x7, repeat('0123456789', 98) AS x8, repeat('0123456789', 99) AS x9 FROM numbers(1)
 SETTINGS log_query_plans_max_size = 4096, log_comment = '05628_over' FORMAT Null;
 
 -- The same query with the limit off is stored whole, which is what shows the row above was
 -- rejected for its size rather than for anything else about it.
-SELECT repeat('0123456789', 100000) AS x FROM numbers(1)
+SELECT repeat('0123456789', 90) AS x0, repeat('0123456789', 91) AS x1, repeat('0123456789', 92) AS x2, repeat('0123456789', 93) AS x3, repeat('0123456789', 94) AS x4, repeat('0123456789', 95) AS x5, repeat('0123456789', 96) AS x6, repeat('0123456789', 97) AS x7, repeat('0123456789', 98) AS x8, repeat('0123456789', 99) AS x9 FROM numbers(1)
 SETTINGS log_query_plans_max_size = 0, log_comment = '05628_unlimited' FORMAT Null;
 
 SET log_query_plans = 0;

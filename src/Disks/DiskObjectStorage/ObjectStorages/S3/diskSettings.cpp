@@ -28,7 +28,7 @@
 #include <IO/S3Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #include <Disks/DiskLocal.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Logger.h>
 
 namespace DB
@@ -103,17 +103,18 @@ std::unique_ptr<S3::Client> getClient(
     std::optional<std::string> opt_disk_name,
     std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback,
     bool is_loading_from_existing_metadata,
-    bool force_anonymous_load_fallback)
+    bool force_anonymous_load_fallback,
+    bool is_replayed_definition)
 
 {
     auto url = S3::URI(endpoint, false, true, settings.auth_settings[S3AuthSetting::uri_style]);
     if (!url.key.ends_with('/'))
         url.key.push_back('/');
-    return getClient(url, settings, context, for_disk_s3, opt_disk_name, refresh_credentials_callback, is_loading_from_existing_metadata, force_anonymous_load_fallback);
+    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(refresh_credentials_callback), is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
 }
 
 std::unique_ptr<S3::Client>
-getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback)
+getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, bool for_disk_s3, std::optional<std::string> opt_disk_name, std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>> refresh_credentials_callback, bool is_loading_from_existing_metadata, bool force_anonymous_load_fallback, bool is_replayed_definition)
 {
     const auto & auth_settings = settings.auth_settings;
     const auto & server_settings = context->getGlobalContext()->getServerSettings();
@@ -161,7 +162,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         /* s3_slow_all_threads_after_retryable_error = */ false,
         enable_s3_requests_logging,
         for_disk_s3 ? HTTPConnectionGroupType::DISK : HTTPConnectionGroupType::STORAGE,
-        opt_disk_name,
+        std::move(opt_disk_name),
         request_settings.request_throttler,
         url.uri.getScheme());
 
@@ -212,6 +213,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// Non-disk S3 access (table functions, S3/S3Queue engines, DataLake reads) is user SQL and must not use
     /// server credentials. Server disks may; user dynamic S3 disks are handled earlier in getDiskConfigurationFromAST.
     credentials_configuration.forbid_implicit_credentials = !for_disk_s3 && context->shouldRestrictUserQueryS3Credentials();
+    credentials_configuration.use_server_web_identity = auth_settings.use_server_web_identity;
 
     /// A Google credential counts as explicit below only when the query, a named collection or a BigLake catalog supplied
     /// it (see `S3AuthSettings::google_credentials_explicit`). One merged from the server `<s3>`/endpoint config, e.g.
@@ -268,6 +270,8 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         && (credentials_configuration.no_sign_request || credentials_configuration.anonymous_fallback_for_server_credentials)
         && is_loading_from_existing_metadata)
     {
+        /// Not sent, but still checked on every request: the requests of a stored definition with a forbidden header are refused.
+        client_configuration.headers_to_check.assign(headers.begin(), headers.end());
         headers.clear();
         server_side_encryption_customer_key_base64.clear();
         server_side_encryption_kms_config = {};
@@ -304,14 +308,22 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         }
     }
 
-    context->getHTTPHeaderFilter().checkHeaders(headers);
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: the client refuses its requests.
+    if (!is_replayed_definition)
+        context->getHTTPHeaderFilter().checkHeaders(headers);
+    client_configuration.headers_to_check.insert(client_configuration.headers_to_check.end(), headers.begin(), headers.end());
 
     /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
     if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
     {
         HTTPHeaderEntries gcp_oauth_headers{{"Authorization", "Bearer"}};
-        context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);
+        if (!is_replayed_definition)
+            context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);
+        client_configuration.headers_to_check.push_back(gcp_oauth_headers.front());
     }
+
+    if (!client_configuration.headers_to_check.empty())
+        client_configuration.http_header_filter = &context->getHTTPHeaderFilter();
 
     auto shared_cache = S3::ClientCacheRegistry::instance().getOrCreateCacheForKey(url.endpoint, url.bucket);
 

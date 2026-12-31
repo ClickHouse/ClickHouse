@@ -7,8 +7,9 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Interpreters/SecretArgumentsSpec.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <Databases/LoadingStrictnessLevel.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/PartitionCommands.h>
@@ -20,6 +21,7 @@
 #include <optional>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
+#include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
 
 namespace DB
@@ -93,12 +95,21 @@ public:
     using Paths = std::vector<Path>;
 
     /// Initialize configuration from either AST or NamedCollection.
+    /// `mode` distinguishes a fresh `CREATE TABLE` from `ATTACH`/server-startup paths; some
+    /// validations (for example the data lake `compression_method` rejection) only apply
+    /// when the user supplies a fresh definition, i.e. `mode == LoadingStrictnessLevel::CREATE`.
+    /// Every other mode replays a definition that was already accepted when the table was
+    /// created - `ATTACH`/`FORCE_ATTACH`/`FORCE_RESTORE`, and `SECONDARY_CREATE` (`RESTORE TABLE`
+    /// and `DatabaseReplicated::recoverLostReplica`) - and skips the validation, so old persisted
+    /// metadata still loads after an upgrade.
     static void initialize(
         StorageObjectStorageConfiguration & configuration_to_initialize,
         ASTs & engine_args,
         ContextPtr local_context,
         bool with_table_structure,
-        const StorageID * table_id = nullptr);
+        const StorageID * table_id = nullptr,
+        LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE,
+        bool is_restore_from_backup = false);
 
     /// Storage type: s3, hdfs, azure, local.
     [[nodiscard]] virtual ObjectStorageType getType() const = 0;
@@ -116,12 +127,12 @@ public:
     [[nodiscard]] virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    [[nodiscard]] virtual std::string_view getRawURI() const = 0;
+    /// The URI that source grant filters are matched against; empty when only the whole-source grant applies.
+    [[nodiscard]] virtual String getRawURI() const = 0;
 
     /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
-    /// write to a path computed at write time is checked against the same filtered grants. It returns an empty string
-    /// when the raw URI does not end with the raw path, and then only an unfiltered grant allows the write.
+    /// write to a path computed at write time is checked against the same filtered grants. An empty string means that
+    /// only an unfiltered grant allows the write, e.g. when the raw URI does not end with the raw path.
     [[nodiscard]] virtual String getURIForAccessCheck(const String & write_path) const;
 
     [[nodiscard]] const Path & getPathForRead() const;
@@ -164,14 +175,26 @@ public:
     [[nodiscard]] virtual std::string getPathInArchive() const;
 
     virtual void check(ContextPtr context);
+    /// Throws if `http_forbid_headers` forbids a header of the definition or of its client.
+    virtual void checkHeaders(ContextPtr /* context */, IObjectStorage & /* object_storage */) const {}
     virtual void validateNamespace(const String & /* name */) const {}
 
     virtual ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, CredentialsConfigurationCallback refresh_credentials_callback) = 0;
     [[nodiscard]] virtual bool isStaticConfiguration() const { return true; }
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
+
+    /// True if the URL had user information, which was ignored (only S3 URLs). `initialize` rejects it in a new definition.
+    [[nodiscard]] virtual bool isURLUserInfoIgnored() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
     [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
+
+    /// Data file formats a data lake engine can actually read back. A data lake stores its data
+    /// files in one of a few columnar/row formats named by the table format's own specification;
+    /// anything else either corrupts the table on write or is silently misread, because the
+    /// readers never consult the file extension to decide how to parse a data file.
+    /// Empty means "no restriction" - that is the case for the plain object storage engines.
+    [[nodiscard]] virtual Strings getSupportedDataLakeFormats() const { return {}; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
 
@@ -251,6 +274,10 @@ public:
 
     /// Request settings given as explicit arguments, which `update` keeps over the server config.
     virtual std::map<String, String> getExplicitRequestSettings() const { return {}; }
+
+    /// The settings that the other nodes of a cluster must use when they read this storage for the query of the initiator,
+    /// whatever the settings of that query are. They are put into the `SETTINGS` clause of the query that is sent to them.
+    virtual SettingsChanges getSettingsToForceOnClusterNodes() const { return {}; }
     virtual void lazyInitializeIfNeeded(ObjectStoragePtr object_storage, ContextPtr local_context);
 
     /// For a table created on top of a server disk: the config section of the disk that holds the
@@ -436,6 +463,14 @@ public:
 
     String format = "auto";
     String compression_method = "auto";
+    /// Set by the parsing paths when the user explicitly supplied a
+    /// `compression_method` argument (positional, key-value, or a named-collection
+    /// `compression_method`/`compression` key), even if the value is `auto`. Used by `initialize`
+    /// to reject a real codec (anything but `auto`, `none` or an empty string) on data lake
+    /// engines at CREATE time while still letting ATTACH/RESTORE of existing tables succeed.
+    bool compression_method_user_provided = false;
+    /// See `StorageParsedArguments::ignored_compression_argument`.
+    String ignored_compression_argument;
     String structure = "auto";
     PartitionStrategyFactory::StrategyType partition_strategy_type = PartitionStrategyFactory::StrategyType::NONE;
     /// Tracks whether `partition_strategy` was explicitly provided in the engine arguments or a named collection.
@@ -461,13 +496,26 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
+    /// Set when the object storage is made for a table: a table engine, or `CREATE TABLE ... AS f(...)`.
+    /// Unlike the one of a table function that a query calls, it is used by other sessions and is made again
+    /// when the table is loaded, so what a query may choose only for itself must not be taken from the session
+    /// that happens to make it (see `StorageSFTPConfiguration::createObjectStorage`).
+    bool belongs_to_table = false;
+
     /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
-    /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
-    /// exempts no other check.
+    /// and unknown HDFS and Local named collection overrides are then accepted, and a forbidden S3 header does not stop
+    /// the load. Unlike `is_replayed_definition`, it exempts no other check.
     bool arguments_from_stored_definition = false;
+
+    /// Whether the storage loads with its format unresolved when it cannot be detected: only a stored definition that is loaded.
+    /// The other builds from a replayed definition are retried when they fail: a new definition on a secondary replica
+    /// (see `isReplayedNewTableDefinition`), and a table function that `StorageTableFunctionProxy` builds on first use.
+    bool may_keep_format_unresolved = false;
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
+    /// The named collection, with the overrides of the engine arguments.
+    std::shared_ptr<const NamedCollection> named_collection;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not

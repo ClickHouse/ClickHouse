@@ -15,15 +15,10 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
-#include <Poco/SharedPtr.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -148,21 +143,23 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
+    /// Commit requests for `namespace.commit_table` that asked the catalog to vend storage credentials.
+    std::atomic<size_t> commits_with_access_delegation{0};
     /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
     std::mutex uri_override_mutex;
     std::vector<std::string> uri_override_requests;
 };
 
-void writeJSON(Poco::Net::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
+void writeJSON(DB::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
 {
     response.setStatus(status);
     response.setContentType("application/json");
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 void writeError(
-    Poco::Net::HTTPServerResponse & response,
+    DB::HTTPServerResponse & response,
     Poco::Net::HTTPResponse::HTTPStatus status,
     const std::string & body,
     const std::string & content_type = "application/json")
@@ -170,7 +167,7 @@ void writeError(
     response.setStatus(status);
     response.setContentType(content_type);
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 std::string getRawPath(const std::string & uri)
@@ -192,7 +189,7 @@ constexpr auto PROXY_HTML_BODY = "<html><head><title>404 Not Found</title></head
 constexpr auto NOT_AUTHORIZED_BODY = R"({"error":{"message":"The access token has expired","type":"NotAuthorizedException","code":401}})";
 constexpr auto SERVER_ERROR_BODY = R"({"error":{"message":"Internal error","type":"ServerError","code":500}})";
 
-class RestCatalogRequestHandler final : public Poco::Net::HTTPRequestHandler
+class RestCatalogRequestHandler final : public DB::HTTPRequestHandler
 {
 public:
     RestCatalogRequestHandler(
@@ -204,7 +201,7 @@ public:
     {
     }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         Poco::URI uri(request.getURI());
         const auto path = getRawPath(request.getURI());
@@ -212,7 +209,7 @@ public:
 
         if (shape == CatalogShape::UriOverride)
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             if (path == "/branch/v1/config")
             {
                 writeJSON(
@@ -239,7 +236,7 @@ public:
         /// Entra ID style token endpoint for the OneLake refresh-token flow.
         if (path == "/token")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (request_body.contains("refresh_token=expired-refresh"))
             {
@@ -272,7 +269,7 @@ public:
 
         if (path == "/v1/oauth/tokens")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (shape == CatalogShape::OAuthTokenRejected)
             {
@@ -473,9 +470,11 @@ public:
 
         if (path == "/v1/namespaces/namespace/tables/commit_table" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST)
         {
-            std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            std::string request_body = DB::readRequestBody(request);
             if (counters)
             {
+                if (request.has("X-Iceberg-Access-Delegation"))
+                    ++counters->commits_with_access_delegation;
                 std::lock_guard lock(counters->commit_bodies_mutex);
                 counters->commit_bodies.push_back(std::move(request_body));
             }
@@ -558,7 +557,7 @@ private:
     RequestCounters * counters;
 };
 
-class RestCatalogRequestHandlerFactory final : public Poco::Net::HTTPRequestHandlerFactory
+class RestCatalogRequestHandlerFactory final : public DB::HTTPRequestHandlerFactory
 {
 public:
     RestCatalogRequestHandlerFactory(
@@ -570,9 +569,9 @@ public:
     {
     }
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new RestCatalogRequestHandler(shape, token_expires_in_seconds, token_requests, counters);
+        return std::make_unique<RestCatalogRequestHandler>(shape, token_expires_in_seconds, token_requests, counters);
     }
 
 private:
@@ -588,7 +587,7 @@ public:
     explicit RestCatalogTestServer(
         CatalogShape shape, int token_expires_in_seconds = DEFAULT_TOKEN_EXPIRES_IN_SECONDS, RequestCounters * counters = nullptr)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(Poco::Net::SocketAddress("127.0.0.1", 0)))
-        , handler_factory(new RestCatalogRequestHandlerFactory(shape, token_expires_in_seconds, token_requests, counters))
+        , handler_factory(std::make_shared<RestCatalogRequestHandlerFactory>(shape, token_expires_in_seconds, token_requests, counters))
         , server_params(new Poco::Net::HTTPServerParams())
     {
         server_params->setKeepAlive(false);
@@ -614,7 +613,7 @@ public:
 private:
     std::atomic<size_t> token_requests{0};
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<RestCatalogRequestHandlerFactory> handler_factory;
+    std::shared_ptr<RestCatalogRequestHandlerFactory> handler_factory;
     Poco::AutoPtr<Poco::Net::HTTPServerParams> server_params;
     std::unique_ptr<DB::TestHTTPServer> server;
 };
@@ -1030,6 +1029,32 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
 
     std::lock_guard lock(counters.commit_bodies_mutex);
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+TEST(RestCatalog, CommitRequestsVendedCredentialsOnlyWhenEnabled)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto commit = [&]
+    {
+        EXPECT_TRUE(catalog->updateMetadata(
+            "namespace", "commit_table", /* new_metadata_path */ "", /* base_catalog_metadata_location */ "",
+            Poco::JSON::Parser().parse(R"({"snapshot-id": 2})").extract<Poco::JSON::Object::Ptr>(), /* new_metadata */ nullptr));
+    };
+
+    commit();
+    EXPECT_EQ(counters.commits_with_access_delegation.load(), 1u);
+
+    catalog->setVendedCredentials(false);
+    commit();
+    EXPECT_EQ(counters.commits_with_access_delegation.load(), 1u);
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    EXPECT_EQ(counters.commit_bodies.size(), 2u);
 }
 
 /// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a

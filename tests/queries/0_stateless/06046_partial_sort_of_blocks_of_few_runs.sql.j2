@@ -1,3 +1,5 @@
+-- Tags: no-msan
+-- no-msan: it takes over 3 minutes in the CI MSan job; 06324_partial_sort_of_nearly_sorted_blocks_and_few_runs runs a part of it under MSan
 -- `ORDER BY ... LIMIT` sorts a part of every block. A block of a few long sorted runs, ascending or descending ones,
 -- is sorted by merging the runs, if a quarter of the block or more is requested, and the merges stop at the limit.
 -- The test has blocks of this kind and blocks that are close to it: more runs than are merged, runs of very different

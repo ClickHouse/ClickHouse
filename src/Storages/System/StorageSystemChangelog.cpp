@@ -2,6 +2,7 @@
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/IColumn.h>
+#include <Common/Exception.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
@@ -15,6 +16,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 ColumnsDescription StorageSystemChangelog::getColumnsDescription()
 {
@@ -60,19 +66,35 @@ Array splitNames(std::string_view list)
 
 void StorageSystemChangelog::fillData(MutableColumns & res_columns, ContextPtr, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
+    const char * strings = auto_changelog_strings;
+    const char * strings_end = auto_changelog_strings + auto_changelog_strings_size;
+    auto next_string = [&]
+    {
+        if (strings >= strings_end)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The changelog has fewer strings than entries need");
+        std::string_view string(strings);
+        strings += string.size() + 1;
+        return string;
+    };
+
     for (size_t i = 0; i < auto_changelog_size; ++i)
     {
         const auto & entry = auto_changelog[i];
+        std::string_view category = next_string();
+        std::string_view description = next_string();
+        std::string_view pull_requests_list = next_string();
+        std::string_view authors = next_string();
+        std::string_view merged_by = next_string();
 
         res_columns[0]->insert(Tuple{entry.version_major, entry.version_minor, entry.version_patch});
         res_columns[1]->insert(entry.release_date_day_num);
         res_columns[2]->insert(entry.is_lts);
-        res_columns[3]->insert(String(entry.category));
-        res_columns[4]->insert(String(entry.description));
+        res_columns[3]->insert(String(category));
+        res_columns[4]->insert(String(description));
 
         Array pull_requests;
         {
-            std::string_view list(entry.pull_requests);
+            std::string_view list = pull_requests_list;
             while (!list.empty())
             {
                 size_t comma = list.find(',');
@@ -85,9 +107,12 @@ void StorageSystemChangelog::fillData(MutableColumns & res_columns, ContextPtr, 
         }
         res_columns[5]->insert(pull_requests);
 
-        res_columns[6]->insert(splitNames(entry.authors));
-        res_columns[7]->insert(splitNames(entry.merged_by));
+        res_columns[6]->insert(splitNames(authors));
+        res_columns[7]->insert(splitNames(merged_by));
     }
+
+    if (strings != strings_end)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The changelog has more strings than entries need");
 }
 
 }

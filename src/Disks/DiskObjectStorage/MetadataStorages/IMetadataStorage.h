@@ -43,6 +43,10 @@ public:
     virtual void commit(const TransactionCommitOptionsVariant & options) = 0;
     virtual TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) = 0;
 
+    /// Request that every metadata file this transaction writes is fsync'ed once written.
+    /// Default is a no-op for metadata not backed by a syncable local file.
+    virtual void setSyncMetadata(bool /* sync */) {}
+
     /// General purpose methods
 
     /// Write metadata string to file
@@ -180,6 +184,10 @@ public:
     [[nodiscard]] virtual const std::string & getPath() const = 0;
 
     [[nodiscard]] virtual MetadataStorageType getType() const = 0;
+
+    /// fsync the already-committed metadata file for `path`. Throws if it does not exist: callers
+    /// reach this only after the metadata was written. Default no-op where there is no local file.
+    virtual void syncMetadataFile(const std::string & /* path */) {}
 
     [[nodiscard]] virtual std::string getZooKeeperName() const { return ""; }
     [[nodiscard]] virtual std::string getZooKeeperPath() const { return ""; }
@@ -324,6 +332,11 @@ public:
     {
         return false;
     }
+
+    /// Whether this process publishes a snapshot of the whole metadata of the disk to the object storage for the readers of
+    /// the disk (see `metadata_snapshot_enabled` of `plain_rewritable`). The publication is not coordinated with other
+    /// processes that write to the same disk.
+    [[nodiscard]] virtual bool writesMetadataSnapshot() const { return false; }
 
     /// Whether a hard link created by `createHardLink` really shares the blob between the two files,
     /// instead of copying it. The write-once (`plain`) metadata cannot represent hard links at all,
