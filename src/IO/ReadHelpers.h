@@ -2348,8 +2348,7 @@ void skipToNextLineOrEOF(ReadBuffer & buf);
 /// A comment start split between buffers is recognized only for `PeekableReadBuffer`, as for the BOM above.
 bool skipSQLCommentIfExists(ReadBuffer & buf);
 
-/// Skip whitespace and SQL comments.
-/// Used so that trailing comments after the last row in VALUES format do not cause parse errors.
+/// Skip whitespace and SQL comments. Used so that trailing comments after the last row in VALUES format do not cause parse errors.
 void skipWhitespaceAndSQLComments(ReadBuffer & buf);
 
 /// Skip to next character after next \r. If no \r in stream, skip to end.

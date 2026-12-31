@@ -115,7 +115,6 @@ NO_INLINE char * findFarRowSymbol(char * pos, char * end)
     static constexpr UInt8x16 symbol_by_lower_half = {'`', 0, '"', '#', '$', 0, 0, '\'', '(', ')', 0, 0, '\\', 0, 0, '/'};
     static constexpr size_t block_size = sizeof(UInt8x16);
 
-    /// `>`, because the byte after the block is read too.
     for (; end - pos > static_cast<ptrdiff_t>(block_size); pos += block_size)
     {
         UInt8x16 block;
@@ -145,7 +144,6 @@ NO_INLINE char * findFarRowSymbol(char * pos, char * end)
 
 char * findRowSymbol(char * pos, char * end)
 {
-    /// In short rows it is one of the next characters, and then this is faster than the vectorized search.
     if (end - pos > 4)
     {
         for (size_t i = 0; i < 4; ++i, ++pos)
@@ -210,7 +208,6 @@ void skipToClosing(ReadBuffer & buf, std::string_view closing, int * balance)
 }
 
 /// `$word$` starts a heredoc if it is closed in the same row, otherwise it is a part of an identifier.
-/// The end of the row is what we look for, so both are followed until one of them ends.
 void skipHeredocOrIdentifier(ReadBuffer & buf, bool in_identifier, int & balance)
 {
     if (in_identifier)
