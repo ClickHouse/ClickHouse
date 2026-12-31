@@ -46,6 +46,11 @@ definitions read: 9
 definitions read: 9
 dict
 definitions read: 9
+-- RENAME DATABASE checks all tables
+(HAVE_DEPENDENT_OBJECTS)
+definitions read: 9
+6
+definitions read: 9
 -- a permanently detached table
 definitions read: 0
 t	1	1
@@ -53,6 +58,11 @@ definitions read: 1
 -- a failed load is tried again
 0
 definitions read: 2
+-- the error of a failed load does not quote the definition
+(UNKNOWN_TYPE)
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 1
+0
 -- a table that cannot be loaded can be detached
 7
 definitions read: 10
@@ -68,6 +78,11 @@ definitions read: 0
 (SYNTAX_ERROR)
 (ASYNC_LOAD_WAIT_FAILED)
 definitions read: 1
+0
+(SYNTAX_ERROR)
+(ASYNC_LOAD_WAIT_FAILED)
+definitions read: 3
+0
 0
 definitions read: 0
 0

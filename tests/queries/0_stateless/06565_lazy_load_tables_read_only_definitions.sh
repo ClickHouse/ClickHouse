@@ -74,6 +74,14 @@ echo '-- all tables'
 reader "SELECT uniqExact(table) FROM system.columns WHERE database = 'db'"
 reader "SELECT name FROM system.dictionaries WHERE database = 'db'"
 
+echo '-- RENAME DATABASE checks all tables'
+reader "RENAME DATABASE db TO db2"
+reader "
+SET check_table_dependencies = 0;
+RENAME DATABASE db TO db2;
+SELECT sum(x) FROM db2.t;
+RENAME DATABASE db2 TO db"
+
 echo '-- a permanently detached table'
 writer "DETACH TABLE db.t PERMANENTLY"
 reader "SHOW TABLES FROM db LIKE 't'"
@@ -95,6 +103,11 @@ SELECT count() FROM db.dst; -- { serverError ASYNC_LOAD_WAIT_FAILED }
 SELECT * FROM file('${work_dir}/dst.saved', RawBLOB) INTO OUTFILE '${dst_sql}' TRUNCATE FORMAT RawBLOB;
 SELECT count() FROM db.dst"
 
+echo '-- the error of a failed load does not quote the definition'
+use_unknown_type_in_dst
+reader "SELECT count() FROM db.dst"
+grep -c 'ENGINE' "${work_dir}/stderr"
+
 echo '-- a table that cannot be loaded can be detached'
 use_unknown_type_in_dst
 reader "
@@ -113,6 +126,9 @@ echo '-- a broken definition'
 echo garbage > "${dst_sql}"
 reader "SELECT 1"
 reader "SELECT * FROM db.dst"
+grep -c 'garbage' "${work_dir}/stderr"
+reader "DETACH TABLE db.dst"
+grep -c 'garbage' "${work_dir}/stderr"
 reader "DETACH DATABASE db; SELECT count() FROM system.databases WHERE name = 'db'"
 # It reads the definition of the permanently detached table.
 reader "DROP DATABASE db; SELECT count() FROM system.databases WHERE name = 'db'"

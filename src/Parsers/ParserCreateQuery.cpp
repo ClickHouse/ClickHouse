@@ -2142,10 +2142,10 @@ Applies to database engines that store table metadata on disk (e.g. `Atomic`, `O
 **Databases on a read-only disk:** Since version 27.1, if the metadata disk of the database is read-only, table names are taken from the directory listing. The definition of a table is read when the table is first accessed.
 
 - `SHOW TABLES`, autocomplete, and shutdown do not read definitions.
-- Queries about all tables, such as `SELECT * FROM system.tables`, read all definitions. An `INSERT` into a table of the database also does, to find the materialized views of the table.
+- Queries about all tables, such as `SELECT * FROM system.tables`, read all definitions. An `INSERT` into a table of the database also does, to find the materialized views of the table. `RENAME DATABASE` also reads all definitions, to check that every table allows it.
 - Views, dictionaries, and streaming tables start at their first access. Until then, a materialized view does not receive rows inserted into a table of another database.
-- An invalid definition is reported when the table is accessed, not when the database is attached.
-- Dependency checks of `DROP` and `RENAME` know only the definitions that were read.
+- An invalid definition is reported when the table is accessed, not when the database is attached. The error names the metadata file and does not quote it.
+- Dependency checks of `DROP` and `RENAME TABLE` know only the definitions that were read.
 
 **Limitations:**
 

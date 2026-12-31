@@ -286,8 +286,9 @@ ASTPtr DatabaseAtomic::tryGetCreateQueryOfTableFailedToLoad(const String & name)
             return nullptr;
     }
 
-    auto create_query = getCreateQueryFromMetadata(name, /*throw_on_error*/ true);
-    chassert(create_query->as<const ASTCreateQuery &>().uuid != UUIDHelpers::Nil);
+    /// The caller has not checked the access rights yet, and a syntax error quotes the definition.
+    auto create_query = getCreateQueryFromMetadata(name, /*throw_on_error*/ !on_demand);
+    chassert(!create_query || create_query->as<const ASTCreateQuery &>().uuid != UUIDHelpers::Nil);
     return create_query;
 }
 
@@ -300,7 +301,7 @@ void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String 
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table {}.{} doesn't exist", backQuote(getDatabaseName()), backQuote(table_name));
 
     StorageID table_id(getDatabaseName(), table_name, create_query->as<const ASTCreateQuery &>().uuid);
-    chassert(DatabaseCatalog::instance().hasUUIDMapping(table_id.uuid));
+    chassert(readsDefinitionsOnDemand() || DatabaseCatalog::instance().hasUUIDMapping(table_id.uuid));
 
     String table_metadata_path = getObjectMetadataPath(table_name);
     String table_metadata_path_drop = DatabaseCatalog::instance().getPathForDroppedMetadata(table_id);

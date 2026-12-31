@@ -82,6 +82,7 @@ namespace ErrorCodes
     extern const int ASYNC_LOAD_CANCELED;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int SYNTAX_ERROR;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_DATABASE_ENGINE;
@@ -555,6 +556,13 @@ void DatabaseOrdinary::parseTableMetadata(
     }
     catch (Exception & e)
     {
+        /// If definitions are read on demand, any query can start the load, also one of a user who may not see the definition,
+        /// so the errors must not quote it.
+        if (e.code() == ErrorCodes::SYNTAX_ERROR && readsDefinitionsOnDemand())
+        {
+            tryLogCurrentException(log);
+            throw Exception(ErrorCodes::SYNTAX_ERROR, "Cannot parse definition from metadata file {}", full_path.string());
+        }
         e.addMessage("Cannot parse definition from metadata file " + full_path.string());
         throw;
     }
@@ -693,6 +701,14 @@ void DatabaseOrdinary::loadTableFromMetadata(
 
     LOG_TRACE(log, "Loading table {}", name.getFullName());
 
+    auto get_error_message = [&]
+    {
+        String message = "Cannot attach table " + backQuote(name.database) + "." + backQuote(query.getTable()) + " from metadata file " + file_path;
+        if (!readsDefinitionsOnDemand())
+            message += " from query " + query.formatForErrorMessage();
+        return message;
+    };
+
     constexpr size_t max_tries = 3;
     size_t tries = 0;
     time_t sleep_time = 1;
@@ -713,9 +729,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
         }
         catch (Coordination::Exception & e)
         {
-            e.addMessage(
-                "Cannot attach table " + backQuote(name.database) + "." + backQuote(query.getTable()) + " from metadata file " + file_path
-                + " from query " + query.formatForErrorMessage());
+            e.addMessage(get_error_message());
 
             if (!Coordination::isHardwareError(e.code))
                 throw;
@@ -728,9 +742,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
         }
         catch (Exception & e)
         {
-            e.addMessage(
-                "Cannot attach table " + backQuote(name.database) + "." + backQuote(query.getTable()) + " from metadata file " + file_path
-                + " from query " + query.formatForErrorMessage());
+            e.addMessage(get_error_message());
             throw;
         }
     }
