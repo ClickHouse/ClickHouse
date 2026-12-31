@@ -39,7 +39,7 @@ FractionalLimitTransform::FractionalLimitTransform(
     UInt64 offset_,
     size_t num_streams,
     bool with_ties_,
-    SortDescription limit_with_ties_sort_description_)
+    PositionalSortDescription limit_with_ties_sort_description_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit_fraction(limit_fraction_)
     , offset_fraction(offset_fraction_)
@@ -73,12 +73,11 @@ FractionalLimitTransform::FractionalLimitTransform(
 
     for (auto & desc : limit_with_ties_sort_description_)
     {
-        size_t position = header_->getPositionByName(desc.column_name);
         /// A constant column has the same value in every row, so it never ends a run of ties.
-        const auto & column = header_->getByPosition(position).column;
+        const auto & column = header_->getByPosition(desc.column_number).column;
         if (column && isColumnConst(*column))
             continue;
-        sort_key_positions.push_back(position);
+        sort_key_positions.push_back(desc.column_number);
         limit_with_ties_sort_description.push_back(std::move(desc));
     }
 }
