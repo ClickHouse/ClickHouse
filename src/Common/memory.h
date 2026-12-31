@@ -52,7 +52,7 @@ inline ALWAYS_INLINE size_t alignUp(size_t size, size_t align) noexcept
 /// `flags` argument of the jemalloc `*allocx` functions for an optional `operator new` alignment.
 template <std::same_as<std::align_val_t>... TAlign>
 requires DB::OptionalArgument<TAlign...>
-inline ALWAYS_INLINE int jemallocFlags(TAlign... align [[maybe_unused]]) noexcept
+inline ALWAYS_INLINE int jemallocFlags(TAlign... align) noexcept
 {
     if constexpr (sizeof...(TAlign) == 1)
         return MALLOCX_ALIGN(alignToSizeT(align...));

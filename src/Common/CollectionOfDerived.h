@@ -108,7 +108,8 @@ public:
         auto it = records.begin();
         while (it != records.end())
         {
-            auto start_range = it++;
+            auto start_range = it;
+            ++it;
             for (; it != records.end() && start_range->type_idx == it->type_idx; ++it)
             {
                 /// merged state is stored in start_range

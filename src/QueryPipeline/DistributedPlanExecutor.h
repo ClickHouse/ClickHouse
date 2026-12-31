@@ -193,6 +193,8 @@ public:
 
 private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
+    /// Starts the stages that merge the runtime filters built in `producer`, and the next levels of their merge trees.
+    void startFilterStagesReadingFrom(const String & producer, UnorderedSetWithMemoryTracking<String> & executed_stages);
 
 protected:
     DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_);
@@ -320,6 +322,7 @@ struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
 
 struct ExchangeDescription;
+class DistributedExecutionFormatsVersion;
 
 /// `execute_locally` must be the value the plan was built with, not a fresh read of
 /// `distributed_plan_execute_locally`: an ambient read can disagree with the plan and pick a
@@ -331,6 +334,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
+    const DistributedExecutionFormatsVersion & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation);
