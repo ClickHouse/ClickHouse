@@ -34,6 +34,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
 /** Aggregate function combinator -Sparkbar applies another aggregate function independently
@@ -263,9 +264,19 @@ private:
         for (size_t i = 0; i < conditions.num_array_arguments; ++i)
             element_columns[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
-        /// `-Array` checks that the arrays of a row have the same sizes, so the offsets of the first one are used.
+        /// The rows are routed before `-Array` checks that the arrays of a row have the same sizes,
+        /// so check it here before reading the elements with the offsets of the first array.
         const auto & offsets = assert_cast<const ColumnArray &>(*columns[0]).getOffsets();
-        for (size_t i = offsets[static_cast<ssize_t>(row_num) - 1]; i < offsets[row_num]; ++i)
+        const size_t begin = offsets[static_cast<ssize_t>(row_num) - 1];
+        const size_t end = offsets[row_num];
+        for (size_t i = 1; i < conditions.num_array_arguments; ++i)
+        {
+            const auto & ith_offsets = assert_cast<const ColumnArray &>(*columns[i]).getOffsets();
+            if (ith_offsets[row_num] != end || ith_offsets[static_cast<ssize_t>(row_num) - 1] != begin)
+                throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Arrays passed to aggregate function -Array combinator have different sizes");
+        }
+
+        for (size_t i = begin; i < end; ++i)
             if (passesConditions(*conditions.array_elements, element_columns, i))
                 return true;
         return false;
