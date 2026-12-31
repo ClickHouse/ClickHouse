@@ -7,6 +7,8 @@
 #include <IO/Operators.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <base/scope_guard.h>
+#include <Common/assert_cast.h>
 
 namespace DB
 {
@@ -67,7 +69,7 @@ TemplateRowInputFormat::TemplateRowInputFormat(SharedHeader header_, std::unique
                                                FormatSettings settings_, bool ignore_spaces_,
                                                ParsedTemplateFormatString format_, ParsedTemplateFormatString row_format_,
                                                std::string row_between_delimiter_)
-    : RowInputFormatWithDiagnosticInfo(header_, *buf_, params_), buf(std::move(buf_)), data_types(header_->getDataTypes()),
+    : RowInputFormatWithDiagnosticInfo(header_, *buf_, params_), owned_buf(std::move(buf_)), buf(owned_buf.get()), data_types(header_->getDataTypes()),
       settings(std::move(settings_)), ignore_spaces(ignore_spaces_),
       format(std::move(format_)), row_format(std::move(row_format_)),
       default_csv_delimiter(settings.csv.delimiter), row_between_delimiter(std::move(row_between_delimiter_)),
@@ -172,8 +174,12 @@ bool TemplateRowInputFormat::deserializeField(const DataTypePtr & type,
     }
 }
 
-bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out)
+bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number)
 {
+    /// `deserializeField` changes the CSV delimiters, and the next skipped CSV field uses them.
+    FormatSettings::CSV csv_settings = settings.csv;
+    SCOPE_EXIT(settings.csv = std::move(csv_settings));
+
     out << "Suffix does not match: ";
     size_t last_successfully_parsed_idx = format_reader->getFormatDataIdx() + 1;
     auto * const row_begin_pos = buf->position();
@@ -205,7 +211,8 @@ bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & col
 
     out << "\nUsing format string (from format_schema_rows): " << row_format.dump() << "\n";
     out << "\nTrying to parse next row, because suffix does not match:\n";
-    if (likely(getRowNum() != 0) && !parseDelimiterWithDiagnosticInfo(out, *buf, row_between_delimiter, "delimiter between rows", ignore_spaces))
+    /// Template has no header, so the delimiter is expected only from row 2 on.
+    if (likely(row_number != 1) && !parseDelimiterWithDiagnosticInfo(out, *buf, row_between_delimiter, "delimiter between rows", ignore_spaces))
         return false;
 
     for (size_t i = 0; i < row_format.columnsCount(); ++i)
@@ -303,14 +310,23 @@ void TemplateRowInputFormat::resetParser()
 
 void TemplateRowInputFormat::setReadBuffer(ReadBuffer & in_)
 {
-    buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    owned_buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    buf = owned_buf.get();
     setReadBufferWithoutBOMWrapping(*buf);
     format_reader->setReadBuffer(*buf);
 }
 
+void TemplateRowInputFormat::switchReadBuffer(ReadBuffer & in_)
+{
+    in = &in_;
+    buf = assert_cast<PeekableReadBuffer *>(&in_);
+    format_reader->switchReadBuffer(*buf);
+}
+
 void TemplateRowInputFormat::resetReadBuffer()
 {
-    buf.reset();
+    owned_buf.reset();
+    buf = nullptr;
     RowInputFormatWithDiagnosticInfo::resetReadBuffer();
 }
 

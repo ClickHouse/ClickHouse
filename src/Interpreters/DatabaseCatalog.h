@@ -8,6 +8,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/escapeForFileName.h>
 
@@ -193,7 +194,8 @@ public:
 
     /// Renames the databases in one step. A new name may be the old name of another database of the list.
     /// The sources of materialized views keep their names if `keep_source_view_dependencies`, as in `EXCHANGE TABLES`.
-    void renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies);
+    /// `check_cyclic_dependencies` is false if the rename is already committed elsewhere and must not be refused.
+    void renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies, bool check_cyclic_dependencies = true);
 
     /// database_name must be not empty
     DatabasePtr getDatabase(std::string_view database_name) const;
@@ -218,6 +220,12 @@ public:
 
     /// Same as getDatabase(const String & database_name), but if database_name is empty, current database of local_context is used
     DatabasePtr getDatabase(const String & database_name, ContextPtr local_context) const;
+
+    /// Real names of the databases whose name is equal to `database_name` ignoring ASCII case.
+    VectorWithMemoryTracking<String> getDatabaseNamesCaseInsensitive(const String & database_name) const;
+
+    /// The name as written if the table exists or the database lists tables remotely, else the table names equal ignoring ASCII case.
+    VectorWithMemoryTracking<String> getTableNamesCaseInsensitive(const String & database_name, const String & table_name, ContextPtr local_context) const;
 
     /// For all of the following methods database_name in table_id must be not empty (even for temporary tables).
     void assertTableDoesntExist(const StorageID & table_id, ContextPtr context) const;

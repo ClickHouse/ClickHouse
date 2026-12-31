@@ -682,7 +682,7 @@ void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
 void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 {
     const Block * header = firstInputHeader(aggregating);
-    hashAggregatorParams(aggregating.getParams(), header, hash);
+    hashAggregatorParams(aggregating.makeAggregatorParams(), header, hash);
     hashGroupingSets(aggregating.getGroupingSetsParamsList(), header, hash);
     hash.update(aggregating.isFinal());
     hash.update(aggregating.isGroupByUseNulls());
@@ -694,7 +694,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
 {
     const Block * header = firstInputHeader(merging_aggregated);
-    hashAggregatorParams(merging_aggregated.getParams(), header, hash);
+    hashAggregatorParams(merging_aggregated.makeAggregatorParams(), header, hash);
     hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
 }
 

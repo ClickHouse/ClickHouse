@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
+#include <Common/StringUtils.h>
 #include <Common/ThreadStatus.h>
 
 #include <Access/ContextAccess.h>
@@ -1067,7 +1068,7 @@ void DatabaseCatalog::updateDatabaseName(const String & old_name, const String &
     renameDatabases({{old_name, new_name, tables_in_database}}, /* keep_source_view_dependencies= */ false);
 }
 
-void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies)
+void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies, bool check_cyclic_dependencies)
 {
     chassert(!renames.empty());
 
@@ -1088,7 +1089,8 @@ void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep
     /// Re-check under the same lock as the rewrite: a concurrent `CREATE TABLE` in another database may
     /// have added an edge to a table under the new name since the preflight check of the caller.
     /// Nothing is modified yet, so the exception leaves the catalog intact.
-    checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
+    if (check_cyclic_dependencies)
+        checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
 
     /// All the old names are released before any new name is taken, so that the databases can swap names.
     auto rename_in = [&](Databases & map)
@@ -1261,6 +1263,38 @@ Databases DatabaseCatalog::getDatabasesWithTemporaryTables(GetDatabasesOptions o
     if (temporary_database)
         res.emplace(TEMPORARY_DATABASE, temporary_database);
     return res;
+}
+
+VectorWithMemoryTracking<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
+{
+    VectorWithMemoryTracking<String> result;
+    std::lock_guard lock{databases_mutex};
+    for (const auto & [name, _] : databases)
+        if (equalsCaseInsensitive(name, database_name))
+            result.push_back(name);
+    return result;
+}
+
+VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
+    const String & database_name, const String & table_name, ContextPtr local_context) const
+{
+    auto database = tryGetDatabase(database_name);
+    if (!database)
+        return {};
+
+    /// Listing the tables of a remote or data lake catalog is a remote call: only the name as written is tried.
+    if (database->isExternal())
+        return {table_name};
+
+    if (database->isTableExist(table_name, local_context))
+        return {table_name};
+
+    VectorWithMemoryTracking<String> result;
+    /// Names are listed from memory, including tables that are still loading; no table is loaded.
+    for (const auto & name : database->getAllTableNames(local_context))
+        if (equalsCaseInsensitive(name, table_name))
+            result.push_back(name);
+    return result;
 }
 
 void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
