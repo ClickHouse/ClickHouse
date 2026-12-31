@@ -3,7 +3,7 @@ import json
 import os
 from typing import Any, Dict, List, Optional, Union
 
-from .secret import Secret
+from .secret import Secret, SecretFetchFailed, SecretMisconfigured
 
 
 class SlackError(RuntimeError):
@@ -90,7 +90,11 @@ class Slack:
     #  low-level HTTP against the Slack Web API                          #
     # ------------------------------------------------------------------ #
     def _require_token(self) -> None:
-        if not self.token:
+        try:
+            token = self.token
+        except (SecretFetchFailed, SecretMisconfigured) as e:
+            raise SlackError(f"Slack bot token could not be resolved: {e}") from e
+        if not token:
             raise SlackError(
                 "Slack bot token is not configured: set the SLACK_BOT_TOKEN env var "
                 "or Settings.SECRET_SLACK_BOT_TOKEN (SSM parameter name)"
@@ -255,10 +259,16 @@ class Slack:
         if self.dry_run:
             print(f"DRY RUN: chat.update {json.dumps(payload)}")
             return Slack.Message(
-                ok=True, channel=message.channel, ts=message.ts, raw=payload
+                ok=True,
+                channel=message.channel,
+                ts=message.ts,
+                thread_ts=message.thread_ts,
+                raw=payload,
             )
 
-        return self._message_from_response(self._api_json("chat.update", payload))
+        return self._message_from_response(
+            self._api_json("chat.update", payload), thread_root=message.thread_ts
+        )
 
     # ------------------------------------------------------------------ #
     #  file / image upload                                               #
