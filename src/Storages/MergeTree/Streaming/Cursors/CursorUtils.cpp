@@ -41,10 +41,20 @@ std::map<String, PartitionCursor> cursorTreeToMergeTreeCursor(const CursorTreeNo
             continue;
 
         const auto & partition_node = cursor->getSubtree(partition_id);
-        merge_tree_cursor[partition_id] = PartitionCursor{
+        const PartitionCursor position{
             .block_number = partition_node->getValue("block_number"),
             .block_offset = partition_node->getValue("block_offset", -1),
         };
+
+        /// A position is a block number and an offset in it, or -1 for "before the first one". A smaller value cannot be
+        /// reported by a read, and the arithmetic on the position (e.g. the end of a read with an exhausted budget is the
+        /// block number minus 1) must not overflow.
+        if (position.block_number < -1 || position.block_offset < -1)
+            throw Exception(ErrorCodes::INVALID_CURSOR_LOOKUP,
+                "The cursor of partition {} has an invalid position (block_number {}, block_offset {}): both must be at least -1",
+                partition_id, position.block_number, position.block_offset);
+
+        merge_tree_cursor[partition_id] = position;
     }
 
     return merge_tree_cursor;

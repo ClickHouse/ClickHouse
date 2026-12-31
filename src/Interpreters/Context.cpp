@@ -5734,7 +5734,8 @@ void StreamingCursor::PendingReport::finish() noexcept
 
     std::lock_guard lock(holder->mutex);
     chassert(holder->pending_reports > 0);
-    if (--holder->pending_reports == 0)
+    --holder->pending_reports;
+    if (holder->pending_reports == 0)
     {
 #if defined(OS_LINUX) || defined(OS_DARWIN)
         for (const auto & event : holder->no_pending_reports_waiters)
