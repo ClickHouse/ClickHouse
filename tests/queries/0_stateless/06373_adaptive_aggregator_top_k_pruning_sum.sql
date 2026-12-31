@@ -38,18 +38,20 @@ SELECT 'sum UInt32 near 2^32, staged on four threads',
 FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toUInt32(if(number < 32768, number % 1000, 4294967295 - number % 100000)) AS v, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/sum UInt32 near 2^32, staged on four threads', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
-WITH (SELECT groupArray((k, s)) FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0 AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+-- Where the other groups all rank 0 or 1, the merge prunes whole units once 10 of the top groups are converted. Each of the
+-- other three threads can hold one of them unfinished, so these cells have 24 top groups.
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0 AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
 SELECT 'countIf, staged on four threads',
     arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
     hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
-FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0 AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0 AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/countIf, staged on four threads', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
-WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toUInt8(number >= 32768 AND number % (k - 90) = 0) AS v, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, toUInt8(number >= 32768 AND number % (k - 90) = 0) AS v, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
 SELECT 'sum UInt8 flag, mostly 0',
     arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
     hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
-FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toUInt8(number >= 32768 AND number % (k - 90) = 0) AS v, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, toUInt8(number >= 32768 AND number % (k - 90) = 0) AS v, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/sum UInt8 flag, mostly 0', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
 -- The top: the keys 1000000..1000009, of 30 rows each, above 600000 keys of 2 rows.
@@ -181,11 +183,11 @@ SELECT 'Nullable sum Int32, staged',
 FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, if(number % 7 = 3 OR k = 105, NULL, toNullable(toInt32(multiIf(number < 32768, toInt64(number % 1000) - 500, k < 112, 100000 + toInt64(k), if(number % 2 = 0, 1000000, -1000000))))) AS v, number FROM numbers(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/Nullable sum Int32, staged', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
-WITH (SELECT groupArray((k, s)) FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 5 = 0, NULL, toNullable(number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0)) AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, if(number % 5 = 0, NULL, toNullable(number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0)) AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
 SELECT 'countIf of a Nullable condition, staged on four threads',
     arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
     hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
-FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 5 = 0, NULL, toNullable(number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0)) AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, if(number % 5 = 0, NULL, toNullable(number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0)) AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/countIf of a Nullable condition, staged on four threads', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
 WITH (SELECT groupArray((k, s)) FROM (SELECT k, sumIf(v, c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 7 = 3 OR k = 105, NULL, toNullable(toInt32(if(number < 32768, toInt64(number % 1000) - 500, 100000 + toInt64(k))))) AS v, number % 3 != 0 AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full

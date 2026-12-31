@@ -95,7 +95,8 @@ struct Expected
     /// The caller must allocate and manage the map's lifetime.
     LiteralTokenMap * literal_token_map = nullptr;
 
-    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse; copies share it.
+    /// Positions of CASE and INTERVAL tokens whose keyword reading failed in this parse, and of brackets after SOME and ALL
+    /// whose array reading failed; copies share it.
     std::shared_ptr<FailedKeywordReadings> failed_keyword_readings;
 
     /// Positions of opening brackets where `ParserSubquery` failed in this parse; copies share it.
