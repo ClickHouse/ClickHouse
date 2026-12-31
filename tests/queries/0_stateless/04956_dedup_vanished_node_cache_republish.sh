@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-replicated-database, no-random-detach
+# Tag no-random-detach: checks a hit in the in-memory deduplication cache, which is lost when the table is reattached
 # no-parallel: enables a server-global failpoint on the deduplication-conflict path.
 # no-shared-merge-tree: StorageSharedMergeTree has its own sink.
 # no-replicated-database: the table is created with an explicit replica name.
