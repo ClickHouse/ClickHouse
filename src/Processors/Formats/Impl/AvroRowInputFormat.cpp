@@ -346,14 +346,25 @@ AvroDeserializer::DeserializeFn AvroDeserializer::tryCreateVariantDeserializeFn(
     };
 }
 
-AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro::NodePtr & root_node, const DataTypePtr & target_type)
+const FormatSettings & AvroDeserializer::getSettingsWithIntRangeCheck()
+{
+    if (!settings_with_int_range_check)
+    {
+        settings_with_int_range_check = std::make_unique<FormatSettings>(settings);
+        settings_with_int_range_check->check_integer_text_overflow = true;
+    }
+    return *settings_with_int_range_check;
+}
+
+AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(
+    const avro::NodePtr & root_node, const DataTypePtr & target_type, const FormatSettings & format_settings)
 {
     checkStackSize();
 
     if (target_type->lowCardinality())
     {
         const auto * lc_type = assert_cast<const DataTypeLowCardinality *>(target_type.get());
-        auto dict_deserialize = createDeserializeFn(root_node, lc_type->getDictionaryType());
+        auto dict_deserialize = createDeserializeFn(root_node, lc_type->getDictionaryType(), format_settings);
         return [dict_deserialize](IColumn & column, avro::Decoder & decoder)
         {
             auto & lc_column = assert_cast<ColumnLowCardinality &>(column);
@@ -411,7 +422,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 /// Avro `date` is a day count since the epoch, and it is inferred as `Date32`.
                 /// Validate it against the range of `Date32` instead of storing an impossible date,
                 /// the same invariant that the Arrow, Arrow IPC, Parquet and ORC readers enforce.
-                const auto date_time_overflow_behavior = settings.date_time_overflow_behavior;
+                const auto date_time_overflow_behavior = format_settings.date_time_overflow_behavior;
                 return [target, date_time_overflow_behavior](IColumn & column, avro::Decoder & decoder)
                 {
                     Int32 days_num = decoder.decodeInt();
@@ -436,7 +447,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 /// An Avro `date` day count can exceed the range of `Date`, so validate it
                 /// instead of silently wrapping in the `UInt16` representation,
                 /// the same way the ORC reader validates a `Date` type hint.
-                const auto date_time_overflow_behavior = settings.date_time_overflow_behavior;
+                const auto date_time_overflow_behavior = format_settings.date_time_overflow_behavior;
                 return [target, date_time_overflow_behavior](IColumn & column, avro::Decoder & decoder)
                 {
                     Int32 days_num = decoder.decodeInt();
@@ -461,7 +472,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 /// below would insert it as raw unix seconds. Convert the day count to midnight of
                 /// that day in the column's time zone, validating the same [0, MAX_DATETIME_DAY_NUM]
                 /// window that `ToDateTimeImpl` uses, the same way the other format readers do.
-                const auto date_time_overflow_behavior = settings.date_time_overflow_behavior;
+                const auto date_time_overflow_behavior = format_settings.date_time_overflow_behavior;
                 return [target_type, date_time_overflow_behavior](IColumn & column, avro::Decoder & decoder)
                 {
                     Int32 days_num = decoder.decodeInt();
@@ -488,7 +499,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 /// inserting it as raw ticks. The day count is validated against the window that the
                 /// target scale can actually represent, which is narrower than the `Date32` range at
                 /// high precision - a scale-9 `DateTime64` stops at `2262-04-11`.
-                const auto date_time_overflow_behavior = settings.date_time_overflow_behavior;
+                const auto date_time_overflow_behavior = format_settings.date_time_overflow_behavior;
                 const auto & dt64_type = assert_cast<const DataTypeDateTime64 &>(*target_type);
                 const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<DateTime64::NativeType>(dt64_type.getScale());
                 const auto [min_day, max_day] = getDateTime64DayNumRange(scale_multiplier, dt64_type.getTimeZone());
@@ -517,9 +528,9 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             }
             if (target_type->isValueRepresentedByNumber())
             {
-                return [target, check_range = check_int_range](IColumn & column, avro::Decoder & decoder)
+                return [target, check_int_range = format_settings.check_integer_text_overflow](IColumn & column, avro::Decoder & decoder)
                 {
-                    insertNumber(column, target, decoder.decodeInt(), check_range);
+                    insertNumber(column, target, decoder.decodeInt(), check_int_range);
                     return true;
                 };
             }
@@ -570,7 +581,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             {
                 auto nested_source_type = root_node->leafAt(0);
                 auto nested_target_type = assert_cast<const DataTypeArray &>(*target_type).getNestedType();
-                auto nested_deserialize = createDeserializeFn(nested_source_type, nested_target_type);
+                auto nested_deserialize = createDeserializeFn(nested_source_type, nested_target_type, format_settings);
                 return [nested_deserialize](IColumn & column, avro::Decoder & decoder)
                 {
                     ColumnArray & column_array = assert_cast<ColumnArray &>(column);
@@ -625,7 +636,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                     {
                         bool is_key = i == key_field_index;
                         field_deserializers.emplace_back(
-                            createDeserializeFn(items_node->leafAt(i), is_key ? keys_type : values_type), is_key);
+                            createDeserializeFn(items_node->leafAt(i), is_key ? keys_type : values_type, format_settings), is_key);
                     }
 
                     return [field_deserializers](IColumn & column, avro::Decoder & decoder)
@@ -659,7 +670,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
         {
             if (root_node->leaves() == 1)
             {
-                auto nested_deserialize = createDeserializeFn(root_node->leafAt(0), target_type);
+                auto nested_deserialize = createDeserializeFn(root_node->leafAt(0), target_type, format_settings);
                 return [nested_deserialize](IColumn & column, avro::Decoder & decoder)
                 {
                     readUnionIndex(decoder, 1);
@@ -688,7 +699,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 }
                 if (target.isNullable())
                 {
-                    auto nested_deserialize = createDeserializeFn(root_node->leafAt(non_null_union_index), removeNullable(target_type));
+                    auto nested_deserialize = createDeserializeFn(root_node->leafAt(non_null_union_index), removeNullable(target_type), format_settings);
                     return [non_null_union_index, nested_deserialize](IColumn & column, avro::Decoder & decoder)
                     {
                         ColumnNullable & col = assert_cast<ColumnNullable &>(column);
@@ -706,7 +717,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 }
                 if (null_as_default)
                 {
-                    auto nested_deserialize = createDeserializeFn(root_node->leafAt(non_null_union_index), target_type);
+                    auto nested_deserialize = createDeserializeFn(root_node->leafAt(non_null_union_index), target_type, format_settings);
                     return [non_null_union_index, nested_deserialize, target_type](IColumn & column, avro::Decoder & decoder)
                     {
                         if (readUnionIndex(decoder, 2) == static_cast<size_t>(non_null_union_index))
@@ -747,10 +758,10 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 {
                     if (written_names.empty())
                     {
-                        AvroSerializer serializer(settings);
+                        AvroSerializer serializer(format_settings);
                         written_names.reserve(nested_types.size());
                         for (const auto & nested_type : nested_types)
-                            written_names.push_back(getInferredNameOfWrittenType(nested_type, serializer, settings));
+                            written_names.push_back(getInferredNameOfWrittenType(nested_type, serializer, format_settings));
                     }
 
                     std::optional<ColumnVariant::Discriminator> result;
@@ -779,7 +790,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                     }
                     auto variant_name = AvroSchemaReader::avroNodeToDataType(avro_node)->getName();
                     auto corresponding_discriminator = variant_type.tryGetVariantDiscriminator(variant_name);
-                    if (!corresponding_discriminator && !settings.schema_inference_allow_nullable_tuple_type)
+                    if (!corresponding_discriminator && !format_settings.schema_inference_allow_nullable_tuple_type)
                     {
                         /// With the setting off, schema inference gives the branch this name.
                         variant_name = AvroSchemaReader::avroNodeToDataType(avro_node, /*allow_nullable_tuple_type=*/ false)->getName();
@@ -796,10 +807,9 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                             variant_type.getName(),
                             variant_name);
 
-                    const bool outer_check_int_range = check_int_range;
-                    check_int_range |= find_by_written_type;
-                    nested_deserializers.emplace_back(createDeserializeFn(avro_node, nested_types[*corresponding_discriminator]));
-                    check_int_range = outer_check_int_range;
+                    /// `UInt8` is written as `int`, but an `int` in the file does not have to fit into `UInt8`.
+                    const auto & nested_settings = find_by_written_type ? getSettingsWithIntRangeCheck() : format_settings;
+                    nested_deserializers.emplace_back(createDeserializeFn(avro_node, nested_types[*corresponding_discriminator], nested_settings));
                     used_discriminators.insert(corresponding_discriminator.value());
                     union_index_to_global_discriminator.insert_or_assign(i, std::move(corresponding_discriminator.value()));
                 }
@@ -967,7 +977,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             if (!symbolic_deserialize_guard.insert(sym_name).second)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Recursive Avro schema is not supported: type '{}' references itself", sym_name);
-            auto result = createDeserializeFn(avro::resolveSymbol(root_node), target_type);
+            auto result = createDeserializeFn(avro::resolveSymbol(root_node), target_type, format_settings);
             symbolic_deserialize_guard.erase(sym_name);
             return result;
         }
@@ -986,7 +996,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 {
                     const auto & name = root_node->nameAt(i);
                     size_t pos = tuple_type.getPositionByName(name);
-                    auto nested_deserializer = createDeserializeFn(root_node->leafAt(i), nested_types[pos]);
+                    auto nested_deserializer = createDeserializeFn(root_node->leafAt(i), nested_types[pos], format_settings);
                     nested_deserializers.emplace_back(nested_deserializer, pos);
                 }
 
@@ -1020,21 +1030,15 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 auto keys_source_type = root_node->leafAt(0);
                 auto values_source_type = root_node->leafAt(1);
                 auto keys_serialization = keys_type->getDefaultSerialization();
-                if (check_int_range && !settings_with_int_range_check)
-                {
-                    settings_with_int_range_check = std::make_unique<FormatSettings>(settings);
-                    settings_with_int_range_check->check_integer_text_overflow = true;
-                }
-                const FormatSettings & keys_settings = check_int_range ? *settings_with_int_range_check : settings;
-                auto keys_deserializer = [keys_serialization, &keys_settings](IColumn & column, avro::Decoder & decoder)
+                auto keys_deserializer = [keys_serialization, &format_settings](IColumn & column, avro::Decoder & decoder)
                 {
                     String key = decoder.decodeString();
                     ReadBufferFromString buf(key);
-                    keys_serialization->deserializeWholeText(column, buf, keys_settings);
+                    keys_serialization->deserializeWholeText(column, buf, format_settings);
                     return true;
                 };
 
-                auto values_deserializer = createDeserializeFn(values_source_type, values_type);
+                auto values_deserializer = createDeserializeFn(values_source_type, values_type, format_settings);
                 return [keys_deserializer, values_deserializer](IColumn & column, avro::Decoder & decoder)
                 {
                     ColumnMap & column_map = assert_cast<ColumnMap &>(column);
@@ -1070,7 +1074,7 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
 
     if (target.isNullable())
     {
-        auto nested_deserialize = createDeserializeFn(root_node, removeNullable(target_type));
+        auto nested_deserialize = createDeserializeFn(root_node, removeNullable(target_type), format_settings);
         return [nested_deserialize](IColumn & column, avro::Decoder & decoder)
         {
             ColumnNullable & col = assert_cast<ColumnNullable &>(column);
@@ -1285,7 +1289,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
         try
         {
             current_column_name = column.name;
-            AvroDeserializer::Action action(static_cast<int>(target_column_idx), createDeserializeFn(node, column.type));
+            AvroDeserializer::Action action(static_cast<int>(target_column_idx), createDeserializeFn(node, column.type, settings));
             column_found[target_column_idx] = true;
             column_bound[target_column_idx] = true;
             return action;
@@ -1372,7 +1376,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
 
             current_column_name = Nested::concatenateName(current_path, name);
             const size_t nested_column_index = header.getPositionByName(current_column_name);
-            nested_field_actions.emplace_back(createDeserializeFn(field, type->second));
+            nested_field_actions.emplace_back(createDeserializeFn(field, type->second, settings));
             nested_indexes.push_back(nested_column_index);
             column_found[nested_column_index] = true;
         }

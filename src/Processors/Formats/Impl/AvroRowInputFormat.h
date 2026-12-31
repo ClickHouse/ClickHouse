@@ -78,7 +78,8 @@ public:
 
 private:
     using SkipFn = std::function<void(avro::Decoder & decoder)>;
-    DeserializeFn createDeserializeFn(const avro::NodePtr & root_node, const DataTypePtr & target_type);
+    /// The result can keep a reference to `format_settings`.
+    DeserializeFn createDeserializeFn(const avro::NodePtr & root_node, const DataTypePtr & target_type, const FormatSettings & format_settings);
     DeserializeFn tryCreateVariantDeserializeFn(const avro::NodePtr & node, const DataTypePtr & target_type);
     SkipFn createSkipFn(const avro::NodePtr & root_node);
     static size_t readUnionIndex(avro::Decoder & decoder, size_t num_branches);
@@ -181,10 +182,8 @@ private:
     /// The column `createDeserializeFn` is building for, for error messages.
     String current_column_name;
 
-    /// Set while `createDeserializeFn` is building for a `Variant` alternative that was found by its written type.
-    /// `UInt8` is written as `int`, but an `int` in the file does not have to fit into `UInt8`.
-    bool check_int_range = false;
-    /// For map keys, which Avro stores as text.
+    /// `settings` with `check_integer_text_overflow`, created on the first call.
+    const FormatSettings & getSettingsWithIntRangeCheck();
     std::unique_ptr<FormatSettings> settings_with_int_range_check;
 
     bool null_as_default = false;
