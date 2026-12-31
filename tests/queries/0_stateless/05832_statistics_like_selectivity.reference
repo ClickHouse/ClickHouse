@@ -15,6 +15,7 @@ suffix LIKE lower bound	1
 prefix LIKE on NULLs	1
 prefix LIKE on NULLs lower bound	1
 NOT LIKE on NULLs	1
+LIKE on NULLs of a Variant	1
 NOT LIKE chain on NULLs	1
 NOT LIKE chain on NULLs lower bound	1
 startsWithUTF8	1

@@ -6,6 +6,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -117,11 +118,11 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
             columns.insert(column);
         columns.insert(element.null_check_columns.begin(), element.null_check_columns.end());
         columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
-        /// A factor reads only the NULL share of its column, which a column that is not `Nullable` does not have.
+        /// A factor reads only the NULL share of its column, which not every column has.
         for (const auto & [column, _] : element.column_factors)
         {
             const auto * description = metadata ? metadata->getColumns().tryGet(column) : nullptr;
-            if (description && isNullableOrLowCardinalityNullable(description->type))
+            if (description && canContainNull(*description->type))
                 columns.insert(column);
         }
     }
