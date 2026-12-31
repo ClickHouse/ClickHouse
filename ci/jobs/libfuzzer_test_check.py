@@ -841,6 +841,42 @@ def server_crash_report(out_txt: str):
     return "\n".join(report)
 
 
+# The first line of a report in `logical_errors.txt`, with the escaped format string.
+LOGICAL_ERROR_REPORT = re.compile(r'^LOGICAL_ERROR, the fuzzer continues: (".*")$')
+# More than `FINGERPRINT_FRAMES`: the first frames can be a check that many functions share.
+LOGICAL_ERROR_FRAMES = 5
+
+
+def logical_error_lines(reports_path: Path, stopped: str) -> list:
+    """Report lines for the LOGICAL_ERRORs that `runner.py` collected, one for each different error."""
+    reports = []  # [(format_string, functions), ...]
+    with open(reports_path, "r", encoding="utf-8") as file:
+        for line in file:
+            line = line.rstrip("\n")
+            match = LOGICAL_ERROR_REPORT.match(line)
+            if match:
+                reports.append((match.group(1), []))
+                continue
+            frame = parse_frame(line)
+            if not frame:
+                continue
+            functions = reports[-1][1]
+            if frame[0] == "DB::Exception::handleErrorCode":
+                # The frames above it are the callback that printed the report.
+                functions.clear()
+            elif is_clickhouse_frame(*frame) and functions[-1:] != [frame[0]]:
+                functions.append(frame[0])
+    errors = list(
+        dict.fromkeys(
+            f"{format_string} in {' < '.join(functions[:LOGICAL_ERROR_FRAMES])}"
+            for format_string, functions in reports
+        )
+    )
+    return [
+        f"LOGICAL_ERRORs that did not stop the {stopped}: {len(errors)}, stacks and inputs in {reports_path.name}"
+    ] + errors
+
+
 def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
     """Start the report of every failed fuzzing target with a line per failure, and end it with its fingerprints."""
     by_name = {result.name: result for result in test_results}
@@ -947,6 +983,11 @@ def process_results(result_path: Path):
                     oks -= 1
                     fails += 1
 
+            file_path_logical_errors_mini = fuzzer_result_dir / "logical_errors_mini.txt"
+            if file_path_logical_errors_mini.exists():
+                raw_logs += logical_error_lines(file_path_logical_errors_mini, "minimization")
+                log_files.append(str(file_path_logical_errors_mini))
+
             # Collect all crash, timeout and trace files
             for file in list(fuzzer_result_dir.glob("mini-crash-*")):
                 log_files.append(str(file))
@@ -1012,6 +1053,12 @@ def process_results(result_path: Path):
                 result.set_status(Result.Status.FAIL)
                 oks -= 1
                 fails += 1
+
+        # The errors that the target continued after are listed, they do not change its status.
+        file_path_logical_errors = fuzzer_result_dir / "logical_errors.txt"
+        if file_path_logical_errors.exists():
+            raw_logs += logical_error_lines(file_path_logical_errors, "fuzzer")
+            log_files.append(str(file_path_logical_errors))
 
         # Collect all crash-, timeout-, slow-unit-, oom- and .trace files
         for file in list(fuzzer_result_dir.glob("crash-*")):

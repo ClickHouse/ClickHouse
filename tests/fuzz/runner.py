@@ -54,6 +54,12 @@ UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .
 # after it is its finding, not one of the UBSan reports printed before it.
 OTHER_ERROR_REPORT = re.compile(r"^==\d+==\s*ERROR: (?!UndefinedBehaviorSanitizer)")
 
+# The reports of the LOGICAL_ERRORs that a target continues after, collected for the same reason. A report is this
+# line with the format string, a line with the input and the stack of the throw, which ends with an empty line.
+LOGICAL_ERRORS_FILE = "logical_errors.txt"
+LOGICAL_ERRORS_MINI_FILE = "logical_errors_mini.txt"
+LOGICAL_ERROR_REPORT = "LOGICAL_ERROR, the fuzzer continues: "
+
 # The fuzzer output is only useful if somebody can read it. Keep the whole file
 # when the run produced findings, otherwise keep the head and the tail so that a
 # long run cannot upload hundreds of megabytes of libFuzzer progress lines.
@@ -164,6 +170,20 @@ def collect_ubsan_reports(output_log: Path, reports_path: Path):
         file.write("location\tstate\tcheck\tmessage\tcount\n")
         for (location, message, check, state), count in sorted(reports.items()):
             file.write(f"{location}\t{state}\t{check}\t{message}\t{count}\n")
+
+
+def collect_logical_errors(output_log: Path, reports_path: Path):
+    """Copy the reports of the LOGICAL_ERRORs that the target continued after."""
+    lines = []
+    in_report = False
+    with open(output_log, "r", encoding="utf-8", errors="replace") as file:
+        for line in file:
+            in_report = in_report or line.startswith(LOGICAL_ERROR_REPORT)
+            if in_report:
+                lines.append(line)
+                in_report = line != "\n"
+    if lines:
+        reports_path.write_text("".join(lines), encoding="utf-8")
 
 
 def write_stats(stats_path: str, stats: dict):
@@ -563,6 +583,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         # Before `truncate_output` below can cut them out of the output.
         if Path(out_path).exists():
             collect_ubsan_reports(Path(out_path), Path(results_path) / UBSAN_REPORTS_MINI_FILE)
+            collect_logical_errors(Path(out_path), Path(results_path) / LOGICAL_ERRORS_MINI_FILE)
 
         if merge_ok:
             with open(status_path, "w", encoding="utf-8") as status:
@@ -745,6 +766,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         write_stats(f"{results_path}/stats.txt", stats)
         logging.info("Fuzzing statistics for %s: %s", fuzzer, json.dumps(stats, sort_keys=True))
         collect_ubsan_reports(output_log, Path(results_path) / UBSAN_REPORTS_FILE)
+        collect_logical_errors(output_log, Path(results_path) / LOGICAL_ERRORS_FILE)
         if read_status_line(status_path) == "OK":
             truncate_output(output_log)
 
