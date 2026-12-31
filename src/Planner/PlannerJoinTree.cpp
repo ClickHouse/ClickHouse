@@ -136,11 +136,11 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool optimize_trivial_view_pushdown_to_distributed;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool optimize_skip_unused_shards;
@@ -752,7 +752,9 @@ bool applyTrivialCountWithSparsityFilterIfPossible(
     if (!classified)
         return false;
 
-    auto stats = storage->getColumnDefaultnessStats(classified->column_name, query_context);
+    /// The snapshot that the row scan of the table would read, so that the stats are consistent with it.
+    const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
+    auto stats = storage->getColumnDefaultnessStats(classified->column_name, storage_snapshot, query_context);
     if (!stats)
         return false;
 
@@ -1122,6 +1124,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
     const StorageID & storage_id,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
+    QueryPlan & query_plan,
     std::set<std::string> & used_row_policies,
     NameSet required_names_without_filter = {})
 {
@@ -1139,11 +1142,14 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
+    auto policy_context = makeContextForRowPolicyFilter(query_context);
+    query_plan.addInterpreterContext(policy_context);
+
     /// A row policy is a stored definition: read table names in it as written.
     auto filter_query_tree = buildFilterQueryTree(
         row_policy_filter->expression,
         table_expression_query_info.table_expression,
-        query_context,
+        policy_context,
         planner_context->isViewSourceInSubqueries(),
         /*check_access_rights=*/ false,
         /*allow_compound_table_identifier_qualification=*/ false);
@@ -1236,45 +1242,21 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
     SelectQueryInfo & table_expression_query_info,
     const ContextPtr & query_context)
 {
-    /// A synthetic data source is not a table of the catalog, and it may borrow the name of one,
-    /// so the filters keyed by that name must not be applied to it.
-    if (storage->isSyntheticDataSource())
-        return;
-
-    /// The inserted block that a materialized view reads is not the table of the caller's filters.
-    if (query_context->ignoresAdditionalTableFilters(*storage))
+    auto filter = getAdditionalTableFilter(*storage, table_expression_alias, query_context);
+    if (!filter)
         return;
 
     const auto & settings = query_context->getSettingsRef();
 
-    auto const & additional_filters = settings[Setting::additional_table_filters].value;
-    if (additional_filters.empty())
-        return;
-
-    auto const & storage_id = storage->getStorageID();
-
-    for (const auto & additional_filter : additional_filters)
-    {
-        const auto & tuple = additional_filter.safeGet<Tuple>();
-        auto const & table = tuple.at(0).safeGet<String>();
-        auto const & filter = tuple.at(1).safeGet<String>();
-
-        if (table == table_expression_alias ||
-            (table == storage_id.getTableName() && query_context->getCurrentDatabase() == storage_id.getDatabaseName()) ||
-            (table == storage_id.getFullNameNotQuoted()))
-        {
-            ParserExpression parser;
-            table_expression_query_info.additional_filter_ast = parseQuery(
-                parser,
-                filter.data(),
-                filter.data() + filter.size(),
-                "additional filter",
-                settings[Setting::max_query_size],
-                settings[Setting::max_parser_depth],
-                settings[Setting::max_parser_backtracks]);
-            return;
-        }
-    }
+    ParserExpression parser;
+    table_expression_query_info.additional_filter_ast = parseQuery(
+        parser,
+        filter->data(),
+        filter->data() + filter->size(),
+        "additional filter",
+        settings[Setting::max_query_size],
+        settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks]);
 }
 
 /// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
@@ -1863,6 +1845,9 @@ void pushOrderByIntoView(
 
         /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
         view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
+        /// A stored body is read as written; a `view(...)` argument follows the setting (inherited through the context).
+        if (!(view && view->isQueryTableFunctionArgument()) && view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            view_context->setSetting("enable_case_insensitive_syntax", false);
 
         /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
         /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer
@@ -2383,10 +2368,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         if (max_streams == 0)
             max_streams = 1;
 
-        if (table_node)
-            table_expression_query_info.table_expression_modifiers = table_node->getTableExpressionModifiers();
-        else
-            table_expression_query_info.table_expression_modifiers = table_function_node->getTableExpressionModifiers();
+        auto & modifiers = table_expression_query_info.table_expression_modifiers;
+        modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
+
+        /// `SelectQueryInfo::isFinal` ignores the query-level `FINAL` if there are any modifiers.
+        if (modifiers && !modifiers->getFilterSelectedByAlias().empty())
+        {
+            modifiers->setFilterSelectedByAlias({});
+            if (*modifiers == TableExpressionModifiers{})
+                modifiers.reset();
+        }
 
         bool need_rewrite_query_with_final = storage->needRewriteQueryWithFinal(table_expression_data.getColumnNames());
         if (need_rewrite_query_with_final)
@@ -2567,7 +2558,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage, storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage,
+                    storage_id,
+                    table_expression_query_info,
+                    planner_context,
+                    query_plan,
+                    used_row_policies,
+                    std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     /// The policy of a view is a filter above its plan, so the condition would see the rows that the policy hides.

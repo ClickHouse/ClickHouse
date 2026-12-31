@@ -33,6 +33,17 @@ $CLICKHOUSE_CLIENT -q "
         FROM (SELECT n FROM a SETTINGS additional_table_filters = {'a': 'n != 3'});
     CREATE MATERIALIZED VIEW mv_own_reset TO dst AS SELECT 'own filter reset in a subquery' AS name, n
         FROM (SELECT n FROM a SETTINGS additional_table_filters = DEFAULT) SETTINGS additional_table_filters = {'a': 'n != 3'};
+    -- The same scalar subquery with and without the view's own filter, in both orders of analysis.
+    CREATE MATERIALIZED VIEW mv_own_scalar_first TO dst AS SELECT 'scalar with own filter, then without' AS name, f.c * 10 + p.c AS n FROM a
+        CROSS JOIN (SELECT (SELECT count() FROM a) AS c SETTINGS additional_table_filters = {'a': 'n != 2'}) AS f
+        CROSS JOIN (SELECT (SELECT count() FROM a) AS c) AS p;
+    CREATE MATERIALIZED VIEW mv_own_scalar_last TO dst AS SELECT 'scalar without own filter, then with' AS name, p.c * 10 + f.c AS n FROM a
+        CROSS JOIN (SELECT (SELECT count() FROM a) AS c) AS p
+        CROSS JOIN (SELECT (SELECT count() FROM a) AS c SETTINGS additional_table_filters = {'a': 'n != 2'}) AS f;
+    -- An array does not become a literal: it is looked up by the name of the scalar when the query runs.
+    CREATE MATERIALIZED VIEW mv_own_scalar_array TO dst AS SELECT 'array scalar without own filter, then with' AS name, p.c * 10 + f.c AS n FROM a
+        CROSS JOIN (SELECT countIf(has((SELECT groupArray(n) FROM a), number)) AS c FROM numbers(4)) AS p
+        CROSS JOIN (SELECT countIf(has((SELECT groupArray(n) FROM a), number)) AS c FROM numbers(4) SETTINGS additional_table_filters = {'a': 'n != 2'}) AS f;
     CREATE MATERIALIZED VIEW mv_other TO dst AS SELECT 'filter on another table' AS name, n FROM a WHERE n IN (SELECT n FROM o);
     CREATE MATERIALIZED VIEW mv_view TO dst AS SELECT 'source read through a view' AS name, n * 10 + (n IN (SELECT n FROM v)) AS n FROM a;
     CREATE MATERIALIZED VIEW mv_none TO dst SQL SECURITY NONE AS SELECT 'security none' AS name, n FROM a;
@@ -102,8 +113,8 @@ $CLICKHOUSE_CLIENT -q "
 
     DROP TABLE rmv_read;
     DROP TABLE rmv_append;
-    DROP TABLE mv_plain, mv_own, mv_own_same, mv_own_subquery, mv_own_reset, mv_other, mv_view, mv_none, mv_definer, mv_chain, mv_chain_plain,
-        mv_chain_source, mv_select, mv_full_name, mv_session, mv_const, mv_const_other, mv_profile, mv_profile_other, mv_refresh, v;
+    DROP TABLE mv_plain, mv_own, mv_own_same, mv_own_subquery, mv_own_reset, mv_own_scalar_first, mv_own_scalar_last, mv_own_scalar_array, mv_other,
+        mv_view, mv_none, mv_definer, mv_chain, mv_chain_plain, mv_chain_source, mv_select, mv_full_name, mv_session, mv_const, mv_const_other, mv_profile, mv_profile_other, mv_refresh, v;
     DROP TABLE a, b, o, a_select, a_full_name, a_session, a_const, a_profile, a_refresh, dst;
     DROP USER $user;
     DROP SETTINGS PROFILE ${profile}, ${profile}_other;

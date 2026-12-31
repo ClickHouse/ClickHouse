@@ -142,6 +142,8 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         PlannerContextPtr & planner_context,
         NameSet table_expression_required_names_without_filter = {});
 
+std::optional<String> getAdditionalTableFilter(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context);
+
 ASTPtr parseAdditionalResultFilter(const Settings & settings);
 
 /// Make the outputs of a filter DAG over `header` the columns of `header` in their order, followed by
