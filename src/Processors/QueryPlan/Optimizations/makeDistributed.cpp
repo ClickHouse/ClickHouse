@@ -1333,11 +1333,8 @@ static bool keyedPushdownPaysOff(QueryPlan::Node & union_node, const QueryPlanOp
 /// A keyless rewrite removes the exchange entirely and is always taken; a keyed one only if `keyedPushdownPaysOff`.
 static void tryPushScatterBelowUnion(QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    if (node.children.size() != 1)
-        return;
-
     const auto * scatter_step = typeid_cast<const ScatterExchangeStep *>(node.step.get());
-    if (!scatter_step)
+    if (!scatter_step || node.children.size() != 1)
         return;
 
     Names keys = scatter_step->getKeys();
@@ -1356,7 +1353,6 @@ static void tryPushScatterBelowUnion(QueryPlan::Node & node, const QueryPlanOpti
     if (!keys.empty() && !keyedPushdownPaysOff(*current, optimization_settings))
         return;
 
-    const size_t max_step_description_length = optimization_settings.max_step_description_length;
     for (auto * branch : current->children)
     {
         const auto * gather_step = typeid_cast<const GatherExchangeStep *>(branch->step.get());
@@ -1367,7 +1363,7 @@ static void tryPushScatterBelowUnion(QueryPlan::Node & node, const QueryPlanOpti
             shuffle_step->setStepDescription(*scatter_step);
         else
             shuffle_step->setStepDescription(
-                fmt::format("by hash([{}])", fmt::join(keys, ", ")), max_step_description_length);
+                fmt::format("by hash([{}])", fmt::join(keys, ", ")), optimization_settings.max_step_description_length);
         branch->step = std::move(shuffle_step);
         tryRemoveRedundantShuffle(*branch);
     }
