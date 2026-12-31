@@ -18,6 +18,7 @@ u_none="u_none_$u"
 u_full="u_full_$u"
 u_no_cluster="u_no_cluster_$u"
 u_drop_dictionary="u_drop_dictionary_$u"
+u_create_dictionary="u_create_dictionary_$u"
 u_limited="u_limited_$u"
 u_roles="u_roles_$u"
 r_hid="r_hid_$u"
@@ -32,7 +33,7 @@ function cleanup()
         DROP DATABASE IF EXISTS $hid;
         DROP DATABASE IF EXISTS $lake_db;
         DROP DATABASE IF EXISTS $replicated_db;
-        DROP USER IF EXISTS $u_none, $u_full, $u_no_cluster, $u_drop_dictionary, $u_limited, $u_roles;
+        DROP USER IF EXISTS $u_none, $u_full, $u_no_cluster, $u_drop_dictionary, $u_create_dictionary, $u_limited, $u_roles;
         DROP ROLE IF EXISTS $r_hid, $r_none;
     "
 }
@@ -57,6 +58,7 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none --allow_database_iceberg
 
     CREATE DATABASE $hid;
     CREATE TABLE $hid.hid_mt (x UInt8, s String) ENGINE = MergeTree ORDER BY x;
+    CREATE DICTIONARY $hid.hid_dict (x UInt64, v UInt8) PRIMARY KEY x SOURCE(NULL()) LIFETIME(0) LAYOUT(FLAT());
 
     -- Nothing listens on the port, so a lookup in this database fails.
     ATTACH DATABASE $lake_db ENGINE = DataLakeCatalog('http://127.0.0.1:1/v1') SETTINGS catalog_type = 'rest', warehouse = 'w', auth_header = 'Authorization: Bearer a';
@@ -76,6 +78,8 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode none --allow_database_iceberg
     GRANT CLUSTER ON *.* TO $u_none, $u_full;
     GRANT ALL ON $hid.* TO $u_full;
     GRANT DROP DICTIONARY ON $replicated_db.* TO $u_drop_dictionary;
+    CREATE USER $u_create_dictionary IDENTIFIED WITH no_password;
+    GRANT CREATE DICTIONARY ON $hid.*, CLUSTER ON *.* TO $u_create_dictionary;
 
     CREATE USER $u_limited IDENTIFIED WITH plaintext_password BY 'full', plaintext_password BY 'limited' GRANTS (SELECT ON $own.*);
     GRANT SELECT ON $own.*, SELECT ON $hid.* TO $u_limited;
@@ -115,7 +119,9 @@ EOF
             DESCRIBE $db.some_table(p = 1);
             EXPLAIN SYNTAX SELECT * FROM $db.some_table(p = 1);
             ALTER TABLE $db.some_table DELETE WHERE 1;
-            UPDATE $db.some_table SET x = 1 WHERE 1;"
+            UPDATE $db.some_table SET x = 1 WHERE 1;
+            CREATE OR REPLACE TABLE $db.some_table (x UInt8) ENGINE = Memory;
+            CREATE OR REPLACE VIEW $db.some_table AS SELECT 1;"
     done > "$local_dir/queries.sql"
     # Each answer is there twice.
     ${CLICKHOUSE_LOCAL} --path "$local_dir/data" --ignore-error --queries-file "$local_dir/queries.sql" -- --users_config="$local_dir/users.xml" 2>&1 \
@@ -131,7 +137,10 @@ for template in \
     "SELECT x FROM $own.dist_%D GROUP BY x" \
     "SELECT DISTINCT x FROM $own.dist_%D" \
     "CREATE TABLE %D.%T (x UInt8) SETTINGS max_compress_block_size = 65536" \
-    "CREATE TABLE $own.c2 AS %D.%T SETTINGS max_compress_block_size = 65536"
+    "CREATE TABLE $own.c2 AS %D.%T SETTINGS max_compress_block_size = 65536" \
+    "CREATE OR REPLACE TABLE %D.%T (x UInt8) ENGINE = Memory" \
+    "REPLACE TABLE %D.%T (x UInt8) ENGINE = Memory" \
+    "CREATE OR REPLACE VIEW %D.%T AS SELECT 1"
 do
     start compare "$u_none" "$template" "$lake_db some_table" "$absent_db some_table"
 done
@@ -217,3 +226,11 @@ settings+="&distributed_ddl_output_mode=none"
 result "$u_drop_dictionary" "DROP DICTIONARY %D.%T ON CLUSTER test_shard_localhost" "$replicated_db repl_dict" "a dictionary that the user can drop"
 ${CLICKHOUSE_CURL} -sS "$CLICKHOUSE_URL" -d "SELECT name FROM system.tables WHERE database = '$replicated_db' ORDER BY name"
 settings=""
+
+section "A dictionary is replaced only with the right to drop it"
+finish
+definition="(x UInt64, v UInt8) PRIMARY KEY x SOURCE(NULL()) LIFETIME(0) LAYOUT(FLAT())"
+for template in "CREATE OR REPLACE DICTIONARY %D.%T" "REPLACE DICTIONARY %D.%T" "CREATE OR REPLACE DICTIONARY %D.%T ON CLUSTER test_shard_localhost" "REPLACE DICTIONARY %D.%T ON CLUSTER test_shard_localhost"
+do
+    echo "$template: $(answers "$u_create_dictionary" "$template $definition" "$hid hid_dict" | sed "s/DB::Exception: //; s/$u_create_dictionary/{user}/g")"
+done
