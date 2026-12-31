@@ -158,6 +158,7 @@ namespace Setting
     extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsBool async_insert;
     extern const SettingsBool send_table_structure_on_insert_with_inline_data;
+    extern const SettingsString database;
     extern const SettingsDialect dialect;
     extern const SettingsSeconds receive_timeout;
     extern const SettingsSeconds send_timeout;
@@ -3884,32 +3885,21 @@ void ClientBase::processParsedSingleQuery(
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
             && insert && insert->hasInlinedData() && !is_inline_insert_data;
 
-        if (is_async_insert_with_inlined_data)
+        if (is_async_insert_with_inlined_data || is_inline_insert_data)
         {
             auto stdin_state = StdinState::EndOfFile;
             if (!is_interactive && !stdin_is_a_tty)
                 stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
 
             const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
+            if (have_data_in_stdin || insert->infile)
+            {
+                if (is_async_insert_with_inlined_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
         }
 
         String query;
@@ -4015,6 +4005,9 @@ void ClientBase::processParsedSingleQuery(
                 query_parameters.insert_or_assign(name, value);
 
             client_context->addQueryParameters(set_query->getQueryParametersMap());
+
+            if (changes_setting("database"))
+                has_database_override = !client_context->getSettingsRef()[Setting::database].value.empty();
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -4030,6 +4023,7 @@ void ClientBase::processParsedSingleQuery(
             /// If the client initiates the reconnection, it takes the settings from the config.
             /// TODO: Revisit
             default_database = new_database;
+            has_database_override = false;
             getClientConfiguration().setString("database", new_database);
             /// If the connection initiates the reconnection, it uses its variable.
             connection->setDefaultDatabase(new_database);
@@ -4979,7 +4973,9 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
+    const auto & database = has_database_override ? client_context->getSettingsRef()[Setting::database].value : default_database;
     boost::replace_all(pattern, "{display_name}", display_name);
+    boost::replace_all(pattern, "{database}", database);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.

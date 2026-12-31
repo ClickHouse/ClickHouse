@@ -273,11 +273,35 @@ Allow parsing Iceberg `geometry` and `geography` field types as ClickHouse `Geom
 
 Allow to use the function `getClientHTTPHeader` which lets to obtain a value of the current HTTP request's header. It is not enabled by default for security reasons, because some headers, such as `Cookie`, could contain sensitive info. Note that the `X-ClickHouse-*`, `Authentication` and `Authorization` headers are always restricted and cannot be obtained with this function.
 
+## allow_hash_functions {#allow_hash_functions}
+
+<ExperimentalBadge/>
+
+**Aliases**: `allow_experimental_hash_functions`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_hash_functions`."}]}]}/>
+
+Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
+
 ## allow_hyperscan {#allow_hyperscan}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 Allow functions that use Hyperscan library. Disable to avoid potentially long compilation times and excessive resource usage.
+
+## allow_iceberg_compaction {#allow_iceberg_compaction}
+
+<ExperimentalBadge/>
+
+**Aliases**: `allow_experimental_iceberg_compaction`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_iceberg_compaction`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "New setting"}]}]}/>
+
+Allows explicit `OPTIMIZE` queries on `Iceberg` tables.
 
 ## allow_iceberg_remove_orphan_files {#allow_iceberg_remove_orphan_files}
 
@@ -412,6 +436,18 @@ Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
 
 A JSON column of such an index is never used to skip granules: its bounds may not cover all the values of a granule.
+
+## allow_nlp_functions {#allow_nlp_functions}
+
+<BetaBadge/>
+
+**Aliases**: `allow_experimental_nlp_functions`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_nlp_functions`. The natural language processing functions were moved to Beta."}]}]}/>
+
+Enable functions for natural language processing.
 
 ## allow_non_metadata_alters {#allow_non_metadata_alters}
 
