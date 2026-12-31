@@ -66,7 +66,9 @@ ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t
     auto data_col = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
     auto null_map = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
 
-    const auto join_mask = JoinCommon::getColumnAsMask(block, condition);
+    const auto join_mask = condition
+        ? JoinCommon::getColumnAsMask(block.getByPosition(*condition).column)
+        : JoinCommon::JoinMask(true, res_size);
     for (size_t i = 0; i < res_size; ++i)
         null_map->getData()[i] = join_mask.isRowFiltered(i);
 
@@ -693,17 +695,16 @@ MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_bl
     Block right_keys;
     VectorWithMemoryTracking<size_t> right_keys_positions;
     JoinCommon::splitAdditionalColumns(
-        right_key_positions, right_sample_block, right_keys, right_keys_positions, right_columns_to_add, right_columns_to_add_positions);
-    for (size_t i = 0; i < right_keys.columns(); ++i)
+        right_key_positions, right_sample_block, right_keys, right_keys_positions, right_columns_to_add_positions);
+    for (size_t position : right_keys_positions)
+        if (std::ranges::contains(join_spec.outputs, JoinColumnSource{JoinTableSide::Right, position}))
+            right_columns_to_add_positions.push_back(position);
+
+    for (size_t position : right_columns_to_add_positions)
     {
-        if (std::ranges::contains(join_spec.outputs, JoinColumnSource{JoinTableSide::Right, right_keys_positions[i]}))
-        {
-            const auto & column = right_keys.getByPosition(i);
-            right_columns_to_add.insert(ColumnWithTypeAndName{nullptr, column.type, column.name});
-            right_columns_to_add_positions.push_back(right_keys_positions[i]);
-        }
+        const auto & column = right_sample_block.getByPosition(position);
+        right_columns_to_add.insert(ColumnWithTypeAndName(column.type, column.name));
     }
-    JoinCommon::createMissedColumns(right_columns_to_add);
 
     /// `HashJoin` removes the same columns: a join that switches between the two has one layout of the result.
     for (size_t position = 0; position < left_sample_block.columns(); ++position)
@@ -884,9 +885,19 @@ Block MergeJoin::modifyRightBlock(const Block & src_block) const
     return materializeBlock(src_block);
 }
 
+static Block makeBlock(const Block & header, Chunk chunk)
+{
+    const size_t num_rows = chunk.getNumRows();
+    Block block = header.cloneWithColumns(chunk.detachColumns());
+    /// A block takes its number of rows from its columns, so without them it has to be told.
+    if (block.columns() == 0)
+        block.setRowsWithoutColumns(num_rows);
+    return block;
+}
+
 bool MergeJoin::addChunk(Chunk chunk, JoinBuildContext /* context */)
 {
-    Block block = modifyRightBlock(makeRightBlock(std::move(chunk)));
+    Block block = modifyRightBlock(makeBlock(*getJoinSpec().right_header, std::move(chunk)));
 
     if (hasConditionKey())
         addConditionKey(block, JoinTableSide::Right);
@@ -929,7 +940,7 @@ public:
 
 JoinResultPtr MergeJoin::joinChunk(Chunk chunk)
 {
-    return std::make_unique<MergeJoinResult>(makeLeftBlock(std::move(chunk)), *this);
+    return std::make_unique<MergeJoinResult>(makeBlock(*getJoinSpec().left_header, std::move(chunk)), *this);
 }
 
 bool MergeJoin::alwaysReturnsEmptySet() const
