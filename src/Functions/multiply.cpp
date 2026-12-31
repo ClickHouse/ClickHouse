@@ -24,7 +24,6 @@ struct MultiplyImpl
     /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
     static constexpr bool has_left_constant_loop = true;
     static constexpr bool has_right_constant_loop = true;
-    static constexpr bool is_commutative = true;
 
     /// Documentation-only — see `PlusImpl::signature_documentation`.
     static constexpr auto signature_documentation = "(Any, Any) -> Any";

@@ -7,7 +7,7 @@ from ci.defs.defs import (
     ArtifactConfigs,
     JobNames,
 )
-from ci.defs.job_configs import HOST_NETWORK, JobConfigs
+from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.workflow_hooks.filter_job import (
     PR_SINGLE_ARCH_SKIPPED_BUILDS,
     PR_SINGLE_ARCH_SKIPPED_JOBS,
@@ -110,17 +110,15 @@ workflow = Workflow.Config(
     base_branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        JobConfigs.style_check,
-        JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
-        # Only PRs are synced to the private repository, so the `CH Inc sync` awaiting
-        # marker is posted in this workflow only. It runs after `Style check` and
-        # `Code Review` so it fires only once both passed (a red dependency drops it).
-        JobConfigs.set_sync_status_job.set_run_after(
-            [JobNames.STYLE_CHECK, JobNames.CODE_REVIEW]
+        # Only PRs are synced to the private repository, so the `CH Inc sync`
+        # awaiting marker is posted from `Style check` in this workflow only -
+        # the shared job config carries no such hook for backport/merge-queue.
+        JobConfigs.style_check.set_post_hooks(
+            ["python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"]
         ),
+        JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
-        *JobConfigs.libcxx_external_threading_jobs,
         *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
         *[
@@ -405,17 +403,6 @@ assert not _SINGLE_ARCH_SKIPPED_ARTIFACT_USERS, (
     f"jobs {_SINGLE_ARCH_SKIPPED_ARTIFACT_USERS} require binaries of "
     f"{PR_SINGLE_ARCH_SKIPPED_BUILDS}, which pull requests skip: remove the build "
     "from PR_SINGLE_ARCH_SKIPPED_BUILDS in ci/jobs/scripts/workflow_hooks/filter_job.py"
-)
-
-_JOBS_WITH_NETWORK = [
-    job.name
-    for job in workflow.jobs
-    if "--network" in job.run_in_docker.replace(HOST_NETWORK, "", 1)
-    or "--network" in (job.command or "")
-]
-assert not _JOBS_WITH_NETWORK, (
-    f"PR jobs must not set a docker --network flag; gate it behind HOST_NETWORK: "
-    f"{_JOBS_WITH_NETWORK}"
 )
 
 WORKFLOWS = [

@@ -16,7 +16,6 @@
 #include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -118,9 +117,6 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
-        if (auto query_status = context->getProcessListElementSafe())
-            query_status->checkTimeLimit();
-
         if (position_deletes_object.reference_data_file_path.has_value()
             && position_deletes_object.reference_data_file_path != iceberg_data_path)
         {
@@ -129,9 +125,7 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
 
         auto object_path = position_deletes_object.file_path;
-        auto object_metadata = iceberg_object_info->position_delete_metadata_from_table(position_deletes_object);
-        if (!object_metadata)
-            object_metadata = getObjectMetadataForRead(*object_storage, RelativePathWithMetadata(object_path), /*with_tags=*/ false);
+        auto object_metadata = getObjectMetadataForRead(*object_storage, RelativePathWithMetadata(object_path), /*with_tags=*/ false);
         auto object_info = RelativePathWithMetadata{object_path, object_metadata};
 
 
@@ -212,9 +206,6 @@ Chunk IcebergPositionDeletesReader::readPositionDeleteChunk(size_t file_index)
     auto & position_delete_file = position_delete_files[file_index];
     while (true)
     {
-        if (auto query_status = context->getProcessListElementSafe())
-            query_status->checkTimeLimit();
-
         auto chunk = position_delete_file.format->read();
         if (!chunk.hasRows() || filterChunkToCurrentDataFile(chunk, position_delete_file.filename_index) != 0)
             return chunk;

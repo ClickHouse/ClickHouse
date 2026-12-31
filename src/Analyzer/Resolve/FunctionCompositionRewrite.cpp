@@ -9,10 +9,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 
-#include <Parsers/ASTFunction.h>
-
 #include <Common/Exception.h>
-#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <base/defines.h>
@@ -105,8 +102,6 @@ struct PlaceholderCollector
 
     void collect(const QueryTreeNodePtr & node, NameSet & bound_names)
     {
-        checkStackSize();
-
         if (!node)
             return;
 
@@ -180,19 +175,19 @@ struct PlaceholderCollector
     }
 };
 
-/// Whether a scope binds the name being checked, split by what an occurrence of the name can be.
-/// Both kinds matter: substitution replaces a bare identifier `x` as well as the member access `x.a`,
-/// so a name that binds only as a qualifier still hides the compound form.
+/// The names a scope binds, split by what an occurrence of the name can be. Both kinds matter:
+/// substitution replaces a bare identifier `x` as well as the member access `x.a`, so a name
+/// that binds only as a qualifier still hides the compound form.
 struct BoundNames
 {
-    /// The name binds a bare, one-part expression identifier: as the alias of an expression, or as
-    /// a column a subquery in the join tree exposes.
-    bool expression = false;
-    /// The name binds only the first part of a compound identifier: as the alias of a table
-    /// expression or the name of a CTE. Once column lookup misses,
+    /// Names that bind a bare, one-part expression identifier: the arguments of a lambda, the
+    /// aliases of expressions, and the columns a subquery in the join tree exposes.
+    NameSet expressions;
+    /// Names that bind only the first part of a compound identifier: the alias of a table
+    /// expression and the name of a CTE. Once column lookup misses,
     /// `IdentifierResolver::tryBindIdentifierToTableExpression` rejects a one-part expression
     /// lookup, so `FROM (SELECT 1 AS z) AS x` makes `x.z` local but leaves a bare `x` free.
-    bool qualifier = false;
+    NameSet qualifiers;
 };
 
 /// The names of the columns a subquery in a join tree exposes to the query that selects from
@@ -201,23 +196,23 @@ struct BoundNames
 /// the column name of a bare identifier projection. A `UNION` exposes the column names of its
 /// first query only (`UnionNode::computeProjectionColumns`), so a name that a later query
 /// aliases is not visible to the query that selects from the union and must not be collected.
-void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names)
+void collectProjectionNames(const QueryTreeNodePtr & node, BoundNames & bound_names)
 {
     if (const auto * query_node = node->as<QueryNode>())
     {
         for (const auto & projection_node : query_node->getProjection().getNodes())
         {
             if (projection_node->hasAlias())
-                bound_names.expression |= projection_node->getAlias() == name;
+                bound_names.expressions.insert(projection_node->getAlias());
             else if (const auto * identifier_node = projection_node->as<IdentifierNode>())
-                bound_names.expression |= identifier_node->getIdentifier().getParts().back() == name;
+                bound_names.expressions.insert(identifier_node->getIdentifier().getParts().back());
         }
     }
     else if (const auto * union_node = node->as<UnionNode>())
     {
         const auto & union_query_nodes = union_node->getQueries().getNodes();
         if (!union_query_nodes.empty())
-            collectProjectionNames(union_query_nodes.front(), name, bound_names);
+            collectProjectionNames(union_query_nodes.front(), bound_names);
     }
 }
 
@@ -226,18 +221,18 @@ void collectProjectionNames(const QueryTreeNodePtr & node, const String & name, 
 /// expressions, which bind a bare identifier. The
 /// columns of a real table cannot be known here — that needs the catalog — which is the
 /// conservative case documented at `subqueryReferencesIdentifier`.
-void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names)
+void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, BoundNames & bound_names)
 {
     if (!node)
         return;
 
     if (node->hasAlias())
-        bound_names.qualifier |= node->getAlias() == name;
+        bound_names.qualifiers.insert(node->getAlias());
 
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
     {
-        collectProjectionNames(node, name, bound_names);
+        collectProjectionNames(node, bound_names);
         return;
     }
 
@@ -249,21 +244,21 @@ void collectNamesBoundInJoinTree(const QueryTreeNodePtr & node, const String & n
     {
         for (const auto & join_expression : array_join_node->getJoinExpressions().getNodes())
             if (join_expression->hasAlias())
-                bound_names.expression |= join_expression->getAlias() == name;
+                bound_names.expressions.insert(join_expression->getAlias());
 
-        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), name, bound_names);
+        collectNamesBoundInJoinTree(array_join_node->getTableExpressionNode(), bound_names);
         return;
     }
 
     for (const auto & child : node->getChildren())
-        collectNamesBoundInJoinTree(child, name, bound_names);
+        collectNamesBoundInJoinTree(child, bound_names);
 }
 
 /// Collect every name bound at the level of one query: aliases (`SELECT 1 AS x`), the names of
 /// the CTEs it defines, and what its join tree binds. Such a name is visible in the whole query,
 /// so the walk descends through it, but it stops at a nested query (which has its own level) and
 /// at a lambda (whose arguments are visible only inside its own body).
-void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String & name, BoundNames & bound_names, bool is_root)
+void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, BoundNames & bound_names, bool is_root)
 {
     if (!node)
         return;
@@ -276,30 +271,30 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String &
         if (const auto * root_query_node = node->as<QueryNode>())
         {
             join_tree_node = root_query_node->getJoinTreeNode();
-            collectNamesBoundInJoinTree(join_tree_node, name, bound_names);
+            collectNamesBoundInJoinTree(join_tree_node, bound_names);
         }
 
         for (const auto & child : node->getChildren())
             if (child != join_tree_node)
-                collectNamesBoundAtQueryLevel(child, name, bound_names, false /*is_root*/);
+                collectNamesBoundAtQueryLevel(child, bound_names, false /*is_root*/);
 
         return;
     }
 
     if (node->hasAlias())
-        bound_names.expression |= node->getAlias() == name;
+        bound_names.expressions.insert(node->getAlias());
 
     if (const auto * query_node = node->as<QueryNode>())
     {
         if (query_node->isCTE())
-            bound_names.qualifier |= query_node->getCTEName() == name;
+            bound_names.qualifiers.insert(query_node->getCTEName());
         return;
     }
 
     if (const auto * union_node = node->as<UnionNode>())
     {
         if (union_node->isCTE())
-            bound_names.qualifier |= union_node->getCTEName() == name;
+            bound_names.qualifiers.insert(union_node->getCTEName());
         return;
     }
 
@@ -307,7 +302,7 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String &
         return;
 
     for (const auto & child : node->getChildren())
-        collectNamesBoundAtQueryLevel(child, name, bound_names, false /*is_root*/);
+        collectNamesBoundAtQueryLevel(child, bound_names, false /*is_root*/);
 }
 
 /// Whether a subquery references the name from the outside, so that a substitution would have
@@ -320,20 +315,15 @@ void collectNamesBoundAtQueryLevel(const QueryTreeNodePtr & node, const String &
 /// decided lexically: it needs the catalog, which is not available in this rewrite. So a name
 /// that is not bound by any of the constructs above is conservatively treated as referenced,
 /// and the composition fails cleanly instead of substituting into the subquery.
-bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, const BoundNames & bound_names);
+bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, BoundNames bound_names);
 
-/// Whether the join tree of a query references the name from the outside. The subqueries it
-/// selects from are checked with `outer_names`, the bindings of the enclosing scopes only: a column
+/// Whether a subquery the join tree selects from references the name from the outside. A column
 /// such a subquery exposes is bound at the level of the query that selects from it
 /// (`collectProjectionNames`), but the expression behind the column may itself be an outer
-/// reference, e.g. `y` in `FROM (SELECT y) AS s`. The rest of the join tree (`ON`, `USING` and
-/// `ARRAY JOIN` expressions, table functions) is checked with `level_names`, the bindings of the
-/// query level added.
-bool joinTreeReferencesIdentifier(
-    const QueryTreeNodePtr & node, const String & name, const BoundNames & outer_names, const BoundNames & level_names)
+/// reference, e.g. `y` in `FROM (SELECT y) AS s`. So these subqueries are checked first, with only
+/// the bindings of the enclosing scopes in effect.
+bool joinTreeSubqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, const BoundNames & bound_names)
 {
-    checkStackSize();
-
     if (!node)
         return false;
 
@@ -341,36 +331,29 @@ bool joinTreeReferencesIdentifier(
     {
         case QueryTreeNodeType::QUERY:
         case QueryTreeNodeType::UNION:
-            return subqueryReferencesIdentifier(node, name, outer_names);
+            return subqueryReferencesIdentifier(node, name, bound_names);
         case QueryTreeNodeType::JOIN:
         {
             const auto & join_node = node->as<JoinNode &>();
-            return joinTreeReferencesIdentifier(join_node.getLeftTableExpressionNode(), name, outer_names, level_names)
-                || joinTreeReferencesIdentifier(join_node.getRightTableExpressionNode(), name, outer_names, level_names)
-                || subqueryReferencesIdentifier(join_node.getJoinExpression(), name, level_names);
+            return joinTreeSubqueryReferencesIdentifier(join_node.getLeftTableExpressionNode(), name, bound_names)
+                || joinTreeSubqueryReferencesIdentifier(join_node.getRightTableExpressionNode(), name, bound_names);
         }
         case QueryTreeNodeType::CROSS_JOIN:
         {
             for (const auto & table_expression : node->as<CrossJoinNode &>().getTableExpressions())
-                if (joinTreeReferencesIdentifier(table_expression, name, outer_names, level_names))
+                if (joinTreeSubqueryReferencesIdentifier(table_expression, name, bound_names))
                     return true;
             return false;
         }
         case QueryTreeNodeType::ARRAY_JOIN:
-        {
-            const auto & array_join_node = node->as<ArrayJoinNode &>();
-            return joinTreeReferencesIdentifier(array_join_node.getTableExpressionNode(), name, outer_names, level_names)
-                || subqueryReferencesIdentifier(array_join_node.getJoinExpressionsNode(), name, level_names);
-        }
+            return joinTreeSubqueryReferencesIdentifier(node->as<ArrayJoinNode &>().getTableExpressionNode(), name, bound_names);
         default:
-            return subqueryReferencesIdentifier(node, name, level_names);
+            return false;
     }
 }
 
-bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, const BoundNames & bound_names)
+bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & name, BoundNames bound_names)
 {
-    checkStackSize();
-
     if (!node)
         return false;
 
@@ -381,10 +364,10 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
             const auto & identifier = node->as<IdentifierNode &>().getIdentifier();
             if (identifier.at(0) != name)
                 return false;
-            if (bound_names.expression)
+            if (bound_names.expressions.contains(name))
                 return false;
             /// A table alias or a CTE name binds `x.a` but not a bare `x`.
-            return !(identifier.isCompound() && bound_names.qualifier);
+            return !(identifier.isCompound() && bound_names.qualifiers.contains(name));
         }
         case QueryTreeNodeType::LAMBDA:
         {
@@ -398,18 +381,14 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
         case QueryTreeNodeType::QUERY:
         case QueryTreeNodeType::UNION:
         {
-            BoundNames level_names = bound_names;
-            collectNamesBoundAtQueryLevel(node, name, level_names, true /*is_root*/);
+            if (const auto * query_node = node->as<QueryNode>();
+                query_node && joinTreeSubqueryReferencesIdentifier(query_node->getJoinTreeNode(), name, bound_names))
+                return true;
 
-            const auto * query_node = node->as<QueryNode>();
-            for (const auto & child : node->getChildren())
-            {
-                bool is_join_tree = query_node && child == query_node->getJoinTreeNode();
-                if (is_join_tree ? joinTreeReferencesIdentifier(child, name, bound_names, level_names)
-                                 : subqueryReferencesIdentifier(child, name, level_names))
-                    return true;
-            }
-            return false;
+            collectNamesBoundAtQueryLevel(node, bound_names, true /*is_root*/);
+            if (bound_names.expressions.contains(name))
+                return false;
+            break;
         }
         default:
             break;
@@ -432,8 +411,6 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
 /// by it, so it is safe to use as the argument name of a synthesized lambda.
 void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 {
-    checkStackSize();
-
     if (!node)
         return;
 
@@ -453,11 +430,8 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
 /// `replacement` node. A member access on the identifier, e.g. `t.a.b` for `name` = `t`,
 /// becomes the corresponding `tupleElement` chain over the replacement.
-void substituteIdentifier(
-    QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, const CountLambdaCopy & count_lambda_copy)
+void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement)
 {
-    checkStackSize();
-
     if (!node)
         return;
 
@@ -469,8 +443,6 @@ void substituteIdentifier(
             if (parts.at(0) != name)
                 return;
 
-            /// Each member access is a `tupleElement` function with two lists and a constant.
-            count_lambda_copy(replacement, 4 * (parts.size() - 1));
             auto result = replacement->clone();
             for (size_t i = 1; i < parts.size(); ++i)
             {
@@ -491,7 +463,7 @@ void substituteIdentifier(
             if (std::find(argument_names.begin(), argument_names.end(), name) != argument_names.end())
                 return;
 
-            substituteIdentifier(lambda_node.getExpression(), name, replacement, count_lambda_copy);
+            substituteIdentifier(lambda_node.getExpression(), name, replacement);
             return;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -518,7 +490,7 @@ void substituteIdentifier(
     }
 
     for (auto & child : node->getChildren())
-        substituteIdentifier(child, name, replacement, count_lambda_copy);
+        substituteIdentifier(child, name, replacement);
 }
 
 [[noreturn]] void throwInvalidOperand(const QueryTreeNodePtr & operand)
@@ -534,8 +506,7 @@ QueryTreeNodePtr normalizeOperandToLambda(
     const QueryTreeNodePtr & operand,
     bool is_left_operand,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function,
-    const CountLambdaCopy & count_lambda_copy)
+    const IsHigherOrderFunction & is_higher_order_function)
 {
     switch (operand->getNodeType())
     {
@@ -545,7 +516,7 @@ QueryTreeNodePtr normalizeOperandToLambda(
         {
             const auto & function_operand = operand->as<FunctionNode &>();
             if (isFunctionComposition(*operand))
-                return fuseCompositionToLambda(function_operand, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
+                return fuseCompositionToLambda(function_operand, resolve_identifier_operand, is_higher_order_function);
 
             if (collectFreePlaceholderNames(operand, is_higher_order_function).empty())
                 throwInvalidOperand(operand);
@@ -586,11 +557,6 @@ bool isFunctionComposition(const IQueryTreeNode & node)
 {
     const auto * function_node = node.as<FunctionNode>();
     return function_node && function_node->isOperator() && function_node->getFunctionName() == function_composition_name;
-}
-
-bool isFunctionComposition(const ASTFunction & function)
-{
-    return function.isOperator() && function.name == function_composition_name;
 }
 
 NameSet collectFreePlaceholderNames(const QueryTreeNodePtr & node, const IsHigherOrderFunction & is_higher_order_function)
@@ -687,8 +653,7 @@ QueryTreeNodePtr liftPlaceholdersToLambda(const QueryTreeNodePtr & node, const I
 QueryTreeNodePtr fuseCompositionToLambda(
     const FunctionNode & compose_node,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function,
-    const CountLambdaCopy & count_lambda_copy)
+    const IsHigherOrderFunction & is_higher_order_function)
 {
     if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
         || compose_node.getNullsAction() != NullsAction::EMPTY)
@@ -702,10 +667,8 @@ QueryTreeNodePtr fuseCompositionToLambda(
             "The function composition operator `|` takes exactly 2 operands, got {}: {}",
             operands.size(), compose_node.formatASTForErrorMessage());
 
-    auto left = normalizeOperandToLambda(
-        operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
-    auto right = normalizeOperandToLambda(
-        operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
+    auto left = normalizeOperandToLambda(operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function);
+    auto right = normalizeOperandToLambda(operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function);
 
     auto & left_lambda = left->as<LambdaNode &>();
     auto & right_lambda = right->as<LambdaNode &>();
@@ -744,14 +707,12 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
-        count_lambda_copy(left_body, 0);
-        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, count_lambda_copy);
+        substituteIdentifier(left_body, left_argument_names[i], fresh_argument);
     }
 
     /// The composition itself: the body of the left lambda becomes the argument of the right one.
     auto fused_body = right_lambda.getExpression();
-    count_lambda_copy(fused_body, 0);
-    substituteIdentifier(fused_body, right_argument_names[0], left_body, count_lambda_copy);
+    substituteIdentifier(fused_body, right_argument_names[0], left_body);
 
     auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));
     auto fused = std::make_shared<LambdaNode>(std::move(fused_arguments), std::move(fused_body), false /*is_operator*/);

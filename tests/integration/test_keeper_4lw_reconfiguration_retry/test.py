@@ -39,8 +39,7 @@ def started_cluster():
     try:
         cluster.start()
         node.exec_in_container(["python3", "-c", SILENT_LISTENER], detach=True)
-        # On a loaded host `docker exec` can take tens of seconds to start a process.
-        node.wait_until_port_is_ready(9235, timeout=120)
+        node.wait_until_port_is_ready(9235, timeout=10)
         keeper_utils.wait_until_connected(cluster, node)
         yield cluster
     finally:

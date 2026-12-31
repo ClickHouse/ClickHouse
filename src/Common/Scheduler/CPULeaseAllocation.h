@@ -216,23 +216,15 @@ private:
     bool parkLease(Lease & lease);
     void unparkLease(Lease & lease);
 
-    /// Give back the slots above `effectiveMaxSlots()`
-    void finishSurplusRequests();
-
     /// Parked thread set management (mirrors setPreempted/resetPreempted)
     void setParked(size_t thread_num);
     void resetParked(size_t thread_num);
 
-    /// Slots to request: `current_max_slots` minus parked threads, clamped at 0.
-    /// None while every thread is parked: no thread can use a slot.
+    /// Slots to request: `current_max_slots` minus parked threads, clamped at 0
     SlotCount effectiveMaxSlots() const
     {
-        if (allParked())
-            return 0;
         return threads.parked_count >= current_max_slots ? 0 : current_max_slots - threads.parked_count;
     }
-
-    bool allParked() const { return threads.running_count == 0 && threads.parked_count > 0 && threads.preempted.none(); }
 
     /// Resource request failed.
     void failed(const std::exception_ptr & ptr);
@@ -317,8 +309,7 @@ private:
         /// Update running_count/last_running after the leased/preempted/parked bits are set
         void enterRunning(size_t thread_num)
         {
-            ++running_count;
-            if (running_count == 1)
+            if (++running_count == 1)
                 last_running = thread_num;
             else
                 last_running = std::max(last_running, thread_num);
@@ -356,7 +347,7 @@ private:
     /// `granted > 0` implies a free slot_id exists, which `upscale()` relies on.
     Int64 granted = 0;
     ResourceCost consumed_ns = 0; /// Real consumption accumulated from renew() calls
-    ResourceCost requested_ns = 0; /// CPU time requested from the scheduler; `requested_ns - consumed_ns` is the budget left
+    ResourceCost requested_ns = 0; /// Consumption requested from the scheduler (requested <= consumed + quantum)
 
     /// Soft ceiling on the number of slots to request from the scheduler. Initialised
     /// from the constructor's `initial_max_slots_` argument (or `max_threads` for the
@@ -386,18 +377,12 @@ private:
     public:
         RequestChain(CPULeaseAllocation * lease, size_t max_threads_, ResourceLink master_link_, ResourceLink worker_link_);
         void finish();
-        /// Finishes the oldest of `consuming` requests in consumption state, but gives back the latest expiry:
-        /// the remaining requests take the earliest ones
-        void finishKeepingEarliest(size_t consuming);
         void granted();
-        bool enqueue(ResourceCost cost, ResourceCost max_consumed_);
+        bool enqueue(ResourceCost cost, ResourceCost requested_ns_);
         /// Returns true if the pending request was removed before the scheduler processed it
         bool cancel(std::unique_lock<std::mutex> & lock);
         void scheduled();
         [[nodiscard]] ResourceCost getMaxConsumed() const { return tail->max_consumed; }
-        /// Requires at least one request in consumption state
-        [[nodiscard]] ResourceCost getNewestMaxConsumed() const;
-        [[nodiscard]] ResourceCost getEnqueuedCost() const { return head->cost; }
         [[nodiscard]] bool hasEnqueued() const { return enqueued; }
 
     private:

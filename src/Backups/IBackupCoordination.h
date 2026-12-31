@@ -114,10 +114,6 @@ public:
     virtual void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) = 0;
     [[nodiscard]] virtual Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const = 0;
 
-    /// Whether the host publishing the manifest understands a part backed up as its `blobs.list`.
-    /// Always true when there is no other host to disagree with.
-    [[nodiscard]] virtual bool doesInitiatorSupportBlobsListContainer() const = 0;
-
     /// Adds file information.
     /// If specified checksum+size are new for this IBackupContentsInfo the function sets `is_data_file_required`.
     virtual void addFileInfos(BackupFileInfos && file_infos) = 0;

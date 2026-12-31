@@ -113,11 +113,7 @@ namespace
             if (offset() == 0)
                 return;
             if (as_fdat)
-            {
-                const UInt32 old_sequence_number = sequence_number;
-                ++sequence_number;
-                writeFrameDataChunk(out, old_sequence_number, working_buffer.begin(), offset());
-            }
+                writeFrameDataChunk(out, sequence_number++, working_buffer.begin(), offset());
             else
                 writeChunk(out, "IDAT", working_buffer.begin(), offset());
         }
@@ -335,8 +331,7 @@ void PNGWriter::writeFrame(const unsigned char * pixels, UInt16 delay_num, UInt1
     /// fcTL: frame control (26 bytes). Every frame covers the whole canvas, so the frame rectangle is the
     /// image itself and there is no offset.
     char fctl[26];
-    putBigEndian32(fctl, sequence_number);
-    ++sequence_number;
+    putBigEndian32(fctl, sequence_number++);
     putBigEndian32(fctl + 4, static_cast<UInt32>(width));
     putBigEndian32(fctl + 8, static_cast<UInt32>(height));
     putBigEndian32(fctl + 12, 0); /// x_offset

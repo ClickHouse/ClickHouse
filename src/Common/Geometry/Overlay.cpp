@@ -37,8 +37,7 @@ bool isSingle(GeometryType type)
 /// One overlay of two geometries, appending to `result`.
 /// With `reverse2`, the rings of the second geometry are read backwards: this is how the difference is calculated.
 template <typename CS>
-void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, bool reverse2, FlatMultiPolygon & result,
-    CancellationBudget * cancellation = nullptr)
+void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, bool reverse2, FlatMultiPolygon & result)
 {
     const bool reverse1 = false;
 
@@ -48,7 +47,7 @@ void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, b
     const ArealGeometry geometry1(a);
     const ArealGeometry geometry2(b);
 
-    if (overlayWithEmptyInput<CS>(type, geometry1, geometry2, reverse1, reverse2, result, cancellation))
+    if (overlayWithEmptyInput<CS>(type, geometry1, geometry2, reverse1, reverse2, result))
         return;
 
     /// The turns are looked for with the geometries in the order of their types, whatever the order of the arguments is:
@@ -89,9 +88,9 @@ void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, b
     }
 
     TurnClusters clusters;
-    enrichTurns<CS>(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, cancellation);
+    enrichTurns<CS>(type, geometry1, geometry2, reverse1, reverse2, turns, clusters);
     traverseAndAssemble<CS>(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, result,
-        OverlayInputKinds{isSingle(a.type), isSingle(b.type)}, cancellation);
+        OverlayInputKinds{isSingle(a.type), isSingle(b.type)});
 }
 
 }
@@ -107,13 +106,13 @@ void unionOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & 
 }
 
 template <typename CS>
-void intersectionOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & result, CancellationBudget * cancellation)
+void intersectionOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & result)
 {
     result.clear();
     if (typeOrder(a.type) > typeOrder(b.type))
-        overlay<CS>(OverlayType::Intersection, b, a, false, result, cancellation);
+        overlay<CS>(OverlayType::Intersection, b, a, false, result);
     else
-        overlay<CS>(OverlayType::Intersection, a, b, false, result, cancellation);
+        overlay<CS>(OverlayType::Intersection, a, b, false, result);
 }
 
 template <typename CS>
@@ -142,12 +141,12 @@ void symDifferenceOf(const GeometryView & a, const GeometryView & b, FlatMultiPo
 }
 
 template void unionOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
-template void intersectionOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &, CancellationBudget *);
+template void intersectionOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 template void differenceOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 template void symDifferenceOf<Cartesian>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 
 template void unionOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
-template void intersectionOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &, CancellationBudget *);
+template void intersectionOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 template void differenceOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 template void symDifferenceOf<Spherical>(const GeometryView &, const GeometryView &, FlatMultiPolygon &);
 

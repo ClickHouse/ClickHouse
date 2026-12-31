@@ -310,7 +310,7 @@ public:
         chassert(range_start >= head.begin);
         chassert(range_start < head.end);
 
-        if (additional_bytes <= head.remaining())
+        if (head.pos + additional_bytes <= head.end)
         {
             // The new size fits into the last MemoryChunk, so just alloc the
             // additional size. We can alloc without alignment here, because it

@@ -9,8 +9,6 @@
 namespace DB
 {
 
-struct WhatIfScanBudget;
-
 /// Build the candidate index in memory over the baseline marks and check each granule
 bool tryEstimateEmpirical(
     WhatIfCandidateResult & result,
@@ -21,7 +19,6 @@ bool tryEstimateEmpirical(
     const RangesInDataParts & saved_parts,
     std::vector<UInt8> * surviving_marks,
     UInt64 index_scan_budget_rows,
-    WhatIfScanBudget & budget,
     ContextPtr context);
 
 }

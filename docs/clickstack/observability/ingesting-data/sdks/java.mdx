@@ -1,4 +1,5 @@
 ---
+slug: /clickstack/observability/ingesting-data/sdks/java
 description: 'Java setup and configuration for ClickHouse Observability and self-managed deployments.'
 title: 'Java'
 doc_type: 'guide'
@@ -9,8 +10,6 @@ sidebarTitle: 'Java'
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
-
-import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
 
 Use the OpenTelemetry Java agent or SDK to send logs, metrics, and traces to ClickHouse Observability.
 
@@ -29,9 +28,7 @@ Configure [OTLP export](https://opentelemetry.io/docs/languages/java/configurati
 
 <BetaBadge label="Beta offering" />
 
-<ManagedTelemetryCredentials />
-
-Use the complete HTTPS endpoint, including its port:
+Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'

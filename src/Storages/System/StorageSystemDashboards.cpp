@@ -2283,12 +2283,9 @@ SETTINGS skip_unavailable_shards = 1
         for (const auto & row : dashboards)
         {
             size_t i = 0;
-            res_columns[i]->insert(row.at("dashboard"));
-            ++i;
-            res_columns[i]->insert(row.at("title"));
-            ++i;
-            res_columns[i]->insert(row.at("query"));
-            ++i;
+            res_columns[i++]->insert(row.at("dashboard"));
+            res_columns[i++]->insert(row.at("title"));
+            res_columns[i++]->insert(row.at("query"));
         }
     };
 

@@ -2,7 +2,6 @@
 #include <Core/Types.h>
 #include <Core/Field.h>
 #include <Common/HiddenSecret.h>
-#include <Common/quoteString.h>
 #include <optional>
 
 namespace RabbitMQ
@@ -20,9 +19,6 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
     return
     {
         {"rabbitmq_password", DB::hideSecretValue},
-        {"rabbitmq_ca_pem", DB::hideSecretValue},
-        {"rabbitmq_client_cert_pem", DB::hideSecretValue},
-        {"rabbitmq_client_key_pem", DB::hideSecretValue},
         {"rabbitmq_address", [](const DB::Field & value) -> std::optional<std::string>
         {
             /// Not a String means there is nothing to mask; see the `nats_url` rule for why a rule
@@ -34,7 +30,7 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
             /// an RFC 3986 authority, so no URI masker bounds it.
             if (masked_value.contains('@'))
                 masked_value = DB::HIDDEN_SECRET;
-            return DB::quoteString(masked_value);
+            return fmt::format("'{}'", masked_value);
         }}
     };
 }

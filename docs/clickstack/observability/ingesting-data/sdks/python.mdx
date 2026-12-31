@@ -1,4 +1,5 @@
 ---
+slug: /clickstack/observability/ingesting-data/sdks/python
 description: 'Python setup and configuration for ClickHouse Observability and self-managed deployments.'
 title: 'Python'
 doc_type: 'guide'
@@ -9,8 +10,6 @@ sidebarTitle: 'Python'
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
-
-import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
 
 Use the ClickStack Python SDK to send logs and traces to ClickHouse Observability. The SDK is an OpenTelemetry distribution published as `hyperdx-opentelemetry` and automatically instruments supported Python libraries and frameworks.
 
@@ -34,9 +33,7 @@ The bootstrap command installs instrumentation for your application's installed 
 
 <BetaBadge label="Beta offering" />
 
-<ManagedTelemetryCredentials />
-
-Use the complete HTTPS endpoint, including its port:
+Open **Team Settings → Data → Managed Telemetry** in your service and copy the **OTLP HTTP endpoint** and **API key**. Use the complete HTTPS endpoint, including its port:
 
 ```shell
 export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'

@@ -9,12 +9,14 @@ ENV LANG=en_US.UTF-8 \
     TZ=UTC \
     CLICKHOUSE_CONFIG=/etc/clickhouse-server/config.xml
 
+COPY entrypoint.sh /entrypoint.sh
+
 ARG TARGETARCH
 
 # lts / testing / prestable / etc
 ARG REPO_CHANNEL="stable"
 ARG REPOSITORY="https://packages.clickhouse.com/tgz/${REPO_CHANNEL}"
-ARG VERSION="26.12.10.4"
+ARG VERSION="26.11.20.21"
 ARG PACKAGES="clickhouse-common-static clickhouse-keeper"
 ARG DIRECT_DOWNLOAD_URLS=""
 
@@ -90,7 +92,8 @@ RUN arch=${TARGETARCH:-amd64} \
         fi \
     ; done \
     && rm /tmp/*.tgz /install -r \
-    && apk_add_with_retry bash tzdata \
+    && chmod +x /entrypoint.sh \
+    && apk_add_with_retry su-exec bash tzdata \
     && cp /usr/share/zoneinfo/UTC /etc/localtime \
     && echo "UTC" > /etc/timezone
 
@@ -107,6 +110,4 @@ RUN clickhouse-keeper --version \
 VOLUME "${DEFAULT_DATA_DIR}" /var/lib/clickhouse
 EXPOSE 2181 10181 44444 9181
 
-# The entrypoint is built into the binary, the same as in the `-scratch` image. It starts as root to prepare
-# the directories (including mounted volumes), and then runs Keeper as the `clickhouse` user.
-ENTRYPOINT ["/usr/bin/clickhouse", "docker-init", "--keeper"]
+ENTRYPOINT ["/entrypoint.sh"]

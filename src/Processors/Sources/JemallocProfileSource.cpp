@@ -399,8 +399,7 @@ Chunk JemallocProfileSource::generateSymbolized()
                     break;
                 }
 
-                const auto [published_address, runtime_address] = addresses[current_address_index];
-                ++current_address_index;
+                const auto [published_address, runtime_address] = addresses[current_address_index++];
 
                 auto symbols = resolveAddress(runtime_address, symbolize_with_inline);
 

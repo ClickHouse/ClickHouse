@@ -67,7 +67,6 @@ public:
     /// A backup without ON CLUSTER has no initiating host: the query itself takes the decision
     /// against its own user (see `backupNamedCollections`).
     bool doesInitiatorTakeNamedCollectionsExportDecision() const override { return true; }
-    bool doesInitiatorSupportBlobsListContainer() const override { return true; }
 
     void addReplicatedSQLDefinedHandlersDir(const String & replication_id, const String & dir_path) override;
     Strings getReplicatedSQLDefinedHandlersDirs(const String & replication_id) const override;

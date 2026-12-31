@@ -591,7 +591,7 @@ public:
     /// For a `Nullable` attribute: fills the null map of the result for the keys whose state is not `found`.
     void fillNullMap(UInt8 * result_null_map, const UInt8 * states, size_t size) const;
 
-    /// For `String`. The value can be read 15 bytes past its end, as `memcpySmallAllowReadWriteOverflow15` does.
+    /// For `String`.
     [[nodiscard]] std::string_view getString(size_t row) const;
 
     /// For `Array`, `Map` and `Object`.
@@ -607,8 +607,6 @@ private:
     Field constant;
     char constant_bytes[64]{};
     std::string_view constant_string;
-    /// The characters of `constant_string`, with the padding of `PODArray` after them.
-    PaddedPODArray<char> constant_string_chars;
 
     /// Otherwise the column with a default value for every key, without `Nullable`, and its null map.
     const IColumn * column = nullptr;
@@ -633,11 +631,9 @@ void convertDictionaryLookupStatesToDefaultMask(UInt8 * default_mask, UInt8 * nu
 
 /// Inserts the values of a `String` attribute for all keys: the found values, and for the other keys
 /// the default values, or empty strings if there are no default values (the short circuit evaluation).
-/// The found values must be readable 15 bytes past their ends, as the strings in an `Arena` are.
-/// It overwrites the elements of `values` for the keys that are not found.
 void insertDictionaryStringValues(
     ColumnString & out,
-    std::string_view * values,
+    const std::string_view * values,
     const UInt8 * states,
     size_t size,
     const DictionaryDefaultValues * default_values);

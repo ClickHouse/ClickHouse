@@ -199,11 +199,7 @@ private:
 
     size_t getGeneratingStepGroup() const;
 
-    /// The slot stays with this stream until the finish barrier. An adaptive producer can replace
-    /// the table in it between blocks.
-    [[nodiscard]] AggregatedDataVariantsPtr & activeTable() const { return many_data->variants[variant_index]; }
-
-    /// Rebuilds the active table with the shared kept keys (see `ManyAggregatedData::SharedKeptKeys`).
+    /// Rebuilds `variants` to the shared kept key set (see ManyAggregatedData::SharedKeptKeys).
     /// With `may_freeze` (this stream has just exceeded `max_rows_to_group_by`), publishes the
     /// kept key set first unless another stream has already frozen it.
     void applySharedKeptKeysCutoff(bool may_freeze);
@@ -231,6 +227,8 @@ private:
     bool no_more_keys = false;
 
     ManyAggregatedDataPtr many_data;
+    AggregatedDataVariants & variants;
+    /// Index of `variants` in `many_data->variants` (for `SharedKeptKeys::applied`).
     size_t variant_index = 0;
 
     /// Per-transform context of the adaptive aggregation, created when the shared state exists

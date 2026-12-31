@@ -5,7 +5,6 @@
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
 
-#include <Common/transformEndianness.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 
@@ -114,18 +113,7 @@ struct AggregateFunctionUniqUpToData
 
         /// Write values only if the state is not overflowed. Otherwise, they are not needed, and only the fact that the state is overflowed is important.
         if (count <= threshold)
-        {
-            /// The values are little-endian in the state on every platform.
-            if constexpr (std::endian::native == std::endian::little)
-            {
-                wb.write(data_ptr, count * sizeof(T));
-            }
-            else
-            {
-                for (size_t i = 0; i < count; ++i)
-                    writeBinaryLittleEndian(load(i), wb);
-            }
-        }
+            wb.write(data_ptr, count * sizeof(T));
     }
 
     void read(ReadBuffer & rb, UInt8 threshold)
@@ -133,19 +121,7 @@ struct AggregateFunctionUniqUpToData
         readBinary(count, rb);
 
         if (count <= threshold)
-        {
             rb.readStrict(data_ptr, count * sizeof(T));
-
-            if constexpr (std::endian::native != std::endian::little)
-            {
-                for (size_t i = 0; i < count; ++i)
-                {
-                    T value = load(i);
-                    transformEndianness<std::endian::native, std::endian::little>(value);
-                    store(i, value);
-                }
-            }
-        }
     }
 
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
@@ -265,15 +241,6 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    /// A floating-point `NaN` is never `==` to a kept one, so each `NaN` counts.
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        if constexpr (is_floating_point<T>)
-            return {};
-        else
-            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
-
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -333,11 +300,6 @@ public:
     [[nodiscard]] String getName() const override { return "uniqUpTo"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

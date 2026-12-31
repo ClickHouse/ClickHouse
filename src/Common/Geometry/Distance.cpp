@@ -275,16 +275,11 @@ struct Bounds<Spherical>
             if (Math::larger(right, 180.0))
             {
                 /// The box crosses the antimeridian: it is cut in two.
-                intervals[num_intervals] = {left, 180.0};
-                ++num_intervals;
-                intervals[num_intervals] = {-180.0, right - 360.0};
-                ++num_intervals;
+                intervals[num_intervals++] = {left, 180.0};
+                intervals[num_intervals++] = {-180.0, right - 360.0};
             }
             else
-            {
-                intervals[num_intervals] = {left, right};
-                ++num_intervals;
-            }
+                intervals[num_intervals++] = {left, right};
         }
 
         /// The first of the least and the first of the greatest latitudes; "less" is with the tolerance,
@@ -3101,8 +3096,7 @@ public:
             size_t filled = 0;
             forEachPoint<CS>(parts, [&](const Vertex & vertex)
             {
-                elements[filled].a = vertex;
-                ++filled;
+                elements[filled++].a = vertex;
                 return true;
             });
         }
@@ -3125,8 +3119,7 @@ public:
                     else
                     {
                         vertex_a[filled] = static_cast<UInt8>(vertex_count);
-                        vertices[vertex_count] = &element.a;
-                        ++vertex_count;
+                        vertices[vertex_count++] = &element.a;
                         first_vertex_of_part = vertex_a[filled];
                     }
 
@@ -3135,8 +3128,7 @@ public:
                     else
                     {
                         vertex_b[filled] = static_cast<UInt8>(vertex_count);
-                        vertices[vertex_count] = &element.b;
-                        ++vertex_count;
+                        vertices[vertex_count++] = &element.b;
                     }
                 }
                 else
@@ -3261,8 +3253,7 @@ public:
                 {
                     forEachSegmentElement<CS, !tree_points>(query_parts, [&](const ElementType & segment, bool)
                     {
-                        queries[filled] = segment;
-                        ++filled;
+                        queries[filled++] = segment;
                         return true;
                     });
                 }
@@ -3459,8 +3450,7 @@ private:
             for (UInt32 i = node.begin; i < node.end; ++i)
             {
                 const Float64 bound = boxesBound(children[i].box, range.box, state.margin);
-                size_t position = candidate_count;
-                ++candidate_count;
+                size_t position = candidate_count++;
                 while (position > 0 && candidates[position - 1].bound > bound)
                 {
                     candidates[position] = candidates[position - 1];
@@ -3945,8 +3935,7 @@ private:
                 RTreeBounds::Bounds<CS>::expandByBox(packets.box, child.box);
             if (packets.size == max_node_size)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many children in a node of the tree");
-            packets.children[packets.size] = child;
-            ++packets.size;
+            packets.children[packets.size++] = child;
             return;
         }
 

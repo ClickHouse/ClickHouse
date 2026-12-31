@@ -4,7 +4,7 @@
 #include <functional>
 
 #include <boost/noncopyable.hpp>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Common/Priority.h>
 
 namespace DB
@@ -67,7 +67,7 @@ public:
         StorageID id_)
         : job_to_execute(std::forward<Job>(job_to_execute_))
         , job_result_callback(std::forward<Callback>(job_result_callback_))
-        , id(std::move(id_)) {}
+        , id(id_) {}
 
     bool executeStep() override
     {

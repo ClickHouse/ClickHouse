@@ -3,8 +3,6 @@
 #include <Common/HTTPHeaderFilter.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <Formats/FormatFactory.h>
-#include <Formats/FormatSettings.h>
 #include <Formats/formatBlock.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ConnectionTimeouts.h>
@@ -208,9 +206,7 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 
     ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback = [block, this](WriteBuffer & out)
     {
-        auto format_settings = getFormatSettings(context);
-        format_settings.write_utf8_bom = false;
-        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty(), format_settings);
+        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty());
         formatBlock(output_format, block);
     };
 
@@ -242,9 +238,7 @@ BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const Vector
 
     ReadWriteBufferFromHTTP::OutStreamCallback out_stream_callback = [block, this](WriteBuffer & out)
     {
-        auto format_settings = getFormatSettings(context);
-        format_settings.write_utf8_bom = false;
-        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty(), format_settings);
+        auto output_format = context->getOutputFormatParallelIfPossible(configuration.format, out, block.cloneEmpty());
         formatBlock(output_format, block);
     };
 
@@ -476,7 +470,7 @@ Setting fields:
 
 When creating a dictionary using the DDL command (`CREATE DICTIONARY ...`) remote hosts for HTTP dictionaries are checked against the contents of `remote_url_allow_hosts` section from config to prevent database users to access arbitrary HTTP server.
 
-The headers, including their names, are shown as `HEADERS ('[HIDDEN]')` in the output of `SHOW CREATE DICTIONARY`, in `system.tables` and in the query logs, the same way as the password. As with the password, in a query with a syntax error they are hidden the same way in the part before the error, and every string literal is hidden in the rest of the query. To display the headers in `SHOW CREATE DICTIONARY` and `system.tables`, enable the server setting [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) and the format setting [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select); the user also needs the `displaySecretsInShowAndSelect` privilege. These settings do not affect the query logs.
+The headers, including their names, are shown as `HEADERS ('[HIDDEN]')` in the output of `SHOW CREATE DICTIONARY`, in `system.tables` and in the query logs, the same way as the password. As with the password, a query that cannot be parsed is logged as is, with only [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) applied. To display the headers in `SHOW CREATE DICTIONARY` and `system.tables`, enable the server setting [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) and the format setting [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select); the user also needs the `displaySecretsInShowAndSelect` privilege. These settings do not affect the query logs.
 )DOCS_MD",
         .syntax = "SOURCE(HTTP(url 'https://host/path' format 'CSV'))",
         .related = {"file"}});

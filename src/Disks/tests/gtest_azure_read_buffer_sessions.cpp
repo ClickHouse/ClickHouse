@@ -7,8 +7,12 @@
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 
+#include <Poco/Net/HTTPRequestHandler.h>
+#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
+#include <Poco/Net/HTTPServerRequest.h>
+#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 
 #include <azure/storage/blobs/blob_container_client.hpp>
@@ -27,12 +31,12 @@ namespace
 
 constexpr std::string_view blob = "0123456789abcdef";
 
-class BlobRequestHandler : public DB::HTTPRequestHandler
+class BlobRequestHandler : public Poco::Net::HTTPRequestHandler
 {
 public:
     explicit BlobRequestHandler(std::atomic<size_t> & requests_) : requests(requests_) { }
 
-    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
     {
         ++requests;
         response.setKeepAlive(true);
@@ -44,7 +48,7 @@ public:
         {
             response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
             response.setContentLength(0);
-            DB::sendResponse(response);
+            response.send();
             return;
         }
 
@@ -59,28 +63,28 @@ public:
         {
             response.setStatus(Poco::Net::HTTPResponse::HTTP_REQUESTED_RANGE_NOT_SATISFIABLE);
             response.setContentLength(0);
-            DB::sendResponse(response);
+            response.send();
             return;
         }
 
         response.setStatus(Poco::Net::HTTPResponse::HTTP_PARTIAL_CONTENT);
         response.set("Content-Range", "bytes " + std::to_string(begin) + "-" + std::to_string(end) + "/" + std::to_string(blob.size()));
         response.setContentLength(end - begin + 1);
-        DB::sendResponse(response, blob.substr(begin, end - begin + 1));
+        response.send().write(blob.data() + begin, end - begin + 1);
     }
 
 private:
     std::atomic<size_t> & requests;
 };
 
-class BlobRequestHandlerFactory : public DB::HTTPRequestHandlerFactory
+class BlobRequestHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
 {
 public:
     explicit BlobRequestHandlerFactory(std::atomic<size_t> & requests_) : requests(requests_) { }
 
-    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
     {
-        return std::make_unique<BlobRequestHandler>(requests);
+        return new BlobRequestHandler(requests);
     }
 
 private:
@@ -92,7 +96,7 @@ class AzureReadBufferSessions : public testing::Test
 protected:
     AzureReadBufferSessions()
         : server_socket(Poco::Net::SocketAddress("127.0.0.1", 0))
-        , server(std::make_shared<BlobRequestHandlerFactory>(requests), server_socket, new Poco::Net::HTTPServerParams)
+        , server(new BlobRequestHandlerFactory(requests), server_socket, new Poco::Net::HTTPServerParams)
     {
     }
 

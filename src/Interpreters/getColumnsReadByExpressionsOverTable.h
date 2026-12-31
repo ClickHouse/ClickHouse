@@ -2,7 +2,7 @@
 
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
@@ -27,9 +27,5 @@ Names getColumnsReadByExpressionsOverTable(
     const StorageMetadataHandle & metadata,
     const ContextPtr & context,
     const NameSet & columns_to_skip = {});
-
-/// Whether `expressions` use a named lambda, or a name that can be a SQL function (existing ones must be inlined already).
-/// The text does not show which columns these read, so `SELECT` on the whole table is needed.
-bool mayReadAnyColumn(const ASTs & expressions, const ContextPtr & context);
 
 }

@@ -190,12 +190,12 @@ private:
     {
         const bool equal1_strict = longitudesEqual(s1.x, point.x);
         const bool equal2_strict = longitudesEqual(s2.x, point.x);
+        bool equal1_opposite = false;
+        bool equal2_opposite = false;
 
         const Float64 opposite_longitude = point.x + (point.x <= 0 ? 180.0 : -180.0);
-        const bool equal1_opposite = !equal1_strict && longitudesEqual(s1.x, opposite_longitude);
-        const bool equal2_opposite = !equal2_strict && longitudesEqual(s2.x, opposite_longitude);
-        equal1 = equal1_strict || equal1_opposite;
-        equal2 = equal2_strict || equal2_opposite;
+        equal1 = equal1_strict || (equal1_opposite = longitudesEqual(s1.x, opposite_longitude));
+        equal2 = equal2_strict || (equal2_opposite = longitudesEqual(s2.x, opposite_longitude));
 
         const Float64 arc_longitude_difference = longitudeDistanceSigned(s1.x, s2.x);
         is_arc_through_pole = Math::equals(arc_longitude_difference, 180.0);
@@ -522,8 +522,7 @@ void maximumGap(const LongitudeInterval * intervals, size_t count, Float64 & gap
         if (event.is_start)
         {
             ++overlap_count;
-            heap[heap_size] = Event{event.interval->right, false, event.interval};
-            ++heap_size;
+            heap[heap_size++] = Event{event.interval->right, false, event.interval};
             std::push_heap(heap, heap + heap_size, later);
         }
         else
@@ -564,15 +563,12 @@ Box envelopeOfTwoBoxes(const Box boxes[2])
 
         if (Math::larger(box.max_corner.x, 180.0))
         {
-            intervals[count] = LongitudeInterval{box.min_corner.x, 180.0};
-            ++count;
-            intervals[count] = LongitudeInterval{-180.0, box.max_corner.x - 360.0};
-            ++count;
+            intervals[count++] = LongitudeInterval{box.min_corner.x, 180.0};
+            intervals[count++] = LongitudeInterval{-180.0, box.max_corner.x - 360.0};
         }
         else
         {
-            intervals[count] = LongitudeInterval{box.min_corner.x, box.max_corner.x};
-            ++count;
+            intervals[count++] = LongitudeInterval{box.min_corner.x, box.max_corner.x};
         }
     }
 

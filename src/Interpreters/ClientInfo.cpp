@@ -235,9 +235,8 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
     writeBinary(initial_query_id, out);
     writeBinary(initial_address->toString(), out);
 
-    /// The numbers wider than a byte are little-endian in the protocol: the peer may have another byte order.
     if (server_protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INITIAL_QUERY_START_TIME)
-        writeBinaryLittleEndian(initial_query_start_time_microseconds, out);
+        writeBinary(initial_query_start_time_microseconds, out);
 
     writeBinary(static_cast<UInt8>(interface), out);
 
@@ -292,8 +291,8 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
             writeBinary(uint8_t(1), out);
             // No point writing these numbers with variable length, because they
             // are random and will probably require the full length anyway.
-            writeBinaryLittleEndian(client_trace_context.trace_id, out);
-            writeBinaryLittleEndian(client_trace_context.span_id, out);
+            writeBinary(client_trace_context.trace_id, out);
+            writeBinary(client_trace_context.span_id, out);
             writeBinary(client_trace_context.tracestate, out);
             writeBinary(client_trace_context.trace_flags, out);
         }
@@ -406,7 +405,7 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
 
     if (client_protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INITIAL_QUERY_START_TIME)
     {
-        readBinaryLittleEndian(initial_query_start_time_microseconds, in);
+        readBinary(initial_query_start_time_microseconds, in);
         initial_query_start_time = initial_query_start_time_microseconds / 1000000;
     }
 
@@ -466,8 +465,8 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         readBinary(have_trace_id, in);
         if (have_trace_id)
         {
-            readBinaryLittleEndian(client_trace_context.trace_id, in);
-            readBinaryLittleEndian(client_trace_context.span_id, in);
+            readBinary(client_trace_context.trace_id, in);
+            readBinary(client_trace_context.span_id, in);
             readStringBinaryGrowing(client_trace_context.tracestate, in);
             readBinary(client_trace_context.trace_flags, in);
         }
@@ -560,10 +559,7 @@ void ClientInfo::setInitiatorVersionIfUnset()
     if (client_version_major != 0 || client_version_minor != 0 || client_version_patch != 0)
         return;
 
-    unsigned revision = client_tcp_protocol_version;
-    if (revision == 0)
-        revision = connection_tcp_protocol_version != 0 ? connection_tcp_protocol_version : DBMS_TCP_PROTOCOL_VERSION;
-    setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, revision);
+    setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
 }
 
 const String & ClientInfo::getClientHostName() const

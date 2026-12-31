@@ -118,8 +118,7 @@ void XMLPullParser::decodeEntity(String & out)
             break;
         if (size == sizeof(buf))
             throwUnexpected("too long entity reference");
-        buf[size] = c;
-        ++size;
+        buf[size++] = c;
     }
     std::string_view entity(buf, size);
 

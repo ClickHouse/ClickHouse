@@ -1,6 +1,5 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnCompressed.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -105,25 +104,6 @@ ColumnPtr tryDecompressSubcolumn(const IDataType & type, const IColumn & column,
     }
 }
 
-/// The element `subcolumn_name` of a `Tuple` column and its type, or nullptr if `subcolumn_name` is not an element.
-std::pair<ColumnPtr, DataTypePtr> tryGetTupleElement(const IDataType & type, const IColumn & column, std::string_view subcolumn_name)
-{
-    /// A name without a dot can only be an element, not a subcolumn of one.
-    if (type.getTypeId() != TypeIndex::Tuple || subcolumn_name.contains('.'))
-        return {};
-    const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column);
-    if (!column_tuple)
-        return {};
-    const auto & type_tuple = assert_cast<const DataTypeTuple &>(type);
-    const auto & names = type_tuple.getElementNames();
-    for (size_t i = 0; i < names.size(); ++i)
-    {
-        if (names[i] == subcolumn_name)
-            return {column_tuple->getColumnPtr(i), type_tuple.getElement(i)};
-    }
-    return {};
-}
-
 }
 
 ColumnPtr tryDecompressArrayOffsets(const IDataType & type, const IColumn & column)
@@ -167,18 +147,14 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
         return nullptr;
 
     auto subcolumn_name = requested_subcolumn.getSubcolumnName();
-    if (auto [element_column, element_type] = tryGetTupleElement(*elem->type, *elem->column, subcolumn_name);
-        element_column && elem->type->equals(*requested_column_type))
-        return castColumn({element_column, element_type, ""}, requested_subcolumn.type);
-
     bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
 
-    /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
-    /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the
-    /// serialization of the column's codec), or when the types differ and the subcolumn is dynamic (its data
-    /// can change after cast). Otherwise extract it from the block directly, without casting the whole parent.
+    /// Cast the parent to the requested type first, then extract, when types differ and either the
+    /// subcolumn is dynamic (its data can change after cast) or the block's (older) type lacks it
+    /// (metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`). Otherwise the subcolumn is readable
+    /// from the block directly, so extract it below without casting the whole parent.
     bool block_type_has_subcolumn = elem->type->tryGetSubcolumnType(subcolumn_name) != nullptr;
-    if (!block_type_has_subcolumn || (is_dynamic && !elem->type->equals(*requested_column_type)))
+    if (!elem->type->equals(*requested_column_type) && (is_dynamic || !block_type_has_subcolumn))
     {
         auto source_column = elem->column->decompress()->convertToFullColumnIfConst();
         auto cast_column = castColumn({source_column, elem->type, ""}, requested_column_type);

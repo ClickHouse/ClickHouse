@@ -453,7 +453,7 @@ void MergeTreePrefetchedReadPool::fillPerPartStatistics()
         auto update_stat_for_column = [&](const auto & column_name)
         {
             size_t column_size = 0;
-            auto column = read_info.data_part_info->tryGetColumnForTable(column_name, storage_snapshot->metadata->getColumns());
+            auto column = read_info.data_part_info->tryGetColumn(column_name);
             if (column)
             {
                 if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
@@ -691,8 +691,7 @@ std::string MergeTreePrefetchedReadPool::dumpTasks(const TasksPerThread & tasks)
             for (const auto & task : thread_tasks)
             {
                 result << '\t';
-                ++no;
-                result << no << ": ";
+                result << ++no << ": ";
                 result << "reader future: " << task->isValidReadersFuture() << ", ";
                 result << "part: " << getPartNameForLogging(task->read_info->data_part_info->getDataPart()) << ", ";
                 result << "ranges: " << toString(task->ranges);

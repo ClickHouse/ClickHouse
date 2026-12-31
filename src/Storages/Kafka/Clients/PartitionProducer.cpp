@@ -573,11 +573,7 @@ struct PartitionProducer::Impl
             return;
         auto blobs = buildBlobs(records);
         for (auto & [blob, record_count] : blobs)
-        {
-            const UInt64 sequence = next_sequence;
-            ++next_sequence;
-            unsent.push_back({sequence, std::move(blob), record_count, accepted_at});
-        }
+            unsent.push_back({next_sequence++, std::move(blob), record_count, accepted_at});
     }
 
     std::vector<Ack> flush(const Deadline & deadline)

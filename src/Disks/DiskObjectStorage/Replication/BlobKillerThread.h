@@ -10,14 +10,10 @@
 
 #include <base/defines.h>
 
-#include <memory>
 #include <mutex>
 
 namespace DB
 {
-
-struct BlobKillerRemovalResult;
-class BlobKillerBackoff;
 
 class BlobKillerThread
 {
@@ -72,13 +68,10 @@ private:
     std::atomic<int64_t> max_blobs_in_task{0};
     std::atomic<int64_t> threads_count{0};
     std::atomic<int64_t> max_threads_count{0};
-    std::atomic<int64_t> min_blobs_in_task{0};
-    std::atomic<bool> adaptive_slowdown{true};
-    std::unique_ptr<BlobKillerBackoff> backoff;
 
     /// Workers pool
     ThreadPool remove_tasks_pool;
-    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> remove_tasks_runner;
+    ThreadPoolCallbackRunnerLocal<bool> remove_tasks_runner;
 };
 
 using BlobKillerThreadPtr = std::shared_ptr<BlobKillerThread>;

@@ -12,9 +12,8 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/JoinParameters.h>
+#include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -39,19 +38,18 @@ namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
     extern const int PARAMETER_OUT_OF_BOUND;
+    extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
 }
 
 namespace
 {
 
-/// The sort and the temporary files find a column by its name, so the key needs a name that `header` does not have.
-String getConditionKeyName(const Block & header)
+String deriveTempName(const String & name, JoinTableSide block_side)
 {
-    String name = "--pmj_cond";
-    while (header.has(name))
-        name += '_';
-    return name;
+    if (block_side == JoinTableSide::Left)
+        return "--pmj_cond_left_" + name;
+    return "--pmj_cond_right_" + name;
 }
 
 /*
@@ -60,19 +58,30 @@ String getConditionKeyName(const Block & header)
  * 0 converted to NULL and such rows won't be joined,
  * 1 converted to 0 (any constant non-NULL value to join)
  */
-ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t> condition, const String & name)
+ColumnWithTypeAndName condtitionColumnToJoinable(const Block & block, const String & src_column_name, JoinTableSide block_side)
 {
     size_t res_size = block.rows();
     auto data_col = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
     auto null_map = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
 
-    const auto join_mask = JoinCommon::getColumnAsMask(block, condition);
-    for (size_t i = 0; i < res_size; ++i)
-        null_map->getData()[i] = join_mask.isRowFiltered(i);
+    if (!src_column_name.empty())
+    {
+        auto join_mask = JoinCommon::getColumnAsMask(block, src_column_name);
+        if (join_mask.hasData())
+        {
+            for (size_t i = 0; i < res_size; ++i)
+                null_map->getData()[i] = join_mask.isRowFiltered(i);
+        }
+    }
 
     ColumnPtr res_col = ColumnNullable::create(std::move(data_col), std::move(null_map));
     DataTypePtr res_col_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
-    return {res_col, res_col_type, name};
+    String res_name = deriveTempName(src_column_name, block_side);
+
+    if (block.has(res_name))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Conflicting column name '{}' in block {}", res_name, block.dumpStructure());
+
+    return {res_col, res_col_type, res_name};
 }
 
 // Compare with (left NULL != right NULL) logic
@@ -166,31 +175,36 @@ Int64 nullableCompareTrackAt(const IColumn & left_column, const IColumn & right_
     return left_notnull->compareTrackAt(lhs_pos, rhs_pos, *right_notnull, MergeJoin::nulls_direction);
 }
 
-/// Get the keys of the first and of the last row of a sorted block
-Columns extractMinMax(const Block & block, const VectorWithMemoryTracking<size_t> & key_positions)
+/// Get first and last row from sorted block
+Block extractMinMax(const Block & block, const Block & keys)
 {
     if (block.rows() == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected empty block");
 
-    Columns min_max;
-    min_max.reserve(key_positions.size());
-    for (size_t position : key_positions)
+    Block min_max = keys.cloneEmpty();
+    MutableColumns columns = min_max.mutateColumns();
+
+    for (size_t i = 0; i < columns.size(); ++i)
     {
-        const auto & src_column = *block.getByPosition(position).column;
-        auto column = src_column.cloneEmpty();
-        column->insertFrom(src_column, 0);
-        column->insertFrom(src_column, block.rows() - 1);
-        min_max.push_back(ColumnPtr(std::move(column))->convertToFullColumnIfLowCardinality());
+        const auto & src_column = block.getByName(min_max.getByPosition(i).name);
+
+        columns[i]->insertFrom(*src_column.column, 0);
+        columns[i]->insertFrom(*src_column.column, block.rows() - 1);
     }
+
+    min_max.setColumns(std::move(columns));
+
+    for (auto & column : min_max)
+        column.column = column.column->convertToFullColumnIfLowCardinality();
     return min_max;
 }
 
-Columns extractColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
+Columns extractColumnsByNames(const Block & src, const Block & names)
 {
     Columns columns;
-    columns.reserve(positions.size());
-    for (size_t position : positions)
-        columns.push_back(block.getByPosition(position).column);
+    columns.reserve(names.columns());
+    for (size_t i = 0; i < names.columns(); ++i)
+        columns.push_back(src.getByName(names.getByPosition(i).name).column);
     return columns;
 }
 
@@ -324,35 +338,48 @@ struct MergeJoinEqualRange
 class MergeJoinCursor
 {
 public:
-    MergeJoinCursor(const Block & block, const VectorWithMemoryTracking<size_t> & key_positions)
-        : rows(block.rows())
+    MergeJoinCursor(const Block & block, const SortDescription & desc_)
+        : impl(block, desc_)
     {
-        if (key_positions.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoinCursor requires at least one key");
-
-        for (size_t key_position : key_positions)
+        for (auto *& column : impl.sort_columns)
         {
-            column_holder.push_back(block.getByPosition(key_position).column->convertToFullColumnIfLowCardinality());
-            key_columns.push_back(column_holder.back().get());
+            const auto * lowcard_column = typeid_cast<const ColumnLowCardinality *>(column);
+            if (lowcard_column)
+            {
+                auto & new_col = column_holder.emplace_back(lowcard_column->convertToFullColumn());
+                column = new_col.get();
+            }
         }
 
-        key_runs.reset(key_columns.size());
+        /// SortCursorImpl can work with permutation, but MergeJoinCursor can't.
+        if (impl.permutation)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoinCursor doesn't support permutation");
+
+        if (impl.sort_columns_size == 0)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoinCursor requires sort_columns size greater then 0");
+
+        /// We use zero position as 'is first range in block' detector
+        if (position())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoinCursor is expected to have initial position 0");
+
+        key_runs.reset(impl.sort_columns.size());
     }
 
-    [[nodiscard]] size_t position() const { return pos; }
-    [[nodiscard]] size_t end() const { return rows; }
-    [[nodiscard]] bool atEnd() const { return pos >= rows; }
-    void nextN(size_t num) { pos += num; }
+    [[nodiscard]] size_t position() const { return impl.getPos(); }
+    [[nodiscard]] size_t end() const { return impl.rows; }
+    [[nodiscard]] bool atEnd() const { return impl.getPos() >= impl.rows; }
+    void next() { ++impl.getPosRef(); }
+    void nextN(size_t num) { impl.getPosRef() += num; }
 
     void setCompareNullability(const MergeJoinCursor & rhs)
     {
         has_left_nullable = false;
         has_right_nullable = false;
 
-        for (size_t i = 0; i < key_columns.size(); ++i)
+        for (size_t i = 0; i < impl.sort_columns_size; ++i)
         {
-            has_left_nullable = has_left_nullable || isColumnNullable(*key_columns[i]);
-            has_right_nullable = has_right_nullable || isColumnNullable(*rhs.key_columns[i]);
+            has_left_nullable = has_left_nullable || isColumnNullable(*impl.sort_columns[i]);
+            has_right_nullable = has_right_nullable || isColumnNullable(*rhs.impl.sort_columns[i]);
         }
     }
 
@@ -367,19 +394,19 @@ public:
         return getNextEqualRangeImpl<false, false>(rhs);
     }
 
-    int intersect(const Columns & min_max)
+    int intersect(const Block & min_max, const Names & key_names)
     {
-        if (end() == 0 || min_max.front()->size() != 2)
+        if (end() == 0 || min_max.rows() != 2)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected block size");
 
         size_t last_position = end() - 1;
         Int64 first_vs_max = 0;
         Int64 last_vs_min = 0;
 
-        for (size_t i = 0; i < key_columns.size(); ++i)
+        for (size_t i = 0; i < impl.sort_columns_size; ++i)
         {
-            const auto & left_column = *key_columns[i];
-            const auto & right_column = *min_max[i];
+            const auto & left_column = *impl.sort_columns[i];
+            const auto & right_column = *min_max.getByName(key_names[i]).column; /// cannot get by position cause of possible duplicates
 
             if (!first_vs_max)
                 first_vs_max = nullableCompareAt<true, true>(left_column, right_column, position(), 1);
@@ -396,10 +423,8 @@ public:
     }
 
 private:
-    ColumnRawPtrs key_columns;
+    SortCursorImpl impl;
     Columns column_holder;
-    size_t pos = 0;
-    size_t rows;
     SortedKeyRuns key_runs;
     bool has_left_nullable = false;
     bool has_right_nullable = false;
@@ -413,12 +438,12 @@ private:
         while (true)
         {
             Int64 cmp = nullableCompareTrackAt<left_nulls, right_nulls>(
-                *key_columns[0], *rhs.key_columns[0], position(), rhs.position());
+                *impl.sort_columns[0], *rhs.impl.sort_columns[0], position(), rhs.position());
 
-            for (size_t i = 1; (!cmp) && i < key_columns.size(); ++i)
+            for (size_t i = 1; (!cmp) && i < impl.sort_columns_size; ++i)
             {
-                const auto * left_column = key_columns[i];
-                const auto * right_column = rhs.key_columns[i];
+                const auto * left_column = impl.sort_columns[i];
+                const auto * right_column = rhs.impl.sort_columns[i];
 
                 cmp = nullableCompareAt<left_nulls, right_nulls>(*left_column, *right_column, position(), rhs.position());
             }
@@ -445,7 +470,8 @@ private:
     /// Expects !atEnd()
     size_t getEqualLength()
     {
-        return getEqualRangeEndAssumeSorted(key_runs, key_columns, pos, rows, 1) - pos;
+        const size_t base_pos = impl.getPos();
+        return getEqualRangeEndAssumeSorted(key_runs, impl.sort_columns, base_pos, impl.rows, 1) - base_pos;
     }
 };
 
@@ -466,15 +492,22 @@ MutableColumns makeMutableColumns(const Block & block, size_t rows_to_reserve = 
     return columns;
 }
 
-/// The blocks are sorted by the names that their header gives to the keys.
-SortDescription getSortDescription(const Block & header, const VectorWithMemoryTracking<size_t> & key_positions)
+void makeSortAndMerge(const Names & keys, SortDescription & sort, SortDescription & merge)
 {
-    SortDescription description;
-    std::unordered_set<size_t> used_positions;
-    for (size_t position : key_positions)
-        if (used_positions.insert(position).second)
-            description.emplace_back(header.getByPosition(position).name, /*direction*/ 1, MergeJoin::nulls_direction);
-    return description;
+    NameSet unique_keys;
+    for (const auto & sd: merge)
+        unique_keys.insert(sd.column_name);
+
+    for (const auto & key_name : keys)
+    {
+        merge.emplace_back(key_name);
+
+        if (!unique_keys.contains(key_name))
+        {
+            unique_keys.insert(key_name);
+            sort.emplace_back(key_name, /*direction*/1, MergeJoin::nulls_direction);
+        }
+    }
 }
 
 void copyLeftRange(const Block & block, MutableColumns & columns, size_t start, size_t rows_to_add)
@@ -553,7 +586,7 @@ bool joinEquals(
     MutableColumns & left_columns,
     MutableColumns & right_columns,
     MergeJoinEqualRange & range,
-    size_t max_rows)
+    size_t max_rows [[maybe_unused]])
 {
     bool one_more = true;
 
@@ -608,25 +641,25 @@ void joinInequalsLeft(const Block & left_block, MutableColumns & left_columns,
 }
 
 
-MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_block_, std::optional<SizeLimits> size_limits_override)
-    : parameters(parameters_)
-    , size_limits(size_limits_override ? *size_limits_override : parameters->getSizeLimits())
+MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, std::optional<SizeLimits> size_limits_override)
+    : table_join(table_join_)
+    , size_limits(size_limits_override ? *size_limits_override : table_join->sizeLimits())
     , right_sample_block(*right_sample_block_)
-    , is_any_join(getJoinSpec().strictness == JoinStrictness::Any)
-    , is_all_join(getJoinSpec().strictness == JoinStrictness::All)
-    , is_semi_join(getJoinSpec().strictness == JoinStrictness::Semi)
-    , is_inner(isInner(getJoinSpec().kind))
-    , is_left(isLeft(getJoinSpec().kind))
-    , is_right(isRight(getJoinSpec().kind))
-    , is_full(isFull(getJoinSpec().kind))
-    , max_joined_block_rows(parameters->settings.max_joined_block_size_rows)
-    , max_joined_block_bytes(parameters->settings.max_joined_block_size_bytes)
-    , max_rows_in_right_block(parameters->settings.partial_merge_join_rows_in_right_blocks)
-    , max_files_to_merge(parameters->settings.join_on_disk_max_files_to_merge)
+    , is_any_join(table_join->strictness() == JoinStrictness::Any)
+    , is_all_join(table_join->strictness() == JoinStrictness::All)
+    , is_semi_join(table_join->strictness() == JoinStrictness::Semi)
+    , is_inner(isInner(table_join->kind()))
+    , is_left(isLeft(table_join->kind()))
+    , is_right(isRight(table_join->kind()))
+    , is_full(isFull(table_join->kind()))
+    , prune_left_columns(HashJoin::canRemoveColumnsFromLeftBlock(*table_join))
+    , max_joined_block_rows(table_join->maxJoinedBlockRows())
+    , max_joined_block_bytes(table_join->maxJoinedBlockBytes())
+    , max_rows_in_right_block(table_join->maxRowsInRightBlock())
+    , max_files_to_merge(table_join->maxFilesToMerge())
     , log(getLogger("MergeJoin"))
 {
-    const auto & join_spec = getJoinSpec();
-    switch (join_spec.strictness)
+    switch (table_join->strictness())
     {
         case JoinStrictness::All:
             break;
@@ -647,91 +680,68 @@ MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_bl
 
     if (!size_limits.hasLimits())
     {
-        size_limits.max_bytes = parameters->settings.default_max_bytes_in_join;
+        size_limits.max_bytes = table_join->defaultMaxBytes();
         if (!size_limits.max_bytes)
             throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
                             "No limit for MergeJoin (max_rows_in_join or max_bytes_in_join settings must be set)");
     }
 
-    if (join_spec.clauses.size() != 1)
+    if (!table_join->oneDisjunct())
         throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "MergeJoin does not support OR in JOIN ON section");
 
     /// This join matches rows on the equality keys only, so a mixed `ON` condition reaching here
     /// would be dropped instead of applied.
-    if (join_spec.mixed)
+    if (table_join->getMixedJoinExpression())
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin cannot evaluate a mixed JOIN ON condition");
 
-    const auto & clause = join_spec.clauses.front();
-    left_condition = clause.left_condition;
-    right_condition = clause.right_condition;
+    const auto & onexpr = table_join->getOnlyClause();
+    std::tie(mask_column_name_left, mask_column_name_right) = onexpr.condColumnNames();
 
     /// Add auxiliary joining keys to join only rows where conditions from JOIN ON sections holds
     /// Input boolean column converted to nullable and only rows with non NULLS value will be joined
-    Block left_sample_block = *join_spec.left_header;
-    if (hasConditionKey())
+    if (!mask_column_name_left.empty() || !mask_column_name_right.empty())
     {
-        JoinCommon::createMissedColumns(left_sample_block);
-        JoinCommon::createMissedColumns(right_sample_block);
+        JoinCommon::checkTypesOfMasks({}, "", right_sample_block, mask_column_name_right);
 
-        left_condition_key_name = getConditionKeyName(left_sample_block);
-        right_condition_key_name = getConditionKeyName(right_sample_block);
-        left_key_positions.push_back(left_sample_block.columns());
-        right_key_positions.push_back(right_sample_block.columns());
-        addConditionKey(left_sample_block, JoinTableSide::Left);
-        addConditionKey(right_sample_block, JoinTableSide::Right);
+        key_names_left.push_back(deriveTempName(mask_column_name_left, JoinTableSide::Left));
+        key_names_right.push_back(deriveTempName(mask_column_name_right, JoinTableSide::Right));
     }
 
-    for (const auto & key : clause.keys)
+    key_names_left.insert(key_names_left.end(), onexpr.key_names_left.begin(), onexpr.key_names_left.end());
+    key_names_right.insert(key_names_right.end(), onexpr.key_names_right.begin(), onexpr.key_names_right.end());
+
+    addConditionJoinColumn(right_sample_block, JoinTableSide::Right);
+    JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, right_columns_to_add);
+
+    const NameSet required_right_keys = table_join->requiredRightKeys();
+    for (const auto & right_key : key_names_right)
     {
-        left_key_positions.push_back(key.left);
-        right_key_positions.push_back(key.right);
+        if (required_right_keys.contains(right_key) && right_table_keys.getByName(right_key).type->lowCardinality())
+            lowcard_right_keys.push_back(right_key);
     }
 
-    left_sort_description = getSortDescription(left_sample_block, left_key_positions);
-    right_sort_description = getSortDescription(right_sample_block, right_key_positions);
-
-    /// The added columns are the columns that are not keys, and then the keys that the result has.
-    Block right_keys;
-    VectorWithMemoryTracking<size_t> right_keys_positions;
-    JoinCommon::splitAdditionalColumns(
-        right_key_positions, right_sample_block, right_keys, right_keys_positions, right_columns_to_add, right_columns_to_add_positions);
-    for (size_t i = 0; i < right_keys.columns(); ++i)
-    {
-        if (std::ranges::contains(join_spec.outputs, JoinColumnSource{JoinTableSide::Right, right_keys_positions[i]}))
-        {
-            const auto & column = right_keys.getByPosition(i);
+    for (const auto & column : right_table_keys)
+        if (required_right_keys.contains(column.name))
             right_columns_to_add.insert(ColumnWithTypeAndName{nullptr, column.type, column.name});
-            right_columns_to_add_positions.push_back(right_keys_positions[i]);
-        }
-    }
+
     JoinCommon::createMissedColumns(right_columns_to_add);
 
-    /// `HashJoin` removes the same columns: a join that switches between the two has one layout of the result.
-    for (size_t position = 0; position < left_sample_block.columns(); ++position)
-        left_positions_to_remove.insert(position);
-    for (const auto & output : join_spec.outputs)
-        if (output.side == JoinTableSide::Left)
-            left_positions_to_remove.erase(output.position);
+    makeSortAndMerge(key_names_left, left_sort_description, left_merge_description);
+    makeSortAndMerge(key_names_right, right_sort_description, right_merge_description);
 
-    LOG_DEBUG(log, "Joining keys: {}", join_spec.formatClauses());
+    LOG_DEBUG(log, "Joining keys: left [{}], right [{}]", fmt::join(key_names_left, ", "), fmt::join(key_names_right, ", "));
 
-    if (parameters->settings.partial_merge_join_left_table_buffer_bytes > 0)
+    if (size_t max_bytes = table_join->maxBytesInLeftBuffer(); max_bytes > 0)
     {
         /// Disabled due to https://github.com/ClickHouse/ClickHouse/issues/31009
         LOG_WARNING(log, "`partial_merge_join_left_table_buffer_bytes` is disabled in current version of ClickHouse");
+        UNUSED(left_blocks_buffer);
     }
 }
 
-/// The left columns that stay, and then `right_columns_to_add`, see `addRightColumns`.
-VectorWithMemoryTracking<JoinColumnSource> MergeJoin::getResultSources() const
+void MergeJoin::setTotals(const Block & totals_block)
 {
-    VectorWithMemoryTracking<JoinColumnSource> sources;
-    for (size_t position = 0; position < getJoinSpec().left_header->columns(); ++position)
-        if (!left_positions_to_remove.contains(position))
-            sources.push_back({JoinTableSide::Left, position});
-    for (size_t position : right_columns_to_add_positions)
-        sources.push_back({JoinTableSide::Right, position});
-    return sources;
+    IJoin::setTotals(totals_block);
 }
 
 /// Finalizes the right side. Unlike `setTotals`, the post build phase is always reached, and it
@@ -741,7 +751,7 @@ void MergeJoin::runPostBuildPhase()
 {
     mergeRightBlocks();
 
-    if (is_right || is_full || (is_all_join && parameters->collectExactMatches()))
+    if (is_right || is_full || (is_all_join && table_join->collectExactMatches()))
         used_rows_bitmap = std::make_shared<RowBitmaps>(getRightBlocksCount());
 
     /// INNER ANY: the claim-once flags over the final sorted right blocks (see the member doc).
@@ -769,7 +779,7 @@ void MergeJoin::mergeInMemoryRightBlocks()
     if (right_blocks.empty())
         return;
 
-    ScopedSortTimer merge_timer(parameters->collectAnalyzeStats(), build_sort_time_ns);
+    ScopedSortTimer merge_timer(table_join->collectAnalyzeStats(), build_sort_time_ns);
 
     Pipe source(std::make_shared<BlocksListSource>(std::move(right_blocks.blocks)));
     right_blocks.clear();
@@ -789,7 +799,6 @@ void MergeJoin::mergeInMemoryRightBlocks()
         /*remerge_lowered_memory_bytes_ratio_*/0,
         /*max_bytes_in_block_before_external_sort_*/0,
         /*max_bytes_in_query_before_external_sort_*/0,
-        /*min_bytes_in_block_before_external_sort_*/0,
         /*tmp_data_*/nullptr,
         /*min_free_disk_space_*/0,
         /*max_external_merge_fan_in_=*/0));
@@ -803,7 +812,7 @@ void MergeJoin::mergeInMemoryRightBlocks()
         if (!block.rows()) // NOLINT(clang-analyzer-cplusplus.Move)
             continue;
 
-        min_max_right_blocks.emplace_back(extractMinMax(block, right_key_positions));
+        min_max_right_blocks.emplace_back(extractMinMax(block, right_table_keys));
         right_blocks.countBlockSize(block);
         if (is_inner && is_any_join)
             right_blocks_row_counts.push_back(block.rows());
@@ -817,14 +826,14 @@ void MergeJoin::mergeFlushedRightBlocks()
 
     auto callback = [&](const Block & block)
     {
-        min_max_right_blocks.emplace_back(extractMinMax(block, right_key_positions));
+        min_max_right_blocks.emplace_back(extractMinMax(block, right_table_keys));
         right_blocks.countBlockSize(block);
         if (is_inner && is_any_join)
             right_blocks_row_counts.push_back(block.rows());
     };
 
     {
-        ScopedSortTimer merge_timer(parameters->collectAnalyzeStats(), build_sort_time_ns);
+        ScopedSortTimer merge_timer(table_join->collectAnalyzeStats(), build_sort_time_ns);
 
         flushed_right_blocks = disk_writer->finishMerge(callback);
         disk_writer.reset();
@@ -835,7 +844,7 @@ void MergeJoin::mergeFlushedRightBlocks()
     if (flushed_right_blocks.empty())
         return;
 
-    if (parameters->collectAnalyzeStats())
+    if (table_join->collectAnalyzeStats())
         for (const auto & file : flushed_right_blocks)
             right_spilled_compressed_bytes += file.getHolder()->getStat().compressed_size;
 
@@ -885,19 +894,25 @@ Block MergeJoin::modifyRightBlock(const Block & src_block) const
     return materializeBlock(src_block);
 }
 
-bool MergeJoin::addChunk(Chunk chunk, JoinBuildContext /* context */)
+bool MergeJoin::addBlockToJoin(const Block & src_block, size_t /* num_rows */, JoinBuildContext /* context */)
 {
-    Block block = modifyRightBlock(makeRightBlock(std::move(chunk)));
+    Block block = modifyRightBlock(src_block);
 
-    if (hasConditionKey())
-        addConditionKey(block, JoinTableSide::Right);
+    addConditionJoinColumn(block, JoinTableSide::Right);
 
     {
-        ScopedSortTimer sort_timer(parameters->collectAnalyzeStats(), build_sort_time_ns);
+        ScopedSortTimer sort_timer(table_join->collectAnalyzeStats(), build_sort_time_ns);
         sortBlock(block, right_sort_description);
     }
 
     return saveRightBlock(std::move(block));
+}
+
+void MergeJoin::checkTypesOfKeys(const Block & block) const
+{
+    /// Do not check auxailary column for extra conditions, use original key names
+    const auto & onexpr = table_join->getOnlyClause();
+    JoinCommon::checkTypesOfKeys(block, onexpr.key_names_left, right_table_keys, onexpr.key_names_right);
 }
 
 class MergeJoinResult : public IJoinResult
@@ -905,37 +920,33 @@ class MergeJoinResult : public IJoinResult
     Block block;
     std::optional<MergeJoin::NotProcessed> not_processed;
     MergeJoin & merge_join;
-    bool finished = false;
 
 public:
     MergeJoinResult(Block block_, MergeJoin & merge_join_)
         : block(std::move(block_)), merge_join(merge_join_) {}
 
-    std::optional<Chunk> next() override
+    JoinResultBlock next() override
     {
-        if (finished)
-            return {};
+        if (!not_processed)
+        {
+            merge_join.joinBlock(block, not_processed);
+            return {std::move(block), nullptr, !not_processed.has_value()};
+        }
 
-        if (not_processed)
-            block = not_processed->block;
-
+        block = not_processed->block;
         merge_join.joinBlock(block, not_processed);
-        finished = !not_processed.has_value();
-
-        /// The result keeps no reference to the columns that it returns.
-        const Block part = std::move(block);
-        return Chunk(part.getColumns(), part.rows());
+        return {std::move(block), nullptr, !not_processed.has_value()};
     }
 };
 
-JoinResultPtr MergeJoin::joinChunk(Chunk chunk)
+JoinResultPtr MergeJoin::joinBlock(Block block)
 {
-    return std::make_unique<MergeJoinResult>(makeLeftBlock(std::move(chunk)), *this);
+    return std::make_unique<MergeJoinResult>(std::move(block), *this);
 }
 
 bool MergeJoin::alwaysReturnsEmptySet() const
 {
-    return isEmptyForEmptyRightSide(getJoinSpec().kind, getJoinSpec().strictness) && min_max_right_blocks.empty();
+    return isEmptyForEmptyRightSide(table_join->kind(), table_join->strictness()) && min_max_right_blocks.empty();
 }
 
 bool MergeJoin::canPreserveLeftBlockOrder() const
@@ -954,8 +965,8 @@ void MergeJoin::keepLeftPipelineInOrder()
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "MergeJoin cannot preserve the left block order for {} {} JOIN",
-            toString(getJoinSpec().strictness),
-            toString(getJoinSpec().kind));
+            toString(table_join->strictness()),
+            toString(table_join->kind()));
     keep_left_block_order = true;
 }
 
@@ -967,16 +978,47 @@ void MergeJoin::joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> 
         return;
     }
 
-    if (!not_processed)
+    Names lowcard_keys = lowcard_right_keys;
+    if (!block.empty())
     {
-        if (hasConditionKey())
-            addConditionKey(block, JoinTableSide::Left);
+        /// Check the types of the mask columns before `addConditionJoinColumn` consumes them: the
+        /// check throws the proper INVALID_JOIN_ON_EXPRESSION error for a non-boolean condition,
+        /// while the conversion assumes the types are already valid.
+        JoinCommon::checkTypesOfMasks(block, mask_column_name_left, right_sample_block, mask_column_name_right);
+
+        if (!not_processed)
+            /// Add an auxiliary column, which will be removed after joining
+            /// We do not need to add it twice when we are continuing to process the block from the previous iteration
+            addConditionJoinColumn(block, JoinTableSide::Left);
+
+        /// The key names include the auxiliary condition column, so the key types can be
+        /// checked only after `addConditionJoinColumn`.
+        JoinCommon::checkTypesOfKeys(block, key_names_left, right_table_keys, key_names_right);
+
         materializeBlockInplace(block);
 
+        for (const auto & column_name : key_names_left)
+        {
+            if (block.getByName(column_name).type->lowCardinality())
+                lowcard_keys.push_back(column_name);
+        }
+
         /// A block that is being continued (its result exceeded `max_joined_block_size_rows`) was sorted by the call
-        /// that started it, and the continuation refers to its rows by their positions.
-        ScopedSortTimer sort_timer(parameters->collectAnalyzeStats(), probe_sort_time_ns);
-        sortBlock(block, left_sort_description);
+        /// that started it, and the continuation refers to its rows by their positions. Sorting it again on every
+        /// call would cost a full sort of the block per block of the result.
+        if (!not_processed)
+        {
+            ScopedSortTimer sort_timer(table_join->collectAnalyzeStats(), probe_sort_time_ns);
+            sortBlock(block, left_sort_description);
+        }
+    }
+
+    if (!not_processed && left_blocks_buffer)
+    {
+        if (block.empty() || block.rows())
+            block = left_blocks_buffer->exchange(std::move(block));
+        if (block.empty())
+            return;
     }
 
     if (is_in_memory)
@@ -993,6 +1035,13 @@ void MergeJoin::joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> 
         else
             joinSortedBlock<false, false>(block, not_processed);
     }
+
+    /// Back thread even with no data. We have some unfinished data in buffer.
+    if (!not_processed && left_blocks_buffer)
+        not_processed = NotProcessed{{}, 0, 0, 0, 0};
+
+    if (needConditionJoinColumn())
+        block.erase(deriveTempName(mask_column_name_left, JoinTableSide::Left));
 }
 
 /// The order-preserving probe. The classic probe re-sorts the left block by the join key and
@@ -1015,17 +1064,31 @@ void MergeJoin::joinBlockInOrder(Block & block, std::optional<NotProcessed> & no
         chassert(state);
         not_processed.reset();
     }
-    else
+    else if (!block.empty())
     {
-        if (hasConditionKey())
-            addConditionKey(block, JoinTableSide::Left);
+        /// Check the types of the mask columns before `addConditionJoinColumn` consumes them: the
+        /// check throws the proper INVALID_JOIN_ON_EXPRESSION error for a non-boolean condition,
+        /// while the conversion assumes the types are already valid.
+        JoinCommon::checkTypesOfMasks(block, mask_column_name_left, right_sample_block, mask_column_name_right);
+
+        /// Add an auxiliary column, which will be removed after joining
+        addConditionJoinColumn(block, JoinTableSide::Left);
+
+        /// The key names include the auxiliary condition column, so the key types can be
+        /// checked only after `addConditionJoinColumn`.
+        JoinCommon::checkTypesOfKeys(block, key_names_left, right_table_keys, key_names_right);
+
         materializeBlockInplace(block);
 
         total_left_rows.fetch_add(block.rows(), std::memory_order_relaxed);
         state = matchInOrder(block);
     }
 
-    emitInOrder(block, state, not_processed);
+    if (state)
+        emitInOrder(block, state, not_processed);
+
+    if (needConditionJoinColumn())
+        block.erase(deriveTempName(mask_column_name_left, JoinTableSide::Left));
 }
 
 std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Block & block)
@@ -1040,19 +1103,23 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
     /// row order; the permutation maps sorted positions back to the original row numbers.
     /// An empty permutation means identity (the block is already sorted by the join key).
     IColumn::Permutation sort_permutation;
-    Block sorted_block;
+    Block sorted_keys;
     {
-        ScopedSortTimer sort_timer(parameters->collectAnalyzeStats(), probe_sort_time_ns);
+        ScopedSortTimer sort_timer(table_join->collectAnalyzeStats(), probe_sort_time_ns);
 
-        sorted_block = block;
+        NameSet added_keys;
+        for (const auto & column_desc : left_merge_description)
+            if (added_keys.insert(column_desc.column_name).second)
+                sorted_keys.insert(block.getByName(column_desc.column_name));
+
         if (!isAlreadySorted(block, left_sort_description))
         {
             stableGetPermutation(block, left_sort_description, sort_permutation);
             if (!sort_permutation.empty() && isIdentityPermutation(sort_permutation, 0))
                 sort_permutation.clear();
             if (!sort_permutation.empty())
-                for (size_t position : std::unordered_set<size_t>(left_key_positions.begin(), left_key_positions.end()))
-                    sorted_block.getByPosition(position).column = block.getByPosition(position).column->permute(sort_permutation, 0);
+                for (auto & column : sorted_keys)
+                    column.column = column.column->permute(sort_permutation, 0);
         }
     }
 
@@ -1068,7 +1135,7 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
     };
     std::vector<MatchRun> runs;
 
-    MergeJoinCursor left_cursor(sorted_block, left_key_positions);
+    MergeJoinCursor left_cursor(sorted_keys, left_merge_description);
     size_t dummy_skip = 0;
     const size_t right_blocks_count = getRightBlocksCount();
 
@@ -1096,14 +1163,14 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
         if (left_cursor.atEnd())
             break;
 
-        int intersection = left_cursor.intersect(min_max_right_blocks[i]);
+        int intersection = left_cursor.intersect(min_max_right_blocks[i], key_names_right);
         if (intersection < 0)
             break; /// (left) ... (right)
         if (intersection > 0)
             continue; /// (right) ... (left)
 
         RightBlockInfo right_block_info(getRightBlock(i), i, dummy_skip, used_rows_bitmap.get());
-        MergeJoinCursor right_cursor(*right_block_info.block, right_key_positions);
+        MergeJoinCursor right_cursor(*right_block_info.block, right_merge_description);
         left_cursor.setCompareNullability(right_cursor);
 
         const size_t block_runs_begin = runs.size();
@@ -1148,7 +1215,7 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
         /// left rows of one run share one range, so every matched row is copied exactly once.
         if (gather_matched_rows && !gather_budget_exhausted && runs.size() > block_runs_begin)
         {
-            auto source_columns = extractColumns(*right_block_info.block, right_columns_to_add_positions);
+            auto source_columns = extractColumnsByNames(*right_block_info.block, right_columns_to_add);
             for (size_t run_index = block_runs_begin; run_index < runs.size(); ++run_index)
             {
                 auto & run = runs[run_index];
@@ -1326,7 +1393,7 @@ void MergeJoin::emitInOrder(Block & block, const std::shared_ptr<OrderedProbeSta
                 if (range.right_block != cached_block_number)
                 {
                     cached_block = getRightBlock(range.right_block);
-                    cached_columns = extractColumns(*cached_block, right_columns_to_add_positions);
+                    cached_columns = extractColumnsByNames(*cached_block, right_columns_to_add);
                     cached_block_number = range.right_block;
                     cached_row_bytes = columns_avg_row_bytes(cached_columns);
                 }
@@ -1394,7 +1461,7 @@ void MergeJoin::joinSortedBlock(Block & block, std::optional<NotProcessed> & not
     size_t rows_to_reserve = is_left ? block.rows() : 0;
     MutableColumns left_columns = makeMutableColumns(block, (is_all ? rows_to_reserve : 0));
     MutableColumns right_columns = makeMutableColumns(right_columns_to_add, rows_to_reserve);
-    MergeJoinCursor left_cursor(block, left_key_positions);
+    MergeJoinCursor left_cursor(block, left_merge_description);
     size_t left_key_tail = 0;
     size_t skip_right = 0;
     size_t right_blocks_count = rightBlocksCount<in_memory>();
@@ -1424,7 +1491,7 @@ void MergeJoin::joinSortedBlock(Block & block, std::optional<NotProcessed> & not
             if (left_cursor.atEnd())
                 break;
 
-            int intersection = left_cursor.intersect(min_max_right_blocks[i]);
+            int intersection = left_cursor.intersect(min_max_right_blocks[i], key_names_right);
             if (intersection < 0)
                 break; /// (left) ... (right)
             if (intersection > 0)
@@ -1458,7 +1525,7 @@ void MergeJoin::joinSortedBlock(Block & block, std::optional<NotProcessed> & not
             if (left_cursor.atEnd())
                 break;
 
-            int intersection = left_cursor.intersect(min_max_right_blocks[i]);
+            int intersection = left_cursor.intersect(min_max_right_blocks[i], key_names_right);
             if (intersection < 0)
                 break; /// (left) ... (right)
             if (intersection > 0)
@@ -1506,10 +1573,10 @@ bool MergeJoin::leftJoin(MergeJoinCursor & left_cursor, const Block & left_block
                          MutableColumns & left_columns, MutableColumns & right_columns, size_t & left_key_tail, size_t & matched_rows)
 {
     const Block & right_block = *right_block_info.block;
-    MergeJoinCursor right_cursor(right_block, right_key_positions);
+    MergeJoinCursor right_cursor(right_block, right_merge_description);
     left_cursor.setCompareNullability(right_cursor);
 
-    auto r_columns_to_add = extractColumns(right_block, right_columns_to_add_positions);
+    auto r_columns_to_add = extractColumnsByNames(right_block, right_columns_to_add);
 
     /// Set right cursor position in first continuation right block
     if constexpr (is_all)
@@ -1575,10 +1642,10 @@ bool MergeJoin::allInnerJoin(MergeJoinCursor & left_cursor, const Block & left_b
                              MutableColumns & left_columns, MutableColumns & right_columns, size_t & left_key_tail, size_t & matched_rows)
 {
     const Block & right_block = *right_block_info.block;
-    MergeJoinCursor right_cursor(right_block, right_key_positions);
+    MergeJoinCursor right_cursor(right_block, right_merge_description);
     left_cursor.setCompareNullability(right_cursor);
 
-    auto r_columns_to_add = extractColumns(right_block, right_columns_to_add_positions);
+    auto r_columns_to_add = extractColumnsByNames(right_block, right_columns_to_add);
 
     /// Set right cursor position in first continuation right block
     right_cursor.nextN(right_block_info.skip);
@@ -1626,10 +1693,10 @@ bool MergeJoin::semiLeftJoin(MergeJoinCursor & left_cursor, const Block & left_b
                              MutableColumns & left_columns, MutableColumns & right_columns, size_t & matched_rows)
 {
     const Block & right_block = *right_block_info.block;
-    MergeJoinCursor right_cursor(right_block, right_key_positions);
+    MergeJoinCursor right_cursor(right_block, right_merge_description);
     left_cursor.setCompareNullability(right_cursor);
 
-    auto r_columns_to_add = extractColumns(right_block, right_columns_to_add_positions);
+    auto r_columns_to_add = extractColumnsByNames(right_block, right_columns_to_add);
 
     while (!left_cursor.atEnd() && !right_cursor.atEnd())
     {
@@ -1669,11 +1736,44 @@ void MergeJoin::changeLeftColumns(Block & block, MutableColumns && columns) cons
     block.setColumns(std::move(columns));
 }
 
+/// Erase the left columns the join does not output. `HashJoin` prunes them since the plan
+/// computes one join output header for a spill-capable hash join and its MergeJoin fallback
+/// (`JoiningTransform::transformHeader` consults the hash join), so this join must emit exactly
+/// the same set - and the standalone `partial_merge` then also stops materializing columns a
+/// `ColumnPermuteTransform` would drop right after. Mirrors `HashJoinResult`: keep the output
+/// left columns by name AND multiplicity; the auxiliary condition column survives too, its
+/// dedicated `erase` in the probe tails runs after this.
+void MergeJoin::removeNonOutputLeftColumns(Block & block) const
+{
+    std::unordered_map<std::string_view, size_t> left_output_remaining;
+    for (const auto & out_column : table_join->getOutputColumns(JoinTableSide::Left))
+        ++left_output_remaining[out_column.name];
+
+    String mask_column_temp_name;
+    if (needConditionJoinColumn())
+    {
+        mask_column_temp_name = deriveTempName(mask_column_name_left, JoinTableSide::Left);
+        ++left_output_remaining[mask_column_temp_name];
+    }
+
+    std::set<size_t> positions_to_erase;
+    for (size_t i = 0; i < block.columns(); ++i)
+    {
+        auto it = left_output_remaining.find(block.getByPosition(i).name);
+        if (it != left_output_remaining.end() && it->second > 0)
+            --it->second;
+        else
+            positions_to_erase.insert(i);
+    }
+    block.erase(positions_to_erase);
+}
+
 void MergeJoin::addRightColumns(Block & block, MutableColumns && right_columns)
 {
     /// The block holds only the left columns at this point, so this is the one choke point of
     /// every probe flavor (classic, ordered, the LEFT ANY column reuse, `extraBlock`).
-    block.erase(left_positions_to_remove);
+    if (prune_left_columns)
+        removeNonOutputLeftColumns(block);
 
     for (size_t i = 0; i < right_columns_to_add.columns(); ++i)
     {
@@ -1685,8 +1785,8 @@ void MergeJoin::addRightColumns(Block & block, MutableColumns && right_columns)
 /// Split block into processed (result) and not processed. Not processed block would be joined next time.
 template <bool is_all>
 std::optional<MergeJoin::NotProcessed> MergeJoin::extraBlock(Block & processed, MutableColumns && left_columns, MutableColumns && right_columns,
-                                    size_t left_position, size_t left_key_tail,
-                                    size_t right_position, size_t right_block_number)
+                                    size_t left_position [[maybe_unused]], size_t left_key_tail [[maybe_unused]],
+                                    size_t right_position [[maybe_unused]], size_t right_block_number [[maybe_unused]])
 {
     std::optional<NotProcessed> not_processed;
 
@@ -1736,7 +1836,7 @@ std::shared_ptr<Block> MergeJoin::loadRightBlock(size_t pos) const
 
 void MergeJoin::initRightTableWriter()
 {
-    disk_writer = std::make_unique<SortedBlocksWriter>(size_limits, parameters->getTempDataOnDisk(),
+    disk_writer = std::make_unique<SortedBlocksWriter>(size_limits, table_join->getTempDataOnDisk(),
                     right_sample_block, right_sort_description, max_rows_in_right_block, max_files_to_merge);
     /// `spillRightBlocksToDisk` switches to the writer before the first block arrives.
     if (!right_blocks.empty())
@@ -1817,14 +1917,19 @@ private:
 };
 
 
-ChunksStreamPtr MergeJoin::getNonJoinedChunks(UInt64 max_block_size) const
+IBlocksStreamPtr MergeJoin::getNonJoinedBlocks(
+    const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const
 {
-    if (is_all_join && (is_right || is_full))
+    if (table_join->strictness() == JoinStrictness::All && (is_right || is_full))
     {
-        const Block result_sample_block = getResultHeader();
-        const size_t left_columns_count = result_sample_block.columns() - right_columns_to_add.columns();
+        size_t left_columns_count = left_sample_block.columns();
+        /// The probe emits only the output left columns (see `removeNonOutputLeftColumns`), and
+        /// the non-joined rows must have the same layout.
+        if (prune_left_columns)
+            left_columns_count = table_join->getOutputColumns(JoinTableSide::Left).size();
+        chassert(left_columns_count == result_sample_block.columns() - right_columns_to_add.columns());
         auto non_joined = std::make_unique<NotJoinedMerge>(*this, max_block_size);
-        return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, right_columns_to_add_positions);
+        return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, *table_join);
     }
     return nullptr;
 }
@@ -1860,23 +1965,30 @@ StepAnalysisReport MergeJoin::getAnalysisReport() const
     return report;
 }
 
-bool MergeJoin::hasConditionKey() const
+bool MergeJoin::needConditionJoinColumn() const
 {
-    return left_condition || right_condition;
+    return !mask_column_name_left.empty() || !mask_column_name_right.empty();
 }
 
-void MergeJoin::addConditionKey(Block & block, JoinTableSide side) const
+void MergeJoin::addConditionJoinColumn(Block & block, JoinTableSide block_side) const
 {
-    const bool is_left_side = side == JoinTableSide::Left;
-    block.insert(makeConditionKey(
-        block, is_left_side ? left_condition : right_condition, is_left_side ? left_condition_key_name : right_condition_key_name));
+    if (needConditionJoinColumn())
+    {
+        if (block_side == JoinTableSide::Left)
+            block.insert(condtitionColumnToJoinable(block, mask_column_name_left, block_side));
+        else
+            block.insert(condtitionColumnToJoinable(block, mask_column_name_right, block_side));
+    }
 }
 
-bool MergeJoin::isSupported(const JoinSpec & join_spec)
+bool MergeJoin::isSupported(const std::shared_ptr<TableJoin> & table_join)
 {
     /// `MergeJoin` matches rows on the equality keys only and never evaluates a mixed
     /// (cross-side non-equi) `ON` condition, so accepting one here would silently drop it.
-    return !join_spec.mixed && join_spec.clauses.size() == 1 && isSupported(join_spec.kind, join_spec.strictness);
+    if (table_join->getMixedJoinExpression())
+        return false;
+
+    return isSupported(table_join->kind(), table_join->strictness()) && table_join->oneDisjunct();
 }
 
 bool MergeJoin::isSupported(JoinKind kind, JoinStrictness strictness)

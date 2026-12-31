@@ -1,4 +1,0 @@
-during the restart: TABLE_IS_BEING_RESTARTED
-after the restart:	1001
-DEADLOCK_AVOIDED
-after a failed restart: 0

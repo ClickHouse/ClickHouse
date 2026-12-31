@@ -13,14 +13,6 @@ if len(sys.argv) >= 4:
 else:
     expected_external_id = 'miniexternalid'
 
-# The keys that a correct request gets. A test can pass the keys of another MinIO user.
-if len(sys.argv) >= 6:
-    granted_access_key = sys.argv[4]
-    granted_secret_access_key = sys.argv[5]
-else:
-    granted_access_key = 'minio'
-    granted_secret_access_key = 'ClickHouse_Minio_P@ssw0rd'
-
 fail_requests = False
 
 
@@ -55,7 +47,7 @@ def sts():
             </ErrorResponse>
         """
 
-    access_key = granted_access_key
+    access_key = "minio"
     secret_access_key = "wrong_key"
 
     # The parameters arrive form-encoded in the POST body, as the AWS SDK sends them.
@@ -67,7 +59,7 @@ def sts():
     external_id_ok = external_id is None or external_id == expected_external_id
 
     if role_ok and external_id_ok:
-        secret_access_key = granted_secret_access_key
+        secret_access_key = "ClickHouse_Minio_P@ssw0rd"
 
     expiration = datetime.now(timezone.utc) + timedelta(hours=1)
     expiration_str = expiration.strftime("%Y-%m-%dT%H:%M:%SZ")

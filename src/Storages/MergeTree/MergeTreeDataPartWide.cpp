@@ -75,10 +75,8 @@ MergeTreeDataPartWide::MergeTreeDataPartWide(
     const MergeTreePartInfo & info_,
     const MutableDataPartStoragePtr & data_part_storage_,
     const IMergeTreeDataPart * parent_part_,
-    PartDirIntent intent,
-    bool persist_version_metadata)
-    : IMergeTreeDataPart(
-        storage_, storage_settings, name_, info_, data_part_storage_, Type::Wide, parent_part_, intent, persist_version_metadata)
+    PartDirIntent intent)
+    : IMergeTreeDataPart(storage_, storage_settings, name_, info_, data_part_storage_, Type::Wide, parent_part_, intent)
 {
 }
 
@@ -269,10 +267,11 @@ ColumnSize MergeTreeDataPartWide::getColumnSizeImpl(
 }
 
 
-std::vector<SubcolumnStreamsPtr> MergeTreeDataPartWide::calculateSubcolumnStreams(const NamesAndTypesList & subcolumns) const
+std::vector<ColumnSize> MergeTreeDataPartWide::calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const
 {
+    std::vector<ColumnSize> sizes(subcolumns.size());
     if (checksums.empty() || isEmpty() || subcolumns.empty())
-        return IMergeTreeDataPart::calculateSubcolumnStreams(subcolumns);
+        return sizes;
 
     /// Only the prefixes are read: no prefetches, but through the caches the query reads the part with.
     ReadSettings read_settings = getReadSettingsForMetadata();
@@ -282,24 +281,20 @@ std::vector<SubcolumnStreamsPtr> MergeTreeDataPartWide::calculateSubcolumnStream
 
     /// One reader for all of them, so a prefix the sub-columns share is read once.
     auto streams = getListOfStreamsForColumns(subcolumns, read_settings);
-    std::vector<SubcolumnStreamsPtr> result;
-    result.reserve(subcolumns.size());
+    size_t i = 0;
     for (const auto & subcolumn : subcolumns)
     {
-        auto subcolumn_streams = std::make_shared<SubcolumnStreams>();
-        subcolumn_streams->streams = std::move(streams[subcolumn.name]);
-        std::unordered_set<String> counted_files;
-        for (const auto & stream : subcolumn_streams->streams)
-            addStreamWithSizeHintToColumnSize(stream, subcolumn_streams->size, counted_files);
-        result.push_back(std::move(subcolumn_streams));
+        for (const auto & stream : streams[subcolumn.name])
+            addStreamWithSizeHintToColumnSize(stream, sizes[i]);
+        ++i;
     }
 
-    return result;
+    return sizes;
 }
 
 bool MergeTreeDataPartWide::canCalculateSubcolumnSizeFromMemory(const NameAndTypePair & subcolumn) const
 {
-    /// As calculateSubcolumnStreams, whose reader reads files only for the prefixes.
+    /// As calculateSubcolumnSizes, whose reader reads files only for the prefixes.
     return checksums.empty() || isEmpty() || !MergeTreeReaderWide::streamsDependOnPrefixes(subcolumn, getSerializationInfos());
 }
 
@@ -313,25 +308,17 @@ ColumnSize MergeTreeDataPartWide::calculateTotalColumnsReadSize() const
 
 ColumnSize MergeTreeDataPartWide::getColumnReadSize(const NameAndTypePair & column) const
 {
-    /// A column without dynamic subcolumns reads its whole on-disk size (see calculateColumnReadSize), which is already
-    /// known, so there is nothing to cache.
-    if (!column.type->hasDynamicSubcolumns())
-        return getColumnSize(column.name);
-
     {
         std::lock_guard lock(columns_read_sizes_mutex);
-        if (columns_read_sizes)
-            if (auto it = columns_read_sizes->find(column.name); it != columns_read_sizes->end())
-                return it->second;
+        if (auto it = columns_read_sizes.find(column.name); it != columns_read_sizes.end())
+            return it->second;
     }
 
     /// Calculated outside the lock, since it may read the part's prefixes.
     auto size = calculateColumnReadSize(column);
 
     std::lock_guard lock(columns_read_sizes_mutex);
-    if (!columns_read_sizes)
-        columns_read_sizes = std::make_unique<std::map<String, ColumnSize>>();
-    return columns_read_sizes->emplace(column.name, size).first->second;
+    return columns_read_sizes.emplace(column.name, size).first->second;
 }
 
 ColumnSize MergeTreeDataPartWide::calculateColumnReadSize(const NameAndTypePair & column) const
@@ -346,31 +333,31 @@ ColumnSize MergeTreeDataPartWide::calculateColumnReadSize(const NameAndTypePair 
 
     ColumnSize size;
     /// A file shared by streams of several subcolumns, such as the sizes of a Nested, counts once.
-    std::unordered_set<String> counted_files;
+    std::unordered_set<String> processed_streams;
     for (const auto & [_, streams] : getListOfStreamsForColumns({column}, getReadSettingsForMetadata()))
     {
         for (const auto & stream : streams)
-            addStreamWithSizeHintToColumnSize(stream, size, counted_files);
+        {
+            if (stream.size_hint || processed_streams.insert(stream.name).second)
+                addStreamWithSizeHintToColumnSize(stream, size);
+        }
     }
 
     return size;
 }
 
-void MergeTreeDataPartWide::addStreamWithSizeHintToColumnSize(
-    const StreamWithSizeHint & stream, ColumnSize & size, std::unordered_set<String> & counted_files) const
+void MergeTreeDataPartWide::addStreamWithSizeHintToColumnSize(const StreamWithSizeHint & stream, ColumnSize & size) const
 {
-    /// A hint is the column's share of a file it shares with others, and the hints of several views of one file add
-    /// up; the file's marks, and a file without a hint, count once.
-    const bool first_of_file = counted_files.insert(stream.name).second;
+    /// A hint is the column's share of a file it shares with others; the marks file is the stream's own.
     if (stream.size_hint)
     {
         size.data_compressed += stream.size_hint->compressed;
         size.data_uncompressed += stream.size_hint->uncompressed;
         auto mrk_checksum = checksums.files.find(stream.name + getMarksFileExtension());
-        if (first_of_file && mrk_checksum != checksums.files.end())
+        if (mrk_checksum != checksums.files.end())
             size.marks += mrk_checksum->second.file_size;
     }
-    else if (first_of_file)
+    else
     {
         addStreamToColumnSize(stream.name, size);
     }
@@ -507,8 +494,6 @@ void MergeTreeDataPartWide::removeMarksFromCache(MarkCache * mark_cache) const
             mark_cache->remove(key);
         });
     }
-
-    removeRegisteredMarksFromCache(mark_cache);
 }
 
 void MergeTreeDataPartWide::forEachExistingStreamOfColumn(

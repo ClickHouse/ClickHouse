@@ -1,4 +1,5 @@
--- Tags: no-openssl-fips
+-- Tags: no-fasttest, no-openssl-fips
+-- no-fasttest: `keccak256` needs OpenSSL, which the fast test build does not have.
 -- no-openssl-fips: `keccak256` is the legacy Keccak-256 (Ethereum), which is not approved in FIPS mode.
 
 -- Known vectors. The legacy Keccak padding differs from `SHA3-256`.

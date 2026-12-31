@@ -91,49 +91,28 @@ void ZooKeeperConnectionLogElement::appendToBlock(MutableColumns & columns) cons
 {
     size_t i = 0;
 
-    columns[i]->insert(getFQDNOrHostName());
-    ++i;
-    columns[i]->insert(VERSION_STRING);
-    ++i;
-    columns[i]->insert(SYSTEM_PROCESSOR);
-    ++i;
-    columns[i]->insert(event_type);
-    ++i;
-    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    ++i;
-    columns[i]->insert(event_time);
-    ++i;
-    columns[i]->insert(event_time_microseconds);
-    ++i;
+    columns[i++]->insert(getFQDNOrHostName());
+    columns[i++]->insert(VERSION_STRING);
+    columns[i++]->insert(SYSTEM_PROCESSOR);
+    columns[i++]->insert(event_type);
+    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    columns[i++]->insert(event_time);
+    columns[i++]->insert(event_time_microseconds);
 
-    columns[i]->insert(cluster_name);
-    ++i;
-    columns[i]->insert(host);
-    ++i;
-    columns[i]->insert(port);
-    ++i;
+    columns[i++]->insert(cluster_name);
+    columns[i++]->insert(host);
+    columns[i++]->insert(port);
 
     if (index)
-    {
-        columns[i]->insert(index);
-        ++i;
-    }
+        columns[i++]->insert(index);
     else
-    {
-        columns[i]->insertDefault();
-        ++i;
-    }
+        columns[i++]->insertDefault();
 
-    columns[i]->insert(client_id);
-    ++i;
-    columns[i]->insert(keeper_api_version);
-    ++i;
-    columns[i]->insert(enabled_feature_flags);
-    ++i;
-    columns[i]->insert(availability_zone);
-    ++i;
-    columns[i]->insert(reason);
-    ++i;
+    columns[i++]->insert(client_id);
+    columns[i++]->insert(keeper_api_version);
+    columns[i++]->insert(enabled_feature_flags);
+    columns[i++]->insert(availability_zone);
+    columns[i++]->insert(reason);
 }
 
 void ZooKeeperConnectionLog::addWithEventType(

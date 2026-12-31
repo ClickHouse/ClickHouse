@@ -75,7 +75,7 @@ struct CrossTabCountsState
 
     void serialize(WriteBuffer & buf) const
     {
-        writeBinaryLittleEndian(count, buf);
+        writeBinary(count, buf);
         count_a.write(buf);
         count_b.write(buf);
         count_ab.write(buf);
@@ -83,7 +83,7 @@ struct CrossTabCountsState
 
     void deserialize(ReadBuffer & buf)
     {
-        readBinaryLittleEndian(count, buf);
+        readBinary(count, buf);
         count_a.read(buf);
         count_b.read(buf);
         count_ab.read(buf);
