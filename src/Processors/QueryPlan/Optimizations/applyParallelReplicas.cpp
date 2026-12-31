@@ -1058,7 +1058,7 @@ static void expandMergeReadsForParallelReplicas(QueryPlan & query_plan)
     traverseQueryPlan(
         stack,
         *root,
-        OptimizationSnapshots::none(),
+        nullptr,
         [&](QueryPlan::Node & node)
         {
             const auto * merge = typeid_cast<const ReadFromMerge *>(node.step.get());
@@ -1132,7 +1132,7 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
     traverseQueryPlan(
         stack,
         *root,
-        OptimizationSnapshots::none(),
+        nullptr,
         [&](QueryPlan::Node & node)
         {
             for (size_t i = 0; i < node.children.size(); ++i)

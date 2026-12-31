@@ -125,11 +125,10 @@ struct ExplainPlanOptions
     /// Collect per-processor work intervals during execution to report per-step and per-branch wall time.
     /// Gives access to more elaborative time metrics, affects the performance of a query
     bool time = false;
-    /// Not an option of `EXPLAIN`: set only for the snapshots that `EXPLAIN PLAN optimizations = N` takes during the
-    /// optimization (see `OptimizationSnapshots`). Such a print must not do work that the optimizations after it would
-    /// reuse, and must not depend on whether that work was done, so it leaves out the child plans and the result of the
-    /// index analysis. Not sent to remote shards.
-    bool snapshot = false;
+    /// Not an option of `EXPLAIN`: set for the prints that `EXPLAIN PLAN optimizations = N` compares during the optimization.
+    /// Such a print leaves out the child plans and the result of the index analysis, which it would compute too early. Not
+    /// sent to remote shards.
+    bool optimizations_snapshot = false;
     /// When set, each step is annotated with the hash of the plan node it belongs to. Nothing in a
     /// plan carries these - they come from `calculateHashTableCacheKeys` - so a caller holding them
     /// can hand them over and have the tree `EXPLAIN` already prints do the laying out. Keyed by
@@ -206,8 +205,11 @@ public:
     /// expansion is then left to `convertToDistributed`; a plan that skipped the decision keeps its
     /// `Delayed*` placeholder steps and fails with a logical error when the pipeline is built.
     void optimize(const QueryPlanOptimizationSettings & optimization_settings);
-    /// The same, for `EXPLAIN PLAN optimizations = N`: `snapshots.check` is called after each optimization.
-    void optimize(const QueryPlanOptimizationSettings & optimization_settings, OptimizationSnapshots & snapshots);
+
+    /// For `EXPLAIN PLAN optimizations = N`: `optimize` calls `check` of these snapshots after each optimization.
+    void setOptimizationSnapshots(std::unique_ptr<OptimizationSnapshots> optimization_snapshots_);
+    std::unique_ptr<OptimizationSnapshots> releaseOptimizationSnapshots();
+    OptimizationSnapshots * getOptimizationSnapshots() const { return optimization_snapshots.get(); }
 
     /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
     bool tryMoveRootFilterToPrewhere();
@@ -382,6 +384,8 @@ private:
     /// Those fields are passed to QueryPipeline.
     size_t max_threads = 0;
     bool concurrency_control = false;
+
+    std::unique_ptr<OptimizationSnapshots> optimization_snapshots;
 
     /// Cached serialized representation
     /// FIXME: temporary measure to avoid changing many methods to bypass serialized plan

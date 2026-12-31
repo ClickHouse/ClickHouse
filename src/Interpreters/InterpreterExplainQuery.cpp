@@ -664,7 +664,7 @@ struct QueryPlanSettings
     bool optimize = true;
     bool keep_logical_steps = false;
     bool json = false;
-    /// Show the plan after the first N query plan optimizations (see `OptimizationSnapshots`); not set if negative.
+    /// Show the plan after the first N query plan optimizations; not set if negative.
     Int64 optimizations = -1;
 
     constexpr static char name[] = "PLAN";
@@ -881,7 +881,6 @@ ExplainSettings<Settings> checkAndGetSettings(const ASTPtr & ast_settings, bool 
         else
         {
             auto value = change.value.safeGet<UInt64>();
-            /// Above the `Int64` maximum, `optimizations` would become negative, which means that it is not set.
             if (change.name == "optimizations" && value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
                 throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "Invalid value {} for setting \"{}\". "
                                 "Expected at most {}", value, change.name, std::numeric_limits<Int64>::max());
@@ -1285,7 +1284,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 if (settings.query_plan_options.distributed)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Option 'optimizations' is not supported with option 'distributed'");
 
-                /// The plan before any optimization, the same as with `optimize = 0`.
                 if (settings.optimizations == 0)
                     settings.optimize = false;
             }
@@ -1312,7 +1310,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             QueryPlan plan;
 
-            /// Writes `plan` as `EXPLAIN` shows it, with the options of the query.
             const auto render_plan = [&](WriteBuffer & out)
             {
                 if (settings.json)
@@ -1330,8 +1327,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                         out, settings.query_plan_options, 0, query_context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
             };
 
-            /// `EXPLAIN PLAN optimizations = N`: renders the plan after the N-th optimization and keeps the text to the end.
-            std::optional<OptimizationSnapshots> snapshots;
+            /// Only for `optimizations = N`: set to the plan before `optimize` and taken back after it.
+            std::unique_ptr<OptimizationSnapshots> optimization_snapshots;
 
             ContextPtr context;
 
@@ -1354,8 +1351,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 if (settings.optimizations > 0)
-                {
-                    snapshots.emplace(
+                    plan.setOptimizationSnapshots(std::make_unique<OptimizationSnapshots>(
                         plan,
                         static_cast<size_t>(settings.optimizations),
                         query_context->getSettingsRef()[Setting::query_plan_max_step_description_length],
@@ -1364,11 +1360,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                             WriteBufferFromOwnString out;
                             render_plan(out);
                             return out.str();
-                        });
-                    plan.optimize(optimization_settings, *snapshots);
-                }
-                else
-                    plan.optimize(optimization_settings);
+                        }));
+                plan.optimize(optimization_settings);
+                optimization_snapshots = plan.releaseOptimizationSnapshots();
 
                 if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
                 {
@@ -1402,10 +1396,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
             }
 
-            /// Nothing is kept without the option or with fewer than N optimizations: then write the fully optimized plan.
-            if (snapshots && snapshots->getOutput())
+            /// With fewer than N optimizations, the fully optimized plan is written.
+            if (optimization_snapshots && optimization_snapshots->getOutput())
             {
-                const auto & output = *snapshots->getOutput();
+                const auto & output = *optimization_snapshots->getOutput();
                 buf.write(output.data(), output.size());
             }
             else

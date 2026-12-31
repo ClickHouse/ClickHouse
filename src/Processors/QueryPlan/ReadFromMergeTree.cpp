@@ -7569,10 +7569,9 @@ static const char * readTypeToString(ReadFromMergeTree::ReadType type)
 void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
 {
     /// A snapshot of `EXPLAIN PLAN optimizations = N` does not print the result of the index analysis (`ReadType`, `Parts`,
-    /// `Granules`). It would run the analysis if it did not run yet, and the optimizations after the snapshot would reuse a
-    /// result computed without the filters that reach the read later. Some optimizations run the analysis and change
-    /// nothing else, so printing the result once it exists would count them as changes of the plan.
-    const AnalysisResult * result = format_settings.snapshot ? nullptr : &getAnalysisResult();
+    /// `Granules`): it would run the analysis, and the optimizations after the snapshot would reuse a result computed without
+    /// the filters that reach the read later.
+    const AnalysisResult * result = format_settings.optimizations_snapshot ? nullptr : &getAnalysisResult();
     std::string prefix = format_settings.detail_prefix;
     if (result)
     {

@@ -188,16 +188,14 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 /// A rewrite that finds its columns by names cannot tell two columns of one name apart.
 bool hasDuplicatedNames(const Block & header);
 
-/// Calls `on_enter` for each node before its children and `on_leave` after them.
-/// `snapshots.check` is called before the traversal and after each call of `on_enter` and `on_leave`, so that
-/// `EXPLAIN PLAN optimizations = N` counts what one callback changes at one node as one optimization. The callers outside
-/// `optimizeTreeSecondPass`, and the traversals nested in one of its optimizations, pass `OptimizationSnapshots::none`:
-/// the optimization that calls them is checked after it.
+/// Calls `on_enter` for each node before its children and `on_leave` after them. Calls `checkSnapshot` before the traversal
+/// and after each callback, so that one callback at one node is one optimization. A traversal that is only a part of one
+/// optimization passes `nullptr`.
 template <typename Func1, typename Func2 = NoOp>
-void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, OptimizationSnapshots & snapshots, Func1 && on_enter, Func2 && on_leave = {})
+void traverseQueryPlan(
+    Stack & stack, QueryPlan::Node & root, OptimizationSnapshots * optimization_snapshots, Func1 && on_enter, Func2 && on_leave = {})
 {
-    /// A change made before the traversal is counted here, not as a change of the first callback.
-    snapshots.check();
+    checkSnapshot(optimization_snapshots);
 
     stack.clear();
     stack.push_back({.node = &root});
@@ -211,7 +209,7 @@ void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, OptimizationSnapsh
             if (frame.next_child == 0)
             {
                 on_enter(*frame.node);
-                snapshots.check();
+                checkSnapshot(optimization_snapshots);
             }
         }
 
@@ -227,7 +225,7 @@ void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, OptimizationSnapsh
         if constexpr (!std::is_same_v<Func2, NoOp>)
         {
             on_leave(*frame.node);
-            snapshots.check();
+            checkSnapshot(optimization_snapshots);
         }
 
         stack.pop_back();

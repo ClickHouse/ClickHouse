@@ -2,17 +2,14 @@
 # Tags: long
 # Tag long: a run takes seconds, but the flaky check runs many copies at once, which pushes a run past 180s
 
-# The `optimizations` option of `EXPLAIN PLAN` shows the plan as it is after the first N optimizations that change the plan
-# as `EXPLAIN PLAN actions = 1` prints it. The fixed checks below do not depend on how many optimizations a query needs; the
-# second part records the plans of N = 0, 1, 2, ... until the fully optimized plan and checks properties of the sequence of
-# plans, so that a new optimization in the optimizer does not change the reference.
+# The checks do not depend on how many optimizations a query needs: the second part records the plans of N = 0, 1, 2, ...
+# up to the full plan and checks properties of the sequence, so that a new optimization does not change the reference.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# The plans of separate queries are compared, so the join order must not be random. With parallel replicas the plans depend
-# on the cluster, and a read sent to the replicas is not checked for projections here.
+# Fixed join order and no parallel replicas: the plans of separate queries are compared.
 SETTINGS="SET enable_analyzer = 1; SET explain_query_plan_default = 'legacy'; SET query_plan_max_optimizations_to_apply = 10000;
 SET query_plan_optimize_join_order_randomize = 0; SET enable_parallel_replicas = 0;"
 
@@ -94,9 +91,8 @@ EXPLAIN optimizations = 1 SELECT v FROM t_explain_plan_optimizations WHERE k = 1
     SETTINGS force_optimize_projection = 1, optimize_use_projections = 1; -- { serverError PROJECTION_NOT_USED }
 EOF
 
-# The plans are recorded in batches of N, until a batch has the fully optimized plan and the plan of a larger N, which has
-# fewer optimizations than N, so it is the same plan. A query that needs more optimizations than the bound fails the check
-# that the full plan is reached.
+# The plans are recorded in batches of N until a batch reaches the full plan and an N past it. A query that needs more than
+# `MAX_N` optimizations fails the check that the full plan is reached.
 BATCH=5
 MAX_N=100
 # -1 is the fully optimized plan, -2 the plan of `optimize = 0`. The names of the sets are random.
