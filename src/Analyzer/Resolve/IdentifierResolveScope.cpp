@@ -5,6 +5,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
@@ -12,7 +13,9 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool group_by_use_nulls;
+    extern const SettingsBool group_by_use_nulls_with_totals;
     extern const SettingsBool join_use_nulls;
 }
 
@@ -78,14 +81,23 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         inheritSettingsDifferFromEnclosingScope(query_node->getMutableContext(), parent_scope);
 
         context = query_node->getContext();
+        /// WITH TOTALS keys are reported as NULL in the totals row, so they must be
+        /// resolved as Nullable here too (kept in sync with the planner-side gate).
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]
-            && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube());
+            && (query_node->isGroupByWithGroupingSets() || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube()
+                || (query_node->isGroupByWithTotals() && context->getSettingsRef()[Setting::group_by_use_nulls_with_totals]));
     }
 
     if (context)
         join_use_nulls = context->getSettingsRef()[Setting::join_use_nulls];
     else if (parent_scope)
         join_use_nulls = parent_scope->join_use_nulls;
+}
+
+bool IdentifierResolveScope::isCaseInsensitiveSyntaxEnabled() const
+{
+    /// One predicate over the context, the same the builder used to lower-case the tree.
+    return context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const
@@ -230,6 +242,10 @@ bool IdentifierResolveScope::canCacheIdentifier(
     if (lookup.isTableExpressionLookup())
         return false;
 
+    /// A dynamic path is read as the query spells it, and the key of the cache is lower-cased.
+    if (lookup.identifier.isCompound() && isCaseInsensitiveSyntaxEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
+        return false;
+
     /// Cannot use cache when the resolve context differs from the default — a cached
     /// result from a permissive lookup must not be reused in a stricter context that
     /// disables CTE, database catalog, niladic function, or other resolution paths.
@@ -306,6 +322,11 @@ void IdentifierResolveScope::tryCacheIdentifier(
     const IdentifierResolveContext & resolve_context)
 {
     if (!canCacheIdentifier(lookup, resolve_context))
+        return;
+
+    /// The name of a niladic function is taken as the query spells it, and the key of the cache is lower-cased.
+    if (result.resolve_place == IdentifierResolvePlace::NILADIC_FUNCTION
+        && isCaseInsensitiveSyntaxEnabled() && CaseInsensitiveResolution::isSpelledDifferently(lookup))
         return;
 
     /// Don't cache a result whose subtree contains a `nullable_group_by_keys` node.

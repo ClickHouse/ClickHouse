@@ -130,7 +130,7 @@ struct ArrayPackBitsImpl
     }
 
     static ColumnPtr
-    execute(const ColumnArray & array, ColumnPtr mapped, const ColumnWithTypeAndName * fixed_arguments [[maybe_unused]] = nullptr)
+    execute(const ColumnArray & array, ColumnPtr mapped, const ColumnWithTypeAndName * fixed_arguments = nullptr)
     {
         ColumnArray::OffsetsView offsets = array.getOffsets();
         const size_t num_rows = offsets.size();
