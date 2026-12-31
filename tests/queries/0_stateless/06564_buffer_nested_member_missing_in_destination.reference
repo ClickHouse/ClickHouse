@@ -1,0 +1,36 @@
+-- the member, no array of its Nested is requested
+1	[NULL,NULL]	[]
+2	[]	[]
+3	[NULL]	[]
+4	[1,NULL,3]	[9]
+[]
+[NULL]
+[NULL,NULL]
+[1,NULL,3]
+1	2
+3	1
+4	3
+-- its subcolumns
+1	2	[1,1]	[0,0]
+2	0	[]	[]
+3	1	[1]	[0]
+4	3	[0,1,0]	[1,2,3]
+1	[1,2]	2
+2	[]	0
+3	[5]	1
+4	[6,7,8]	3
+-- a filter reads the other array
+3	[NULL]
+3	[NULL]
+-- a row policy on the member
+1
+-- the default of `s` cannot be calculated over the type that `n.a` has in the destination
+1	[NULL,NULL]
+1	[NULL,NULL]
+-- share_nested_offsets = 0
+1	[1,2]	[]
+1	0
+-- an array with a default has other sizes in an old part
+1	[NULL,NULL]
+-- a Memory destination
+1	[0,0]
