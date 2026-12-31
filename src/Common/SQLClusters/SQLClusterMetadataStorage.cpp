@@ -46,7 +46,6 @@ namespace ErrorCodes
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int KEEPER_EXCEPTION;
 }
 
@@ -467,7 +466,6 @@ private:
     }
 };
 
-#if USE_SSL
 
 template <typename BaseMetadataStorage>
 class SQLClusterMetadataStorageEncrypted : public BaseMetadataStorage
@@ -552,7 +550,6 @@ class SQLClusterMetadataStorage::ZooKeeperStorageEncrypted : public SQLClusterMe
     using SQLClusterMetadataStorageEncrypted<SQLClusterMetadataStorage::ZooKeeperStorage>::SQLClusterMetadataStorageEncrypted;
 };
 
-#endif
 
 SQLClusterMetadataStorage::SQLClusterMetadataStorage(
     std::shared_ptr<ISQLClusterStorage> storage_,
@@ -704,11 +701,7 @@ std::unique_ptr<SQLClusterMetadataStorage> SQLClusterMetadataStorage::create(con
             local_storage = std::make_unique<SQLClusterMetadataStorage::LocalStorage>(context_, path);
         else if (storage_type == "local_encrypted")
         {
-#if USE_SSL
             local_storage = std::make_unique<SQLClusterMetadataStorage::LocalStorageEncrypted>(context_, path);
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SQL cluster metadata encryption requires building with SSL support");
-#endif
         }
 
         return std::unique_ptr<SQLClusterMetadataStorage>(
@@ -725,11 +718,7 @@ std::unique_ptr<SQLClusterMetadataStorage> SQLClusterMetadataStorage::create(con
             zk_storage = std::make_unique<SQLClusterMetadataStorage::ZooKeeperStorage>(context_, path);
         else
         {
-#if USE_SSL
             zk_storage = std::make_unique<SQLClusterMetadataStorage::ZooKeeperStorageEncrypted>(context_, path);
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SQL cluster metadata encryption requires building with SSL support");
-#endif
         }
 
         LOG_TRACE(getLogger("SQLClusterMetadataStorage"),

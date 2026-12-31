@@ -142,7 +142,30 @@ void DistributedAsyncInsertBatch::send(const SettingsChanges & settings_changes,
             e.addMessage(fmt::format("While sending a batch of {} files, files: {}",
                 files.size(),
                 fmt::join(files | std::ranges::views::take(8), "\n")));
-            throw;
+
+            /// Quarantine the files that have reached `background_insert_max_retries`,
+            /// the rest of the batch is retried as usual.
+            std::vector<std::string> exhausted_files;
+            for (const auto & file : files)
+                if (parent.registerFailedAttempt(file))
+                    exhausted_files.push_back(file);
+
+            if (exhausted_files.empty())
+                throw;
+
+            if (exhausted_files.size() == files.size())
+            {
+                batch_broken = true;
+            }
+            else
+            {
+                for (const auto & file : exhausted_files)
+                    parent.markAsBroken(file);
+                std::erase_if(files, [&](const std::string & file) { return std::ranges::find(exhausted_files, file) != exhausted_files.end(); });
+                /// The batch has changed, so it has to be re-created on the next attempt to send it.
+                serialize();
+                throw;
+            }
         }
     }
 
@@ -288,6 +311,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
 
     IConnectionPool::Entry connection;
     std::unique_ptr<RemoteInserter> remote;
+    Settings insert_settings;
     bool compression_expected = false;
 
     /// Since the batch is sent as a whole (in case of failure, the whole batch
@@ -310,7 +334,7 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
 
             if (!remote)
             {
-                Settings insert_settings = *distributed_header.insert_settings;
+                insert_settings = *distributed_header.insert_settings;
                 insert_settings.applyChanges(settings_changes);
 
                 auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(insert_settings);
@@ -331,7 +355,9 @@ void DistributedAsyncInsertBatch::sendBatch(const SettingsChanges & settings_cha
                     distributed_header.client_info);
                 remote->initialize();
             }
-            writeRemoteConvert(distributed_header, *remote, compression_expected, in, parent.log);
+            writeRemoteConvert(
+                distributed_header, *remote, compression_expected, in, insert_settings,
+                parent.storage.getContext(), parent.log);
 
             /// The connection stays borrowed for every remaining file and for `onFinish`.
             /// A test rotates the cluster secret here, after the old scope would have released the pool.
@@ -404,7 +430,9 @@ void DistributedAsyncInsertBatch::sendSeparateFiles(const SettingsChanges & sett
                     distributed_header.client_info);
                 remote.initialize();
 
-                writeRemoteConvert(distributed_header, remote, compression_expected, in, parent.log);
+                writeRemoteConvert(
+                    distributed_header, remote, compression_expected, in, insert_settings,
+                    parent.storage.getContext(), parent.log);
                 remote.onFinish();
 
                 auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);
