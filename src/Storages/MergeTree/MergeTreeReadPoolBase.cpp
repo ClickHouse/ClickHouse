@@ -557,6 +557,16 @@ calculateMinMarksPerTask(
     if (pool_settings.max_min_marks_per_task)
         min_marks_per_task = std::min(min_marks_per_task, pool_settings.max_min_marks_per_task);
 
+    if (pool_settings.min_bytes_per_task && avg_mark_bytes)
+    {
+        /// A task smaller than that costs more in requests than it gives in balance. The limit is the same as above:
+        /// two tasks for every thread of every replica at least, so that there is something to steal.
+        const size_t min_marks_by_bytes = std::min<size_t>(
+            pool_settings.sum_marks / std::max<size_t>(pool_settings.threads * pool_settings.total_query_nodes, 1) / 2,
+            pool_settings.min_bytes_per_task / avg_mark_bytes);
+        min_marks_per_task = std::max(min_marks_per_task, min_marks_by_bytes);
+    }
+
     LOG_TEST(&Poco::Logger::get("MergeTreeReadPoolBase"), "Will use min_marks_per_task={}", min_marks_per_task);
     return {min_marks_per_task, avg_mark_bytes};
 }
@@ -903,7 +913,10 @@ RangesInDataPartsDescription MergeTreeReadPoolBase::buildAnnouncementDescription
     auto descriptions = parts_ranges.getDescriptions();
     chassert(descriptions.size() == per_part_infos.size());
     for (size_t i = 0; i < descriptions.size(); ++i)
+    {
         descriptions[i].min_marks_per_task = per_part_infos[i]->min_marks_per_task;
+        descriptions[i].read_overlay_hash = per_part_infos[i]->alter_conversions->getReadOverlayHash();
+    }
     return descriptions;
 }
 

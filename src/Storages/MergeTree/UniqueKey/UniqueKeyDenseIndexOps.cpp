@@ -3,7 +3,6 @@
 #include <Core/Settings.h>
 #include <IO/copyData.h>
 #include <Interpreters/Context.h>
-#include <Parsers/ASTSelectQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -318,11 +317,6 @@ Block UniqueKeyDenseIndexOps::readUniqueKeyColumns(
 
     QueryPlan plan;
     SelectQueryInfo query_info;
-    /// The `ReadFromMergeTree` ctor calls `SelectQueryInfo::isFinal()`, which
-    /// dereferences `query` when neither `query_tree` nor
-    /// `table_expression_modifiers` is set — so a plain (non-FINAL) `ASTSelectQuery`
-    /// is required here.
-    query_info.query = make_intrusive<ASTSelectQuery>();
     const size_t max_block_size = context->getSettingsRef()[Setting::max_block_size];
     storage_from_part->read(
         plan, uk_names, storage_snapshot, query_info, context,

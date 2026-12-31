@@ -39,6 +39,7 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/intExp.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -405,6 +406,7 @@ void updateTTL(
     bool update_part_min_max_ttls,
     bool zero_ttl_never_expires)
 {
+    SessionTimezoneBlockerInThread session_timezone_blocker;
     auto expr_and_set = ttl_entry.buildExpression(context);
     for (auto & subquery : expr_and_set.sets->getSubqueries())
         subquery->buildSetInplace(context);
@@ -679,7 +681,7 @@ BlocksWithPartition MergeTreeDataWriter::splitBlockIntoParts(
 Block MergeTreeDataWriter::mergeBlock(
     Block && block,
     const StorageMetadataPtr & metadata_snapshot,
-    SortDescription sort_description,
+    const SortDescription & sort_description_by_names,
     IColumn::Permutation *& permutation,
     const MergeTreeData::MergingParams & merging_params)
 {
@@ -701,6 +703,11 @@ Block MergeTreeDataWriter::mergeBlock(
     /// duplicate rows of a materialized view block. Merging algorithms do not expect an empty input.
     if (block_size == 0)
         return *header;
+
+    /// A plain `MergeTree` merges nothing here, and its sorting key can name subcolumns, which the block does not have.
+    PositionalSortDescription sort_description;
+    if (merging_params.mode != MergeTreeData::MergingParams::Ordinary)
+        sort_description = bindSortDescription(sort_description_by_names, *header);
 
     auto get_merging_algorithm = [&]() -> std::shared_ptr<IMergingAlgorithm>
     {
@@ -952,6 +959,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     ExpressionActionsPtr expr_after_merge;
     if (optimize_on_insert)
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         is_computed_before_merge = [&](const String & name) { return block.has(name); };
         expr_after_merge = data.getSkipIndicesExpression(metadata_snapshot, indices, std::not_fn(is_computed_before_merge));
     }
@@ -959,6 +967,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// If we need to calculate some columns to sort.
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
+        /// The table's expressions are computed in the time zone of background merges, which recompute them.
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, indices, is_computed_before_merge);
         addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
         expr->execute(block);
@@ -1017,6 +1027,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
 
     if (optimize_on_insert)
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterMergingBlocksMicroseconds);
         block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
         data.merging_params.checkNestedArraySizes(block, columns, *data_settings);
@@ -1029,6 +1040,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
 
     if (expr_after_merge)
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         /// Sorting key expressions and subcolumns computed before the merge are computed again from the merged rows,
         /// as in a background merge.
         for (const auto * output : expr_after_merge->getActionsDAG().getOutputs())
@@ -1332,6 +1344,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
 
             Block projection_block;
             {
+                SessionTimezoneBlockerInThread session_timezone_blocker;
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
                 Block projection_input;
                 for (const auto & name : projection.required_columns)
@@ -1485,6 +1498,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     /// If we need to calculate some columns to sort.
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
+        SessionTimezoneBlockerInThread session_timezone_blocker;
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, {});
         addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
         expr->execute(block);
