@@ -363,7 +363,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         }
         else
         {
-            ASTPtr lit = typeNeedsExactLiteralSerialization(*value.type)
+            ASTPtr lit = constantNeedsExactLiteralSerialization(*value.column, *value.type)
                 ? columnConstantToExactLiteralAST(value.column, 0, value.type, /*date_time_as_numbers=*/true)
                 : make_intrusive<ASTLiteral>((*value.column)[0]);
             ast = makeCastToTypeNameAST(std::move(lit), value.type->getName());

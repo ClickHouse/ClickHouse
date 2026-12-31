@@ -13,6 +13,7 @@ BLOCK_PER_ROW="max_block_size = 1, max_insert_threads = 1, min_insert_block_size
     min_insert_block_size_rows_for_materialized_views = 0, min_insert_block_size_bytes_for_materialized_views = 0"
 DB="${CLICKHOUSE_DATABASE}"
 UDF="udf_05388_${DB}"
+DEFINER="user_05388_${DB}"
 # Each copy of the scalar is one more chance for concurrently analyzed blocks to bind each other's value.
 ARRAY_SCALARS=$(printf '(SELECT groupArray(x) FROM pol_parallel), %.0s' $(seq 31))'(SELECT groupArray(x) FROM pol_parallel)'
 POLICY_TABLES="pol, pol_udf, pol_udf_name, pol_alias, pol_nested, pol_array, pol_scalar, pol_variant, pol_variant_source, pol_parallel, denied"
@@ -21,9 +22,10 @@ TABLES="mv, mv_filters, mv_insert_filters, mv_parallel, merge_mv, merge_alias, m
 
 # The views are few and wide, one column for each case: the flaky check makes every statement and every push to a view slow.
 $CLICKHOUSE_CLIENT -m -q "
-DROP TABLE IF EXISTS ${TABLES};
+DROP TABLE IF EXISTS mv_definer, ${TABLES};
 DROP ROW POLICY IF EXISTS policy_05388 ON ${POLICY_TABLES};
 DROP FUNCTION IF EXISTS ${UDF};
+DROP USER IF EXISTS ${DEFINER};
 
 -- A filter that reads the table instead of the inserted block finds 105.
 CREATE TABLE src (x UInt64) ENGINE = MergeTree ORDER BY x;
@@ -121,6 +123,16 @@ CREATE MATERIALIZED VIEW mv_insert_filters ENGINE = Memory AS SELECT
     x, (SELECT max(x) FROM plain) AS filter, (SELECT max(x) FROM merge(${DB}, '^(plain|dist)\$')) AS merge_filter
 FROM src_filters;
 
+-- The definer cannot see 'plain', whose name sorts before 'pol', so its malformed filter must not fail the 'INSERT'.
+CREATE USER ${DEFINER};
+GRANT CREATE TEMPORARY TABLE ON *.* TO ${DEFINER};
+GRANT SELECT ON ${DB}.src TO ${DEFINER};
+GRANT SELECT ON ${DB}.pol TO ${DEFINER};
+CREATE MATERIALIZED VIEW mv_definer ENGINE = Memory DEFINER = ${DEFINER} SQL SECURITY DEFINER AS
+SELECT x, (SELECT max(x) FROM merge(${DB}, '^(plain|pol)\$')
+    SETTINGS additional_table_filters = {'${DB}.plain': 'x +'}) AS merge_invisible_child
+FROM src;
+
 -- An 'Array' scalar with the blocks pushed to the view concurrently.
 CREATE TABLE src_parallel (x UInt64) ENGINE = Null;
 CREATE TABLE pol_parallel ENGINE = Memory AS SELECT number AS x FROM numbers(25);
@@ -138,12 +150,16 @@ INSERT INTO src_parallel SELECT number FROM numbers_mt(25)
 SELECT * FROM mv ORDER BY x FORMAT Vertical;
 SELECT 'filters on the source', * FROM mv_filters ORDER BY x;
 SELECT 'filters of the insert', * FROM mv_insert_filters ORDER BY x;
+SELECT 'invisible child', * FROM mv_definer ORDER BY x;
 SELECT 'parallel', count(), countIf(NOT arrayAll(a -> a = [x], arrs)) FROM mv_parallel;
 SELECT 'variant policy without a view', count() FROM merge(${DB}, '^pol_variant\$');
 
 DROP ROW POLICY policy_05388 ON ${POLICY_TABLES};
+-- A user cannot be dropped while a view has it as the definer.
+DROP TABLE mv_definer SYNC;
 DROP TABLE ${TABLES};
 DROP FUNCTION ${UDF};
+DROP USER ${DEFINER};
 "
 
 # The input query of `executable` needs `user_scripts_path`, which is a server config option.

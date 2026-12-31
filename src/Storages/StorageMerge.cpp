@@ -498,10 +498,11 @@ bool StorageMerge::hasChildTable(std::function<bool(const StoragePtr &)> predica
 
 bool StorageMerge::mayReadViewSource(const ContextPtr & query_context) const
 {
-    return hasChildTable([&](const StoragePtr & table)
+    /// A read skips the tables the user cannot see, so an error in a filter of such a table must not reveal that it exists.
+    return traverseVisibleTablesUntil(query_context, [&](const StoragePtr & table)
     {
         return hiddenFilterMayReadTable(*table, "", query_context) || table->mayReadViewSource(query_context);
-    });
+    }) != nullptr;
 }
 
 bool StorageMerge::supportsPrewhere() const

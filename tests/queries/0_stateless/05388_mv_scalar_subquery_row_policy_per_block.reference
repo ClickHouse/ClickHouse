@@ -55,6 +55,8 @@ filters on the source	1	0	1	1
 filters on the source	2	1	0	1
 filters of the insert	1	1	1
 filters of the insert	2	2	2
+invisible child	1	1
+invisible child	2	2
 parallel	25	0
 variant policy without a view	1
 executable merge policy	1	1
