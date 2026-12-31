@@ -727,7 +727,8 @@ def test_vector_similarity_index_damaged(started_cluster):
 
         def load_error(data):
             write_index(data)
-            return cold_query_error(node1, search, {"log_comment": "t_vector_damaged"})
+            # Every allocation is tracked, or the query log can show 0 bytes for such a small query.
+            return cold_query_error(node1, search, {"log_comment": "t_vector_damaged", "max_untracked_memory": 0})
 
         def damaged_error(offset, field, *values):
             damaged = bytearray(raw)
@@ -780,7 +781,7 @@ def test_vector_similarity_index_damaged(started_cluster):
         error = load_error(empty)
         assert "INCORRECT_DATA" in error and "The index has no vectors" in error
 
-        # The declared sizes were not allocated.
+        # The declared sizes were not allocated. Sanitizer builds do not track the memory of usearch and cannot show it.
         node1.query("SYSTEM FLUSH LOGS query_log")
         memory = node1.query("SELECT max(memory_usage) FROM system.query_log WHERE log_comment = 't_vector_damaged'")
         assert 0 < int(memory) < 100 * 2**20
