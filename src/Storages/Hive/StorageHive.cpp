@@ -124,7 +124,7 @@ public:
         return header;
     }
 
-    static ColumnsDescription getColumnsDescription(Block header, const Block & virtual_header)
+    static ColumnsDescription getColumnsDescription(const Block & header, const Block & virtual_header)
     {
         ColumnsDescription columns_description{header.getNamesAndTypesList()};
         for (const auto & column : virtual_header)
@@ -497,7 +497,8 @@ void StorageHive::lazyInitialize()
         {
             String name{field.name};
             boost::to_lower(name);
-            text_input_field_names[i++] = std::move(name);
+            text_input_field_names[i] = std::move(name);
+            ++i;
         }
     }
 

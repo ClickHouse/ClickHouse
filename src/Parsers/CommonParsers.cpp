@@ -4,6 +4,7 @@
 #include <Parsers/CommonParsers.h>
 #include <base/find_symbols.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/VectorWithMemoryTracking.h>
 namespace DB
 {
@@ -81,13 +82,23 @@ std::string_view toStringView(Keyword type)
 /// rather than at startup.
 const VectorWithMemoryTracking<String> & getAllKeyWords()
 {
-    static const VectorWithMemoryTracking<String> res(keyword_strings.begin(), keyword_strings.end());
+    static const VectorWithMemoryTracking<String> res = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return VectorWithMemoryTracking<String>(keyword_strings.begin(), keyword_strings.end());
+    }();
     return res;
 }
 
 const UnorderedSetWithMemoryTracking<std::string> & getKeyWordSet()
 {
-    static const UnorderedSetWithMemoryTracking<std::string> res(keyword_strings.begin(), keyword_strings.end());
+    static const UnorderedSetWithMemoryTracking<std::string> res = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return UnorderedSetWithMemoryTracking<std::string>(keyword_strings.begin(), keyword_strings.end());
+    }();
     return res;
 }
 

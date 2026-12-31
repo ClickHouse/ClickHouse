@@ -601,7 +601,105 @@ public:
         return UTF8::countCodePoints(&elements[prev_offset], StringSource::getElementSize());
     }
 
-    [[nodiscard]] Slice getSliceFromLeft(size_t offset) const
+    /// Short requests are walked inline; longer ones call out of line, so these stay small enough to inline into the row loops.
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromLeft(size_t offset) const
+    {
+        if (offset >= ascii_word_size)
+            return getSliceFromLeftNoInline(offset);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+        const auto * res_begin = skipCodePointsForwardScalar(begin, offset, end);
+
+        if (res_begin >= end)
+            return {begin, 0};
+
+        return {res_begin, size_t(end - res_begin)};
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromLeft(size_t offset, size_t length) const
+    {
+        if (offset >= ascii_word_size || length >= ascii_word_size)
+            return getSliceFromLeftNoInline(offset, length);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+        const auto * res_begin = skipCodePointsForwardScalar(begin, offset, end);
+
+        if (res_begin >= end)
+            return {begin, 0};
+
+        const auto * res_end = skipCodePointsForwardScalar(res_begin, length, end);
+
+        if (res_end >= end)
+            return {res_begin, size_t(end - res_begin)};
+
+        return {res_begin, size_t(res_end - res_begin)};
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromRight(size_t offset) const
+    {
+        if (offset >= ascii_word_size)
+            return getSliceFromRightNoInline(offset);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+        const auto * res_begin = skipCodePointsBackwardScalar(end, offset, begin);
+
+        return {res_begin, size_t(end - res_begin)};
+    }
+
+    [[nodiscard]] ALWAYS_INLINE Slice getSliceFromRight(size_t offset, size_t length) const
+    {
+        /// At most offset code points are traversed in total.
+        if (offset >= ascii_word_size)
+            return getSliceFromRightNoInline(offset, length);
+
+        const auto * begin = &elements[prev_offset];
+        const auto * end = elements.data() + offsets[row_num];
+
+        if (length >= offset)
+        {
+            const auto * res_begin = skipCodePointsBackwardScalar(end, offset, begin);
+            return {res_begin, size_t(end - res_begin)};
+        }
+
+        /// See getSliceFromRightNoInline.
+        size_t skipped = 0;
+        const auto * res_end = skipCodePointsBackwardScalar(end, offset - length, begin, &skipped);
+        if (skipped < offset - length)
+            return {begin, 0};
+
+        const auto * res_begin = skipCodePointsBackwardScalar(res_end, length, begin);
+        return {res_begin, size_t(res_end - res_begin)};
+    }
+
+private:
+    /// The scalar part of skipCodePointsForward/Backward, for requests too short for the ASCII skips.
+    ALWAYS_INLINE static const ColumnString::Char * skipCodePointsForwardScalar(
+        const ColumnString::Char * pos, size_t size, const ColumnString::Char * end)
+    {
+        for (size_t i = 0; i < size && pos < end; ++i)
+            pos += UTF8::seqLength(*pos);   /// NOTE pos may become greater than end. It is Ok due to padding in PaddedPODArray.
+        return pos;
+    }
+
+    ALWAYS_INLINE static const ColumnString::Char * skipCodePointsBackwardScalar(
+        const ColumnString::Char * pos, size_t size, const ColumnString::Char * begin, size_t * skipped = nullptr)
+    {
+        const size_t requested = size;
+        for (; size && pos > begin; --size)
+        {
+            --pos;
+            if (pos != begin)
+                UTF8::syncBackward(pos, begin);
+        }
+        if (skipped)
+            *skipped = requested - size;
+        return pos;
+    }
+
+    [[nodiscard]] NO_INLINE Slice getSliceFromLeftNoInline(size_t offset) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -613,7 +711,7 @@ public:
         return {res_begin, size_t(end - res_begin)};
     }
 
-    [[nodiscard]] Slice getSliceFromLeft(size_t offset, size_t length) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromLeftNoInline(size_t offset, size_t length) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -630,7 +728,7 @@ public:
         return {res_begin, size_t(res_end - res_begin)};
     }
 
-    [[nodiscard]] Slice getSliceFromRight(size_t offset) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromRightNoInline(size_t offset) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
@@ -639,13 +737,13 @@ public:
         return {res_begin, size_t(end - res_begin)};
     }
 
-    [[nodiscard]] Slice getSliceFromRight(size_t offset, size_t length) const
+    [[nodiscard]] NO_INLINE Slice getSliceFromRightNoInline(size_t offset, size_t length) const
     {
         const auto * begin = &elements[prev_offset];
         const auto * end = elements.data() + offsets[row_num];
 
         if (length >= offset)
-            return getSliceFromRight(offset);
+            return getSliceFromRightNoInline(offset);
 
         /// Both boundaries are found walking backward, `offset` code points in total. A forward walk of `length`
         /// code points from the start would count a lone continuation byte as its own code point, while the

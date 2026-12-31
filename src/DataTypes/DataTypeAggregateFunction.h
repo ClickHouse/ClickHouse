@@ -112,7 +112,8 @@ bool hasAggregateFunctionType(const DataTypePtr & type);
 
 /// Whether all `AggregateFunction` types nested in `lhs` and `rhs` have the same state versions.
 /// `IDataType::equals` ignores the state version, so two equal types may still disagree here.
-bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs);
+/// `lhs` and `rhs` must be equal: the types are compared node by node.
+[[nodiscard]] bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs);
 
 /// Rebuilds `column` as a column of `type`, which must be equal to the column's own type except
 /// for the state versions of the nested `AggregateFunction` types. The states in memory do not depend
