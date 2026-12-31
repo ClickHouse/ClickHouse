@@ -171,9 +171,10 @@ CorrelatedPlanStepMap buildCorrelatedPlanStepMap(QueryPlan & correlated_query_pl
     return result;
 }
 
-/// A column name with its type for equivalence tracking. The planner assigns unique names
-/// to columns, so hash and equality use only the name. The type is a payload used by the
-/// substitution to build a conversion between the types of equivalent columns.
+/// A column name with its type for equivalence tracking. The names are unique within one header, not in
+/// the whole plan, so the classes hold columns of one header at a time (see translateEquivalencesToInput),
+/// and hash and equality use only the name. The type is a payload used by the substitution to build a
+/// conversion between the types of equivalent columns.
 struct ColumnWithType
 {
     String name;
@@ -358,61 +359,37 @@ void collectIdentifiersUsedOutsideEqualities(
     }
 }
 
-/// Traces an arm-local column into one union arm: the caller maps the union output column to the
-/// arm positionally; this function only follows the arm's correlated single-child chain down to
-/// the uncorrelated boundary (the substitution point), translating the name through pure renames.
-/// Returns the boundary column or std::nullopt when the column is computed, dropped, or the chain
-/// contains a step that may change row identity.
-std::optional<ColumnWithType> traceUnionColumnIntoArm(
-    QueryPlan::Node * arm_root,
-    const String & arm_column_name,
-    CorrelatedPlanStepMap & correlated_plan_steps)
+/// Rewrites the classes from the output columns of the step to its input columns: the input can use the same name for
+/// another column. An output that is an input under another name becomes this input, a computed output leaves its class.
+void translateEquivalencesToInput(
+    ColumnEquivalenceClasses & equivalence_classes,
+    const ExpressionStep & expression_step,
+    const ColumnIdentifiers & correlated_column_identifiers)
 {
-    String name = arm_column_name;
-    QueryPlan::Node * node = arm_root;
-
-    while (correlated_plan_steps[node])
+    ColumnEquivalenceClasses result;
+    UnorderedMapWithMemoryTracking<const ColumnEquivalenceClasses::Class *, ColumnWithType> first_member_of_class;
+    for (const auto & [member, equivalence_class] : equivalence_classes.getMembersInOrder())
     {
-        if (auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get()))
+        ColumnWithType input_column = member;
+        /// The correlated columns are not in the header.
+        if (!std::ranges::contains(correlated_column_identifiers, member.name))
         {
-            const ActionsDAG::Node * output_node = nullptr;
-            for (const auto * output : expression_step->getExpression().getOutputs())
+            if (const auto * output = expression_step.getExpression().tryFindInOutputs(member.name))
             {
-                if (output->result_name == name)
-                {
-                    output_node = output;
-                    break;
-                }
+                const auto * source = output->getWithoutAlias();
+                if (source->type != ActionsDAG::ActionType::INPUT)
+                    continue;
+                input_column = ColumnWithType{source->result_name, source->result_type};
             }
-            if (!output_node)
-                return std::nullopt;
-            while (output_node->type == ActionsDAG::ActionType::ALIAS)
-                output_node = output_node->children.front();
-            /// Anything but a plain input is a computed column.
-            if (output_node->type != ActionsDAG::ActionType::INPUT)
-                return std::nullopt;
-            name = output_node->result_name;
-        }
-        else if (typeid_cast<FilterStep *>(node->step.get()))
-        {
-            /// Names pass through unchanged (the filter only adds/removes its filter column).
-        }
-        else
-        {
-            /// Aggregation, nested union, or anything that may rename or regroup.
-            return std::nullopt;
+            /// A column that the expression does not read passes it by under the same name.
+            else if (!expression_step.getOutputHeader()->has(member.name))
+                continue;
         }
 
-        chassert(!node->children.empty());
-        if (node->children.empty())
-            return std::nullopt;
-        node = node->children.front();
+        const auto & first_member = first_member_of_class.try_emplace(equivalence_class.get(), input_column).first->second;
+        result.add(first_member, input_column);
     }
-
-    const auto & boundary_header = node->step->getOutputHeader();
-    if (!boundary_header->has(name))
-        return std::nullopt;
-    return ColumnWithType{name, boundary_header->getByName(name).type};
+    equivalence_classes = std::move(result);
 }
 
 /// Correlated subquery is represented by implicit dependent join operator.
@@ -1031,21 +1008,10 @@ QueryPlan decorrelateQueryPlan(
         collectIdentifiersUsedOutsideEqualities(
             expression_step->getExpression(), {}, context.scope_stack.back().identifiers_used_outside_equalities);
 
-        /// Record pure renames as equivalences: an alias output is the same value as its underlying
-        /// input (identical type), and equalities above a renaming step reference the renamed column
-        /// (e.g. a derived table's identifier over a union output). The union-arm seeding below relies
-        /// on these edges to translate such equalities to the union output names.
-        for (const auto * output : expression_step->getExpression().getOutputs())
-        {
-            const auto * source = output;
-            while (source->type == ActionsDAG::ActionType::ALIAS)
-                source = source->children.front();
-            if (source->type != ActionsDAG::ActionType::INPUT || source->result_name == output->result_name)
-                continue;
-            context.scope_stack.back().equivalence_classes.add(
-                ColumnWithType{output->result_name, output->result_type},
-                ColumnWithType{source->result_name, source->result_type});
-        }
+        translateEquivalencesToInput(
+            context.scope_stack.back().equivalence_classes,
+            *expression_step,
+            context.correlated_subquery.correlated_column_identifiers);
 
         auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
 
@@ -1147,9 +1113,9 @@ QueryPlan decorrelateQueryPlan(
             /// A parent-scope equality on a union output column (e.g. `u.x = o.x` above the union)
             /// constrains each arm's rows exactly like an arm-local equality would: for the arm's rows the
             /// union output IS the arm column, and the retained parent conjunct keeps filtering after
-            /// decorrelation. Seed the arm scope with the parent members translated to arm-local names so
-            /// the arm can substitute; the type guard is re-checked against the traced boundary type
-            /// (union type coercion may differ per arm).
+            /// decorrelation. Seed the arm scope with the columns of the arm's header at the positions of the
+            /// parent members so the arm can substitute; the type guard is re-checked against the type of the
+            /// arm's column (it may differ per arm).
             for (const auto & correlated_column_identifier : current_context.correlated_subquery.correlated_column_identifiers)
             {
                 auto parent_class = current_context.scope_stack.back().equivalence_classes.getClass(
@@ -1182,12 +1148,11 @@ QueryPlan decorrelateQueryPlan(
                     if (position >= arm_header->columns())
                         continue;
                     const auto & arm_column = arm_header->getByPosition(position);
-                    auto traced = traceUnionColumnIntoArm(subplan_root, arm_column.name, current_context.correlated_plan_steps);
-                    if (!traced)
+                    if (!isRecordableEquivalencePair(arm_column.type, identifier_type))
                         continue;
-                    if (!isRecordableEquivalencePair(traced->type, identifier_type))
-                        continue;
-                    child_scope.equivalence_classes.add(*traced, ColumnWithType{correlated_column_identifier, identifier_type});
+                    child_scope.equivalence_classes.add(
+                        ColumnWithType{arm_column.name, arm_column.type},
+                        ColumnWithType{correlated_column_identifier, identifier_type});
                 }
             }
 
