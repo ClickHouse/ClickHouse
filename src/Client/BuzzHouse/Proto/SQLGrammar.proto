@@ -2651,7 +2651,8 @@ message SystemCommand {
         ResetFileLog reset_filelog = 127;
         bool drop_ai_call_result_cache = 128;
         bool drop_vortex_metadata_cache = 130;
-        PrewarmVectorSimilarityIndexCache prewarm_vector_similarity_index_cache = 131;
+        bool drop_automatic_parallel_replicas_caches = 131;
+        PrewarmVectorSimilarityIndexCache prewarm_vector_similarity_index_cache = 132;
     }
     /// The optional `FOR <storage>` clause of `DROP SCHEMA CACHE`
     enum SchemaCacheStorage {

@@ -149,6 +149,16 @@ if (OMIT_HEAVY_DEBUG_SYMBOLS)
         PROPERTIES COMPILE_FLAGS -g1)
 endif()
 
+if (OMIT_HEAVY_DEBUG_SYMBOLS AND SANITIZE STREQUAL "memory")
+    # Files that need too much memory to compile under MSan with full debug info
+    set_source_files_properties(
+        Interpreters/Aggregator.cpp
+        Interpreters/AdaptiveAggregation/Merge.cpp
+        Interpreters/AdaptiveAggregation/ProducerDelayedRecords.cpp
+        Interpreters/AdaptiveAggregation/ProducerMapsWithKeyOnlyTwin.cpp
+        PROPERTIES COMPILE_FLAGS -g1)
+endif()
+
 add_headers_and_sources(clickhouse_common_io Common)
 # Without LTO these lists (and their data) are not imported into other modules, so adding an entry does not
 # invalidate the ThinLTO cache entries of the modules that use them.
