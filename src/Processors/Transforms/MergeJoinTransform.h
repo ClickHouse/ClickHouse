@@ -224,8 +224,8 @@ public:
 
     struct FixedKey
     {
-        const char * data;
-        size_t value_size;
+        const char * data = nullptr;
+        size_t value_size = 0;
     };
     /// The values of every key column, empty when the keys cannot be compared by bytes.
     InlinedVectorWithMemoryTracking<FixedKey, 4> fixed_keys;

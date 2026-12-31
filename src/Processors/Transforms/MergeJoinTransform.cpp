@@ -554,7 +554,7 @@ public:
         right_end = right_cursor.rows - rows_ahead;
     }
 
-    bool ALWAYS_INLINE mayStartAt(size_t lpos, size_t rpos) const
+    [[nodiscard]] bool ALWAYS_INLINE mayStartAt(size_t lpos, size_t rpos) const
     {
         if (lpos >= left_end || rpos >= right_end)
             return false;
@@ -759,7 +759,11 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
         && std::ranges::all_of(sort_columns, [](const ColumnPtr & column) { return column->isFixedAndContiguous(); }))
     {
         for (const auto & column : sort_columns)
-            fixed_keys.push_back({column->getRawData().data(), column->sizeOfValueIfFixed()});
+        {
+            auto & key = fixed_keys.emplace_back();
+            key.data = column->getRawData().data();
+            key.value_size = column->sizeOfValueIfFixed();
+        }
     }
 }
 
