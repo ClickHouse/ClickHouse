@@ -25,25 +25,26 @@ FROM (SELECT blockSize() AS bs, cityHash64(s, u) AS h FROM t_pass_ratio_uniform 
 
 -- With `f`, the rows that pass come in runs of 32 granules after 48 granules without them: the read after a read
 -- in which no row passed, which may start a run, is not scaled.
--- With `f OR g`, one row of every granule passes too, so no read is fully filtered: the first read of a run stays bounded.
-CREATE TABLE t_pass_ratio_runs (id UInt64, f UInt8, g UInt8, s1 String, s2 String) ENGINE = MergeTree ORDER BY id
+-- With `f OR g`, the last row of every granule passes too, so no granule has a filtered tail, and the filtered rows are narrow:
+-- the first read of a run of wide rows stays bounded.
+CREATE TABLE t_pass_ratio_runs (id UInt64, f UInt8, g UInt8, s String) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 1024, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     ratio_of_defaults_for_sparse_serialization = 1, use_const_adaptive_granularity = 0, enable_block_number_column = 0,
     enable_block_offset_column = 0, string_serialization_version = 'single_stream';
-INSERT INTO t_pass_ratio_runs SELECT number, (number % 81920) >= 49152, (number % 1024) = 0,
-    leftPad(toString(number), 48, 'a'), leftPad(toString(number), 48, '-')
-FROM numbers(327680);
+INSERT INTO t_pass_ratio_runs SELECT number, (number % 81920) >= 49152 AS f, (number % 1024) = 1023 AS g,
+    if(f OR g, leftPad(toString(number), 600, 'a'), '')
+FROM numbers(163840);
 OPTIMIZE TABLE t_pass_ratio_runs FINAL;
 
-SELECT 'runs', max(bs) <= 4096,
-    sum(h) = (SELECT sum(cityHash64(s1, s2)) FROM t_pass_ratio_runs WHERE f SETTINGS optimize_move_to_prewhere = 0)
-FROM (SELECT blockSize() AS bs, cityHash64(s1, s2) AS h FROM t_pass_ratio_runs PREWHERE f)
-SETTINGS preferred_block_size_bytes = 125000;
+SELECT 'runs', max(bs) <= 2048,
+    sum(h) = (SELECT sum(cityHash64(s)) FROM t_pass_ratio_runs WHERE f SETTINGS optimize_move_to_prewhere = 0)
+FROM (SELECT blockSize() AS bs, cityHash64(s) AS h FROM t_pass_ratio_runs PREWHERE f)
+SETTINGS preferred_block_size_bytes = 250000;
 
-SELECT 'runs after sparse matches', max(bs) <= 12288,
-    sum(h) = (SELECT sum(cityHash64(s1, s2)) FROM t_pass_ratio_runs WHERE f OR g SETTINGS optimize_move_to_prewhere = 0)
-FROM (SELECT blockSize() AS bs, cityHash64(s1, s2) AS h FROM t_pass_ratio_runs PREWHERE f OR g)
-SETTINGS preferred_block_size_bytes = 125000;
+SELECT 'runs after sparse matches', max(bs) <= 4096,
+    sum(h) = (SELECT sum(cityHash64(s)) FROM t_pass_ratio_runs WHERE f OR g SETTINGS optimize_move_to_prewhere = 0)
+FROM (SELECT blockSize() AS bs, cityHash64(s) AS h FROM t_pass_ratio_runs PREWHERE f OR g)
+SETTINGS preferred_block_size_bytes = 250000;
 
 -- The column of PREWHERE is wide and is not read later: the read stays within the preferred size.
 -- `substring` reads the whole column, unlike `startsWith`.
@@ -57,6 +58,13 @@ OPTIMIZE TABLE t_pass_ratio_wide FINAL;
 SELECT 'wide prewhere column', round(sum(1 / bs)) >= 110,
     sum(k) = (SELECT sum(k) FROM t_pass_ratio_wide WHERE substring(w, 1, 1) = 'a' SETTINGS optimize_move_to_prewhere = 0)
 FROM (SELECT blockSize() AS bs, k FROM t_pass_ratio_wide PREWHERE substring(w, 1, 1) = 'a');
+
+-- Every third granule passes whole, and only the first rows of the others: a read of both kinds would read `w` for the filtered
+-- tails too, so each read is one granule.
+SELECT 'whole granules between sparse ones', round(sum(1 / bs)) >= 120,
+    sum(h) = (SELECT sum(cityHash64(w)) FROM t_pass_ratio_wide WHERE intDiv(k, 8192) % 3 = 0 OR k % 8192 < 100
+        SETTINGS optimize_move_to_prewhere = 0)
+FROM (SELECT blockSize() AS bs, cityHash64(w) AS h FROM t_pass_ratio_wide PREWHERE intDiv(k, 8192) % 3 = 0 OR k % 8192 < 100);
 
 -- The column of PREWHERE is a key of a `Map`, whose read deserializes the whole `Map`: the read stays within the preferred size,
 -- also with a wide column in PREWHERE.

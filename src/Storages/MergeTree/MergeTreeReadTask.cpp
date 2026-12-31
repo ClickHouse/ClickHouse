@@ -440,8 +440,9 @@ UInt64 MergeTreeReadTask::estimateNumRows(bool scale_by_filtration_ratio) const
         return rows_to_read;
 
     /// The estimation counts the rows that pass the filters, but the rows are read before the filters drop some of them.
-    /// Not scaled after a read in which no row passed, as the next read may start a run of passing rows.
-    if (scale_by_filtration_ratio && size_predictor->filtered_rows_ratio > 0 && !size_predictor->all_rows_filtered_in_last_read)
+    /// Not scaled after a granule with a long filtered tail: a longer read may join such granules with ones where most rows
+    /// pass, and then `ReadResult::optimize` does not skip the tails when the next columns are read.
+    if (scale_by_filtration_ratio && size_predictor->filtered_rows_ratio > 0 && !size_predictor->long_filtered_tail_in_last_read)
     {
         static constexpr size_t max_growth = 8;
         size_t max_rows = std::min<size_t>(
@@ -543,6 +544,7 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
     {
         size_predictor->updateFilteredRowsRation(read_result.numReadRows(), num_filtered_rows);
         size_predictor->updateReadBytesPerRow(num_read_rows, num_read_bytes);
+        size_predictor->long_filtered_tail_in_last_read = read_result.hasLongFilteredTail();
         if (!read_result.columns.empty())
             size_predictor->update(sample_block, read_result.columns, read_result.num_rows);
     }
