@@ -29,7 +29,7 @@ namespace
     constexpr size_t max_chunk_bytes = 64 * 1024;
 
     /// The type of the hash of all the tags: the type of an identifier or of its second component.
-    const DataTypePtr & getTagsHashType(const DataTypePtr & id_type)
+    DataTypePtr getTagsHashType(const DataTypePtr & id_type)
     {
         if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(id_type.get()))
             return tuple_type->getElement(1);
@@ -169,7 +169,7 @@ ColumnPtr TimeSeriesDefaultIDCalculator::finish()
     flush();
 
     ColumnPtr result = std::move(tags_hashes);
-    const auto & tags_hash_type = getTagsHashType(id_type);
+    const auto tags_hash_type = getTagsHashType(id_type);
     if (tags_hash_type->lowCardinality())
     {
         auto low_cardinality_column = tags_hash_type->createColumn();
