@@ -81,6 +81,28 @@ SELECT toString(j.t) AS ts
 FROM remote('127.0.0.1', system.one)
 ORDER BY ts SETTINGS date_time_input_format = 'basic';
 
+-- Check signed and short timestamps, the nine-digit seconds boundary and modern nanoseconds.
+WITH materialize('{"t":["1970-01-15 06:56:07.125","1969-01-15 06:56:07.123456789","1969-12-31 23:59:59.999999999","1973-03-03 09:46:39.999999999","1973-03-03 09:46:40.000000001","2024-01-15 12:30:45.123456789"]}'::JSON(t Array(DateTime64(9, 'UTC')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Nano(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'basic';
+
+WITH materialize('{"t":["1970-01-15 06:56:07.125","1969-01-15 06:56:07.123456789","1969-12-31 23:59:59.999999999","1973-03-03 09:46:39.999999999","1973-03-03 09:46:40.000000001","2024-01-15 12:30:45.123456789"]}'::JSON(t Array(DateTime64(9, 'UTC')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Nano(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'best_effort';
+
+WITH materialize('{"t":["1970-01-15 06:56:07.125","1969-01-15 06:56:07.123456789","1969-12-31 23:59:59.999999999","1973-03-03 09:46:39.999999999","1973-03-03 09:46:40.000000001","2024-01-15 12:30:45.123456789"]}'::JSON(t Array(DateTime64(9, 'UTC')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Nano(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'best_effort_us';
+
+-- Both instants are 01:30 in New York. A local date string cannot distinguish them.
+WITH materialize('{"t":["0057735000.123456789","0057738600.123456789"]}'::JSON(t Array(DateTime64(9, 'America/New_York')))) AS j
+SELECT arrayMap(x -> toUnixTimestamp64Nano(x), j.t) AS ticks
+FROM remote('127.0.0.1', system.one) ORDER BY ticks
+SETTINGS date_time_input_format = 'best_effort';
+
 -- An integral float must not turn into an integer when inferred by the shard.
 WITH materialize('{"v":1.0}'::JSON) AS j
 SELECT dynamicType(j.v) AS t FROM remote('127.0.0.1', system.one) ORDER BY t;

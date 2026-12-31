@@ -2,6 +2,7 @@
 #include <DataTypes/Serializations/SerializationDateTime64.h>
 
 #include <Columns/ColumnVector.h>
+#include <Core/DecimalFunctions.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -217,18 +218,22 @@ void SerializationDateTime64::serializeTextJSON(const IColumn & column, size_t r
     {
         if (settings.json.preserve_literal_types && scale > 0)
         {
-            /// A JSON number with more than 15 significant digits may round through
-            /// `Float64`. Quote only large values, since the date parser can interpret
-            /// a quoted four-digit Unix timestamp as a calendar year.
-            const auto ticks = assert_cast<const ColumnType &>(column).getData()[row_num].value;
-            constexpr Int64 limit = 1'000'000'000'000'000;
-            if (ticks >= limit || ticks <= -limit)
+            /// JSON Float64 would lose fractional digits. Best-effort parsing accepts
+            /// ten-digit Unix seconds. Pad shorter values so that even the
+            /// two sides of an early DST overlap remain distinguishable on the shard.
+            const auto value = assert_cast<const ColumnType &>(column).getData()[row_num];
+            const auto seconds = value.value / DecimalUtils::scaleMultiplier<Int64>(scale);
+            writeChar('"', ostr);
+            if (value.value < 0 || seconds >= 10'000'000'000LL)
+                writeDateTimeText(value, scale, ostr, time_zone);
+            else
             {
-                writeChar('"', ostr);
-                serializeText(column, row_num, ostr, settings);
-                writeChar('"', ostr);
-                return;
+                for (Int64 place = 1'000'000'000; place > 1 && place > seconds; place /= 10)
+                    writeChar('0', ostr);
+                writeDateTimeUnixTimestamp(value, scale, ostr);
             }
+            writeChar('"', ostr);
+            return;
         }
         serializeText(column, row_num, ostr, settings);
         return;
