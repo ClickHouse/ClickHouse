@@ -3632,6 +3632,42 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
     return merging_pipes.empty() ? Pipe::unitePipes(std::move(no_merging_pipes)) : Pipe::unitePipes(std::move(merging_pipes));
 }
 
+const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTree & other) const
+{
+    /// The transplant gives each read its own columns to read (`transplantAnalysisToAllReads`), because lazy materialization
+    /// can take columns out of the read of one plan only. A read that needs no column has no list of its own: it reads
+    /// the column the analysis picked for it, so the analysis must come from a read that needs no column either.
+    if (all_column_names.empty() != other.all_column_names.empty())
+        return "columns";
+
+    /// The read order is not compared: the ranges do not depend on it, and each read takes it from itself when it reads.
+    /// The analysis only names it in `read_type`, for `EXPLAIN`.
+
+    /// For `ORDER BY ... LIMIT n` without `WHERE`, the analysis keeps only the granules whose min-max index says they can
+    /// hold the first `n` rows, so its ranges fit only a read with the same sort column, direction and `LIMIT`.
+    if (top_k_filter_info != other.top_k_filter_info)
+        return "top-K";
+
+    /// A read that replaced the vector column with `_distance` takes the distances from the analysis, which has them only if
+    /// the vector index was used for `other`. With equal parameters a primary key condition of one plan only can still keep
+    /// the index from being used for `other`, and every row of this read would get distance 0.
+    if (vector_search_parameters != other.vector_search_parameters || (isVectorColumnReplaced() && !other.isVectorColumnReplaced()))
+        return "vector search";
+
+    /// `LIMIT 0` skips the analysis of ranges.
+    if (no_rows_needed != other.no_rows_needed)
+        return "LIMIT 0";
+
+    /// `SELECT count() ... WHERE <condition on the primary key>` does not read the granules where the primary key shows
+    /// that every row passes the condition: it takes their row count from the index and removes them from the analysis.
+    /// Another read given this analysis would skip these granules too, but nothing would count their rows for it.
+    if (other.analyzed_result_ptr && other.analyzed_result_ptr->exact_ranges_excluded)
+        return "ranges counted from the primary key";
+
+    return nullptr;
+}
+
+/// An argument added here that comes from the read has to be compared in `differenceInAnalysisInputs` as well.
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
@@ -4352,13 +4388,34 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
 {
     if (!indexes)
     {
-        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
-        auto dag = ActionsDAG::buildFilterActionsDAG(added_filter_nodes.nodes, node_name_to_input);
-        filter_actions_dag = dag ? std::make_shared<const ActionsDAG>(std::move(*dag)) : nullptr;
-
+        /// The filters of a plan fragment of parallel replicas have join runtime filters already, while a plan optimized once
+        /// gets them after this analysis. They are useless here, and with them the query condition cache would never be used.
+        ActionsDAG::NodeRawConstPtrs filter_nodes;
         filter_actions_dag_conditions.clear();
         for (const auto * node : added_filter_nodes.nodes)
-            filter_actions_dag_conditions.insert(node->result_name);
+        {
+            /// The name of an alias would get into the key of the query condition cache. An alias also keeps the name of the whole
+            /// condition after a part of it was removed.
+            const auto * filter_node = node->getWithoutAlias();
+            if (!ActionsDAG::dependsOnJoinRuntimeFilter(filter_node))
+            {
+                filter_nodes.push_back(filter_node);
+                filter_actions_dag_conditions.insert(node->result_name);
+                continue;
+            }
+
+            for (const auto * condition : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
+            {
+                if (ActionsDAG::dependsOnJoinRuntimeFilter(condition))
+                    continue;
+                filter_nodes.push_back(condition);
+                filter_actions_dag_conditions.insert(condition->result_name);
+            }
+        }
+
+        auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
+        auto dag = ActionsDAG::buildFilterActionsDAG(filter_nodes, node_name_to_input);
+        filter_actions_dag = dag ? std::make_shared<const ActionsDAG>(std::move(*dag)) : nullptr;
 
         /// NOTE: Currently we store two DAGs for analysis:
         /// (1) SourceStepWithFilter::filter_nodes, (2) query_info.filter_actions_dag. Make sure they are consistent.

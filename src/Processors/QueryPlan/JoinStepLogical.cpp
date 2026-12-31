@@ -818,7 +818,10 @@ void JoinStepLogicalLookup::optimize(const QueryPlanOptimizationSettings & optim
     if (optimized)
         return;
     optimized = true;
-    child_plan.optimize(optimization_settings);
+    auto child_optimization_settings = optimization_settings;
+    /// It builds a plan of the whole query, while the child plan is only a part of it.
+    child_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
+    child_plan.optimize(child_optimization_settings);
 }
 
 /// Splitting `a AND b` into separate conditions loses the boolean conversion `AND` applied to each

@@ -434,7 +434,7 @@ std::optional<size_t> tryGetSizeFromFilePath(const String & path)
 {
     std::error_code ec;
 
-    size_t size = fs::file_size(path, ec);
+    size_t size = fs::file_size(pathFromString(path), ec);
     if (!ec)
         return size;
 

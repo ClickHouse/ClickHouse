@@ -322,7 +322,8 @@ public:
     /// A copy of the subtree that is only serialized, never optimized or executed: a plan of an `IN` subquery that
     /// a parallel replicas fragment ships after the plan itself was consumed to build the set. It leaves out the
     /// steps that serialization skips, `DelayedCreatingSetsStep` and `DelayedMaterializingCTEsStep`: their sets
-    /// and CTEs can be built only once, by the plan that owns them.
+    /// and CTEs can be built only once, by the plan that owns them. It also leaves out the join runtime filters, which
+    /// cannot work in another server's query: the receiver adds its own.
     static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
 
     /// `skip_node_predicate`: the clone leaves out a node with one child for which it returns true, and takes its child instead.

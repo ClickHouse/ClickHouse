@@ -106,7 +106,17 @@ FileCacheSettings & FileCacheSettings::operator=(FileCacheSettings && settings) 
 
 bool FileCacheSettings::operator==(const FileCacheSettings & settings) const noexcept
 {
-    return *impl == *settings.impl;
+    /// Compare the values of all settings. The comparison of `BaseSettings` looks only at the changed ones,
+    /// so an implicit default would not be equal to the same value set explicitly.
+    const auto other_settings = settings.impl->all();
+    auto other_setting = other_settings.begin();
+    for (const auto & setting : impl->all())
+    {
+        if (setting != *other_setting)
+            return false;
+        ++other_setting;
+    }
+    return true;
 }
 
 ColumnsDescription FileCacheSettings::getColumnsDescription()
