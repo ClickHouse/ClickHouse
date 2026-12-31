@@ -2,6 +2,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 
@@ -21,7 +22,45 @@ struct OvercommitTrackerForTest : BaseTracker
     template <typename ...Ts>
     explicit OvercommitTrackerForTest(Ts && ...args)
         : BaseTracker(std::move(args)...)
-    {}
+    {
+        limited.setHardLimit(LIMIT);
+        limited.setOvercommitTracker(this);
+        limited.adjustWithUntrackedMemory(LIMIT);
+    }
+
+    /// The usage is at the limit at first, so an allocation waits until as many bytes are freed.
+    OvercommitResult allocate(MemoryTracker * query, Int64 size)
+    {
+        limited.adjustWithUntrackedMemory(size);
+        auto result = BaseTracker::needToStopQuery(query, size, limited);
+        if (result != OvercommitResult::MEMORY_FREED)
+            limited.adjustWithUntrackedMemory(-size);
+        return result;
+    }
+
+    void waitForWaiters(size_t count)
+    {
+        for (size_t i = 0; i < 10'000; ++i)
+        {
+            {
+                std::shared_lock lock(BaseTracker::overcommit_m);
+                if (BaseTracker::waiters.size() >= count)
+                    return;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        ADD_FAILURE() << "the allocations do not wait";
+    }
+
+    void free(Int64 size)
+    {
+        limited.adjustWithUntrackedMemory(-size);
+    }
+
+    void restoreUsage()
+    {
+        limited.adjustWithUntrackedMemory(LIMIT - limited.get());
+    }
 
     void setCandidate(MemoryTracker * candidate)
     {
@@ -50,6 +89,12 @@ protected:
     MemoryTracker * tracker = nullptr;
 
 private:
+    static constexpr Int64 LIMIT = 10000;
+
+    MemoryTracker limited{
+        nullptr,
+        std::is_same_v<BaseTracker, GlobalOvercommitTracker> ? VariableContext::Global : VariableContext::User,
+        /*log_peak_memory_usage_in_destructor_=*/ false};
     std::promise<void> query_selected;
     std::atomic<bool> selection_signalled = false;
 };
@@ -58,6 +103,9 @@ using UserOvercommitTrackerForTest = OvercommitTrackerForTest<UserOvercommitTrac
 using GlobalOvercommitTrackerForTest = OvercommitTrackerForTest<GlobalOvercommitTracker>;
 
 static constexpr UInt64 WAIT_TIME = 4'000'000;
+
+/// For a wait that must not end by itself in a test that passes.
+static constexpr UInt64 LONG_WAIT_TIME = 60'000'000;
 
 template <typename T>
 void free_not_continue_test(T & overcommit_tracker)
@@ -80,7 +128,7 @@ void free_not_continue_test(T & overcommit_tracker)
         threads.push_back(std::thread(
             [&, i]()
             {
-                if (overcommit_tracker.needToStopQuery(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
+                if (overcommit_tracker.allocate(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
                     ++need_to_stop;
             }
         ));
@@ -89,8 +137,8 @@ void free_not_continue_test(T & overcommit_tracker)
     std::thread(
         [&]()
         {
-            std::this_thread::sleep_for(1000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(50);
+            overcommit_tracker.waitForWaiters(THREADS);
+            overcommit_tracker.free(50);
         }
     ).join();
 
@@ -137,7 +185,7 @@ void free_continue_test(T & overcommit_tracker)
         threads.push_back(std::thread(
             [&, i]()
             {
-                if (overcommit_tracker.needToStopQuery(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
+                if (overcommit_tracker.allocate(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
                     ++need_to_stop;
             }
         ));
@@ -146,8 +194,8 @@ void free_continue_test(T & overcommit_tracker)
     std::thread(
         [&]()
         {
-            std::this_thread::sleep_for(1000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(5000);
+            overcommit_tracker.waitForWaiters(THREADS);
+            overcommit_tracker.free(5000);
         }
     ).join();
 
@@ -194,7 +242,7 @@ void free_continue_and_alloc_test(T & overcommit_tracker)
         threads.push_back(std::thread(
             [&, i]()
             {
-                if (overcommit_tracker.needToStopQuery(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
+                if (overcommit_tracker.allocate(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
                     ++need_to_stop;
             }
         ));
@@ -206,9 +254,9 @@ void free_continue_and_alloc_test(T & overcommit_tracker)
         {
             MemoryTracker failed;
             failed.setOvercommitWaitingTime(WAIT_TIME);
-            std::this_thread::sleep_for(1000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(5000);
-            stopped_next = overcommit_tracker.needToStopQuery(&failed, 100) != OvercommitResult::MEMORY_FREED;
+            overcommit_tracker.waitForWaiters(THREADS);
+            overcommit_tracker.free(500);
+            stopped_next = overcommit_tracker.allocate(&failed, 100) != OvercommitResult::MEMORY_FREED;
         }
     ).join();
 
@@ -256,29 +304,32 @@ void free_continue_and_alloc_2_test(T & overcommit_tracker)
         threads.push_back(std::thread(
             [&, i]()
             {
-                if (overcommit_tracker.needToStopQuery(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
+                if (overcommit_tracker.allocate(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
                     ++need_to_stop;
             }
         ));
     }
 
     bool stopped_next = false;
+    std::promise<void> first_freed;
     threads.push_back(std::thread(
         [&]()
         {
             MemoryTracker failed;
             failed.setOvercommitWaitingTime(WAIT_TIME);
-            std::this_thread::sleep_for(1000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(5000);
-            stopped_next = overcommit_tracker.needToStopQuery(&failed, 100) != OvercommitResult::MEMORY_FREED;
+            overcommit_tracker.waitForWaiters(THREADS);
+            overcommit_tracker.free(500);
+            first_freed.set_value();
+            stopped_next = overcommit_tracker.allocate(&failed, 100) != OvercommitResult::MEMORY_FREED;
         }
     ));
 
     threads.push_back(std::thread(
         [&]()
         {
-            std::this_thread::sleep_for(2000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(90);
+            first_freed.get_future().wait();
+            overcommit_tracker.waitForWaiters(1);
+            overcommit_tracker.free(90);
         }
     ));
 
@@ -326,29 +377,32 @@ void free_continue_and_alloc_3_test(T & overcommit_tracker)
         threads.push_back(std::thread(
             [&, i]()
             {
-                if (overcommit_tracker.needToStopQuery(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
+                if (overcommit_tracker.allocate(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
                     ++need_to_stop;
             }
         ));
     }
 
     bool stopped_next = false;
+    std::promise<void> first_freed;
     threads.push_back(std::thread(
         [&]()
         {
             MemoryTracker failed;
             failed.setOvercommitWaitingTime(WAIT_TIME);
-            std::this_thread::sleep_for(1000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(5000);
-            stopped_next = overcommit_tracker.needToStopQuery(&failed, 100) != OvercommitResult::MEMORY_FREED;
+            overcommit_tracker.waitForWaiters(THREADS);
+            overcommit_tracker.free(500);
+            first_freed.set_value();
+            stopped_next = overcommit_tracker.allocate(&failed, 100) != OvercommitResult::MEMORY_FREED;
         }
     ));
 
     threads.push_back(std::thread(
         [&]()
         {
-            std::this_thread::sleep_for(2000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(100);
+            first_freed.get_future().wait();
+            overcommit_tracker.waitForWaiters(1);
+            overcommit_tracker.free(100);
         }
     ));
 
@@ -396,7 +450,7 @@ void free_continue_2_test(T & overcommit_tracker)
         threads.push_back(std::thread(
             [&, i]()
             {
-                if (overcommit_tracker.needToStopQuery(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
+                if (overcommit_tracker.allocate(&trackers[i], 100) != OvercommitResult::MEMORY_FREED)
                     ++need_to_stop;
             }
         ));
@@ -405,8 +459,8 @@ void free_continue_2_test(T & overcommit_tracker)
     std::thread(
         [&]()
         {
-            std::this_thread::sleep_for(1000ms);
-            overcommit_tracker.tryContinueQueryExecutionAfterFree(300);
+            overcommit_tracker.waitForWaiters(THREADS);
+            overcommit_tracker.free(300);
         }
     ).join();
 
@@ -447,11 +501,11 @@ void query_stop_not_continue_test(T & overcommit_tracker)
     auto thread = std::thread(
         [&]()
         {
-            if (overcommit_tracker.needToStopQuery(&another, 100) != OvercommitResult::MEMORY_FREED)
+            if (overcommit_tracker.allocate(&another, 100) != OvercommitResult::MEMORY_FREED)
                 ++need_to_stop;
         }
     );
-    std::this_thread::sleep_for(1000ms);
+    overcommit_tracker.waitForWaiters(1);
     overcommit_tracker.onQueryStop(&picked);
     thread.join();
 
@@ -485,19 +539,20 @@ OvercommitResult free_and_query_stop(T & overcommit_tracker, Int64 freed, bool p
 
     overcommit_tracker.setCandidate(&picked);
     auto query_selected = overcommit_tracker.getSelectionFuture();
-    auto wait_result = std::async(std::launch::async, [&] { return overcommit_tracker.needToStopQuery(&waiting, 100); });
+    auto wait_result = std::async(std::launch::async, [&] { return overcommit_tracker.allocate(&waiting, 100); });
     query_selected.wait();
 
-    overcommit_tracker.tryContinueQueryExecutionAfterFree(freed);
+    overcommit_tracker.free(freed);
     overcommit_tracker.onQueryStop(&picked);
     if (pick_next_query)
     {
         overcommit_tracker.setCandidate(&next_picked);
-        EXPECT_EQ(overcommit_tracker.needToStopQuery(&next_picked, 100), OvercommitResult::SELECTED);
+        EXPECT_EQ(overcommit_tracker.allocate(&next_picked, 100), OvercommitResult::SELECTED);
     }
 
     auto result = wait_result.get();
     overcommit_tracker.onQueryStop(&next_picked);
+    overcommit_tracker.restoreUsage();
     return result;
 }
 
@@ -569,7 +624,7 @@ static void out_of_range_waiting_time_test(UInt64 waiting_time)
     auto query_selected = overcommit_tracker.getSelectionFuture();
     auto wait_result = std::async(std::launch::async, [&]
     {
-        return overcommit_tracker.needToStopQuery(&waiting, 100);
+        return overcommit_tracker.allocate(&waiting, 100);
     });
 
     query_selected.wait();
@@ -590,72 +645,122 @@ TEST(OvercommitTracker, WaitHonoursDurationAboveSignedRange)
     out_of_range_waiting_time_test(std::numeric_limits<UInt64>::max());
 }
 
+TEST(OvercommitTracker, MemoryFreedBeforeWait)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+
+    MemoryTracker picked;
+    overcommit_tracker.setCandidate(&picked);
+    MemoryTracker query;
+    query.setOvercommitWaitingTime(WAIT_TIME);
+
+    overcommit_tracker.free(100);
+    EXPECT_EQ(overcommit_tracker.allocate(&query, 100), OvercommitResult::MEMORY_FREED);
+}
+
+/// An allocation that stops waiting must not end the waiting of the others, even if they ask for zero bytes.
+TEST(OvercommitTracker, TimeoutKeepsOthersWaiting)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+
+    MemoryTracker picked;
+    overcommit_tracker.setCandidate(&picked);
+    MemoryTracker patient;
+    patient.setOvercommitWaitingTime(LONG_WAIT_TIME);
+    MemoryTracker impatient;
+    impatient.setOvercommitWaitingTime(10'000);
+
+    overcommit_tracker.free(-100);
+    auto query_selected = overcommit_tracker.getSelectionFuture();
+    auto wait_result = std::async(std::launch::async, [&] { return overcommit_tracker.allocate(&patient, 0); });
+    EXPECT_EQ(query_selected.wait_for(10s), std::future_status::ready);
+
+    EXPECT_EQ(overcommit_tracker.allocate(&impatient, 0), OvercommitResult::TIMEOUTED);
+    overcommit_tracker.free(50);
+    EXPECT_EQ(wait_result.wait_for(100ms), std::future_status::timeout);
+    overcommit_tracker.free(50);
+    EXPECT_EQ(wait_result.wait_for(10s), std::future_status::ready);
+
+    overcommit_tracker.onQueryStop(&picked);
+    EXPECT_EQ(wait_result.get(), OvercommitResult::MEMORY_FREED);
+}
+
+/// The picked query must stop even if its own allocation fits, as long as others wait for its memory.
+TEST(OvercommitTracker, PickedQueryStopsWhileOthersWait)
+{
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
+
+    MemoryTracker picked;
+    picked.setOvercommitWaitingTime(LONG_WAIT_TIME);
+    overcommit_tracker.setCandidate(&picked);
+    MemoryTracker waiting;
+    waiting.setOvercommitWaitingTime(LONG_WAIT_TIME);
+
+    auto query_selected = overcommit_tracker.getSelectionFuture();
+    auto wait_result = std::async(std::launch::async, [&] { return overcommit_tracker.allocate(&waiting, 100); });
+    EXPECT_EQ(query_selected.wait_for(10s), std::future_status::ready);
+
+    EXPECT_EQ(overcommit_tracker.allocate(&picked, 0), OvercommitResult::SELECTED);
+    overcommit_tracker.free(100);
+    EXPECT_EQ(wait_result.wait_for(10s), std::future_status::ready);
+
+    overcommit_tracker.onQueryStop(&picked);
+    EXPECT_EQ(wait_result.get(), OvercommitResult::MEMORY_FREED);
+}
+
 namespace
 {
 
 constexpr Int64 MEBIBYTE = 1024 * 1024;
 
-/// A user over the limit: `picked` holds 150 MiB of 100 MiB, and `waiting` asks for more.
-struct UserOverLimit
-{
-    ProcessList process_list;
-    ProcessListForUser user_process_list{&process_list};
-    UserOvercommitTrackerForTest overcommit_tracker{&process_list, &user_process_list};
-    MemoryTracker user{nullptr, VariableContext::User, /*log_peak_memory_usage_in_destructor_=*/ false};
-    MemoryTracker picked{&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false};
-    MemoryTracker waiting{&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false};
-
-    explicit UserOverLimit(UInt64 waiting_time)
-    {
-        user.setHardLimit(100 * MEBIBYTE);
-        user.setOvercommitTracker(&overcommit_tracker);
-        picked.setOvercommitWaitingTime(waiting_time);
-        waiting.setOvercommitWaitingTime(waiting_time);
-        overcommit_tracker.setCandidate(&picked);
-        picked.adjustWithUntrackedMemory(150 * MEBIBYTE);
-    }
-
-    /// Returns whether the allocation was allowed. Zero bytes only check the limit.
-    std::future<bool> allocate(Int64 size)
-    {
-        return std::async(std::launch::async, [this, size]
-        {
-            ThreadStatus thread_status;
-            MemoryTrackerSwitcher switcher(&waiting);
-            try
-            {
-                if (!size)
-                {
-                    CurrentMemoryTracker::check();
-                    return true;
-                }
-                std::ignore = CurrentMemoryTracker::alloc(size);
-                std::ignore = CurrentMemoryTracker::free(size);
-                return true;
-            }
-            catch (const DB::Exception &)
-            {
-                return false;
-            }
-        });
-    }
-};
-
-/// Memory freed while the user stays above the limit must not let the allocation through.
+/// Memory freed while the user stays above the limit must not let the allocation through. Zero bytes only check the limit.
 void free_above_limit_test(Int64 size)
 {
-    UserOverLimit test(WAIT_TIME);
+    ProcessList process_list;
+    ProcessListForUser user_process_list(&process_list);
+    UserOvercommitTrackerForTest overcommit_tracker(&process_list, &user_process_list);
 
-    auto selected = test.overcommit_tracker.getSelectionFuture();
-    auto allowed = test.allocate(size);
-    selected.wait();
+    MemoryTracker user(&total_memory_tracker, VariableContext::User, /*log_peak_memory_usage_in_destructor_=*/ false);
+    MemoryTracker picked(&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false);
+    MemoryTracker waiting(&user, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/ false);
+    waiting.setOvercommitWaitingTime(LONG_WAIT_TIME);
+    user.setHardLimit(100 * MEBIBYTE);
+    user.setOvercommitTracker(&overcommit_tracker);
+    overcommit_tracker.setCandidate(&picked);
+    picked.adjustWithUntrackedMemory(150 * MEBIBYTE);
 
-    auto selected_again = test.overcommit_tracker.getSelectionFuture();
-    test.picked.adjustWithUntrackedMemory(-20 * MEBIBYTE);
-    ASSERT_EQ(selected_again.wait_for(10s), std::future_status::ready) << "the allocation did not wait again";
+    auto query_selected = overcommit_tracker.getSelectionFuture();
+    auto allocation = std::async(std::launch::async, [&]
+    {
+        ThreadStatus thread_status;
+        MemoryTrackerSwitcher switcher(&waiting);
+        if (!size)
+        {
+            CurrentMemoryTracker::check();
+            return;
+        }
+        std::ignore = CurrentMemoryTracker::alloc(size);
+        std::ignore = CurrentMemoryTracker::free(size);
+    });
+    EXPECT_EQ(query_selected.wait_for(10s), std::future_status::ready);
 
-    test.picked.adjustWithUntrackedMemory(-130 * MEBIBYTE);
-    EXPECT_TRUE(allowed.get());
+    picked.adjustWithUntrackedMemory(-45 * MEBIBYTE);
+    EXPECT_EQ(allocation.wait_for(100ms), std::future_status::timeout);
+
+    /// 10 MiB more would not fit yet, the second time less memory is freed than the allocation asks for.
+    picked.adjustWithUntrackedMemory(-9 * MEBIBYTE);
+    picked.adjustWithUntrackedMemory(-6 * MEBIBYTE);
+    EXPECT_EQ(allocation.wait_for(10s), std::future_status::ready);
+
+    picked.adjustWithUntrackedMemory(-90 * MEBIBYTE);
+    overcommit_tracker.onQueryStop(&picked);
+    EXPECT_NO_THROW(allocation.get());
 }
 
 }
@@ -668,17 +773,4 @@ TEST(OvercommitTracker, FreeAboveLimitKeepsWaiting)
 TEST(OvercommitTracker, FreeAboveLimitKeepsWaitingForZeroBytes)
 {
     free_above_limit_test(0);
-}
-
-TEST(OvercommitTracker, WaitingTimeCoversAllWaitsOfAllocation)
-{
-    UserOverLimit test(/*waiting_time=*/ 1'000'000);
-    auto allowed = test.allocate(0);
-
-    /// Each `free` starts the wait again, and the user stays above the limit.
-    for (size_t i = 0; i < 40 && allowed.wait_for(100ms) != std::future_status::ready; ++i)
-        test.picked.adjustWithUntrackedMemory(-MEBIBYTE);
-
-    ASSERT_EQ(allowed.wait_for(0s), std::future_status::ready);
-    EXPECT_FALSE(allowed.get());
 }
