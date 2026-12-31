@@ -559,8 +559,7 @@ void StorageBuffer::read(
                 }
             }
 
-            /// No requested column is in the destination, but its number of rows is still needed: read the column `count()` would read.
-            /// A remote destination is sent the query, which names the missing columns, whatever is requested here.
+            /// A remote destination is sent the query itself, which can name columns that it lacks.
             const bool read_only_row_count = columns_intersection.empty() && !destination->isRemote();
             if (read_only_row_count)
             {
@@ -708,7 +707,7 @@ void StorageBuffer::read(
                             metadata_snapshot->getColumns(),
                             local_context);
 
-                    /// The column read for the number of rows is dropped: no default may read it and no conversion may see it.
+                    /// An input that is not an output is dropped, so no default or conversion sees this column.
                     if (read_only_row_count)
                     {
                         for (const auto & column : *query_plan.getCurrentHeader())
