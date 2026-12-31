@@ -9,11 +9,6 @@
 #include <base/unit.h>
 
 
-namespace DB::ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 /// The input is the operation code of a message of a MongoDB server, selected by the first byte,
 /// followed by the rest of the message after its header of 16 bytes, as `Connection::receiveReply` reads it.
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
@@ -51,11 +46,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const BSON::Document reply = MongoDB::decodeReply(std::move(payload), operation, max_message_size, address);
         BSON::checkBSON(reply.view());
     }
-    catch (const Exception & e)
+    catch (const Exception &) // NOLINT(bugprone-empty-catch)
     {
-        /// Malformed replies are rejected with exceptions, but an exception about a broken invariant is a finding.
-        if (e.code() == ErrorCodes::LOGICAL_ERROR)
-            throw;
+        /// Ok: malformed replies are rejected with exceptions.
     }
 
     return 0;

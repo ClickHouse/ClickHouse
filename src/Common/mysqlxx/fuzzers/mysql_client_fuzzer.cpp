@@ -190,11 +190,6 @@ void readValue(const mysqlxx::Value & value)
         {
             getter();
         }
-        catch (const DB::Exception & e)
-        {
-            if (e.code() == DB::ErrorCodes::LOGICAL_ERROR)
-                throw;
-        }
         catch (...) // NOLINT(bugprone-empty-catch)
         {
             /// Ok: a value that is not a number or a date is not an error of the client.
@@ -285,11 +280,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         runSession(listeners, options);
     }
-    catch (const DB::Exception & e)
+    catch (const DB::Exception &) // NOLINT(bugprone-empty-catch)
     {
-        /// Malformed packets are rejected with exceptions, but an exception about a broken invariant is a finding.
-        if (e.code() == ErrorCodes::LOGICAL_ERROR)
-            exception = std::current_exception();
+        /// Ok: malformed packets are rejected with exceptions.
     }
     catch (const Poco::Exception &) // NOLINT(bugprone-empty-catch)
     {

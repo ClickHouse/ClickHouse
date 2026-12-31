@@ -858,17 +858,11 @@ def logical_error_lines(reports_path: Path, stopped: str) -> list:
                 reports.append((match.group(1), []))
                 continue
             frame = parse_frame(line)
-            if not frame:
-                continue
-            functions = reports[-1][1]
-            if frame[0] == "DB::Exception::handleErrorCode":
-                # The frames above it are the callback that printed the report.
-                functions.clear()
-            elif is_clickhouse_frame(*frame) and functions[-1:] != [frame[0]]:
-                functions.append(frame[0])
+            if frame and is_clickhouse_frame(*frame) and reports[-1][1][-1:] != [frame[0]]:
+                reports[-1][1].append(frame[0])
     errors = list(
         dict.fromkeys(
-            f"{format_string} in {' < '.join(functions[:LOGICAL_ERROR_FRAMES])}"
+            f"{format_string} in {' < '.join(functions[:LOGICAL_ERROR_FRAMES]) or 'an unknown function'}"
             for format_string, functions in reports
         )
     )

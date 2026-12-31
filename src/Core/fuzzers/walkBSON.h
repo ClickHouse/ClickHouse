@@ -6,11 +6,6 @@
 /// What the MongoDB fuzzers do with a decoded document: every element is read with the getter of its type,
 /// the nested documents are walked recursively, and the document is copied and printed as JSON.
 
-namespace DB::ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 namespace DB::BSON
 {
 
@@ -80,10 +75,9 @@ inline void walkBSON(const DocumentView & document, size_t depth)
                 {
                     (void)Decimal128::parse(text);
                 }
-                catch (const Exception & e)
+                catch (const Exception &) // NOLINT(bugprone-empty-catch)
                 {
-                    if (e.code() == ErrorCodes::LOGICAL_ERROR)
-                        throw;
+                    /// Ok: the parser can refuse the text.
                 }
                 break;
             }
@@ -101,11 +95,9 @@ inline void walkBSON(const DocumentView & document, size_t depth)
             {
                 (void)element.getNumberAsInt64();
             }
-            catch (const Exception & e)
+            catch (const Exception &) // NOLINT(bugprone-empty-catch)
             {
-                /// A `Double` with a fraction is not an integer.
-                if (e.code() == ErrorCodes::LOGICAL_ERROR)
-                    throw;
+                /// Ok: a `Double` with a fraction is not an integer.
             }
         }
     }
@@ -121,7 +113,7 @@ inline void checkBSON(const DocumentView & document)
     /// The document was iterated to its end, so every byte of it belongs to an element.
     const Document copy = DocumentBuilder().addElements(document).build();
     if (copy.data() != document.data())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A copy of the elements of a BSON document differs from the document");
+        abortOnFailedAssertion("A copy of the elements of a BSON document differs from the document");
 }
 
 }
