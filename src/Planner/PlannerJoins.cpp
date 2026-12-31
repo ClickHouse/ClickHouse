@@ -202,7 +202,7 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const JoinParametersPtr
             "can return other rows than a lookup. To filter and join the rows that such a read returns, "
             "set `join_algorithm` to 'hash'");
 
-    return std::make_shared<DirectKeyValueJoin>(parameters, *right_header, storage, right_table_expression_header_with_storage_column_names);
+    return std::make_shared<DirectKeyValueJoin>(parameters, storage, right_table_expression_header_with_storage_column_names);
 }
 
 QueryTreeNodePtr getJoinExpressionFromNode(const JoinNode & join_node)
