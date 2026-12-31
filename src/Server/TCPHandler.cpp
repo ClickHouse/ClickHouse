@@ -2163,24 +2163,26 @@ bool TCPHandler::rollbackUnfinishedPacket(QueryState & state, size_t prev_bytes_
     ///  as it will expect the continuation of the data).
     /// It looks like hangs on client side or a message like "Data compressed with different methods".
 
-    bool rolled_back = true;
+    /// Both buffers are rewound or neither is: rewinding only the raw buffer would also remove the
+    /// part of the packet that the compressed buffer has already flushed into it, while the compressed
+    /// tail stays buffered and would reach the socket later, without the start of its packet.
+    const bool compressed = state.compression == Protocol::Compression::Enable && state.maybe_compressed_out != out;
+    const size_t extra_bytes_written_compressed = compressed ? state.maybe_compressed_out->count() - prev_bytes_written_compressed_out : 0;
+    const size_t extra_bytes_written_out = out->count() - prev_bytes_written_out;
 
-    if (state.compression == Protocol::Compression::Enable)
+    if ((!compressed || state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
+        && out->offset() >= extra_bytes_written_out)
     {
-        auto extra_bytes_written_compressed = state.maybe_compressed_out->count() - prev_bytes_written_compressed_out;
-        if (state.maybe_compressed_out->offset() >= extra_bytes_written_compressed)
+        if (compressed)
             state.maybe_compressed_out->position() -= extra_bytes_written_compressed;
-        else
-            rolled_back = false;
+        out->position() -= extra_bytes_written_out;
+        return true;
     }
 
-    auto extra_bytes_written_out = out->count() - prev_bytes_written_out;
-    if (out->offset() >= extra_bytes_written_out)
-        out->position() -= extra_bytes_written_out;
-    else
-        rolled_back = false;
-
-    return rolled_back;
+    /// A part of the packet has already been flushed, so the protocol cannot be kept consistent.
+    /// Nothing more is sent: with the output canceled, the connection is closed after the error.
+    state.cancelOut(out);
+    return false;
 }
 
 
