@@ -71,6 +71,9 @@ public:
         /// Lazily executed and used by several consumers: its result is reused within one `ColumnFunction` tree.
         bool is_shared_lazy_executed = false;
 
+        /// Lazily executed, used several times, and can return another value for the same row when it is executed again.
+        bool is_executed_once_per_row = false;
+
         [[nodiscard]] std::string toString() const;
         [[nodiscard]] JSONBuilder::ItemPtr toTree() const;
     };

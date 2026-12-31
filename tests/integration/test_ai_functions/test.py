@@ -468,6 +468,12 @@ def test_ai_metrics_anthropic_cache_counts_towards_quota(metrics_collection):
         ("aiGenerate(x, map('credentials', 'ai_mock'))", 4, 4),
         ("aiEmbed(x, 'test-model', map('credentials', 'ai_embed'))", 2, 3),
         ("aiSimilarity(x, x, 'test-model', map('credentials', 'ai_embed'))", 3, 3),
+        # One request for a row, also when two conditions select it.
+        (
+            "if(x != 'y', aiGenerate(x, map('credentials', 'ai_mock')), ''), if(x != 'z', aiGenerate(x, map('credentials', 'ai_mock')), '')",
+            4,
+            4,
+        ),
     ],
 )
 def test_ai_metrics_rows_and_batches(started_cluster, expression, calls, processed):
