@@ -183,6 +183,9 @@ public:
     [[nodiscard]] virtual bool isStaticConfiguration() const { return true; }
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
+
+    /// True if the URL had user information, which was ignored (only S3 URLs). `initialize` rejects it in a new definition.
+    [[nodiscard]] virtual bool isURLUserInfoIgnored() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
     [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
 
