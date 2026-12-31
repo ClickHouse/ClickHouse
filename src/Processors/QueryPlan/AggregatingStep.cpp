@@ -436,6 +436,19 @@ SortDescription AggregatingStep::getSortDescription() const
     return IQueryPlanStep::getSortDescription();
 }
 
+/// The static threshold does not apply when the workload scheduler decides what to spill.
+static Aggregator::Params makeExecutionParams(
+    const AggregationDescription & description,
+    const AggregationSettings & aggregation_settings,
+    const AggregationHints & hints,
+    const BuildQueryPipelineSettings & settings)
+{
+    auto params = makeAggregatorParams(description, aggregation_settings, hints);
+    if (settings.isSchedulerSpillingEnabled())
+        params.max_bytes_before_external_group_by = 0;
+    return params;
+}
+
 static void updateThreadsValues(
     size_t & new_merge_threads,
     size_t & new_temporary_data_merge_threads,
@@ -726,9 +739,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             pipeline.getHeader().dumpNames(), input_headers.front()->dumpNames());
 
     /// The parameters of this execution: the values below are derived from the pipeline and are not a part of the plan.
-    Aggregator::Params params = makeAggregatorParams();
-    if (settings.isSchedulerSpillingEnabled())
-        params.max_bytes_before_external_group_by = 0;
+    Aggregator::Params params = makeExecutionParams(description, aggregation_settings, hints, settings);
     const GroupingSetsParamsList grouping_sets_params = getGroupingSetsParamsList();
     const bool final = description.final;
     const bool skip_merging = hints.skip_merging;
@@ -1440,7 +1451,7 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
     checkHeaderLayout(pipelines.front()->getHeader(), *input_headers.front(), "the first pipeline before AggregatingProjectionStep");
     checkHeaderLayout(pipelines.back()->getHeader(), *input_headers.back(), "the second pipeline before AggregatingProjectionStep");
 
-    auto params = DB::makeAggregatorParams(description, aggregation_settings, hints);
+    auto params = makeExecutionParams(description, aggregation_settings, hints, settings);
     const bool final = description.final;
     size_t new_merge_threads = merge_threads;
     size_t new_temporary_data_merge_threads = temporary_data_merge_threads;

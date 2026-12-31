@@ -27,6 +27,9 @@ settings=(
   --log_comment "$CLICKHOUSE_TEST_UNIQUE_NAME"
 )
 aggregation="SELECT count(), sum(c) FROM (SELECT number AS k, count() AS c FROM numbers_mt(20e6) GROUP BY k)"
+# Only the second part has the projection, so the aggregation merges its states with the raw rows of the first part.
+projection="SELECT count(), sum(s) FROM (SELECT k, sum(v) AS s FROM t GROUP BY k)"
+projection_settings="optimize_use_projections = 1, force_optimize_projection = 1, enable_parallel_replicas = 0"
 join="SELECT count() FROM numbers(1e6) l INNER JOIN numbers(1e6) r USING (number)"
 join_settings="join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0"
 
@@ -35,16 +38,24 @@ join_settings="join_algorithm = 'hash', max_bytes_before_external_join = 0, max_
 # - with it the workload decides: the static threshold does not apply, even though it is set explicitly;
 # - a query that is not part of any workload keeps the static threshold;
 # - with `enable_workload_memory_spilling = 0` the static threshold applies;
+# - the same two cases for an aggregation over parts with and without a projection;
 # - without a static threshold a hash join is still spillable by the workload: it reports reclaimable memory;
 # - with `enable_workload_memory_spilling = 0` a hash join that a static threshold makes spillable reports nothing.
 $CLICKHOUSE_CLIENT -nm "${settings[@]}" -q "
 DROP RESOURCE IF EXISTS memory; -- A killed test may leave it
 CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '4Gi';
+CREATE TABLE t (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+SYSTEM STOP MERGES t;
+INSERT INTO t SELECT number, 1 FROM numbers(6e5);
+ALTER TABLE t ADD PROJECTION p (SELECT k, sum(v) GROUP BY k);
+INSERT INTO t SELECT 5e5 + number % 500000, 1 FROM numbers(1e6);
 $aggregation SETTINGS enable_workload_memory_spilling = 1;
 CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION);
 $aggregation SETTINGS enable_workload_memory_spilling = 1;
 $aggregation SETTINGS enable_workload_memory_spilling = 1, workload = 'no_such_$workload';
 $aggregation SETTINGS enable_workload_memory_spilling = 0;
+$projection SETTINGS enable_workload_memory_spilling = 1, $projection_settings;
+$projection SETTINGS enable_workload_memory_spilling = 0, $projection_settings;
 $join SETTINGS enable_workload_memory_spilling = 1, $join_settings;
 $join SETTINGS enable_workload_memory_spilling = 0, join_algorithm = 'hash', max_bytes_before_external_join = '1Gi', max_bytes_ratio_before_external_join = 0;
 "
