@@ -9,6 +9,8 @@
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/EinsumModel.h>
+#include <Functions/EinsumSpec.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -23,6 +25,8 @@
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <memory>
+#include <mutex>
 
 
 namespace DB
@@ -30,7 +34,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -54,111 +57,12 @@ namespace
   * The lambda form of `einsum`, `einsum((i, j, k) -> a[i][k] * b[k][j])`, is rewritten to this form by the analyzer.
   */
 
-/// The maximum number of different letters in subscripts: a-z and A-Z.
-constexpr size_t max_einsum_indices = 52;
-
 /// The maximum number of terms (products of elements of the tensors) in a single row,
 /// to protect from the queries that would compute practically forever.
 constexpr size_t max_einsum_terms_in_row = 1ULL << 40;
 
 /// The number of terms evaluated at once by the generic implementation.
 constexpr size_t einsum_block_size = 65536;
-
-
-/// Parsed subscripts.
-struct EinsumSpec
-{
-    /// Indices are numbered in the order of the first appearance.
-    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> inputs;
-    VectorWithMemoryTracking<size_t> output;
-    /// The indices that are not in the output: the result is the sum over them.
-    VectorWithMemoryTracking<size_t> contracted;
-    VectorWithMemoryTracking<char> letters;
-
-    [[nodiscard]] size_t numIndices() const { return letters.size(); }
-};
-
-EinsumSpec parseEinsumSpec(std::string_view str)
-{
-    EinsumSpec spec;
-    std::array<int, 128> index_of_letter{};
-    index_of_letter.fill(-1);
-    std::array<size_t, 128> occurrences{};
-
-    auto get_index = [&](char letter)
-    {
-        auto & index = index_of_letter[static_cast<UInt8>(letter)];
-        if (index < 0)
-        {
-            if (spec.letters.size() == max_einsum_indices)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many different indices in einsum subscripts '{}'", str);
-            index = static_cast<int>(spec.letters.size());
-            spec.letters.push_back(letter);
-        }
-        return static_cast<size_t>(index);
-    };
-
-    std::optional<VectorWithMemoryTracking<size_t>> output;
-    spec.inputs.emplace_back();
-
-    for (size_t pos = 0; pos < str.size(); ++pos)
-    {
-        char c = str[pos];
-        if (isWhitespaceASCII(c))
-            continue;
-
-        if (isAlphaASCII(c))
-        {
-            if (output)
-            {
-                if (index_of_letter[static_cast<UInt8>(c)] < 0)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Index '{}' in the output of einsum subscripts '{}' does not appear in the inputs", c, str);
-                size_t index = get_index(c);
-                if (std::find(output->begin(), output->end(), index) != output->end())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index '{}' appears more than once in the output of einsum subscripts '{}'", c, str);
-                output->push_back(index);
-            }
-            else
-            {
-                spec.inputs.back().push_back(get_index(c));
-                ++occurrences[static_cast<UInt8>(c)];
-            }
-        }
-        else if (c == ',' && !output)
-            spec.inputs.emplace_back();
-        else if (c == '-' && !output && pos + 1 < str.size() && str[pos + 1] == '>')
-        {
-            output.emplace();
-            ++pos;
-        }
-        else if (c == '.')
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Ellipsis in einsum subscripts '{}' is not supported, all the dimensions have to be named explicitly", str);
-        else
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected character '{}' in einsum subscripts '{}'", c, str);
-    }
-
-    if (output)
-        spec.output = std::move(*output);
-    else
-    {
-        /// The implicit output consists of the indices that appear once, in the alphabetical order.
-        VectorWithMemoryTracking<char> once;
-        for (char letter : spec.letters)
-            if (occurrences[static_cast<UInt8>(letter)] == 1)
-                once.push_back(letter);
-        std::sort(once.begin(), once.end());
-        for (char letter : once)
-            spec.output.push_back(static_cast<size_t>(index_of_letter[static_cast<UInt8>(letter)]));
-    }
-
-    for (size_t index = 0; index < spec.numIndices(); ++index)
-        if (std::find(spec.output.begin(), spec.output.end(), index) == spec.output.end())
-            spec.contracted.push_back(index);
-
-    return spec;
-}
 
 
 /// The type of a tensor: `Array` and `FixedArray` nested in each other.
@@ -387,7 +291,7 @@ void calculateRowLayout(const EinsumSpec & spec, const VectorWithMemoryTracking<
             else if (size != dims[dim])
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                     "Sizes of dimensions for index '{}' in function {} don't match: {} and {}",
-                    spec.letters[subscripts[dim]], function_name, size, dims[dim]);
+                    spec.getIndexName(subscripts[dim]), function_name, size, dims[dim]);
         }
     }
 
@@ -997,25 +901,27 @@ private:
                 "The first argument of function {} must be a constant String with the subscripts, like 'ik,kj->ij'", getName());
 
         EinsumSignature signature;
-        signature.spec = parseEinsumSpec(spec_column->getValue<String>());
-        const auto & spec = signature.spec;
-
         const DataTypeFunction * combiner_type = typeid_cast<const DataTypeFunction *>(arguments[1].type.get());
         signature.has_combiner = combiner_type != nullptr;
         size_t first_tensor = signature.has_combiner ? 2 : 1;
         size_t num_tensors = arguments.size() - first_tensor;
 
-        if (num_tensors != spec.inputs.size())
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                "The subscripts '{}' of function {} are for {} tensors, but {} tensors are passed",
-                spec_column->getValue<String>(), getName(), spec.inputs.size(), num_tensors);
+        for (size_t i = 0; i < num_tensors; ++i)
+            signature.tensors.push_back(getTensorType(arguments[first_tensor + i].type));
+        VectorWithMemoryTracking<size_t> ranks;
+        for (const auto & tensor : signature.tensors)
+            ranks.push_back(tensor.dims.size());
+        signature.spec = parseEinsumSpec(spec_column->getValue<String>(), ranks);
+        const auto & spec = signature.spec;
 
         signature.static_sizes.assign(spec.numIndices(), std::nullopt);
+        /// An index has the name of its dimensions, if it is the same in all arguments.
+        VectorWithMemoryTracking<std::optional<String>> dimension_names(spec.numIndices());
         DataTypes element_types;
         for (size_t i = 0; i < num_tensors; ++i)
         {
             const auto & argument = arguments[first_tensor + i];
-            auto tensor_type = getTensorType(argument.type);
+            const auto & tensor_type = signature.tensors[i];
             const auto & subscripts = spec.inputs[i];
 
             if (tensor_type.dims.size() != subscripts.size())
@@ -1023,20 +929,27 @@ private:
                     "Argument {} of function {} has type {} with {} dimensions, but the subscripts have {} indices for it",
                     first_tensor + i + 1, getName(), argument.type->getName(), tensor_type.dims.size(), subscripts.size());
 
+            const auto names_of_argument = getDimensionNames(argument.type);
             for (size_t dim = 0; dim < subscripts.size(); ++dim)
             {
+                auto & name_of_index = dimension_names[subscripts[dim]];
+                const String name_of_dimension = dim < names_of_argument.size() ? names_of_argument[dim] : "";
+                if (!name_of_index)
+                    name_of_index = name_of_dimension;
+                else if (*name_of_index != name_of_dimension)
+                    name_of_index->clear();
+
                 if (!tensor_type.dims[dim])
                     continue;
                 auto & size = signature.static_sizes[subscripts[dim]];
                 if (size && *size != *tensor_type.dims[dim])
                     throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
                         "Sizes of dimensions for index '{}' in function {} don't match: {} and {}",
-                        spec.letters[subscripts[dim]], getName(), *size, *tensor_type.dims[dim]);
+                        spec.getIndexName(subscripts[dim]), getName(), *size, *tensor_type.dims[dim]);
                 size = tensor_type.dims[dim];
             }
 
             element_types.push_back(tensor_type.element);
-            signature.tensors.push_back(std::move(tensor_type));
         }
 
         bool has_contraction = !spec.contracted.empty();
@@ -1072,7 +985,7 @@ private:
         {
             size_t index = spec.output[dim - 1];
             if (is_static)
-                result = make_intrusive<DataTypeFixedArray>(*signature.static_sizes[index], result);
+                result = make_intrusive<DataTypeFixedArray>(*signature.static_sizes[index], result, dimension_names[index].value_or(""));
             else
                 result = make_intrusive<DataTypeArray>(result);
         }
@@ -1080,13 +993,49 @@ private:
         return signature;
     }
 
-    static PaddedPODArray<UInt64> getOutputDims(const EinsumSignature & signature, const VectorWithMemoryTracking<RowLayout> & layouts)
+    /// Consecutive rows in which every tensor has the same sizes.
+    struct RowsOfOneLayout
     {
-        size_t rank = signature.spec.output.size();
-        PaddedPODArray<UInt64> output_dims(layouts.size() * rank);
-        for (size_t row = 0; row < layouts.size(); ++row)
-            for (size_t dim = 0; dim < rank; ++dim)
-                output_dims[row * rank + dim] = layouts[row].sizes[signature.spec.output[dim]];
+        size_t begin;
+        size_t end;
+        RowLayout layout;
+    };
+
+    VectorWithMemoryTracking<RowsOfOneLayout> getRowsOfOneLayout(
+        const EinsumSpec & spec, const VectorWithMemoryTracking<TensorRows> & tensors, size_t input_rows_count) const
+    {
+        auto is_same_as_previous = [&](size_t row)
+        {
+            for (const auto & tensor : tensors)
+                if (!tensor.is_const && !std::equal(tensor.rowDims(row), tensor.rowDims(row) + tensor.rank, tensor.rowDims(row - 1)))
+                    return false;
+            return true;
+        };
+
+        VectorWithMemoryTracking<RowsOfOneLayout> runs;
+        for (size_t begin = 0; begin < input_rows_count;)
+        {
+            size_t end = begin + 1;
+            while (end < input_rows_count && is_same_as_previous(end))
+                ++end;
+            RowLayout layout;
+            calculateRowLayout(spec, tensors, begin, layout, getName());
+            runs.push_back({begin, end, std::move(layout)});
+            begin = end;
+        }
+        return runs;
+    }
+
+    static PaddedPODArray<UInt64> getOutputDims(
+        const EinsumSignature & signature, const VectorWithMemoryTracking<RowsOfOneLayout> & runs, size_t input_rows_count)
+    {
+        const auto & output = signature.spec.output;
+        PaddedPODArray<UInt64> output_dims;
+        output_dims.reserve(input_rows_count * output.size());
+        for (const auto & run : runs)
+            for (size_t row = run.begin; row < run.end; ++row)
+                for (size_t index : output)
+                    output_dims.push_back(run.layout.sizes[index]);
         return output_dims;
     }
 
@@ -1106,13 +1055,11 @@ private:
         for (size_t i = 0; i < tensors.size(); ++i)
             elements.push_back(castColumn({tensors[i].elements, signature.tensors[i].element, ""}, result_element_type));
 
-        VectorWithMemoryTracking<RowLayout> layouts(input_rows_count);
+        /// The rows with the same sizes are computed at once.
+        VectorWithMemoryTracking<RowsOfOneLayout> runs = getRowsOfOneLayout(spec, tensors, input_rows_count);
         size_t total_output = 0;
-        for (size_t row = 0; row < input_rows_count; ++row)
-        {
-            calculateRowLayout(spec, tensors, row, layouts[row], getName());
-            total_output += layouts[row].num_output_elements;
-        }
+        for (const auto & run : runs)
+            total_output += (run.end - run.begin) * run.layout.num_output_elements;
 
         auto result_column = ColumnVector<T>::create(total_output, T{});
         auto * result_data = reinterpret_cast<ComputeT *>(result_column->getData().data());
@@ -1120,24 +1067,133 @@ private:
         const std::function<void()> check_cancellation = makeCancellationCheck(name);
         CancellationBudget budget(check_cancellation);
 
-        size_t output_offset = 0;
-        for (size_t row = 0; row < input_rows_count; ++row)
+        for (const auto & run : runs)
         {
-            const auto & layout = layouts[row];
-            VectorWithMemoryTracking<StridedTensor<ComputeT>> operands;
+            const auto & layout = run.layout;
+            const size_t rows = run.end - run.begin;
+            if (layout.num_output_elements && layout.num_contracted_terms)
+            {
+                bool is_calculated = false;
+#if USE_TENSOR_ENGINE
+                if constexpr (std::is_floating_point_v<T>)
+                    is_calculated = tryExecuteOnTensorEngine<T>(signature, tensors, elements, run, result_data, budget);
+#endif
+                if (!is_calculated)
+                    executeRows<T, ComputeT>(spec, tensors, elements, run, result_data, budget);
+            }
+            result_data += rows * layout.num_output_elements;
+        }
+
+        return wrapResult(std::move(result_column), signature, getOutputDims(signature, runs, input_rows_count), input_rows_count);
+    }
+
+    template <typename T, typename ComputeT>
+    static void executeRows(
+        const EinsumSpec & spec,
+        const VectorWithMemoryTracking<TensorRows> & tensors,
+        const VectorWithMemoryTracking<ColumnPtr> & elements,
+        const RowsOfOneLayout & run,
+        ComputeT * output,
+        CancellationBudget & budget)
+    {
+        VectorWithMemoryTracking<StridedTensor<ComputeT>> operands;
+        for (size_t i = 0; i < tensors.size(); ++i)
+            operands.push_back({nullptr, run.layout.strides[i]});
+
+        NumericContraction<ComputeT> contraction(run.layout.sizes, budget);
+        for (size_t row = run.begin; row < run.end; ++row)
+        {
             for (size_t i = 0; i < tensors.size(); ++i)
             {
                 const auto & data = assert_cast<const ColumnVector<T> &>(*elements[i]).getData();
-                operands.push_back({reinterpret_cast<const ComputeT *>(data.data()) + tensors[i].offsets[tensors[i].row(row)], layout.strides[i]});
+                operands[i].data = reinterpret_cast<const ComputeT *>(data.data()) + tensors[i].offsets[tensors[i].row(row)];
             }
+            contraction.contract(operands, spec.output, output);
+            output += run.layout.num_output_elements;
+        }
+    }
 
-            if (layout.num_output_elements && layout.num_contracted_terms)
-                NumericContraction<ComputeT>(layout.sizes, budget).contract(operands, spec.output, result_data + output_offset);
-            output_offset += layout.num_output_elements;
+#if USE_TENSOR_ENGINE
+    /// The models of the last sizes, so that the blocks of a query share them, with the constant tensors they refer to.
+    struct CachedModel
+    {
+        TypeIndex element_type;
+        VectorWithMemoryTracking<size_t> sizes;
+        /// The elements of the constant tensors before the conversion to `element_type`, null for the other tensors.
+        /// They are kept, so that no other column gets their addresses.
+        VectorWithMemoryTracking<ColumnPtr> constants;
+        std::shared_ptr<const EinsumModel> model;
+    };
+
+    static constexpr size_t max_cached_models = 16;
+    mutable std::mutex models_mutex;
+    mutable VectorWithMemoryTracking<CachedModel> models;
+
+    std::shared_ptr<const EinsumModel> getModel(
+        const EinsumSignature & signature,
+        const VectorWithMemoryTracking<TensorRows> & tensors,
+        const VectorWithMemoryTracking<ColumnPtr> & elements,
+        const VectorWithMemoryTracking<size_t> & sizes) const
+    {
+        const TypeIndex element_type = signature.result_element_type->getTypeId();
+        VectorWithMemoryTracking<ColumnPtr> constants(tensors.size());
+        VectorWithMemoryTracking<ColumnPtr> converted_constants(tensors.size());
+        for (size_t i = 0; i < tensors.size(); ++i)
+        {
+            if (!tensors[i].is_const)
+                continue;
+            constants[i] = tensors[i].elements;
+            converted_constants[i] = elements[i];
         }
 
-        return wrapResult(std::move(result_column), signature, getOutputDims(signature, layouts), input_rows_count);
+        const std::lock_guard lock(models_mutex);
+        for (const auto & cached : models)
+            if (cached.element_type == element_type && cached.sizes == sizes && cached.constants == constants)
+                return cached.model;
+
+        auto model = std::make_shared<const EinsumModel>(signature.spec, sizes, element_type, std::move(converted_constants));
+        if (models.size() == max_cached_models)
+            models.erase(models.begin());
+        models.push_back({element_type, sizes, std::move(constants), model});
+        return model;
     }
+
+    /// Returns false if Tensor Engine does not support the number of dimensions.
+    template <typename T>
+    bool tryExecuteOnTensorEngine(
+        const EinsumSignature & signature,
+        const VectorWithMemoryTracking<TensorRows> & tensors,
+        const VectorWithMemoryTracking<ColumnPtr> & elements,
+        const RowsOfOneLayout & run,
+        T * output,
+        CancellationBudget & budget) const
+    {
+        const auto & layout = run.layout;
+        if (!isEinsumSupported(signature.spec, layout.sizes))
+            return false;
+        const auto model = getModel(signature, tensors, elements, layout.sizes);
+
+        /// Tensor Engine does not check for cancellation, so it gets as many rows at once as it calculates in a moment.
+        constexpr size_t max_terms = 1ULL << 30;
+        const size_t terms_in_row = layout.num_output_elements * layout.num_contracted_terms;
+        const size_t max_rows = std::max<size_t>(1, max_terms / terms_in_row);
+
+        VectorWithMemoryTracking<EinsumModel::Operand> operands(tensors.size());
+        for (size_t begin = run.begin; begin < run.end;)
+        {
+            const size_t end = std::min(run.end, begin + max_rows);
+            budget.chargeUnits((end - begin) * terms_in_row);
+            /// The tensors of consecutive rows are adjacent.
+            for (size_t i = 0; i < tensors.size(); ++i)
+                operands[i] = {
+                    .data = assert_cast<const ColumnVector<T> &>(*elements[i]).getData().data() + tensors[i].offsets[tensors[i].row(begin)],
+                    .is_constant = tensors[i].is_const};
+            model->execute(operands, end - begin, output + (begin - run.begin) * layout.num_output_elements);
+            begin = end;
+        }
+        return true;
+    }
+#endif
 
     /** The generic implementation: the elements of the tensors are gathered for blocks of terms,
       * then the combiner is applied to them (if any), and the results are summed over the contracted indices (if any).
@@ -1352,6 +1408,8 @@ This form is supported only with the analyzer, which rewrites it to the next for
 Each tensor gets as many letters as it has dimensions. The letters after `->` are the dimensions of the result,
 and the result is the sum, over all the other letters, of the product of the elements of the tensors.
 If `->` is omitted, the dimensions of the result are the letters that appear only once, in the alphabetical order.
+`...` stands for all the dimensions without letters, for example, those of a batch: `einsum('...ij,...jk->...ik', a, b)`.
+They are aligned at the end, and must have the same sizes in all tensors that have them.
 A lambda function can be passed after the subscripts to combine the elements of the tensors instead of multiplying them:
 `einsum('ij,ij->ij', (x, y) -> x - y, a, b)`.
 
@@ -1377,6 +1435,7 @@ All arrays of the same dimension of a tensor must have the same size, otherwise 
          "FROM (SELECT [[1, 2], [3, 4]]::FixedArray(2, 2, Float32) AS a, [[5, 6], [7, 8]]::FixedArray(2, 2, Float32) AS b)",
          "[[19,22],[43,50]]\tFixedArray(2, 2, Float32)"},
         {"Matrix multiplication with subscripts", "SELECT einsum('ik,kj->ij', [[1, 2], [3, 4]], [[5, 6], [7, 8]])", "[[19,22],[43,50]]"},
+        {"Matrix multiplication of batches", "SELECT einsum('...ij,...jk->...ik', [[[1, 2], [3, 4]], [[1, 0], [0, 1]]], [[5, 6], [7, 8]])", "[[[19,22],[43,50]],[[5,6],[7,8]]]"},
         {"Dot product", "SELECT einsum((i) -> a[i] * b[i]) FROM (SELECT [1, 2, 3] AS a, [4, 5, 6] AS b)", "32"},
         {"Transposition", "SELECT einsum((i, j) -> a[j][i]) FROM (SELECT [[1, 2, 3], [4, 5, 6]] AS a)", "[[1,4],[2,5],[3,6]]"},
         {"Diagonal and trace", "SELECT einsum((i) -> a[i][i]) AS diagonal, einsum('ii', a) AS trace FROM (SELECT [[1, 2], [3, 4]] AS a)", "[1,4]\t5"},

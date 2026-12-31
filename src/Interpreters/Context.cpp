@@ -846,6 +846,8 @@ struct ContextSharedPart : boost::noncopyable
     mutable PageCachePtr page_cache TSA_GUARDED_BY(mutex);                            /// Userspace page cache.
 #if USE_GPU
     std::unique_ptr<GPU::GPUDevice> gpu;    /// Set at the start of the server, before any query, so read without the mutex.
+    /// The stream on which Tensor Engine runs its products, see `takeGPUStreamForTensorEngine`.
+    std::shared_ptr<GPU::StreamPtr> tensor_engine_stream;
 #endif
     ProcessList process_list;                                   /// Executing queries at the moment.
     SessionTracker session_tracker;
@@ -1587,6 +1589,8 @@ struct ContextSharedPart : boost::noncopyable
 
 #if USE_GPU
         /// After everything that may still hold device or pinned memory.
+        /// Tensor Engine must not use the stream before it goes.
+        tensor_engine_stream.reset();
         gpu.reset();
 #endif
 
@@ -5735,6 +5739,14 @@ void Context::setGPU(const ServerSettings & server_settings)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The GPU has been already set.");
 
     shared->gpu = std::make_unique<GPU::GPUDevice>(GPU::GPUDeviceSettings::fromServerSettings(server_settings));
+}
+
+void * Context::takeGPUStreamForTensorEngine() const
+{
+    shared->tensor_engine_stream = getGPU().nextStream();
+    if (!shared->tensor_engine_stream || !*shared->tensor_engine_stream)
+        throw Exception(ErrorCodes::GPU_ERROR, "The GPU device has no stream for Tensor Engine");
+    return shared->tensor_engine_stream->get();
 }
 
 GPU::GPUDevice & Context::getGPU() const

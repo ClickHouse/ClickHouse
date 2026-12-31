@@ -1889,6 +1889,9 @@ public:
     void setGPU(const ServerSettings & server_settings);
     /// Throws when `enable_gpu` is not set.
     GPU::GPUDevice & getGPU() const;
+    /// Returns the native handle of a stream of the GPU device, which the context holds until the shutdown. Tensor Engine
+    /// runs its products on it, see `TensorEngine::useGPUStream`.
+    void * takeGPUStreamForTensorEngine() const;
     /// Applies the limits of the cache of the kernels compiled for expressions from the reloaded `server_settings`.
     /// Without a GPU there is no cache to resize, as `enable_gpu` takes effect only at the start of the server.
     void updateGPUKernelCacheConfiguration(const ServerSettings & server_settings);

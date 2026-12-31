@@ -1,0 +1,108 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs Tensor Engine
+
+-- `einsum` calculates `Float32` and `Float64` with Tensor Engine, and integers by itself. The results are the same: the values are
+-- small enough to be exact.
+
+SET allow_experimental_fixed_array_type = 1;
+
+DROP TABLE IF EXISTS matrices;
+-- The sizes are the same in several consecutive rows, and then change. There are no elements for some of them.
+CREATE TABLE matrices ENGINE = MergeTree ORDER BY number AS
+WITH intDiv(number, 3) AS size, size % 4 AS n, 1 + size % 5 AS k, size % 3 AS m
+SELECT
+    number,
+    arrayMap(i -> arrayMap(j -> toInt64(cityHash64(number, i, j, 1) % 9) - 4, range(k)), range(n + 1)) AS a_i,
+    arrayMap(i -> arrayMap(j -> toInt64(cityHash64(number, i, j, 2) % 9) - 4, range(m + 1)), range(k)) AS b_i,
+    arrayMap(i -> arrayMap(j -> toInt64(cityHash64(number, i, j, 3) % 9) - 4, range(n + 1)), range(m + 1)) AS c_i,
+    arrayMap(i -> arrayMap(j -> toInt64(cityHash64(number, i, j, 4) % 9) - 4, range(m + 1)), range(n + 1)) AS d_i,
+    arrayMap(i -> arrayMap(j -> toInt64(cityHash64(number, i, j, 5) % 9) - 4, range(n)), range(n)) AS s_i,
+    arrayMap(i -> arrayMap(j -> arrayMap(l -> toInt64(cityHash64(number, i, j, l, 6) % 9) - 4, range(n)), range(n)), range(n)) AS t_i,
+    arrayMap(i -> toInt64(cityHash64(number, i, 7) % 9) - 4, range(k)) AS v_i,
+    arrayMap(i -> toInt64(cityHash64(number, i, 8) % 9) - 4, range(n)) AS u_i,
+    arrayMap(i -> toInt64(cityHash64(number, i, 9) % 9) - 4, range(m + 1)) AS x_i
+FROM numbers(200);
+
+{% for type in ['Float32', 'Float64'] -%}
+SELECT 'The number of different results, {{ type }}';
+SELECT
+    countIf(einsum('ij->ji', a_f) != einsum('ij->ji', a_i)),
+    countIf(einsum('ij->', a_f) != einsum('ij->', a_i)),
+    countIf(einsum('ij->i', a_f) != einsum('ij->i', a_i)),
+    countIf(einsum('ij->j', a_f) != einsum('ij->j', a_i)),
+    countIf(einsum('ii->i', s_f) != einsum('ii->i', s_i)),
+    countIf(einsum('ii->', s_f) != einsum('ii->', s_i)),
+    countIf(einsum('ijk->kji', t_f) != einsum('ijk->kji', t_i)),
+    countIf(einsum('ijk->k', t_f) != einsum('ijk->k', t_i)),
+    countIf(einsum('ijj->ji', t_f) != einsum('ijj->ji', t_i)),
+    countIf(einsum('iii->i', t_f) != einsum('iii->i', t_i)),
+    countIf(einsum('ik,kj->ij', a_f, b_f) != einsum('ik,kj->ij', a_i, b_i)),
+    countIf(einsum('ik,kj->ji', a_f, b_f) != einsum('ik,kj->ji', a_i, b_i)),
+    countIf(einsum('ki,kj->ij', a_f, a_f) != einsum('ki,kj->ij', a_i, a_i)),
+    countIf(einsum('ik,jk->ij', a_f, a_f) != einsum('ik,jk->ij', a_i, a_i)),
+    countIf(einsum('ik,kj->', a_f, b_f) != einsum('ik,kj->', a_i, b_i)),
+    countIf(einsum('ik,kj->i', a_f, b_f) != einsum('ik,kj->i', a_i, b_i)),
+    countIf(einsum('ij,ij->ij', a_f, a_f) != einsum('ij,ij->ij', a_i, a_i)),
+    countIf(einsum('ij,ij->ji', a_f, a_f) != einsum('ij,ij->ji', a_i, a_i)),
+    countIf(einsum('ij,ij->i', a_f, a_f) != einsum('ij,ij->i', a_i, a_i)),
+    countIf(einsum('ij,ij->j', a_f, a_f) != einsum('ij,ij->j', a_i, a_i)),
+    countIf(einsum('ij,ij->', a_f, a_f) != einsum('ij,ij->', a_i, a_i)),
+    countIf(einsum('ij,ji->ij', s_f, s_f) != einsum('ij,ji->ij', s_i, s_i)),
+    countIf(einsum('ij,j->i', a_f, v_f) != einsum('ij,j->i', a_i, v_i)),
+    countIf(einsum('j,ij->i', v_f, a_f) != einsum('j,ij->i', v_i, a_i)),
+    countIf(einsum('ij,j->ij', a_f, v_f) != einsum('ij,j->ij', a_i, v_i)),
+    countIf(einsum('ij,j->ji', a_f, v_f) != einsum('ij,j->ji', a_i, v_i)),
+    countIf(einsum('ij,kl->ijkl', a_f, b_f) != einsum('ij,kl->ijkl', a_i, b_i)),
+    countIf(einsum('ij,kl->ljki', a_f, b_f) != einsum('ij,kl->ljki', a_i, b_i)),
+    countIf(einsum('ij,kl->ik', a_f, b_f) != einsum('ij,kl->ik', a_i, b_i)),
+    countIf(einsum('i,i->', v_f, v_f) != einsum('i,i->', v_i, v_i)),
+    countIf(einsum('i,i->i', v_f, v_f) != einsum('i,i->i', v_i, v_i)),
+    countIf(einsum('i,j->ij', v_f, v_f) != einsum('i,j->ij', v_i, v_i)),
+    countIf(einsum('i,j->ji', v_f, v_f) != einsum('i,j->ji', v_i, v_i)),
+    countIf(einsum('i,j->', v_f, v_f) != einsum('i,j->', v_i, v_i)),
+    countIf(einsum('ii,ij->ij', s_f, s_f) != einsum('ii,ij->ij', s_i, s_i)),
+    countIf(einsum('ii,jj->ij', s_f, s_f) != einsum('ii,jj->ij', s_i, s_i)),
+    countIf(einsum('ij,jj->i', s_f, s_f) != einsum('ij,jj->i', s_i, s_i)),
+    countIf(einsum('ii,ii->', s_f, s_f) != einsum('ii,ii->', s_i, s_i)),
+    countIf(einsum('bij,bjk->bik', t_f, t_f) != einsum('bij,bjk->bik', t_i, t_i)),
+    countIf(einsum('bij,bkj->bki', t_f, t_f) != einsum('bij,bkj->bki', t_i, t_i)),
+    countIf(einsum('ijk,ijk->ik', t_f, t_f) != einsum('ijk,ijk->ik', t_i, t_i)),
+    countIf(einsum('ijk,k->ij', t_f, u_f) != einsum('ijk,k->ij', t_i, u_i)),
+    countIf(einsum('ijk,j->ki', t_f, u_f) != einsum('ijk,j->ki', t_i, u_i)),
+    countIf(einsum('ij,jk,k->i', a_f, b_f, x_f) != einsum('ij,jk,k->i', a_i, b_i, x_i)),
+    countIf(einsum('ij,jk,ki->', a_f, b_f, c_f) != einsum('ij,jk,ki->', a_i, b_i, c_i)),
+    countIf(einsum('i,i,i->i', v_f, v_f, v_f) != einsum('i,i,i->i', v_i, v_i, v_i)),
+    countIf(einsum('i,j,k->kij', x_f, v_f, x_f) != einsum('i,j,k->kij', x_i, v_i, x_i)),
+    countIf(einsum('ij,j,j->i', a_f, v_f, v_f) != einsum('ij,j,j->i', a_i, v_i, v_i)),
+    countIf(einsum('ij,jk,ik->ik', a_f, b_f, d_f) != einsum('ij,jk,ik->ik', a_i, b_i, d_i))
+FROM
+(
+    SELECT
+        a_i::Array(Array({{ type }})) AS a_f, b_i::Array(Array({{ type }})) AS b_f, c_i::Array(Array({{ type }})) AS c_f, d_i::Array(Array({{ type }})) AS d_f,
+        s_i::Array(Array({{ type }})) AS s_f, t_i::Array(Array(Array({{ type }}))) AS t_f,
+        v_i::Array({{ type }}) AS v_f, u_i::Array({{ type }}) AS u_f, x_i::Array({{ type }}) AS x_f,
+        a_i, b_i, c_i, d_i, s_i, t_i, v_i, u_i, x_i
+    FROM matrices
+)
+FORMAT TSV;
+
+{% endfor -%}
+SELECT 'Fixed arrays, and constants on either side';
+DROP TABLE IF EXISTS vectors;
+CREATE TABLE vectors (id UInt32, f FixedArray(3, Float32), i FixedArray(3, Int32)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO vectors SELECT number, [number % 7, 1, number % 5], [number % 7, 1, number % 5] FROM numbers(20000);
+WITH [[1, 2], [3, 4], [5, 6]] AS m, m::FixedArray(3, 2, Float32) AS mf, m::FixedArray(3, 2, Int32) AS mi
+SELECT
+    count(),
+    countIf(einsum('k,kj->j', f, mf)::Array(Int64) != einsum('k,kj->j', i, mi)::Array(Int64)),
+    countIf(einsum('kj,k->j', mf, f)::Array(Int64) != einsum('kj,k->j', mi, i)::Array(Int64)),
+    countIf(einsum('k,kj->jk', f, mf)::Array(Array(Int64)) != einsum('k,kj->jk', i, mi)::Array(Array(Int64))),
+    countIf(einsum('k,k->', f, f) != einsum('k,k->', i, i)),
+    countIf(einsum((j, k) -> f[k] * mf[k][j])::Array(Int64) != einsum('k,kj->j', i, mi)::Array(Int64))
+FROM vectors;
+SELECT einsum('k,kj->j', f, [[1, 2], [3, 4], [5, 6]]::FixedArray(3, 2, Float32)) AS x, toTypeName(x) FROM vectors WHERE id < 3 ORDER BY id;
+SELECT einsum('k,kj->j', f, [[1, 2], [3, 4], [5, 6]]::FixedArray(3, 2, Float64)) AS x, toTypeName(x) FROM vectors WHERE id < 3 ORDER BY id;
+SELECT einsum('k,kj->j', f, [[1, 2], [3, 4], [5, 6]]::FixedArray(3, 2, Float32)) FROM vectors WHERE id > 1000000;
+
+DROP TABLE vectors;
+DROP TABLE matrices;

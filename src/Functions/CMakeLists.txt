@@ -59,6 +59,10 @@ set(DBMS_FUNCTIONS
     productQuantization.cpp # createInternalFunctionPQDistanceResolver used from useVectorSearchWithQuantizedCodes.cpp
     vectorQuantization.cpp # createInternalFunctionQuantizeDistanceResolver used from useVectorSearchWithQuantizedCodes.cpp
     extractTimeZoneFromFunctionArguments.cpp # extractTimeZoneFromFunctionArguments (DateTimeTransforms.h, FunctionsConversion.cpp)
+    EinsumModel.cpp # EinsumModel (Used by array/einsum.cpp)
+    EinsumSpec.cpp # parseEinsumSpec (Used by GPUTensorStep.cpp)
+    TensorEngine.cpp # recordMemory (Used by GPUTensorStep.cpp)
+    TensorLayout.cpp # tryGetTensorLayout (Used by GPUTensorStep.cpp)
     generateSnowflakeID.cpp
     FunctionGenerateRandomStructure.cpp # FunctionGenerateRandomStructure::generateRandomDataType (Used by StorageGenerateRandom.cpp)
     extractKeyValuePairs.cpp # KeyValuePairExtractor (Used by HivePartitioningUtils.cpp)
@@ -153,6 +157,10 @@ endif()
 
 if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
+endif()
+
+if (TARGET ch_rust::tensor_engine)
+    list (APPEND PRIVATE_LIBS ch_rust::tensor_engine)
 endif()
 
 add_subdirectory(GatherUtils)
