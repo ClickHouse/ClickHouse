@@ -2096,11 +2096,15 @@ The server successfully detected this situation and will download merged part fr
     M(VortexPrewhereConjunctsPushed, "Number of conjuncts of PREWHERE and row policies that a Vortex scan applies exactly, so that ClickHouse does not evaluate them", ValueType::Number) \
     M(VortexPrewhereStepRows, "Number of rows on which the Vortex reader evaluated the conditions of PREWHERE and row policies that the scan does not apply", ValueType::Number) \
     M(VortexTopKFilterPushdown, "Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it", ValueType::Number) \
-    M(VortexScanSplits, "Number of splits delivered by Vortex scans", ValueType::Number) \
-    M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
+    M(VortexScanSplits, "Number of splits of Vortex scans that returned rows. A split is a range of rows that a scan reads as one task", ValueType::Number) \
+    M(VortexScanEmptySplits, "Number of splits of Vortex scans that returned no rows, because the pushed-down filter dropped all of them", ValueType::Number) \
+    M(VortexPrunedFiles, "Number of Vortex files that a scan skipped whole, because the statistics of the file show that no row passes the pushed-down filter", ValueType::Number) \
+    M(VortexPrunedSplits, "Number of splits of Vortex scans that were skipped, because the statistics of their zones show that no row passes the pushed-down filter. These splits are also counted in `VortexScanEmptySplits`", ValueType::Number) \
     M(VortexScanSkippedBuckets, "Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
     M(VortexReadBytes, "Number of bytes a Vortex scan read through the ClickHouse read buffer", ValueType::Bytes) \
+    M(VortexFooterReadMicroseconds, "Time spent reading and parsing the footers of Vortex files that were not in the cache", ValueType::Microseconds) \
+    M(VortexDecodeMicroseconds, "Time spent decoding and filtering the data of Vortex files, including `VortexConvertMicroseconds`", ValueType::Microseconds) \
     M(VortexConvertMicroseconds, "Time spent exporting decoded Vortex splits into ClickHouse chunks", ValueType::Microseconds) \
     M(VortexReadWaitMicroseconds, "Time the pipeline spent waiting for a Vortex scan to deliver the next split", ValueType::Microseconds) \
     M(VortexReadMinMaxFromStatistics, "The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)", ValueType::Number) \
@@ -2181,6 +2185,7 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeDataflowStatisticsOutputNanoseconds, "Time spent during query execution collecting statistics on the number of bytes replicas would send to the initiator, for automatic parallel replicas", ValueType::Nanoseconds) \
     \
     M(S3CachedCredentialsProvidersReused, "Total number of reused credentials provider from the cache", ValueType::Number) \
+    M(S3RefreshableCredentialsRefreshes, "Number of times the temporary S3 credentials from a source that can renew them, such as a data lake catalog that vends credentials, were replaced with new ones", ValueType::Number) \
     M(S3CachedCredentialsProvidersAdded, "Total number of newly added credentials providers to the cache", ValueType::Number) \
     \
     M(RuntimeFiltersCreated, "Number of distinct JOIN Runtime Filters created within a query", ValueType::Number) \

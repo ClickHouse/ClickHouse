@@ -693,8 +693,8 @@ StorageDistributed::StorageDistributed(
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
         /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
-        /// instead of failing the one insert that is actually broken. The size mismatch in
-        /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
+        /// instead of failing the one insert that is actually broken. An insert into such a table throws,
+        /// because `arrayJoin` cannot be executed as a function, and `ALTER TABLE ... MODIFY QUERY`
         /// is not available for an engine argument, so the way out is `DETACH` plus a fresh `ATTACH`
         /// with a corrected key.
         ///
@@ -998,6 +998,10 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     const auto & expr_key_required_columns = expression_dag.getRequiredColumnsNames();
 
     const auto & sharding_key_dag = sharding_key_expr->getActionsDAG();
+
+    /// a table loaded from old metadata can still have such a key
+    if (sharding_key_dag.hasArrayJoin())
+        return false;
 
     for (const auto & col : sharding_key_dag.getRequiredColumnsNames())
     {
