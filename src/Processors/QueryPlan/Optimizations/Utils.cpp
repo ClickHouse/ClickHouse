@@ -288,6 +288,11 @@ bool nodeReadsUnspecifiedValueUnderNull(const ActionsDAG::Node * root)
     return false;
 }
 
+bool nodeFunctionReadsUnspecifiedValueUnderNull(const ActionsDAG::Node & node)
+{
+    return !allNodeFunctions(node, valueUnderNullMapIsNotRead);
+}
+
 bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag)
 {
     /// `assumeNotNull` returns the value stored under the null map, and for a NULL that value is
@@ -678,8 +683,8 @@ bool isUniqueByColumns(
         /// by the initiator of a distributed query, or by `ROLLUP`, `CUBE` and `WITH TOTALS`. `group_by_each_block_no_merge`
         /// flushes the groups of every block separately, so the same key can appear in several rows.
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
-            return aggregating->isFinal() && !aggregating->isGroupingSets() && !aggregating->getParams().group_by_each_block_no_merge
-                && has_all(aggregating->getParams().keys);
+            return aggregating->isFinal() && !aggregating->isGroupingSets() && !aggregating->groupByEachBlockNoMerge()
+                && has_all(aggregating->getKeyNames());
 
         /// The other steps looked through only drop or reorder rows, some leaving them unique on the way.
         const ActionsDAG * expression = nullptr;

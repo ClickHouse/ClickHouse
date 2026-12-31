@@ -164,15 +164,15 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     if (!aggregating)
         return 0;
 
-    const auto & params = aggregating->getParams();
+    const auto & aggregation = aggregating->getDescription();
     /// An in-order aggregation has no two-level conversion to run the selection in.
-    if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || params.overflow_row
-        || params.keys_size == 0)
+    if (!aggregating->isFinal() || aggregating->inOrder() || aggregating->isGroupingSets() || aggregation.overflow_row
+        || aggregation.keys.empty())
         return 0;
 
     /// The streaming per-block flush of `group_by_each_block_no_merge` emits partial groups of every block,
     /// so a selection over the aggregation as a whole does not apply. `optimizeGroupByTopK` has the same gate.
-    if (params.group_by_each_block_no_merge)
+    if (aggregating->groupByEachBlockNoMerge())
         return 0;
 
     /// `Nullable` keys take both optimizations. A method of several keys stores the NULL flags in its keys.
@@ -182,13 +182,14 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// selection only: the threshold merge below does not serve them.
     const auto & header = node->step->getOutputHeader();
     bool has_low_cardinality_key = false;
-    for (const auto & key : params.keys)
+    for (const auto & key : aggregation.getKeyNames())
         if (typeid_cast<const DataTypeLowCardinality *>(header->getByName(key).type.get()))
             has_low_cardinality_key = true;
 
-    for (size_t i = 0; i < params.aggregates.size(); ++i)
+    const AggregateDescriptions aggregates = aggregation.getAggregateDescriptions();
+    for (size_t i = 0; i < aggregates.size(); ++i)
     {
-        const auto & aggregate = params.aggregates[i];
+        const auto & aggregate = aggregates[i];
         if (aggregate.column_name != traced.front().column_name)
             continue;
 

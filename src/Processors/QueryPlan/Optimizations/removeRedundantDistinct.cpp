@@ -216,10 +216,10 @@ namespace
                     return false;
                 /// `group_by_each_block_no_merge` flushes the groups of every block separately, so the same key
                 /// can appear in several output rows: the output is not distinct on the keys, keep DISTINCT.
-                if (aggregating_step->getParams().group_by_each_block_no_merge)
+                if (aggregating_step->groupByEachBlockNoMerge())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    aggregating_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    aggregating_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
             if (const auto * merging_aggregated_step = typeid_cast<const MergingAggregatedStep *>(aggregation_before_distinct);
                 merging_aggregated_step)
@@ -227,7 +227,7 @@ namespace
                 if (merging_aggregated_step->isGroupingSets())
                     return false;
                 return compareAggregationKeysWithDistinctColumns(
-                    merging_aggregated_step->getParams().keys, distinct_columns, std::move(actions_chain));
+                    merging_aggregated_step->getKeyNames(), distinct_columns, std::move(actions_chain));
             }
         }
 
