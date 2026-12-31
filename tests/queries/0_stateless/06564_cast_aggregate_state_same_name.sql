@@ -1,7 +1,8 @@
 -- Tags: shard
 
 -- `CAST` must not reuse the states of an `AggregateFunction` type with the same name but another function.
--- The queries are valid: once both sides of the read have one type, they must return a result instead of the exception.
+-- The queries are valid: once both sides of the read have one type, they must return a result instead of the exception,
+-- see https://github.com/ClickHouse/ClickHouse/issues/148725.
 
 DROP TABLE IF EXISTS b_alias;
 DROP TABLE IF EXISTS d_alias;
@@ -27,6 +28,13 @@ WITH x AS id
 SELECT groupArray(x), max(x), uniqExact(x)
 FROM remote('127.0.0.{1,2}', view(SELECT 128 AS x)) AS t1
 FULL JOIN (SELECT 2147483646 AS id) AS t2 USING (id)
+SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, prefer_localhost_replica = 0; -- { serverError CANNOT_CONVERT_TYPE }
+
+-- It crashed the server.
+WITH x AS id
+SELECT uniqExact(x)
+FROM remote('127.0.0.{1,2}', view(SELECT 1::UInt8 AS x)) AS t1
+FULL JOIN (SELECT 1::UInt16 AS id) AS t2 USING (id)
 SETTINGS analyzer_compatibility_join_using_top_level_identifier = 1, prefer_localhost_replica = 0; -- { serverError CANNOT_CONVERT_TYPE }
 
 -- The names of the two types do not show the difference, so the message has the types of the states too.
