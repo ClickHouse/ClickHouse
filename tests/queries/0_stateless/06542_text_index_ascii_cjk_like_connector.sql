@@ -43,9 +43,9 @@ SELECT groupArray(id) FROM tab WHERE msg LIKE '%.foo.%yy' SETTINGS use_skip_inde
 
 SELECT '-- the index still prunes';
 
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE msg LIKE '%a quick brown%') WHERE explain ILIKE '%Granules: 1/8%';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE msg LIKE '%a quick brown%') WHERE explain ILIKE '%Granules: 1/8%';
 
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE msg LIKE 'a qu%k brown f%') WHERE explain ILIKE '%Granules: 1/8%';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE msg LIKE 'a qu%k brown f%') WHERE explain ILIKE '%Granules: 1/8%';
 
 DROP TABLE tab;
 
