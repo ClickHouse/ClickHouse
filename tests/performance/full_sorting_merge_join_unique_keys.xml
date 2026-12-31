@@ -33,20 +33,20 @@
     <fill_query>OPTIMIZE TABLE fsm_unique_const_left FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE fsm_unique_const_right FINAL</fill_query>
 
-    <!-- Every key twice. -->
-    <create_query>CREATE TABLE fsm_twice_left (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
-    <create_query>CREATE TABLE fsm_twice_right (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
-    <fill_query>INSERT INTO fsm_twice_left SELECT intDiv(number, 2) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>INSERT INTO fsm_twice_right SELECT intDiv(number, 2) FROM numbers_mt(10000000)</fill_query>
-    <fill_query>OPTIMIZE TABLE fsm_twice_left FINAL</fill_query>
-    <fill_query>OPTIMIZE TABLE fsm_twice_right FINAL</fill_query>
+    <!-- Keys with one row and with two rows in turn. -->
+    <create_query>CREATE TABLE fsm_one_two_left (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE fsm_one_two_right (k UInt64) ENGINE = MergeTree ORDER BY k</create_query>
+    <fill_query>INSERT INTO fsm_one_two_left SELECT intDiv(number, 3) * 2 + (number % 3 != 0) FROM numbers_mt(10000000)</fill_query>
+    <fill_query>INSERT INTO fsm_one_two_right SELECT intDiv(number, 3) * 2 + (number % 3 != 0) FROM numbers_mt(10000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE fsm_one_two_left FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE fsm_one_two_right FINAL</fill_query>
 
     <query>SELECT count() FROM fsm_unique_left AS a JOIN fsm_unique_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_left AS a JOIN fsm_unique_gaps AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_left AS a LEFT JOIN fsm_unique_gaps AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_two_keys_left AS a JOIN fsm_unique_two_keys_right AS b ON a.a = b.a AND a.b = b.b FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
-    <query>SELECT count() FROM fsm_twice_left AS a JOIN fsm_twice_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
-    <query>SELECT count() FROM fsm_twice_left AS a JOIN fsm_unique_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT count() FROM fsm_one_two_left AS a JOIN fsm_one_two_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT count() FROM fsm_one_two_left AS a JOIN fsm_unique_right AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_left AS a JOIN fsm_unique_short_runs AS b ON a.k = b.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
     <query>SELECT count() FROM fsm_unique_const_left AS a JOIN fsm_unique_const_right AS b ON a.a = b.a AND a.b = b.b FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
 
@@ -58,6 +58,6 @@
     <drop_query>DROP TABLE IF EXISTS fsm_unique_two_keys_right</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_const_left</drop_query>
     <drop_query>DROP TABLE IF EXISTS fsm_unique_const_right</drop_query>
-    <drop_query>DROP TABLE IF EXISTS fsm_twice_left</drop_query>
-    <drop_query>DROP TABLE IF EXISTS fsm_twice_right</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fsm_one_two_left</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fsm_one_two_right</drop_query>
 </test>
