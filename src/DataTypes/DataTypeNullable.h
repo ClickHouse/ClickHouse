@@ -76,7 +76,10 @@ private:
 };
 
 
+/// `SimpleAggregateFunction(f, T)` becomes `Nullable(T)`, with the same nested column.
 DataTypePtr makeNullable(const DataTypePtr & type);
+/// `Nullable(type)` as a column declaration spells it: throws for a `SimpleAggregateFunction`.
+DataTypePtr makeDeclaredTypeNullable(const DataTypePtr & type);
 DataTypePtr makeNullableSafe(const DataTypePtr & type);
 DataTypePtr removeNullable(const DataTypePtr & type);
 /// Same as above, but does not copy the shared pointer.

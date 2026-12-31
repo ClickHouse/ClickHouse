@@ -250,6 +250,13 @@ DataTypePtr makeNullable(const DataTypePtr & type)
 {
     if (type->isNullable())
         return type;
+    return make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(type));
+}
+
+DataTypePtr makeDeclaredTypeNullable(const DataTypePtr & type)
+{
+    if (type->isNullable())
+        return type;
     return make_intrusive<DataTypeNullable>(type);
 }
 
@@ -285,7 +292,7 @@ DataTypePtr makeNullableOrLowCardinalityNullable(const DataTypePtr & type)
         return make_intrusive<DataTypeLowCardinality>(makeNullable(dictionary_type));
     }
 
-    return make_intrusive<DataTypeNullable>(type);
+    return makeNullable(type);
 }
 
 DataTypePtr makeNullableOrLowCardinalityNullableSafe(const DataTypePtr & type)

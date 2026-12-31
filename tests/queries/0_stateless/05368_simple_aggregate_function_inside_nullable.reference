@@ -12,12 +12,34 @@
 \N	Nullable(UInt64)
 40	Nullable(UInt64)
 40	SimpleAggregateFunction(sum, Nullable(UInt64))	40	SimpleAggregateFunction(sum, Nullable(UInt64))
-3	SimpleAggregateFunction(sum, UInt64)	010300000000000000
-0	SimpleAggregateFunction(sum, UInt64)	010000000000000000
-40	SimpleAggregateFunction(sum, UInt64)	0	SimpleAggregateFunction(sum, UInt64)
+3	SimpleAggregateFunction(sum, Nullable(UInt64))	010300000000000000
+\N	SimpleAggregateFunction(sum, Nullable(UInt64))	00
+40	Nullable(UInt64)	\N	Nullable(UInt64)
 1	Nullable(UInt64)
 40	\N
 1
+40	Nullable(UInt64)	\N	Nullable(UInt64)
+40	Nullable(UInt64)
+\N	Nullable(UInt64)
+40	Nullable(UInt64)	\N	Nullable(UInt64)
+40	Nullable(UInt64)
+\N	Nullable(UInt64)
+\N	Nullable(UInt64)	\N	Nullable(UInt64)
+true	Nullable(Bool)	true	Nullable(Bool)
+c	LowCardinality(String)
+0
+1
+1
+0	\N	SimpleAggregateFunction(min, Nullable(UInt64))
+1	3	SimpleAggregateFunction(min, Nullable(UInt64))
+\N	SimpleAggregateFunction(min, Nullable(UInt64))
+\N	SimpleAggregateFunction(min, Nullable(UInt64))
+\N	SimpleAggregateFunction(min, Nullable(UInt64))
+\N	SimpleAggregateFunction(min, Nullable(UInt64))
+5	\N	Nullable(UInt64)
+1	\N
+2	5
+2
 [0,0,1]	SimpleAggregateFunction(max, Int128)
 [0,0,1]	SimpleAggregateFunction(max, Int128)
 [1,2]	(1,'a')	{'a':1}	(2,'b')

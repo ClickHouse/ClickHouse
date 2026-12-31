@@ -35,11 +35,11 @@ private:
 
 public:
     AggregateFunctionOrFill(AggregateFunctionPtr nested_function_, const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionHelper<AggregateFunctionOrFill>{arguments, params, createResultType(nested_function_->getResultType())}
+        : IAggregateFunctionHelper<AggregateFunctionOrFill>{arguments, params, createResultType(nested_function_)}
         , nested_function{nested_function_}
         , size_of_data{nested_function->sizeOfData()}
         , inner_nullable{nested_function->getResultType()->isNullable()}
-        , result_is_nullable{createResultType(nested_function_->getResultType())->isNullable()}
+        , result_is_nullable{createResultType(nested_function_)->isNullable()}
     {
         // nothing
     }
@@ -338,25 +338,26 @@ public:
         readChar(place[size_of_data], buf);
     }
 
-    static DataTypePtr createResultType(const DataTypePtr & inner_type_)
+    static DataTypePtr createResultType(const AggregateFunctionPtr & nested_function_)
     {
+        const auto & inner_type = nested_function_->getResultType();
         if constexpr (UseNull)
         {
             // -OrNull
 
-            if (inner_type_->isNullable())
-                return inner_type_;
+            if (inner_type->isNullable())
+                return inner_type;
 
-            if (!inner_type_->canBeInsideNullable())
-                return inner_type_;
+            if (!inner_type->canBeInsideNullable())
+                return inner_type;
 
-            return make_intrusive<DataTypeNullable>(inner_type_);
+            return makeNullableResultType(nested_function_);
         }
         else
         {
             // -OrDefault
 
-            return inner_type_;
+            return inner_type;
         }
     }
 

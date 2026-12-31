@@ -2,6 +2,7 @@
 #include <Formats/FormatSettings.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionHelpers.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -272,7 +273,7 @@ public:
         if (cast_type == CastType::accurateOrNull && !canContainNull(*to))
         {
             validateNestedTypesForAccurateCastOrNull(to);
-            to = makeNullable(to);
+            to = makeNullable(removeSimpleAggregateFunction(to, from.type));
         }
 
         ColumnsWithTypeAndName arguments;
@@ -333,7 +334,7 @@ protected:
                 /// Reject types inside Tuple that cannot handle accurateOrNull's
                 /// ColumnNullable failure mechanism (e.g., Array, Map).
                 validateNestedTypesForAccurateCastOrNull(type);
-                return makeNullable(type);
+                return makeNullable(removeSimpleAggregateFunction(type, arguments.front().type));
             }
         }
 
@@ -343,7 +344,11 @@ protected:
         /// Nullable(LowCardinality(T)) is not a valid type, so a LowCardinality target
         /// carries NULL as LowCardinality(Nullable(T)) instead.
         if (keep_nullable && canContainNull(*arguments.front().type))
+        {
+            if (type->canBeInsideNullable())
+                type = removeSimpleAggregateFunction(type, arguments.front().type);
             return makeNullableOrLowCardinalityNullableSafe(type);
+        }
 
         return type;
     }

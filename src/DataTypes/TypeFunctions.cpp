@@ -1,6 +1,7 @@
 #include <DataTypes/FunctionSignature.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -754,7 +755,7 @@ public:
         if (type->lowCardinality())
             return Value(type);
         else
-            return Value(DataTypePtr(make_intrusive<DataTypeLowCardinality>(type)));
+            return Value(DataTypePtr(make_intrusive<DataTypeLowCardinality>(removeSimpleAggregateFunction(type))));
     }
 
     [[nodiscard]] std::string name() const override { return "LowCardinality"; }
