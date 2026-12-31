@@ -73,6 +73,13 @@ FROM (SELECT DISTINCT number % 4194304 AS k FROM numbers_mt(8388608))
 SETTINGS max_threads = 4, allow_parallel_distinct = 0
 "
 
+# With a `LIMIT`, a preliminary set can be released as well: the final `DISTINCT` still applies the limit.
+run_query limit "
+SELECT count() = 3000000, uniqExact(k) = 3000000
+FROM (SELECT DISTINCT number % 4194304 AS k FROM numbers_mt(8388608) LIMIT 3000000)
+SETTINGS max_threads = 4, allow_parallel_distinct = 0
+"
+
 # The final `DISTINCT` follows an expression sort and must restore arrival order after spilling.
 run_query ordered "
 SELECT count() = 1048576, sum(k) = 549755289600, groupArray(k) = arrayReverseSort(groupArray(k))
