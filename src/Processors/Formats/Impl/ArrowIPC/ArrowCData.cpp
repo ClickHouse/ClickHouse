@@ -444,7 +444,8 @@ void exportRecordBatchToC(
     const auto export_settings = exportSettings(settings);
     const auto schema = buildSchema(columnNames(columns.size()), types, export_settings);
 
-    RecordBatchEncoder encoder(export_settings);
+    /// The C data interface is in the byte order of the host.
+    RecordBatchEncoder encoder(export_settings, std::endian::native);
     auto batch = encoder.encode(columns, types, begin, end);
     if (batch.codec)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The Arrow record batch to export to the C data interface is compressed");
