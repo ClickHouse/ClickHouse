@@ -1111,8 +1111,9 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
             row_groups.push_back(i);
 
     /// Several buckets per reader, so that a reader that finishes early takes more: the buckets can take
-    /// very different times to read.
-    static constexpr size_t buckets_per_reader = 4;
+    /// very different times to read. More of them without a filter: the row groups of a contiguous bucket
+    /// are neighbours, whose sizes do not average out.
+    const size_t buckets_per_reader = has_filter ? 4 : 8;
     const size_t num_buckets = std::min(num_readers * buckets_per_reader, row_groups.size());
     if (num_buckets < 2)
         return {};
