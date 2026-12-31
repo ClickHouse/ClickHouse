@@ -489,6 +489,9 @@ public:
     /// Azure uses it the same way.
     bool is_loading_from_existing_metadata = false;
 
+    /// False when a stored definition is loaded without a user: evaluating the key would bypass the check of grants.
+    bool analyze_partition_key = true;
+
     /// Set by the storage when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`):
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;

@@ -157,7 +157,7 @@ namespace
         return std::make_unique<HiveStylePartitionStrategy>(
             key_description,
             header,
-            context,
+            /* belongs_to_table */false,
             "parquet",
             /* partition_columns_in_data_file */false,
             /* compression_method */"auto");
@@ -240,7 +240,7 @@ DeltaLakePartitionedSink::DeltaLakePartitionedSink(
             text_ast = makeASTFunction("toString", value_ast, make_intrusive<ASTLiteral>("UTC"));
         else
             text_ast = makeASTFunction("toString", value_ast);
-        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(text_ast));
+        partition_value_actions.push_back(partition_strategy->getPartitionExpressionActions(text_ast, context_));
 
         partition_column_nullable.push_back(schema_column->type->isNullable());
     }

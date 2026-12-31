@@ -1,0 +1,33 @@
+constant key
+ACCESS_DENIED
+constant key, no columns
+ACCESS_DENIED
+constant key, hive
+ACCESS_DENIED
+key of a column
+ACCESS_DENIED
+full ATTACH
+ACCESS_DENIED
+Iceberg sorting key
+ACCESS_DENIED
+branch
+ACCESS_DENIED
+unqualified name
+ACCESS_DENIED
+ACCESS_DENIED
+tables created without the grant
+0
+with the grant
+column_canary_1.csv	1
+column_canary_2.csv	2
+key that depends on the user
+ACCESS_DENIED
+unqualified name on INSERT
+ACCESS_DENIED
+temporary table on INSERT
+ACCESS_DENIED
+INSERT without the grant
+ACCESS_DENIED
+ATTACH without the grant
+ACCESS_DENIED
+1

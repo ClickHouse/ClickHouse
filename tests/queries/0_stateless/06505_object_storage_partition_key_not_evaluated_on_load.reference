@@ -1,0 +1,18 @@
+columns of the keys
+t_columns	id
+t_columns	s
+t_hive	id
+t_hive	s
+columns of the keys after the load
+t_columns	id
+t_columns	s
+t_hive	id
+t_hive	s
+insert without the grant after the load
+ACCESS_DENIED
+insert after the load
+key_7.csv	1
+error_7.csv	1
+columns_(1,\'a\').csv	3	A	10
+3	A	10
+id=3/s=A

@@ -581,7 +581,9 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
         getRawPath().hasPartitionWildcard(),
         partition_columns_in_data_file,
         compression_method,
-        /* format_may_be_unresolved */ may_keep_format_unresolved && !columns.empty());
+        analyze_partition_key,
+        /* format_may_be_unresolved */ may_keep_format_unresolved && !columns.empty(),
+        belongs_to_table);
 
     if (partition_strategy)
     {

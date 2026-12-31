@@ -32,7 +32,7 @@ PartitionedSink::PartitionedSink(
     , partition_strategy(partition_strategy_)
     , context(context_)
     , source_header(source_header_)
-    , partition_key_actions(partition_strategy->getPartitionKeyActions())
+    , partition_key_actions(partition_strategy->getPartitionKeyActions(context_))
 {
 }
 

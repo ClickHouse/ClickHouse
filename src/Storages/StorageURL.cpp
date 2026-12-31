@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Storages/PartitionedSink.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Storages/getContextToAnalyzeKeyOfUser.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/HivePartitioningUtils.h>
@@ -3916,14 +3917,16 @@ void registerStorageURL(StorageFactory & factory)
             /// load pre-existing `{_partition_id}` tables as wildcard (see `initPartitionStrategy`).
             configuration->is_create_query = args.mode == LoadingStrictnessLevel::CREATE;
 
-            ContextMutablePtr context_copy = Context::createCopy(args.getContext());
-            Settings settings_copy = args.getLocalContext()->getSettingsCopy();
-            context_copy->setSettings(settings_copy);
+            configuration->belongs_to_table = true;
+            configuration->analyze_partition_key = isFreshDefinition(args.mode) || context->getUserID().has_value();
+
+            auto storage_context = Context::createCopy(getContextToAnalyzeKeyOfUser(args.getContext(), context));
+            storage_context->setSettings(context->getSettingsRef());
 
             return std::make_shared<StorageObjectStorage>(
                 configuration,
                 configuration->createObjectStorage(context, /* is_readonly */ args.mode != LoadingStrictnessLevel::CREATE, std::nullopt),
-                context_copy,
+                storage_context,
                 args.table_id,
                 args.columns,
                 args.constraints,

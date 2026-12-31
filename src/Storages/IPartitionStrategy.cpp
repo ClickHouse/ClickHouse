@@ -12,11 +12,21 @@
 #include <Poco/String.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/extractKeyExpressionList.h>
+#include <Storages/getContextToAnalyzeKeyOfUser.h>
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -26,8 +36,6 @@ extern const int BAD_ARGUMENTS;
 
 namespace
 {
-    using PartitionExpressionActionsAndColumnName = IPartitionStrategy::PartitionExpressionActionsAndColumnName;
-
     /// Builds AST for hive partition path format
     ///  `partition_column_1=toString(partition_value_expr_1)/ ... /partition_column_N=toString(partition_value_expr_N)/`
     /// for given partition columns list and a partition by AST.
@@ -102,27 +110,43 @@ namespace
         return makeASTFunction("toString", std::move(arguments));
     }
 
-    template <typename BuildAST>
-    PartitionExpressionActionsAndColumnName getCachedOrBuildActions(
-        const std::optional<PartitionExpressionActionsAndColumnName> & cached_result,
-        const IPartitionStrategy & partition_strategy,
-        BuildAST && build_ast)
+    KeyDescription describePartitionKeyWithoutAnalysis(const ASTPtr & partition_by, const ColumnsDescription & columns)
     {
-        /// The cache write happens in the cacheDeterministicActions function, which is called from the constructor of the partition strategy.
-        /// If the actions are not deterministic, it will not be cached.
-        if (cached_result)
-            return *cached_result;
+        KeyDescription result;
+        result.definition_ast = partition_by;
+        result.expression_list_ast = extractKeyExpressionList(partition_by);
+        checkExpressionDoesntContainSubqueries(*result.expression_list_ast);
+        checkExpressionDoesntContainMatchers(*result.expression_list_ast);
 
-        auto expression_ast = build_ast();
-        return partition_strategy.getPartitionExpressionActions(expression_ast);
+        for (const auto & element : result.expression_list_ast->children)
+        {
+            result.column_names.push_back(element->getColumnName());
+            if (const auto column = columns.tryGetColumn(GetColumnsOptions::All, element->getAliasOrColumnName()))
+            {
+                result.sample_block.insert({column->type, column->name});
+                result.data_types.push_back(column->type);
+            }
+        }
+
+        IdentifierNameSet identifiers;
+        result.expression_list_ast->collectIdentifierNames(identifiers);
+
+        NamesAndTypesList required_columns;
+        for (const auto & identifier : identifiers)
+            if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier))
+                required_columns.push_back(*column);
+        result.expression = std::make_shared<ExpressionActions>(ActionsDAG(required_columns), ExpressionActionsSettings{});
+
+        return result;
     }
 
-    void cacheDeterministicActions(
-        std::optional<PartitionExpressionActionsAndColumnName> & cached_result,
-        const PartitionExpressionActionsAndColumnName & actions_with_column)
+    KeyDescription describePartitionKey(
+        const ASTPtr & partition_by, const Block & sample_block, const ContextPtr & context, bool analyze_partition_key)
     {
-        if (!actions_with_column.actions->getActionsDAG().hasNonDeterministic())
-            cached_result = actions_with_column;
+        const auto columns = ColumnsDescription::fromNamesAndTypes(sample_block.getNamesAndTypes());
+        if (analyze_partition_key)
+            return KeyDescription::getKeyFromAST(partition_by, columns, {}, context);
+        return describePartitionKeyWithoutAnalysis(partition_by, columns);
     }
 
     std::shared_ptr<IPartitionStrategy> createHivePartitionStrategy(
@@ -134,7 +158,9 @@ namespace
         bool contains_partition_wildcard,
         bool partition_columns_in_data_file,
         const std::string & compression_method,
-        bool format_may_be_unresolved)
+        bool analyze_partition_key,
+        bool format_may_be_unresolved,
+        bool belongs_to_table)
     {
         if (!partition_by)
         {
@@ -156,22 +182,26 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "File format can't be empty for hive style partitioning");
         }
 
-        const auto partition_key_description = KeyDescription::getKeyFromAST(partition_by, ColumnsDescription::fromNamesAndTypes(sample_block.getNamesAndTypes()), {}, context);
+        const auto partition_key_description = describePartitionKey(partition_by, sample_block, context, analyze_partition_key);
 
-        for (const auto & partition_expression_column : partition_key_description.sample_block)
+        for (const auto & element : partition_key_description.expression_list_ast->children)
         {
-            if (!sample_block.has(partition_expression_column.name))
+            const auto name = element->getAliasOrColumnName();
+            if (!sample_block.has(name))
             {
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
                     "Hive partitioning expects that the partition by expression columns are a part of the storage columns, could not find '{}' in storage",
-                    partition_expression_column.name);
+                    name);
             }
+        }
 
+        for (const auto & partition_expression_column : partition_key_description.sample_block)
+        {
             const auto & type = partition_expression_column.type;
             const bool is_type_supported = isInteger(type) || isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || isStringOrFixedString(type);
 
-            if (!is_type_supported)
+            if (analyze_partition_key && !is_type_supported)
             {
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -183,7 +213,7 @@ namespace
         return std::make_shared<HiveStylePartitionStrategy>(
             partition_key_description,
             sample_block,
-            context,
+            belongs_to_table,
             file_format,
             partition_columns_in_data_file,
             compression_method);
@@ -194,7 +224,9 @@ namespace
         const Block & sample_block,
         ContextPtr context,
         bool contains_partition_wildcard,
-        bool partition_columns_in_data_file)
+        bool partition_columns_in_data_file,
+        bool analyze_partition_key,
+        bool belongs_to_table)
     {
         if (!partition_by)
         {
@@ -214,14 +246,33 @@ namespace
         }
 
         return std::make_shared<WildcardPartitionStrategy>(
-            KeyDescription::getKeyFromAST(partition_by, ColumnsDescription::fromNamesAndTypes(sample_block.getNamesAndTypes()), {}, context),
+            describePartitionKey(partition_by, sample_block, context, analyze_partition_key),
             sample_block,
-            context);
+            belongs_to_table);
+    }
+
+    ContextPtr getContextForTableKey(const ContextPtr & context)
+    {
+        const auto global_context = context->getGlobalContext();
+        auto key_context = Context::createCopy(getContextToAnalyzeKeyOfUser(global_context, context));
+        key_context->setCurrentQueryId(context->getCurrentQueryId());
+        key_context->setSetting("session_timezone", global_context->getSettingsRef()[Setting::session_timezone].value);
+        return key_context;
+    }
+
+    ThreadGroupPtr createThreadGroupForKey(const ContextPtr & key_context)
+    {
+        const auto query_context = CurrentThread::tryGetQueryContext();
+        if (!query_context
+            || query_context->getSettingsRef()[Setting::session_timezone].value
+                == key_context->getSettingsRef()[Setting::session_timezone].value)
+            return nullptr;
+        return ThreadGroup::createWithQueryContext(key_context, CurrentThread::getGroup());
     }
 }
 
-IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
-: partition_key_description(partition_key_description_), sample_block(sample_block_), context(context_)
+IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_)
+: partition_key_description(partition_key_description_), sample_block(sample_block_), belongs_to_table(belongs_to_table_)
 {
 }
 
@@ -236,13 +287,17 @@ const KeyDescription & IPartitionStrategy::getPartitionKeyDescription() const
 }
 
 IPartitionStrategy::PartitionExpressionActionsAndColumnName
-IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
+IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast, const ContextPtr & context) const
 {
-    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), context);
+    const auto key_context = belongs_to_table ? getContextForTableKey(context) : context;
+    ThreadGroupSwitcher switcher(createThreadGroupForKey(key_context), ThreadName::UNKNOWN, /* allow_existing_group */ true);
+
+    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), key_context);
 
     PartitionExpressionActionsAndColumnName result;
+    result.context = key_context;
     result.actions = std::make_shared<ExpressionActions>(
-        std::move(actions_dag), ExpressionActionsSettings(context), false);
+        std::move(actions_dag), ExpressionActionsSettings(key_context), false);
     result.column_name = expression_ast->getColumnName();
 
     return result;
@@ -251,6 +306,9 @@ IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
 ColumnPtr IPartitionStrategy::computePartitionKey(
     const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const
 {
+    ThreadGroupSwitcher switcher(
+        createThreadGroupForKey(partition_key_actions.context), ThreadName::UNKNOWN, /* allow_existing_group */ true);
+
     Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
     block_with_partition_by_expr.setColumns(chunk.getColumns());
     partition_key_actions.actions->execute(block_with_partition_by_expr);
@@ -267,7 +325,9 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                                                                  bool contains_partition_wildcard,
                                                                  bool partition_columns_in_data_file,
                                                                  const std::string & compression_method,
-                                                                 bool format_may_be_unresolved)
+                                                                 bool analyze_partition_key,
+                                                                 bool format_may_be_unresolved,
+                                                                 bool belongs_to_table)
 {
     Block block;
     for (const auto & partition_column : partition_columns)
@@ -283,7 +343,9 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                 block,
                 context,
                 contains_partition_wildcard,
-                partition_columns_in_data_file);
+                partition_columns_in_data_file,
+                analyze_partition_key,
+                belongs_to_table);
         case StrategyType::HIVE:
             return createHivePartitionStrategy(
                 partition_by,
@@ -294,7 +356,9 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
                 contains_partition_wildcard,
                 partition_columns_in_data_file,
                 compression_method,
-                format_may_be_unresolved);
+                analyze_partition_key,
+                format_may_be_unresolved,
+                belongs_to_table);
         case StrategyType::NONE:
         {
             if (!partition_columns_in_data_file && strategy == PartitionStrategyFactory::StrategyType::NONE)
@@ -309,22 +373,15 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
     }
 }
 
-WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
-    : IPartitionStrategy(partition_key_description_, sample_block_, context_)
+WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_)
+    : IPartitionStrategy(partition_key_description_, sample_block_, belongs_to_table_)
 {
-    auto actions_with_column = getCachedOrBuildActions(
-        cached_result,
-        *this,
-        [&] { return buildToStringPartitionAST(partition_key_description.definition_ast); });
-    cacheDeterministicActions(cached_result, actions_with_column);
 }
 
-IPartitionStrategy::PartitionExpressionActionsAndColumnName WildcardPartitionStrategy::getPartitionKeyActions() const
+IPartitionStrategy::PartitionExpressionActionsAndColumnName WildcardPartitionStrategy::getPartitionKeyActions(const ContextPtr & context) const
 {
-    return getCachedOrBuildActions(
-        cached_result,
-        *this,
-        [&] { return buildToStringPartitionAST(partition_key_description.definition_ast); });
+    auto expression_ast = buildToStringPartitionAST(partition_key_description.definition_ast->clone());
+    return getPartitionExpressionActions(expression_ast, context);
 }
 
 std::string WildcardPartitionStrategy::getPathForRead(
@@ -343,11 +400,11 @@ std::string WildcardPartitionStrategy::getPathForWrite(
 HiveStylePartitionStrategy::HiveStylePartitionStrategy(
     const KeyDescription & partition_key_description_,
     const Block & sample_block_,
-    ContextPtr context_,
+    bool belongs_to_table_,
     const std::string & file_format_,
     bool partition_columns_in_data_file_,
     const std::string & compression_method_)
-    : IPartitionStrategy(partition_key_description_, sample_block_, context_),
+    : IPartitionStrategy(partition_key_description_, sample_block_, belongs_to_table_),
     file_format(file_format_),
     partition_columns_in_data_file(partition_columns_in_data_file_),
     compression_method(compression_method_)
@@ -359,12 +416,6 @@ HiveStylePartitionStrategy::HiveStylePartitionStrategy(
     }
 
     block_without_partition_columns = buildBlockWithoutPartitionColumns(sample_block, partition_columns_name_set);
-
-    auto actions_with_column = getCachedOrBuildActions(
-        cached_result,
-        *this,
-        [&] { return buildHivePartitionAST(partition_key_description.definition_ast, getPartitionColumns()); });
-    cacheDeterministicActions(cached_result, actions_with_column);
 }
 
 std::string HiveStylePartitionStrategy::getPathForRead(const std::string & prefix)
@@ -453,12 +504,10 @@ std::string HiveStylePartitionStrategy::getPathForWrite(
     return path;
 }
 
-IPartitionStrategy::PartitionExpressionActionsAndColumnName HiveStylePartitionStrategy::getPartitionKeyActions() const
+IPartitionStrategy::PartitionExpressionActionsAndColumnName HiveStylePartitionStrategy::getPartitionKeyActions(const ContextPtr & context) const
 {
-    return getCachedOrBuildActions(
-        cached_result,
-        *this,
-        [&] { return buildHivePartitionAST(partition_key_description.definition_ast, getPartitionColumns()); });
+    auto expression_ast = buildHivePartitionAST(partition_key_description.definition_ast->clone(), getPartitionColumns());
+    return getPartitionExpressionActions(expression_ast, context);
 }
 
 ColumnRawPtrs HiveStylePartitionStrategy::getFormatChunkColumns(const Chunk & chunk)

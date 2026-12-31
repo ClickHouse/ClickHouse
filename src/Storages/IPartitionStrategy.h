@@ -19,17 +19,20 @@ struct IPartitionStrategy
 {
     struct PartitionExpressionActionsAndColumnName
     {
+        /// Keeps alive the context of the analysis: the resolver of a function that is built during execution,
+        /// e.g. for a `Dynamic` argument, holds only a weak reference to it.
+        ContextPtr context;
         ExpressionActionsPtr actions;
         std::string column_name;
     };
 
-    IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_);
 
     virtual ~IPartitionStrategy() = default;
 
-    /// Rebuilt on every call if non-deterministic. A sink calls it once and reuses the result for all its chunks,
+    /// Built on every call. A sink calls it once and reuses the result for all its chunks,
     /// so a stateful function keeps its state across the chunks of one INSERT.
-    [[nodiscard]] virtual PartitionExpressionActionsAndColumnName getPartitionKeyActions() const = 0;
+    [[nodiscard]] virtual PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const = 0;
 
     [[nodiscard]] ColumnPtr computePartitionKey(const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const;
 
@@ -53,14 +56,12 @@ struct IPartitionStrategy
     [[nodiscard]] NamesAndTypesList getPartitionColumns() const;
     [[nodiscard]] const KeyDescription & getPartitionKeyDescription() const;
 
-    PartitionExpressionActionsAndColumnName getPartitionExpressionActions(ASTPtr & expression_ast) const;
+    PartitionExpressionActionsAndColumnName getPartitionExpressionActions(ASTPtr & expression_ast, const ContextPtr & context) const;
 
 protected:
     const KeyDescription partition_key_description;
     const Block sample_block;
-    ContextPtr context;
-
-    std::optional<PartitionExpressionActionsAndColumnName> cached_result;
+    const bool belongs_to_table;
 };
 
 /*
@@ -87,8 +88,10 @@ struct PartitionStrategyFactory
         bool partition_columns_in_data_file,
         /// Only used by the `hive` strategy, to make the read glob match compressed files as well.
         const std::string & compression_method = "auto",
+        bool analyze_partition_key = true,
         /// Whether the `hive` strategy accepts the format `auto`: only for a stored definition.
-        bool format_may_be_unresolved = false);
+        bool format_may_be_unresolved = false,
+        bool belongs_to_table = false);
 };
 
 /*
@@ -98,9 +101,9 @@ struct PartitionStrategyFactory
  */
 struct WildcardPartitionStrategy : IPartitionStrategy
 {
-    WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_);
+    WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, bool belongs_to_table_);
 
-    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
+    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const override;
     std::string getPathForRead(const std::string & prefix) override;
     std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) override;
 };
@@ -115,12 +118,12 @@ struct HiveStylePartitionStrategy : IPartitionStrategy
     HiveStylePartitionStrategy(
         const KeyDescription & partition_key_description_,
         const Block & sample_block_,
-        ContextPtr context_,
+        bool belongs_to_table_,
         const std::string & file_format_,
         bool partition_columns_in_data_file_,
         const std::string & compression_method_);
 
-    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions() const override;
+    [[nodiscard]] PartitionExpressionActionsAndColumnName getPartitionKeyActions(const ContextPtr & context) const override;
     std::string getPathForRead(const std::string & prefix) override;
     std::string getPathForWrite(const std::string & prefix, const std::string & partition_key) override;
 
