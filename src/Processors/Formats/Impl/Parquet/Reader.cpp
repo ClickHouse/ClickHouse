@@ -4204,6 +4204,14 @@ void Reader::decodeOffsetIndex(ColumnChunk & column, const PrimitiveColumnInfo &
 bool Reader::pagesWithoutRowsAreEmpty(const ColumnChunk & column)
 {
     const auto & locations = column.offset_index.page_locations;
+
+    /// The data pages may already be in memory, e.g. read with the footer of a small file. Then the headers are
+    /// taken from there, otherwise each is read separately rather than fetching the whole column chunk for them.
+    std::optional<std::span<const char>> chunk;
+    const Int64 chunk_begin = column.meta->meta_data.data_page_offset;
+    if (column.data_pages_prefetch && chunk_begin >= 0)
+        chunk = prefetcher.getRangeDataIfReady(column.data_pages_prefetch);
+
     PaddedPODArray<char> buf;
     /// The last page has rows, as validated in `decodeOffsetIndex`.
     for (size_t i = 0; i + 1 < locations.size(); ++i)
@@ -4213,12 +4221,25 @@ bool Reader::pagesWithoutRowsAreEmpty(const ColumnChunk & column)
             continue;
 
         /// A page without values is little more than its header.
-        buf.resize(std::min(size_t(loc.compressed_page_size), size_t(4096)));
-        prefetcher.readSync(buf.data(), buf.size(), size_t(loc.offset));
+        size_t header_bytes = std::min(size_t(loc.compressed_page_size), size_t(4096));
+        const char * header_data = nullptr;
+        /// `decodeOffsetIndex` validated `loc.offset >= data_page_offset`.
+        if (chunk && size_t(loc.offset - chunk_begin) < chunk->size())
+        {
+            size_t offset_in_chunk = size_t(loc.offset - chunk_begin);
+            header_bytes = std::min(header_bytes, chunk->size() - offset_in_chunk);
+            header_data = chunk->data() + offset_in_chunk;
+        }
+        else
+        {
+            buf.resize(header_bytes);
+            prefetcher.readSync(buf.data(), buf.size(), size_t(loc.offset));
+            header_data = buf.data();
+        }
         parq::PageHeader header;
         try
         {
-            decodePageHeader(header, buf.data(), buf.size());
+            decodePageHeader(header, header_data, header_bytes);
         }
         catch (const Exception & e)
         {

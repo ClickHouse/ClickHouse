@@ -854,15 +854,32 @@ std::span<const char> Prefetcher::getRangeData(const PrefetchHandle & request)
         rethrowException(task);
     chassert(s == Task::State::Done);
 
+    /// The same range can be requested many times (e.g. once per page), count it once.
+    if (!req->data_used.load(std::memory_order_relaxed) && !req->data_used.exchange(true, std::memory_order_relaxed))
+        ProfileEvents::increment(ProfileEvents::ParquetPrefetcherUsedBytes, req->length);
+
+    return getDataOfDoneTask(req, task);
+}
+
+std::optional<std::span<const char>> Prefetcher::getRangeDataIfReady(const PrefetchHandle & request)
+{
+    RequestState * req = request.request;
+    /// `task` is assigned before the state becomes `HasTask`, and `buf` before the task becomes `Done`.
+    if (req->state.load(std::memory_order_acquire) != RequestState::State::HasTask)
+        return std::nullopt;
+    Task * task = req->task;
+    if (task->state.load(std::memory_order_acquire) != Task::State::Done)
+        return std::nullopt;
+    return getDataOfDoneTask(req, task);
+}
+
+std::span<const char> Prefetcher::getDataOfDoneTask(const RequestState * req, const Task * task)
+{
     /// Both `buf` and `cached_region` below cover at least [task->offset, task->offset + task->length).
     /// Checked instead of asserted: handing out a span past the end would be a segfault in release builds.
     if (req->task_offset > task->length || req->length > task->length - req->task_offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Prefetched range [{}, {}) is outside its read task [{}, {})",
             task->offset + req->task_offset, task->offset + req->task_offset + req->length, task->offset, task->offset + task->length);
-
-    /// The same range can be requested many times (e.g. once per page), count it once.
-    if (!req->data_used.load(std::memory_order_relaxed) && !req->data_used.exchange(true, std::memory_order_relaxed))
-        ProfileEvents::increment(ProfileEvents::ParquetPrefetcherUsedBytes, req->length);
 
     if (task->cached_region.has_value())
     {
