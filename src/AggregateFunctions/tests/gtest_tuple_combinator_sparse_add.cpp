@@ -39,8 +39,8 @@ TEST(AggregateFunctionTupleCombinator, AddOverSparseElements)
 
     ColumnPtr tuple = ColumnTuple::create(Columns{sparse_element, std::move(dense_element)});
 
-    DataTypes arguments{DB::make_intrusive<DataTypeTuple>(
-        DataTypes{DB::make_intrusive<DataTypeInt64>(), DB::make_intrusive<DataTypeFloat64>()})};
+    DataTypes arguments{std::make_shared<DataTypeTuple>(
+        DataTypes{std::make_shared<DataTypeInt64>(), std::make_shared<DataTypeFloat64>()})};
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function
         = AggregateFunctionFactory::instance().get("sumTuple", NullsAction::EMPTY, arguments, {}, properties);
@@ -88,8 +88,8 @@ TEST(AggregateFunctionTupleCombinator, AddOverSparseElementsWithMultipleTuples)
     ColumnPtr weights_tuple = ColumnTuple::create(Columns{std::move(weights)});
 
     DataTypes arguments{
-        DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeFloat64>()}),
-        DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeFloat64>()})};
+        std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeFloat64>()}),
+        std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeFloat64>()})};
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function
         = AggregateFunctionFactory::instance().get("avgWeightedTuple", NullsAction::EMPTY, arguments, {}, properties);
@@ -133,8 +133,8 @@ TEST(AggregateFunctionTupleCombinator, AddOverDenseElementsWithMultipleTuples)
     ColumnPtr weights_tuple = ColumnTuple::create(Columns{std::move(weights)});
 
     DataTypes arguments{
-        DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeFloat64>()}),
-        DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeFloat64>()})};
+        std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeFloat64>()}),
+        std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeFloat64>()})};
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function
         = AggregateFunctionFactory::instance().get("avgWeightedTuple", NullsAction::EMPTY, arguments, {}, properties);

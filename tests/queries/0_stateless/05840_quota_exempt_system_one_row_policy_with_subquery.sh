@@ -34,12 +34,12 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${T} (x UInt64) ENGINE = MergeTree ORDER B
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${T} SELECT number FROM numbers(100)"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${T} TO ${U}"
 ${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${F} AS (v) -> v IN (SELECT x FROM ${T})"
-${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000, SelectedRows = 1000000000 TO ${U}"
+${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX queries = 1000, read_rows = 1000000000 TO ${U}"
 
-usage() { ${CLICKHOUSE_CLIENT} -q "SELECT queries, profile_events['SelectedRows'] FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
+usage() { ${CLICKHOUSE_CLIENT} -q "SELECT queries, read_rows FROM system.quotas_usage WHERE quota_name = '${Q}'"; }
 read -r prev_queries prev_rows <<< "$(usage)"
 
-# Prints whether the query was charged to `queries` and to the quota over `SelectedRows`.
+# Prints whether the query was charged to `queries` and to the quota over `read_rows`.
 check()
 {
     ${CLICKHOUSE_CLIENT} --user "${U}" -q "$2" > /dev/null

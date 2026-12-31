@@ -20,7 +20,7 @@ const ActionsDAG::Node & addFunction(ActionsDAG & dag, const String & function, 
 ActionsDAG makeChain(size_t levels, const String & input = "x")
 {
     ActionsDAG dag;
-    const auto * node = &dag.addInput(input, DB::make_intrusive<DataTypeUInt64>());
+    const auto * node = &dag.addInput(input, std::make_shared<DataTypeUInt64>());
     for (size_t i = 0; i < levels; ++i)
         node = &addFunction(dag, "plus", {node, node}, "a" + std::to_string(i));
     dag.getOutputs() = {node};
@@ -51,7 +51,7 @@ TEST(ActionsDAGHash, SharedNodesHashedOnce)
 TEST(ActionsDAGHash, StructureNotSharing)
 {
     tryRegisterFunctions();
-    const auto type = DB::make_intrusive<DataTypeUInt64>();
+    const auto type = std::make_shared<DataTypeUInt64>();
 
     ActionsDAG shared;
     const auto & x = shared.addInput("x", type);

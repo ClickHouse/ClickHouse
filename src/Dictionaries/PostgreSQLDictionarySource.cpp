@@ -42,7 +42,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-[[clang::no_destroy]] static const ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> dictionary_allowed_keys = {
+static const ValidateKeysMultiset<ExternalDatabaseEqualKeysSet> dictionary_allowed_keys = {
     "host", "port", "user", "password", "db", "database", "table", "schema", "background_reconnect",
     "update_field", "update_lag", "invalidate_query", "query", "where", "name", "priority",
     "sslmode", "sslrootcert", "sslcert", "sslkey", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"};
@@ -97,7 +97,7 @@ PostgreSQLDictionarySource::PostgreSQLDictionarySource(
     : dict_struct(dict_struct_)
     , configuration(configuration_)
     , pool(std::move(pool_))
-    , sample_block(std::move(sample_block_))
+    , sample_block(sample_block_)
     , log(getLogger("PostgreSQLDictionarySource"))
     , query_builder(makeExternalQueryBuilder(dict_struct, configuration.schema, configuration.table, configuration.query, configuration.where))
     , load_all_query(query_builder.composeLoadAllQuery())
@@ -207,7 +207,7 @@ std::string PostgreSQLDictionarySource::doInvalidateQuery(const std::string & re
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
 
     QueryPipeline pipeline(std::make_unique<PostgreSQLSource<>>(pool->get(), request, std::make_shared<const Block>(std::move(invalidate_sample_block)), 1));
     return readInvalidateQuery(pipeline);
@@ -278,7 +278,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                                  Block & sample_block,
                                  ContextPtr context,
                                  const std::string & /* default_database */,
-                                 bool created_from_ddl) -> DictionarySourcePtr
+                                 [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr
     {
 #if USE_LIBPQXX
         const auto settings_config_prefix = config_prefix + ".postgresql";
@@ -415,7 +415,11 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 
         return std::make_unique<PostgreSQLDictionarySource>(dict_struct, dictionary_configuration.value(), pool, std::make_shared<const Block>(sample_block));
 #else
-        UNUSED(dict_struct, config, config_prefix, sample_block, context, created_from_ddl);
+        (void)dict_struct;
+        (void)config;
+        (void)config_prefix;
+        (void)sample_block;
+        (void)context;
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `postgresql` is disabled because ClickHouse was built without postgresql support.");
 #endif

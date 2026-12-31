@@ -5,6 +5,7 @@
 #include <Client/JWTProvider.h>
 #include <Poco/Timestamp.h>
 #include <string>
+#include <iosfwd>
 #include <map>
 
 namespace DB
@@ -17,14 +18,14 @@ public:
     CloudJWTProvider(
         JWTProviderOptions options,
         std::string host,
-        WriteBuffer & out,
-        WriteBuffer & err);
+        std::ostream & out,
+        std::ostream & err);
 
     std::string getJWT() override;
 
 private:
-    [[nodiscard]] std::string getAudience() const override;
-    [[nodiscard]] bool preferCompleteVerificationURI() const override;
+    std::string getAudience() const override;
+    bool preferCompleteVerificationURI() const override;
 
     struct AuthEndpoints
     {

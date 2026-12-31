@@ -12,8 +12,6 @@
 
 #include <Core/Settings.h>
 
-#include <DataTypes/DataTypeNullable.h>
-
 #include <Storages/IStorage.h>
 
 #include <Functions/FunctionFactory.h>
@@ -87,9 +85,7 @@ bool checkIfGroupAlwaysTrueFullMatch(const Analyzer::CNF::OrGroup & group, const
             {
                 if (match(constraint_atoms[i], atom) == MatchState::FULL_MATCH)
                 {
-                    const size_t group_id = (*constraint_atom_ids)[i].group_id;
-                    --found[group_id];
-                    if (found[group_id] == 0)
+                    if ((--found[(*constraint_atom_ids)[i].group_id]) == 0)
                         return true;
                 }
             }
@@ -128,9 +124,10 @@ bool checkIfGroupAlwaysTrueAtoms(const Analyzer::CNF::OrGroup & group)
     {
         auto negated(atom);
         negated.negative = !atom.negative;
-        /// `A OR NOT A` is NULL, not true, when `A` is NULL.
-        if (group.contains(negated) && !canContainNull(*atom.node_with_hash.node->getResultType()))
+        if (group.contains(negated))
+        {
             return true;
+        }
     }
     return false;
 }
@@ -140,12 +137,10 @@ bool checkIfAtomAlwaysFalseFullMatch(const Analyzer::CNFAtomicFormula & atom, co
     const auto constraint_atom_ids = query_tree_constraints.getAtomIds(atom.node_with_hash);
     if (constraint_atom_ids)
     {
-        const auto & constraints_data = query_tree_constraints.getConstraintData();
-        for (const auto & id : *constraint_atom_ids)
+        for (const auto & constraint_atom : query_tree_constraints.getAtomsById(*constraint_atom_ids))
         {
-            /// Only a single-atom group holds its atom for every row, a row can satisfy a wider group through another atom.
-            const auto & group = constraints_data[id.group_id];
-            if (group.size() == 1 && match(group[id.atom_id], atom) == MatchState::PARTIAL_MATCH)
+            const auto match_result = match(constraint_atom, atom);
+            if (match_result == MatchState::PARTIAL_MATCH)
                 return true;
         }
     }

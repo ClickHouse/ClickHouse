@@ -1,7 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
 #include <Storages/MergeTree/MarkRange.h>
-#include <Common/AbslNodeHashMap.h>
+#include <absl/container/node_hash_map.h>
 
 namespace DB
 {
@@ -17,11 +17,11 @@ public:
 
     void optimize();
     void addPart(const DataPartPtr & original_part, const PatchPartsForReader & patch_parts, const MarkRanges & original_ranges);
-    [[nodiscard]] std::vector<MarkRanges> getRanges(const DataPartPtr & original_part, const PatchPartsForReader & patch_parts, const MarkRanges & ranges) const;
-    [[nodiscard]] const std::unordered_map<String, MarkRanges> & getRanges() const { return ranges_by_name; }
+    std::vector<MarkRanges> getRanges(const DataPartPtr & original_part, const PatchPartsForReader & patch_parts, const MarkRanges & ranges) const;
+    const std::unordered_map<String, MarkRanges> & getRanges() const { return ranges_by_name; }
 
 private:
-    [[nodiscard]] MarkRanges getIntersectingRanges(const String & patch_name, const MarkRanges & ranges) const;
+    MarkRanges getIntersectingRanges(const String & patch_name, const MarkRanges & ranges) const;
 
     size_t max_granules_in_range;
     std::unordered_map<String, MarkRanges> ranges_by_name;
@@ -41,7 +41,7 @@ struct PatchStats
 
 using MinMaxStats = std::vector<MinMaxStat>;
 using MaybeMinMaxStats = std::optional<MinMaxStats>;
-using PatchStatsMap = AbslNodeHashMap<MarkRange, PatchStats, MarkRangeHash>;
+using PatchStatsMap = absl::node_hash_map<MarkRange, PatchStats, MarkRangeHash>;
 
 MaybeMinMaxStats getPatchMinMaxStats(const DataPartPtr & patch_part, const MarkRanges & ranges, const String & column_name, const MergeTreeReaderSettings & settings);
 MarkRanges filterPatchRanges(const MarkRanges & ranges, const PatchStatsMap & patch_stats, const PatchStats & result_stats);

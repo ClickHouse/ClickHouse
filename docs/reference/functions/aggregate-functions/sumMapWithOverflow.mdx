@@ -3,6 +3,7 @@ description: 'Totals a `value` array according to the keys specified in the `key
   array. Returns a tuple of two arrays: keys in sorted order, and values summed for
   the corresponding keys. Differs from the sumMap function in that it does summation
   with overflow.'
+slug: /sql-reference/aggregate-functions/reference/summapwithoverflow
 title: 'sumMapWithOverflow'
 doc_type: 'reference'
 ---
@@ -63,8 +64,7 @@ SELECT
     toTypeName(sumMap(statusMap.status, statusMap.requests)),
     toTypeName(sumMapWithOverflow(statusMap.status, statusMap.requests))
 FROM sum_map
-GROUP BY timeslot
-ORDER BY timeslot;
+GROUP BY timeslot;
 ```
 
 ```response title=Response
@@ -82,8 +82,7 @@ SELECT
     toTypeName(sumMap(statusMapTuple)),
     toTypeName(sumMapWithOverflow(statusMapTuple))
 FROM sum_map
-GROUP BY timeslot
-ORDER BY timeslot;
+GROUP BY timeslot;
 ```
 
 ```response title=Response

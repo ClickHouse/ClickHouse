@@ -69,7 +69,7 @@ static std::pair<DataTypePtr, DataTypeCustomDescPtr> create(const ASTPtr & argum
         nested_names.push_back(name_type->name);
     }
 
-    auto data_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(nested_types, nested_names));
+    auto data_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(nested_types, nested_names));
     auto custom_name = std::make_unique<DataTypeNestedCustomName>(nested_types, nested_names);
 
     return std::make_pair(std::move(data_type), std::make_unique<DataTypeCustomDesc>(std::move(custom_name)));
@@ -81,7 +81,7 @@ void registerDataTypeNested(DataTypeFactory & factory)
             .description = R"DOCS_MD(
 ## Nested(name1 Type1, Name2 Type2, ...) {#nestedname1-type1-name2-type2-}
 
-A nested data structure is like a table inside a cell. The parameters of a nested data structure – the column names and types – are specified the same way as in a [CREATE TABLE](/reference/statements/create/table) query. Each table row can correspond to any number of rows in a nested data structure.
+A nested data structure is like a table inside a cell. The parameters of a nested data structure – the column names and types – are specified the same way as in a [CREATE TABLE](../../../sql-reference/statements/create/table.md) query. Each table row can correspond to any number of rows in a nested data structure.
 
 <Tip title="Avoid using dots in column names">
 Column names containing dots, columns sharing a common dot-prefix, and columns with the `Array` type can each be interpreted as part of a flattened Nested structure when `flatten_nested = 1` (the default). This can cause unexpected array-length validation on inserts and renaming restrictions.
@@ -242,7 +242,7 @@ DataTypePtr createNested(const DataTypes & types, const Names & names)
     /// parse starts with a fresh `max_parser_backtracks` budget, so a `Nested` decoded from
     /// untrusted binary type encoding (`decodeDataType`) could spend that whole budget once per
     /// `Nested` node in the input.
-    auto data_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(types, names));
+    auto data_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(types, names));
     data_type->setCustomization(std::make_unique<DataTypeCustomDesc>(
         std::make_unique<DataTypeNestedCustomName>(types, names)));
 

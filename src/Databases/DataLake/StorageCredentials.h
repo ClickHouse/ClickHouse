@@ -1,11 +1,8 @@
 #pragma once
 #include <Core/Types.h>
-#include <Common/SecretString.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
-#include <fmt/format.h>
 
 namespace DB::ErrorCodes
 {
@@ -27,46 +24,52 @@ class S3Credentials final : public IStorageCredentials
 {
 public:
     S3Credentials(
-        std::string_view access_key_id_,
-        std::string_view secret_access_key_,
-        std::string_view session_token_)
+        const std::string & access_key_id_,
+        const std::string & secret_access_key_,
+        const std::string & session_token_)
         : access_key_id(access_key_id_)
         , secret_access_key(secret_access_key_)
         , session_token(session_token_)
     {}
 
-    [[nodiscard]] bool isEmpty() const { return access_key_id.empty() || secret_access_key.empty(); }
+    bool isEmpty() const { return access_key_id.empty() || secret_access_key.empty(); }
 
     void addCredentialsToEngineArgs(DB::ASTs & engine_args) const override
     {
-        DB::addS3CredentialArguments(engine_args, access_key_id, String(secret_access_key), String(session_token), /* with_structure= */ false);
+        if (engine_args.size() != 1)
+            throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Storage credentials specified in AST already");
+
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(access_key_id));
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(secret_access_key));
+        if (!session_token.empty())
+            engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(session_token));
     }
 
-    [[nodiscard]] const String & getAccessKeyId() const
+    const String & getAccessKeyId() const
     {
         return access_key_id;
     }
 
-    [[nodiscard]] std::string_view getSecretAccessKey() const
+    const String & getSecretAccessKey() const
     {
         return secret_access_key;
     }
 
-    [[nodiscard]] std::string_view getSessionToken() const
+    const String & getSessionToken() const
     {
         return session_token;
     }
 
 private:
     std::string access_key_id;
-    DB::SecretString secret_access_key;
-    DB::SecretString session_token;
+    std::string secret_access_key;
+    std::string session_token;
 };
 
 class GCSCredentials final : public IStorageCredentials
 {
 public:
-    explicit GCSCredentials(std::string_view oauth_token_)
+    explicit GCSCredentials(const std::string & oauth_token_)
         : oauth_token(oauth_token_)
     {}
 
@@ -83,20 +86,20 @@ public:
             DB::makeASTFunction("headers",
                 DB::makeASTFunction("equals",
                     DB::make_intrusive<DB::ASTLiteral>("Authorization"),
-                    DB::make_intrusive<DB::ASTLiteral>(fmt::format("Bearer {}", oauth_token)))));
+                    DB::make_intrusive<DB::ASTLiteral>("Bearer " + oauth_token))));
     }
 
-    [[nodiscard]] std::string_view getToken() const { return oauth_token; }
+    const std::string & getToken() const { return oauth_token; }
 
 private:
-    DB::SecretString oauth_token;
+    std::string oauth_token;
 };
 
 class AzureCredentials final : public IStorageCredentials
 {
 public:
     explicit AzureCredentials(
-        std::string_view sas_token_)
+        const std::string & sas_token_)
         : sas_token(sas_token_)
     {}
 
@@ -105,11 +108,11 @@ public:
         if (engine_args.size() != 1)
             throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Storage credentials specified in AST already");
 
-        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(String(sas_token)));
+        engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>(sas_token));
     }
 
 private:
-    DB::SecretString sas_token;
+    std::string sas_token;
 };
 
 }

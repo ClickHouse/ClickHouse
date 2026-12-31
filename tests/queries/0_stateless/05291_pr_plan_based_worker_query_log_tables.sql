@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_pr_worker_access SYNC;
 CREATE TABLE t_pr_worker_access (a UInt64) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_pr_worker_access SELECT number FROM numbers(1000);
 
+SET enable_analyzer = 1;
 SET automatic_parallel_replicas_mode = 0;
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
@@ -28,7 +29,7 @@ WITH (
     SELECT argMax(query_id, event_time_microseconds)
     FROM system.query_log
     WHERE type = 'QueryFinish' AND is_initial_query = 1
-      AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+      AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
       AND current_database = currentDatabase() AND log_comment = 'pr_worker_access_probe'
 ) AS probe_query_id
 SELECT count() > 0
@@ -37,7 +38,7 @@ SELECT count() > 0
    AND countIf(NOT has(columns, currentDatabase() || '.t_pr_worker_access.a')) = 0
 FROM system.query_log
 WHERE type = 'QueryFinish' AND is_initial_query = 0
-  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
   AND initial_query_id = probe_query_id;
 
 DROP TABLE t_pr_worker_access SYNC;

@@ -17,10 +17,14 @@ function owner()
     ${CLICKHOUSE_CURL} -sS "$owner_url" --data-binary "$1"
 }
 
+# In 26.10 the `Overlay` and `Cluster` database engines are experimental: enable them,
+# so that a query is refused by the access check rather than by the experimental setting.
+other_url="${CLICKHOUSE_URL}&enable_database_overlay=1&enable_database_cluster=1"
+
 # Runs a query in another session. Prints the result, or the name of the error.
 function other()
 {
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "$1" \
+    ${CLICKHOUSE_CURL} -sS "${other_url}" --data-binary "$1" \
         | sed -E 's/^Code: [0-9]+\..*\(([A-Z_]+)\) \(version .*\)$/\1/'
 }
 

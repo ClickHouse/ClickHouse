@@ -5,8 +5,6 @@
 #include <Coordination/KeeperStorage_fwd.h>
 
 #include <algorithm>
-#include <array>
-#include <charconv>
 #include <limits>
 #include <ranges>
 #include <shared_mutex>
@@ -14,7 +12,6 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ProfiledLocks.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/StringUtils.h>
@@ -40,7 +37,6 @@ namespace ProfileEvents
     extern const Event KeeperCreateRequest;
     extern const Event KeeperRemoveRequest;
     extern const Event KeeperSetRequest;
-    extern const Event KeeperIncrementRequest;
     extern const Event KeeperCheckRequest;
     extern const Event KeeperMultiRequest;
     extern const Event KeeperMultiReadRequest;
@@ -55,8 +51,6 @@ namespace ProfileEvents
     extern const Event KeeperCheckWatchRequest;
     extern const Event KeeperRemoveWatchRequest;
     extern const Event KeeperAddWatchRequest;
-    extern const Event KeeperNodesStorageCommitLockWaitMicroseconds;
-    extern const Event KeeperNodesStorageReadLockWaitMicroseconds;
 }
 
 namespace DB
@@ -169,8 +163,6 @@ auto callOnConcreteRequestType(Coordination::ZooKeeperRequest & zk_request, F fu
             return function(static_cast<Coordination::ZooKeeperExistsRequest &>(zk_request));
         case Coordination::OpNum::Set:
             return function(static_cast<Coordination::ZooKeeperSetRequest &>(zk_request));
-        case Coordination::OpNum::Increment:
-            return function(static_cast<Coordination::ZooKeeperIncrementRequest &>(zk_request));
         case Coordination::OpNum::List:
         case Coordination::OpNum::FilteredList:
         case Coordination::OpNum::FilteredListWithStatsAndData:
@@ -245,174 +237,6 @@ bool takeNodeStatsFromUpdateDelta(std::string_view path, const KeeperStorage::De
     }
     return false;
 }
-
-/// The new value of the node of an `Increment` request, if the request was preprocessed successfully.
-std::optional<Int64> getIncrementedValue(const KeeperStorage::DeltaRange & deltas)
-{
-    for (const auto & delta : deltas)
-    {
-        if (const auto * incremented_value = std::get_if<IncrementedValueDelta>(&delta.operation))
-            return incremented_value->value;
-    }
-    return std::nullopt;
-}
-
-/// The value of the node of an `Increment` request is a decimal number, and there is nothing else in the data of the node.
-/// All replicas must parse it in the same way, whatever their versions are, so it is `std::from_chars`, which is not going to become more permissive.
-bool tryParseValueToIncrement(std::string_view data, Int64 & value)
-{
-    const auto [parsed_end, error] = std::from_chars(data.data(), data.data() + data.size(), value);
-    return error == std::errc() && parsed_end == data.data() + data.size();
-}
-
-/// The requests of a multi request that follow an `Increment` request with a placeholder get the new value instead of the placeholder,
-/// see `Coordination::IncrementRequest`.
-///
-/// A multi request is walked three times: when it is preprocessed, when it is processed, and when its watches are processed.
-/// The requests must be the same every time, so the value is always taken from the deltas of the `Increment` request,
-/// and the requests of the multi request itself are not changed: a request with a placeholder is copied.
-class IncrementedValueSubstitution
-{
-public:
-    /// Remembers the placeholder and the value of the request, if it is an `Increment` request with a placeholder.
-    /// `deltas` are the deltas of the request.
-    void update(const Coordination::ZooKeeperRequest & request, const KeeperStorage::DeltaRange & deltas)
-    {
-        if (request.getOpNum() != Coordination::OpNum::Increment)
-            return;
-
-        const auto & increment_request = static_cast<const Coordination::ZooKeeperIncrementRequest &>(request);
-        if (increment_request.placeholder.empty())
-            return;
-
-        const auto incremented_value = getIncrementedValue(deltas);
-        if (!incremented_value)
-            onStorageInconsistency("Missing value of an Increment request in its deltas");
-
-        placeholder = increment_request.placeholder;
-        value = std::to_string(*incremented_value);
-
-        /// For every prefix of the placeholder, the length of its longest proper prefix that is also its suffix.
-        /// The length of the placeholder is checked when the request is preprocessed.
-        chassert(placeholder.size() <= placeholder_borders.size());
-        placeholder_borders[0] = 0;
-        for (size_t i = 1, border = 0; i < placeholder.size(); ++i)
-        {
-            while (border > 0 && placeholder[i] != placeholder[border])
-                border = placeholder_borders[border - 1];
-            if (placeholder[i] == placeholder[border])
-                ++border;
-            placeholder_borders[i] = static_cast<UInt16>(border);
-        }
-    }
-
-    /// Returns the request itself if there is nothing to replace in it.
-    [[nodiscard]] Coordination::ZooKeeperRequestPtr apply(const Coordination::ZooKeeperRequestPtr & request) const
-    {
-        if (placeholder.empty())
-            return request;
-
-        switch (request->getOpNum())
-        {
-            case Coordination::OpNum::Create:
-            case Coordination::OpNum::Create2:
-            case Coordination::OpNum::CreateContainer:
-            case Coordination::OpNum::CreateIfNotExists:
-            case Coordination::OpNum::CreateTTL:
-            {
-                const auto & original = static_cast<const Coordination::ZooKeeperCreateRequest &>(*request);
-                if (!hasPlaceholder(original.path) && !hasPlaceholder(original.data))
-                    return request;
-                auto result = std::make_shared<Coordination::ZooKeeperCreateRequest>(original);
-                replace(result->path);
-                replace(result->data);
-                return result;
-            }
-            case Coordination::OpNum::Set:
-            {
-                const auto & original = static_cast<const Coordination::ZooKeeperSetRequest &>(*request);
-                if (!hasPlaceholder(original.path) && !hasPlaceholder(original.data))
-                    return request;
-                auto result = std::make_shared<Coordination::ZooKeeperSetRequest>(original);
-                replace(result->path);
-                replace(result->data);
-                return result;
-            }
-            case Coordination::OpNum::Remove:
-            case Coordination::OpNum::TryRemove:
-                return applyToPath<Coordination::ZooKeeperRemoveRequest>(request);
-            case Coordination::OpNum::RemoveRecursive:
-                return applyToPath<Coordination::ZooKeeperRemoveRecursiveRequest>(request);
-            case Coordination::OpNum::Check:
-            case Coordination::OpNum::CheckNotExists:
-            case Coordination::OpNum::CheckStat:
-                return applyToPath<Coordination::ZooKeeperCheckRequest>(request);
-            case Coordination::OpNum::Increment:
-                return applyToPath<Coordination::ZooKeeperIncrementRequest>(request);
-            default:
-                return request;
-        }
-    }
-
-private:
-    template <typename Request>
-    [[nodiscard]] Coordination::ZooKeeperRequestPtr applyToPath(const Coordination::ZooKeeperRequestPtr & request) const
-    {
-        const auto & original = static_cast<const Request &>(*request);
-        if (!hasPlaceholder(original.path))
-            return request;
-        auto result = std::make_shared<Request>(original);
-        replace(result->path);
-        return result;
-    }
-
-    /// The position of the first occurrence of the placeholder in the text at or after `from`, or `npos`.
-    /// It is the search of Knuth, Morris and Pratt: the time is linear in the size of the text, whatever the text and the placeholder are.
-    /// `std::string::find` does not promise that, and the text and the placeholder are chosen by the client.
-    [[nodiscard]] size_t findPlaceholder(std::string_view text, size_t from) const
-    {
-        size_t matched = 0;
-        for (size_t i = from; i < text.size(); ++i)
-        {
-            while (matched > 0 && text[i] != placeholder[matched])
-                matched = placeholder_borders[matched - 1];
-            if (text[i] == placeholder[matched])
-                ++matched;
-            if (matched == placeholder.size())
-                return i + 1 - placeholder.size();
-        }
-        return String::npos;
-    }
-
-    [[nodiscard]] bool hasPlaceholder(const String & text) const { return findPlaceholder(text, 0) != String::npos; }
-
-    /// The occurrences are taken from left to right, and the value is not looked at again.
-    /// The value is not longer than the placeholder, so the text does not become longer.
-    /// The text is written once, so the time is linear in its size, however many occurrences it has.
-    void replace(String & text) const
-    {
-        size_t pos = findPlaceholder(text, 0);
-        if (pos == String::npos)
-            return;
-
-        String result;
-        result.reserve(text.size());
-        size_t copied = 0;
-        while (pos != String::npos)
-        {
-            result.append(text, copied, pos - copied);
-            result += value;
-            copied = pos + placeholder.size();
-            pos = findPlaceholder(text, copied);
-        }
-        result.append(text, copied);
-        text = std::move(result);
-    }
-
-    String placeholder;
-    String value;
-    std::array<UInt16, Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE> placeholder_borders{};
-};
 
 }
 
@@ -917,8 +741,7 @@ static Coordination::Error preprocess(
 
     KeeperNodeStats new_parent_stats = parent_node->stats;
 
-    /// The visit order differs between replicas, so the result must depend only on the subtree size and its set of nodes.
-    bool has_node_without_delete_permission = false;
+    Coordination::Error error = Coordination::Error::ZNOTEMPTY;
     std::deque<std::pair<std::string, typename Storage::UncommittedNodeRef>> nodes_to_remove;
     bool visited_all = storage.nodes.visitUncommittedRecursive(zk_request.path, zk_request.remove_nodes_limit,
             [&](std::string_view path, typename Storage::UncommittedNodeRef && uncommitted_ref)
@@ -929,17 +752,16 @@ static Coordination::Error preprocess(
                 ///  to defer these calls until after unlocking the mutex.)
 
                 if (check_acl && !storage.checkACL(uncommitted_ref.get()->stats.acl_id, Coordination::ACL::Delete, session_id, /*committed=*/false))
-                    has_node_without_delete_permission = true;
-                else
-                    nodes_to_remove.emplace_back(std::string{path}, std::move(uncommitted_ref));
+                {
+                    error = Coordination::Error::ZNOAUTH;
+                    return false;
+                }
+                nodes_to_remove.emplace_back(std::string{path}, std::move(uncommitted_ref));
                 return true;
             });
 
     if (!visited_all)
-        return Coordination::Error::ZNOTEMPTY;
-
-    if (has_node_without_delete_permission)
-        return Coordination::Error::ZNOAUTH;
+        return error;
 
     if (nodes_to_remove.empty())
         /// The node doesn't exist. Don't update parent.
@@ -1162,128 +984,16 @@ static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperS
 }
 /// SET Request ///
 
-/// INCREMENT Request ///
-static std::pair<KeeperResponsesForSessions, Int64> processWatches(
-    const Coordination::ZooKeeperIncrementRequest & zk_request,
-    KeeperStorage::DeltaRange deltas,
-    KeeperStorage & storage,
-    int64_t /*session_id*/)
-{
-    for (const auto & delta : deltas)
-    {
-        if (isCreateNodeDelta(delta))
-            return storage.processWatchesImpl(delta.path, Coordination::Event::CREATED);
-    }
-
-    return storage.processWatchesImpl(zk_request.getPath(), Coordination::Event::CHANGED);
-}
-
-template <typename Storage>
-static Coordination::Error preprocess(
-    const Coordination::ZooKeeperIncrementRequest & zk_request,
-    Storage & storage,
-    int64_t session_id,
-    bool check_acl,
-    int64_t time,
-    const KeeperContext & keeper_context)
-{
-    /// A replacement must not make a request longer, see `IncrementedValueSubstitution`.
-    if (!zk_request.placeholder.empty()
-        && (zk_request.placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE
-            || zk_request.placeholder.size() > Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE))
-        return Coordination::Error::ZBADARGUMENTS;
-
-    if (zk_request.delta < 1)
-        return Coordination::Error::ZBADARGUMENTS;
-
-    if (Coordination::matchPath(zk_request.path, keeper_system_path) != Coordination::PathMatchResult::NOT_MATCH)
-    {
-        LOG_ERROR(getLogger("KeeperStorage"), "Trying to increment an internal Keeper path ({}) which is not allowed", zk_request.path);
-        return Coordination::Error::ZBADARGUMENTS;
-    }
-
-    /// The value of the existing node, if it is a number.
-    bool node_exists = false;
-    std::optional<Int64> old_value;
-    {
-        auto node_ref = storage.nodes.getUncommittedNode(zk_request.path);
-        if (const auto * node = node_ref.get())
-        {
-            node_exists = true;
-
-            /// The check is before the data is looked at, so the error does not tell anything about the data.
-            if (check_acl && !storage.checkACL(node->stats.acl_id, Coordination::ACL::Write, session_id, /*committed=*/ false))
-                return Coordination::Error::ZNOAUTH;
-
-            Int64 parsed_value = 0;
-            if (tryParseValueToIncrement(node->getData(), parsed_value))
-                old_value = parsed_value;
-        }
-    }
-
-    /// The node is changed in the same way as by a `Set` request, or it is created in the same way as by a `Create` request,
-    /// with all the checks of these requests. A new node gets the value as if it was 0 before.
-    Int64 new_value = zk_request.delta;
-    Coordination::Error error = Coordination::Error::ZOK;
-    if (node_exists)
-    {
-        if (!old_value || *old_value > std::numeric_limits<Int64>::max() - zk_request.delta)
-            return Coordination::Error::ZBADARGUMENTS;
-
-        new_value = *old_value + zk_request.delta;
-
-        Coordination::ZooKeeperSetRequest set_request;
-        set_request.path = zk_request.path;
-        set_request.data = std::to_string(new_value);
-        error = preprocess(set_request, storage, session_id, check_acl, time, keeper_context);
-    }
-    else
-    {
-        Coordination::ZooKeeperCreateRequest create_request;
-        create_request.path = zk_request.path;
-        create_request.data = std::to_string(new_value);
-        create_request.acls = zk_request.acls;
-        error = preprocess(create_request, storage, session_id, check_acl, time, keeper_context);
-    }
-
-    if (error != Coordination::Error::ZOK)
-        return error;
-
-    storage.staging.deltas.emplace_back(storage.staging.zxid, IncrementedValueDelta{new_value});
-    return Coordination::Error::ZOK;
-}
-
-static Coordination::ZooKeeperResponsePtr process(const Coordination::ZooKeeperIncrementRequest & /*zk_request*/, KeeperStorage & storage, KeeperStorage::DeltaRange deltas, int64_t /*session_id*/)
-{
-    ProfileEvents::increment(ProfileEvents::KeeperIncrementRequest);
-
-    auto response = std::make_shared<Coordination::ZooKeeperIncrementResponse>();
-
-    const auto incremented_value = getIncrementedValue(deltas);
-    if (const auto result = storage.commit(std::move(deltas)); result != Coordination::Error::ZOK)
-    {
-        response->error = result;
-        return response;
-    }
-    if (!incremented_value)
-        onStorageInconsistency("Unexpected deltas for Increment request");
-
-    response->value = *incremented_value;
-    response->error = Coordination::Error::ZOK;
-    return response;
-}
-/// INCREMENT Request ///
-
 /// CHECK WATCHES Request ///
 static Coordination::ZooKeeperResponsePtr
-processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t session_id, bool /*check_acl*/)
+processLocal(const Coordination::ZooKeeperCheckWatchRequest & zk_request, KeeperStorage & storage, int64_t /*session_id*/, bool /*check_acl*/)
 {
     ProfileEvents::increment(ProfileEvents::KeeperCheckWatchRequest);
     auto response = zk_request.makeResponse();
 
     if (!magic_enum::enum_contains(zk_request.type))
         response->error = Coordination::Error::ZBADARGUMENTS;
-    else if (!storage.containsWatch(zk_request.getPath(), zk_request.type, session_id))
+    else if (!storage.containsWatch(zk_request.getPath(), zk_request.type))
         response->error = Coordination::Error::ZNOWATCHER;
     return response;
 }
@@ -1900,15 +1610,6 @@ process(const Coordination::ZooKeeperCloseRequest & /* zk_request */, KeeperStor
 /// CLOSE Request ///
 
 /// SETACL Request ///
-static std::pair<KeeperResponsesForSessions, Int64> processWatches(
-    const Coordination::ZooKeeperSetACLRequest & zk_request,
-    KeeperStorage::DeltaRange /*deltas*/,
-    KeeperStorage & storage,
-    int64_t /*session_id*/)
-{
-    return storage.processACLChangeWatchesImpl(zk_request.getPath());
-}
-
 template <typename Storage>
 static Coordination::Error preprocess(
     const Coordination::ZooKeeperSetACLRequest & zk_request,
@@ -2018,19 +1719,10 @@ static Coordination::Error preprocess(
 {
     const auto & subrequests = zk_request.requests;
 
-    IncrementedValueSubstitution incremented_value_substitution;
-
     for (size_t i = 0; i < subrequests.size(); ++i)
     {
-        const auto subrequest_ptr = incremented_value_substitution.apply(subrequests[i]);
-
-        /// The deltas of the subrequest are appended to the list.
-        auto & staging_deltas = storage.staging.deltas;
-        const bool had_deltas = !staging_deltas.empty();
-        const auto last_delta_before = had_deltas ? std::prev(staging_deltas.end()) : staging_deltas.end();
-
         Coordination::Error error = callOnConcreteRequestType(
-            *subrequest_ptr,
+            *subrequests[i],
             [&](const auto & subrequest)
             { return preprocess(subrequest, storage, session_id, check_acl, time, keeper_context); });
 
@@ -2041,11 +1733,6 @@ static Coordination::Error preprocess(
             storage.staging.deltas.emplace_back(storage.staging.zxid, FailedMultiDelta{ .failed_pos = i, .failed_pos_error = error });
             return error;
         }
-
-        if (error == Coordination::Error::ZOK)
-            incremented_value_substitution.update(
-                *subrequest_ptr,
-                KeeperStorage::DeltaRange{had_deltas ? std::next(last_delta_before) : staging_deltas.begin(), staging_deltas.end()});
 
         storage.staging.deltas.emplace_back(storage.staging.zxid, SubDeltaEnd{});
     }
@@ -2140,15 +1827,11 @@ process(const Coordination::ZooKeeperMultiRequest & zk_request, Storage & storag
         return response;
     }
 
-    IncrementedValueSubstitution incremented_value_substitution;
-
     for (const auto & multi_subrequest : subrequests)
     {
         auto subdeltas = extractSubdeltas(deltas);
-        const auto subrequest_ptr = incremented_value_substitution.apply(multi_subrequest);
-        incremented_value_substitution.update(*subrequest_ptr, subdeltas);
         response->responses.push_back(callOnConcreteRequestType(
-            *subrequest_ptr, [&](const auto & subrequest) { return process(subrequest, storage, std::move(subdeltas), session_id); }));
+            *multi_subrequest, [&](const auto & subrequest) { return process(subrequest, storage, std::move(subdeltas), session_id); }));
     }
 
     /// Every delta of the transaction belongs to one of the subrequests above. Deltas left after the
@@ -2191,14 +1874,11 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
     const auto & subrequests = zk_request.requests;
     Int64 total_removed_watches = 0;
-    IncrementedValueSubstitution incremented_value_substitution;
     for (const auto & generic_request : subrequests)
     {
         auto subdeltas = extractSubdeltas(deltas);
-        const auto subrequest_ptr = incremented_value_substitution.apply(generic_request);
-        incremented_value_substitution.update(*subrequest_ptr, subdeltas);
         auto responses = callOnConcreteRequestType(
-            *subrequest_ptr,
+            *generic_request,
             [&](const auto & subrequest)
             {
                 auto [rsp, removed_watches] = processWatches(subrequest, subdeltas, storage, session_id);
@@ -2213,195 +1893,15 @@ static std::pair<KeeperResponsesForSessions, Int64> processWatches(
 
 /// ========== End of request implementations ==========
 
-/// Appends the paths whose nodes the `preprocess` of `request` looks up. Paths that `preprocess` computes (the name of
-/// a sequential node) and requests that look up many nodes (RemoveRecursive) are left out; `preprocess` looks them up.
-static void collectPrefetchPaths(const Coordination::ZooKeeperRequest & request, std::vector<std::string_view> & out)
-{
-    switch (request.getOpNum())
-    {
-        case Coordination::OpNum::Create:
-        case Coordination::OpNum::Create2:
-        case Coordination::OpNum::CreateContainer:
-        case Coordination::OpNum::CreateIfNotExists:
-        case Coordination::OpNum::CreateTTL:
-        {
-            const auto & create_request = static_cast<const Coordination::ZooKeeperCreateRequest &>(request);
-            out.push_back(Coordination::parentNodePath(create_request.path));
-            if (!create_request.is_sequential)
-                out.push_back(create_request.path);
-            break;
-        }
-        case Coordination::OpNum::Remove:
-        case Coordination::OpNum::TryRemove:
-        {
-            const auto & remove_request = static_cast<const Coordination::ZooKeeperRemoveRequest &>(request);
-            out.push_back(Coordination::parentNodePath(remove_request.path));
-            out.push_back(remove_request.path);
-            break;
-        }
-        case Coordination::OpNum::Set:
-        {
-            const auto & set_request = static_cast<const Coordination::ZooKeeperSetRequest &>(request);
-            out.push_back(set_request.path);
-            if (set_request.path != "/")
-                out.push_back(Coordination::parentNodePath(set_request.path));
-            break;
-        }
-        case Coordination::OpNum::Check:
-        case Coordination::OpNum::CheckNotExists:
-        case Coordination::OpNum::CheckStat:
-            out.push_back(static_cast<const Coordination::ZooKeeperCheckRequest &>(request).path);
-            break;
-        case Coordination::OpNum::Multi:
-            for (const auto & subrequest : static_cast<const Coordination::ZooKeeperMultiRequest &>(request).requests)
-                collectPrefetchPaths(*subrequest, out);
-            break;
-        default:
-            break;
-    }
-}
-
 template <typename NS>
-std::optional<KeeperDigest> KeeperStorageImpl<NS>::preprocessBatch(const KeeperRequestBatch & batch, bool check_acl)
-{
-    chassert(!batch.requests.empty());
-    chassert(batch.first_zxid != 0);
-
-    if (isFinalized())
-        return std::nullopt;
-
-    if (!initialized)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "KeeperStorage system nodes are not initialized");
-
-    if (!staging.deltas.empty() || staging.zxid != -1)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "State left over from previous transaction");
-
-    if (!batch.ownsZxids())
-        return getNodesDigest(false, /*lock_transaction_mutex=*/true);
-
-    UncommittedBatchInfo * transaction = nullptr;
-    KeeperStagingTransaction batch_staging;
-    int64_t commit_zxid = 0; // (for cleanup, not related to the current batch preprocessing)
-    {
-        std::lock_guard lock(transaction_mutex);
-
-        /// On the leader preprocessBatch is called twice: in the PreAppendLogLeader callback
-        /// (before the entry is written to the changelog and before the log idx is known) and in
-        /// pre_commit. Detect the second call and don't run the request logic a second time.
-        if (!uncommitted_batches.empty())
-        {
-            auto & last_batch = uncommitted_batches.back();
-            if (last_batch.first_zxid == batch.first_zxid && last_batch.last_zxid == batch.getLastZxid()
-                && checkDigest(batch.digest, last_batch.nodes_digest))
-            {
-                /// The batch was preprocessed in the PreAppendLogLeader callback, before the
-                /// log idx was known; stamp it now.
-                chassert(last_batch.log_idx == 0);
-                last_batch.log_idx = batch.log_idx;
-                return batch.digest;
-            }
-        }
-
-        int64_t last_zxid = getNextZXIDLocked() - 1;
-        auto current_digest = getNodesDigest(false, /*lock_transaction_mutex=*/false);
-
-        if (batch.first_zxid <= last_zxid && (!uncommitted_batches.empty() || last_zxid != old_snapshot_zxid))
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "Got new ZXID ({}) smaller or equal to current ZXID ({}). It's a bug",
-                            batch.first_zxid, last_zxid);
-
-        batch_staging.digest = current_digest;
-        KeeperDigestVersion version = keeper_context->digestEnabled() ? KEEPER_CURRENT_DIGEST_VERSION : KeeperDigestVersion::NO_DIGEST;
-        chassert(batch_staging.digest.version == version);
-
-        transaction = &uncommitted_batches.emplace_back(UncommittedBatchInfo{
-            .first_zxid = batch.first_zxid, .last_zxid = batch.getLastZxid(), .nodes_digest = current_digest, .log_idx = batch.log_idx});
-        commit_zxid = zxid;
-    }
-
-    /// Backpressure: sleep if the nodes storage's background work fell behind. Done here rather
-    /// than inside the storage's prepare methods to make sure storage_mutex is not held: sleeping
-    /// under storage_mutex would stall the background work that the throttling is waiting for.
-    nodes.throttleWrite();
-
-    auto preprocess_requests = [&]
-    {
-        for (size_t i = 0; i < batch.requests.size(); ++i)
-        {
-            const auto & request_for_session = batch.requests[i];
-            const auto op_num = request_for_session.request->getOpNum();
-
-            if (op_num == Coordination::OpNum::SessionID || op_num == Coordination::OpNum::Reconfig)
-                continue;
-
-            chassert(staging.deltas.empty());
-            staging.zxid = batch.getZxid(i);
-            staging.digest = batch_staging.digest;
-
-            bool ok = preprocessOneRequest(
-                request_for_session.request,
-                request_for_session.session_id,
-                request_for_session.time,
-                check_acl);
-
-            if (ok)
-            {
-                if (staging.digest.version != KeeperDigestVersion::NO_DIGEST)
-                    nodes.updateNodesDigest(staging.digest.value, staging.zxid);
-                batch_staging.digest = staging.digest;
-            }
-
-            batch_staging.deltas.splice(batch_staging.deltas.end(), std::move(staging.deltas));
-            staging.deltas.clear();
-        }
-    };
-
-    preprocess_requests();
-
-#ifndef NDEBUG
-    /// In debug build, sometimes do a little consistency test: roll back the transaction,
-    /// prepare it again, and assert that the result is the same.
-    /// This shouldn't have any externally observable effects.
-    /// Good for finding bugs in rollback.
-    if (batch_staging.digest.version != KeeperDigestVersion::NO_DIGEST && thread_local_rng() % 4 == 0)
-    {
-        const UInt64 first_digest = batch_staging.digest.value;
-        const size_t first_delta_count = batch_staging.deltas.size();
-
-        uncommitted_state.rollback(std::move(batch_staging.deltas));
-        batch_staging.deltas.clear();
-        batch_staging.digest = transaction->nodes_digest;
-
-        preprocess_requests();
-
-        chassert(
-            first_digest == batch_staging.digest.value && first_delta_count == batch_staging.deltas.size(),
-            "Re-preprocessing after rollback produced a different result. Preprocessing is non-deterministic or rollback is incorrect.");
-    }
-#endif
-
-    uncommitted_state.addDeltas(std::move(batch_staging.deltas));
-
-    // It's ok to assign this without locking transaction_mutex, even though `transaction`
-    // is inside `uncommitted_batches`. Because it just so happens that no code path
-    // reads nodes_digest from uncommitted_batches without holding nuraft's main lock_,
-    // which we're also holding. (Except for commit callback, which reads
-    // `uncommitted_batches.front()`, but only after the batch is committed,
-    // which can't happen before we return from here.)
-    transaction->nodes_digest = batch_staging.digest;
-
-    uncommitted_state.cleanup(commit_zxid);
-    staging.zxid = -1;
-
-    return batch_staging.digest;
-}
-
-template <typename NS>
-bool KeeperStorageImpl<NS>::preprocessOneRequest(
+KeeperDigest KeeperStorageImpl<NS>::preprocessRequest(
     const Coordination::ZooKeeperRequestPtr & zk_request,
     int64_t session_id,
     int64_t time,
-    bool check_acl)
+    int64_t new_last_zxid,
+    bool check_acl,
+    std::optional<KeeperDigest> digest,
+    int64_t log_idx)
 {
     Stopwatch watch;
     SCOPE_EXIT({
@@ -2420,6 +1920,117 @@ bool KeeperStorageImpl<NS>::preprocessOneRequest(
         }
 
         ProfileEvents::increment(ProfileEvents::KeeperPreprocessElapsedMicroseconds, elapsed_us);
+    });
+
+    if (!initialized)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "KeeperStorage system nodes are not initialized");
+
+    if (!staging.deltas.empty() || staging.zxid != -1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "State left over from previous transaction");
+
+    TransactionInfo * transaction = nullptr;
+    {
+        std::lock_guard lock(transaction_mutex);
+        int64_t last_zxid = getNextZXIDLocked() - 1;
+        auto current_digest = getNodesDigest(false, /*lock_transaction_mutex=*/false);
+
+        if (uncommitted_transactions.empty())
+        {
+            // if we have no uncommitted transactions it means the last zxid is possibly loaded from snapshot
+            if (last_zxid != old_snapshot_zxid && new_last_zxid <= last_zxid)
+                throw Exception(
+                                ErrorCodes::LOGICAL_ERROR,
+                                "Got new ZXID ({}) smaller or equal to current ZXID ({}). It's a bug",
+                                new_last_zxid, last_zxid);
+        }
+        else
+        {
+            /// On leader, preprocessRequest is called for each log entry twice:
+            ///  1. In PreAppendLogLeader callback, before the entry is written to changelog.
+            ///     (At this point we're allowed to reject the entry. We could do that for failed
+            ///      requests to avoid the cost of sending them through raft.
+            ///      But currently we don't, all non-read requests go through raft.)
+            ///  2. In pre_commit, after the entry is written to changelog, and there's no way back.
+            /// Here we detect the second call to avoid preprocessing request twice.
+            if (last_zxid == new_last_zxid && digest && checkDigest(*digest, current_digest))
+            {
+                auto & last_transaction = uncommitted_transactions.back();
+                // we found the preprocessed request with the same ZXID, we can get log_idx and skip preprocessing it
+                chassert(last_transaction.zxid == new_last_zxid && log_idx != 0);
+                /// initially leader preprocessed without knowing the log idx
+                /// on the second call we have that information and can set the log idx for the correct transaction
+                last_transaction.log_idx = log_idx;
+                return current_digest;
+            }
+
+            if (new_last_zxid <= last_zxid)
+                throw Exception(
+                                ErrorCodes::LOGICAL_ERROR,
+                                "Got new ZXID ({}) smaller or equal to current ZXID ({}). It's a bug",
+                                new_last_zxid, last_zxid);
+        }
+
+        staging.zxid = new_last_zxid;
+        staging.digest = current_digest;
+        KeeperDigestVersion version = keeper_context->digestEnabled() ? KEEPER_CURRENT_DIGEST_VERSION : KeeperDigestVersion::NO_DIGEST;
+        chassert(staging.digest.version == version);
+
+        transaction = &uncommitted_transactions.emplace_back(TransactionInfo{.zxid = new_last_zxid, .nodes_digest = current_digest, .log_idx = log_idx});
+    }
+
+    /// Backpressure: sleep if the nodes storage's background work fell behind. Done here rather
+    /// than inside the storage's prepare methods to make sure no locks are held: sleeping under
+    /// storage_mutex would stall the background work that the throttling is waiting for.
+    nodes.throttleWrite();
+
+    bool request_finalized = false;
+    const auto finalize = [&](bool rolled_back)
+    {
+        if (request_finalized)
+            return;
+        uncommitted_state.addDeltas(std::move(staging.deltas));
+        staging.deltas.clear();
+
+        if (zk_request->getOpNum() == Coordination::OpNum::Create
+            || zk_request->getOpNum() == Coordination::OpNum::CreateContainer)
+        {
+            fiu_do_on(FailPoints::keeper_leader_sets_invalid_digest, staging.digest.value = 42);
+        }
+
+        if (!rolled_back && staging.digest.version != KeeperDigestVersion::NO_DIGEST)
+        {
+            nodes.updateNodesDigest(staging.digest.value, new_last_zxid);
+            // if the version of digest we got from the leader is the same as the one this instances has, we can simply copy the value
+            // and just check the digest on the commit
+            // a mistake can happen while applying the changes to the uncommitted_state so for now let's just recalculate the digest here also
+            //
+            // It's ok to assign this without locking transaction_mutex, even though `transaction`
+            // is inside `uncommitted_transactions`. Because it just so happens that no code path
+            // reads nodes_digest from uncommitted_transactions without holding nuraft's main lock_,
+            // which we're also holding. (Except for commit callback, which reads
+            // `uncommitted_transactions.front()`, but only after the transaction is committed,
+            // which can't happen before we return from here.)
+            transaction->nodes_digest = staging.digest;
+        }
+
+        uncommitted_state.cleanup(getZXID());
+        staging.zxid = -1;
+        request_finalized = true;
+    };
+
+    const int uncaught_exceptions_before = std::uncaught_exceptions();
+    SCOPE_EXIT({
+        /// The most common way to leave without finalizing is an exception thrown while preprocessing.
+        /// Don't abort in that case: let the exception propagate to `KeeperStateMachine::preprocess`,
+        /// whose handler logs the message and the stack trace before aborting. (We can't log it here:
+        /// `std::current_exception` is null while unwinding towards a handler that hasn't been entered
+        /// yet, so all we could print is the useless "Finalize not called" line, and aborting here
+        /// would destroy the only clue about what actually went wrong.)
+        if (!request_finalized && std::uncaught_exceptions() == uncaught_exceptions_before)
+        {
+            LOG_FATAL(getLogger("KeeperStorage"), "Finalize not called before returning");
+            std::abort();
+        }
     });
 
     if (zk_request->getOpNum() == Coordination::OpNum::Close) /// Close request is special
@@ -2443,17 +2054,8 @@ bool KeeperStorageImpl<NS>::preprocessOneRequest(
         staging.deltas.emplace_back(staging.zxid, CloseSessionDelta{session_id});
         uncommitted_state.closed_sessions_to_zxids[session_id].insert(staging.zxid);
 
-        return true;
-    }
-
-    SCOPE_EXIT({
-        if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
-            nodes.clearPrefetched();
-    });
-    if constexpr (std::is_same_v<NS, KeeperMemNodesStorage>)
-    {
-        collectPrefetchPaths(*zk_request, nodes.prefetch_paths);
-        nodes.prefetchCommittedNodes();
+        finalize(/*rolled_back=*/ false);
+        return transaction->nodes_digest;
     }
 
     Coordination::Error error = Coordination::Error::ZOK;
@@ -2463,43 +2065,68 @@ bool KeeperStorageImpl<NS>::preprocessOneRequest(
     };
 
     callOnConcreteRequestType(*zk_request, preprocess_request);
-
-    if (zk_request->getOpNum() == Coordination::OpNum::Create
-        || zk_request->getOpNum() == Coordination::OpNum::CreateContainer)
-    {
-        fiu_do_on(FailPoints::keeper_leader_sets_invalid_digest, staging.digest.value = 42);
-    }
-
     if (error == Coordination::Error::ZOK)
-        return true;
-
-    /// Request failed, do rollback.
-
-    /// Hack: Multi request needs a FailedMultiDelta instead of ErrorDelta. We pass it from
-    /// `preprocess` to here through staging.deltas.
-    std::optional<Delta> custom_error_delta;
-    if (!staging.deltas.empty() && std::get_if<FailedMultiDelta>(&staging.deltas.back().operation))
     {
-        custom_error_delta = std::move(staging.deltas.back());
-        staging.deltas.pop_back();
+#ifndef NDEBUG
+        /// In debug build, sometimes do a little consistency test: roll back the transaction,
+        /// prepare it again, and assert that the result is the same.
+        /// This shouldn't have any externally observable effects.
+        /// Good for finding bugs in rollback.
+        if (staging.digest.version != KeeperDigestVersion::NO_DIGEST && thread_local_rng() % 2 == 0)
+        {
+            nodes.updateNodesDigest(staging.digest.value, new_last_zxid);
+            const UInt64 first_digest = staging.digest.value;
+            const size_t first_delta_count = staging.deltas.size();
+
+            uncommitted_state.rollback(std::move(staging.deltas));
+            staging.deltas.clear();
+            staging.digest = transaction->nodes_digest;
+
+            callOnConcreteRequestType(*zk_request, preprocess_request);
+            chassert(error == Coordination::Error::ZOK, "Re-preprocessing after a spurious rollback unexpectedly failed");
+
+            UInt64 second_digest = staging.digest.value;
+            nodes.updateNodesDigest(second_digest, new_last_zxid);
+            chassert(
+                first_digest == second_digest && first_delta_count == staging.deltas.size(),
+                "Re-preprocessing after rollback produced a different result: preprocessing is non-deterministic or rollback is incomplete");
+        }
+#endif
+
+        finalize(/*rolled_back=*/ false);
     }
-
-    uncommitted_state.rollback(std::move(staging.deltas));
-    staging.deltas.clear();
-    if (custom_error_delta.has_value())
-        staging.deltas.push_back(std::move(*custom_error_delta));
     else
-        staging.deltas.emplace_back(staging.zxid, error);
+    {
+        /// Note: We currently only have the capability to roll back *all* deltas for a zxid.
+        /// Can't roll back an arbitrary suffix of deltas because there's no digest update logic
+        /// in delta rollback. We either calculate fully updated digest (through a combination of
+        /// prepareWriteCommon and updateNodesDigest) or revert to original digest.
 
-    return false;
+        /// Hack: Multi request needs a FailedMultiDelta instead of ErrorDelta. We pass it from
+        /// `preprocess` to here through staging.deltas.
+        std::optional<Delta> custom_error_delta;
+        if (!staging.deltas.empty() && std::get_if<FailedMultiDelta>(&staging.deltas.back().operation))
+        {
+            custom_error_delta = std::move(staging.deltas.back());
+            staging.deltas.pop_back();
+        }
+
+        uncommitted_state.rollback(std::move(staging.deltas));
+        staging.deltas.clear();
+        if (custom_error_delta.has_value())
+            staging.deltas.push_back(std::move(*custom_error_delta));
+        else
+            staging.deltas.emplace_back(staging.zxid, error);
+        finalize(/*rolled_back=*/ true);
+    }
+    return transaction->nodes_digest;
 }
 
 template <typename NS>
-KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
+KeeperResponsesForSessions KeeperStorageImpl<NS>::processRequest(
     const Coordination::ZooKeeperRequestPtr & zk_request,
     int64_t session_id,
-    int64_t commit_zxid,
-    bool produce_response)
+    std::optional<int64_t> new_last_zxid)
 {
     Stopwatch watch;
     SCOPE_EXIT({
@@ -2523,6 +2150,32 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
     if (!initialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "KeeperStorage system nodes are not initialized");
 
+    int64_t commit_zxid = 0;
+    uint64_t transaction_digest = 0;
+    {
+        std::lock_guard lock(transaction_mutex);
+        if (new_last_zxid)
+        {
+            if (uncommitted_transactions.empty())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to commit a ZXID ({}) which was not preprocessed", *new_last_zxid);
+
+            auto & front_transaction = uncommitted_transactions.front();
+            if (front_transaction.zxid != *new_last_zxid)
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "Trying to commit a ZXID {} while the next ZXID to commit is {}",
+                    *new_last_zxid,
+                    front_transaction.zxid);
+
+            commit_zxid = *new_last_zxid;
+            transaction_digest = front_transaction.nodes_digest.value;
+        }
+        else
+        {
+            commit_zxid = zxid;
+        }
+    }
+
     std::list<Delta> deltas;
     {
         std::lock_guard lock(uncommitted_state.deltas_mutex);
@@ -2538,13 +2191,8 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
 
     KeeperResponsesForSessions results;
 
-    /// Do not use `operator[]` here: it would insert the session with zero timeout if it is unknown
-    /// (e.g. already closed), resurrecting a ghost session that is immediately expired.
     if (session_id >= 0)
-    {
-        if (auto session_it = session_and_timeout.find(session_id); session_it != session_and_timeout.end())
-            session_expiry_queue.addNewSessionOrUpdate(session_id, session_it->second);
-    }
+        session_expiry_queue.addNewSessionOrUpdate(session_id, session_and_timeout[session_id]);
 
     if (zk_request->getOpNum() == Coordination::OpNum::Close) /// Close request is special
     {
@@ -2559,8 +2207,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
         }
 
         {
-            ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
+            std::lock_guard lock(storage_mutex);
             commit(deltas_range);
+            if (!keeper_context->digestEnabledOnCommit())
+                nodes_digest = transaction_digest;
         }
         {
             std::lock_guard lock(auth_mutex);
@@ -2572,29 +2222,24 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
         clearDeadWatches(session_id);
 
         /// Finish connection
-        session_expiry_queue.remove(session_id);
-        session_and_timeout.erase(session_id);
-        /// Always produce the `Close` response, regardless of `produce_response`: it is needed on the server
-        /// that has the session's connection, which is not always the server whose dispatcher sent the `Close`
-        /// (`sessionCleanerTask` on the leader closes sessions of clients connected to followers).
         auto response = std::make_shared<Coordination::ZooKeeperCloseResponse>();
         response->xid = zk_request->xid;
         response->zxid = commit_zxid;
+        session_expiry_queue.remove(session_id);
+        session_and_timeout.erase(session_id);
         results.push_back(KeeperResponseForSession{session_id, response});
     }
     else if (zk_request->getOpNum() == Coordination::OpNum::Heartbeat) /// Heartbeat request is also special
     {
         Coordination::ZooKeeperResponsePtr response = nullptr;
         {
-            ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
+            std::lock_guard lock(storage_mutex);
             response = process(dynamic_cast<const Coordination::ZooKeeperHeartbeatRequest &>(*zk_request), *this, deltas_range, session_id);
         }
-        if (produce_response)
-        {
-            response->xid = zk_request->xid;
-            response->zxid = commit_zxid;
-            results.push_back(KeeperResponseForSession{session_id, response});
-        }
+        response->xid = zk_request->xid;
+        response->zxid = commit_zxid;
+
+        results.push_back(KeeperResponseForSession{session_id, response});
     }
     else /// normal requests processing
     {
@@ -2603,8 +2248,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
             Coordination::ZooKeeperResponsePtr response;
 
             {
-                ProfiledExclusiveLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageCommitLockWaitMicroseconds);
+                std::lock_guard lock(storage_mutex);
                 response = process(concrete_zk_request, *this, deltas_range, session_id);
+                if (!keeper_context->digestEnabledOnCommit())
+                    nodes_digest = transaction_digest;
             }
 
             /// Watches for this request are added to the watches lists
@@ -2618,26 +2265,23 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
                 results.insert(results.end(), watch_responses.begin(), watch_responses.end());
             }
 
-            if (produce_response)
-            {
-                response->xid = zk_request->xid;
-                response->zxid = commit_zxid;
-                results.push_back(KeeperResponseForSession{session_id, response});
-            }
+            response->xid = zk_request->xid;
+            response->zxid = commit_zxid;
+
+            results.push_back(KeeperResponseForSession{session_id, response});
         };
 
         callOnConcreteRequestType(*zk_request, process_request);
     }
 
-    /// Update committed zxid after each request in a batch, not after the whole batch.
-    /// Because there may be read requests in the middle of the batch, and they use `zxid` to tell
-    /// the client what version of the data was read.
     {
         std::lock_guard lock(transaction_mutex);
 
-        if (commit_zxid <= zxid)
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "Trying to commit ZXID {} while ZXID {} is already committed", commit_zxid, zxid);
+        if (new_last_zxid)
+            uncommitted_transactions.pop_front();
+
+        if (commit_zxid < zxid)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to commit smaller ZXID, commit ZXID: {}, current ZXID {}", commit_zxid, zxid);
 
         zxid = commit_zxid;
     }
@@ -2732,7 +2376,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
             else
                 *static_cast<Coordination::ZooKeeperResponsePtr *>(response) = std::move(r);
         }
-        [[nodiscard]] const Coordination::Response * getResponse() const
+        const Coordination::Response * getResponse() const
         {
             if (is_base_response_type)
                 return static_cast<Coordination::ResponsePtr *>(response)->get();
@@ -2752,16 +2396,9 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         results[request_idx] = KeeperResponseForSession{session_id, nullptr, zk_request};
 
         /// Bump session expiry times along the way.
-        /// Only known sessions are bumped: local requests do not go through Raft, so they must not
-        /// add entries to `session_and_timeout` (e.g. for a session that is not yet committed on a
-        /// lagging follower, or one that is already closed).
         if (session_id != prev_session_id)
         {
-            if (session_id >= 0)
-            {
-                if (auto session_it = session_and_timeout.find(session_id); session_it != session_and_timeout.end())
-                    session_expiry_queue.addNewSessionOrUpdate(session_id, session_it->second);
-            }
+            session_expiry_queue.addNewSessionOrUpdate(session_id, session_and_timeout[session_id]);
             prev_session_id = session_id;
         }
 
@@ -2805,35 +2442,6 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         }
     }
 
-    /// One `keeper.read.process` span and one `keeper_read_process_time_milliseconds` sample per client
-    /// request (a `MultiRead` counts once, not once per subrequest). They are recorded on this thread
-    /// after the batch is processed or fails, not on the pool threads: there `Metric::observe` would contend on shared
-    /// atomics.
-    /// All requests of the batch get the same interval: from the batch start to the end of its processing.
-    /// Iterate over `requests` and not over `tasks`: a `MultiRead` without subrequests has no task.
-    const auto record_read_process_spans = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
-    {
-        const UInt64 finish_time_us = ZooKeeperOpentelemetrySpans::now();
-        for (const auto & request_for_session : requests)
-        {
-            const Coordination::ZooKeeperRequestPtr & zk_request = request_for_session.request;
-            ZooKeeperOpentelemetrySpans::record(
-                KeeperSpan::ReadProcess,
-                zk_request->tracing_context.get(),
-                start_time_us,
-                [&]
-                {
-                    return std::vector<OpenTelemetry::SpanAttribute>{
-                        {"keeper.operation", Coordination::opNumToString(zk_request->getOpNum())},
-                        {"keeper.xid", std::to_string(zk_request->xid)},
-                    };
-                },
-                status,
-                error_message,
-                finish_time_us);
-        }
-    };
-
     /// Phase 1: Execute reads.
     /// This is the parallelizable part — each request reads committed storage state
     /// under shared_lock(storage_mutex) and writes to its own slot in `results`.
@@ -2844,6 +2452,26 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         chassert(zk_request->isReadRequest());
         Coordination::ZooKeeperResponsePtr response;
 
+        const auto maybe_log_opentelemetry_span = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
+        {
+            zk_request->spans.maybeInitialize(
+                KeeperSpan::ReadProcess,
+                zk_request->tracing_context.get(),
+                start_time_us);
+
+            zk_request->spans.maybeFinalize(
+                KeeperSpan::ReadProcess,
+                [&]
+                {
+                    return std::vector<OpenTelemetry::SpanAttribute>{
+                        {"keeper.operation", Coordination::opNumToString(zk_request->getOpNum())},
+                        {"keeper.xid", std::to_string(zk_request->xid)},
+                    };
+                },
+                status,
+                error_message);
+        };
+
         const auto process_request = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
         {
             if constexpr (std::same_as<T, Coordination::ZooKeeperListWithOptionsRequest>)
@@ -2852,70 +2480,69 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                 response = processLocal(concrete_zk_request, *this, task.session_id, check_acl);
         };
 
-        callOnConcreteRequestType(*zk_request, process_request);
+        try
+        {
+            callOnConcreteRequestType(*zk_request, process_request);
+        }
+        catch (...)
+        {
+            maybe_log_opentelemetry_span(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
+            throw;
+        }
+
+        maybe_log_opentelemetry_span(OpenTelemetry::SpanStatus::OK, "");
 
         response->xid = zk_request->xid;
         response->zxid = current_zxid;
         task.setResponse(std::move(response));
     };
 
+    {
+        std::shared_lock lock(storage_mutex);
+        read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
+            [&](size_t begin, size_t end)
+            {
+                for (size_t task_idx = begin; task_idx < end; ++task_idx)
+                {
+                    if (tasks[task_idx].thread_safe)
+                        run_task(task_idx);
+                }
+            });
+    }
+
+    /// Phase 2 (sequential): session expiry, watch registration, processWatches.
+    /// These mutate shared state (watches, sessions_and_watchers, total_watches_count)
+    /// and must run single-threaded.
     std::vector<std::pair</*request_idx*/ size_t, KeeperResponsesForSessions>> additional_responses;
-    try
+    for (size_t task_idx = 0; task_idx < tasks.size(); ++task_idx)
     {
+        Task & task = tasks[task_idx];
+        const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
+
+        /// If we didn't process the request above, process it now.
+        if (!task.thread_safe)
         {
-            ProfiledSharedLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageReadLockWaitMicroseconds);
-            read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(),
-                [&](size_t begin, size_t end)
-                {
-                    for (size_t task_idx = begin; task_idx < end; ++task_idx)
-                    {
-                        if (tasks[task_idx].thread_safe)
-                            run_task(task_idx);
-                    }
-                });
+            std::shared_lock lock(storage_mutex);
+            run_task(task_idx);
         }
 
-        /// Phase 2 (sequential): session expiry, watch registration, processWatches.
-        /// These mutate shared state (watches, sessions_and_watchers, total_watches_count)
-        /// and must run single-threaded.
-        for (size_t task_idx = 0; task_idx < tasks.size(); ++task_idx)
+        updateWatches(zk_request, task.getResponse(), task.session_id);
+
+        /// SetWatches/SetWatches2 have specialized processWatches that call storage.setWatches.
+        /// Other read requests return {} from the default processWatches template.
+        const auto op = zk_request->getOpNum();
+        if (op == Coordination::OpNum::SetWatch || op == Coordination::OpNum::SetWatch2)
         {
-            Task & task = tasks[task_idx];
-            const Coordination::ZooKeeperRequestPtr & zk_request = *task.request;
-
-            /// If we didn't process the request above, process it now.
-            if (!task.thread_safe)
+            const auto run_process_watches = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
             {
-                ProfiledSharedLock lock(storage_mutex, ProfileEvents::KeeperNodesStorageReadLockWaitMicroseconds);
-                run_task(task_idx);
-            }
-
-            updateWatches(zk_request, task.getResponse(), task.session_id);
-
-            /// SetWatches/SetWatches2 have specialized processWatches that call storage.setWatches.
-            /// Other read requests return {} from the default processWatches template.
-            const auto op = zk_request->getOpNum();
-            if (op == Coordination::OpNum::SetWatch || op == Coordination::OpNum::SetWatch2)
-            {
-                const auto run_process_watches = [&]<std::derived_from<Coordination::ZooKeeperRequest> T>(T & concrete_zk_request)
-                {
-                    auto [watch_responses, removed_count] = processWatches(concrete_zk_request, deltas_range, *this, task.session_id);
-                    total_watches_count -= removed_count;
-                    if (!watch_responses.empty())
-                        additional_responses.emplace_back(task.request_idx, std::move(watch_responses));
-                };
-                callOnConcreteRequestType(*zk_request, run_process_watches);
-            }
+                auto [watch_responses, removed_count] = processWatches(concrete_zk_request, deltas_range, *this, task.session_id);
+                total_watches_count -= removed_count;
+                if (!watch_responses.empty())
+                    additional_responses.emplace_back(task.request_idx, std::move(watch_responses));
+            };
+            callOnConcreteRequestType(*zk_request, run_process_watches);
         }
     }
-    catch (...)
-    {
-        /// No request of the batch gets a response.
-        record_read_process_spans(OpenTelemetry::SpanStatus::ERROR, getCurrentExceptionMessage(true));
-        throw;
-    }
-
-    record_read_process_spans(OpenTelemetry::SpanStatus::OK, "");
 
     if (!additional_responses.empty())
     {

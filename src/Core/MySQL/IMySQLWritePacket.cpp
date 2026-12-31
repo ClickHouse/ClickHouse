@@ -1,7 +1,6 @@
 #include <Common/Exception.h>
 #include <Core/MySQL/IMySQLWritePacket.h>
 #include <IO/MySQLPacketPayloadWriteBuffer.h>
-#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -58,18 +57,17 @@ void writeLengthEncodedNumber(uint64_t x, WriteBuffer & buffer)
     else if (x < (1 << 16))
     {
         buffer.write(0xfc);
-        writeBinaryLittleEndian(static_cast<UInt16>(x), buffer);
+        buffer.write(reinterpret_cast<char *>(&x), 2);
     }
     else if (x < (1 << 24))
     {
         buffer.write(0xfd);
-        writeBinaryLittleEndian(static_cast<UInt16>(x), buffer);
-        buffer.write(static_cast<char>(x >> 16));
+        buffer.write(reinterpret_cast<char *>(&x), 3);
     }
     else
     {
         buffer.write(0xfe);
-        writeBinaryLittleEndian(x, buffer);
+        buffer.write(reinterpret_cast<char *>(&x), 8);
     }
 }
 

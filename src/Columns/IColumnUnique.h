@@ -135,27 +135,27 @@ public:
         throwNotImplementedForColumnUnique("cut");
     }
 
-    ColumnPtr filter(IColumn::FilterView, ssize_t) const override
+    ColumnPtr filter(const IColumn::Filter &, ssize_t) const override
     {
         throwNotImplementedForColumnUnique("filter");
     }
 
-    void filter(IColumn::FilterView) override
+    void filter(const IColumn::Filter &) override
     {
         throwNotImplementedForColumnUnique("in-place filter");
     }
 
-    void expand(IColumn::FilterView, bool) override
+    void expand(const IColumn::Filter &, bool) override
     {
         throwNotImplementedForColumnUnique("expand");
     }
 
-    ColumnPtr permute(IColumn::PermutationView, size_t) const override
+    ColumnPtr permute(const IColumn::Permutation &, size_t) const override
     {
         throwNotImplementedForColumnUnique("permute");
     }
 
-    ColumnPtr replicate(IColumn::OffsetsView) const override
+    ColumnPtr replicate(const IColumn::Offsets &) const override
     {
         throwNotImplementedForColumnUnique("replicate");
     }
@@ -172,7 +172,7 @@ public:
         throwNotImplementedForColumnUnique("updatePermutation");
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, IColumn::SelectorView) const override
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, const IColumn::Selector &) const override
     {
         throwNotImplementedForColumnUnique("scatter");
     }

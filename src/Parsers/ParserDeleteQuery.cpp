@@ -5,7 +5,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserPartition.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -71,7 +70,7 @@ bool ParserDeleteQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         /// but it can parse
         /// (1 AS x)
         /// which we should not allow as well.
-        if (query->predicate->hasAlias())
+        if (!query->predicate->tryGetAlias().empty())
             return false;
 
         if (s_settings.ignore(pos, expected))
@@ -106,9 +105,9 @@ bool ParserDeleteQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserDeleteQuery::getDocumentation() const
+std::map<String, Documentation> ParserDeleteQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["DELETE"] =
     {

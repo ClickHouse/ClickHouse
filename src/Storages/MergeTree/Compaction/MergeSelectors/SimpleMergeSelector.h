@@ -221,11 +221,6 @@ public:
         double heuristic_to_remove_small_parts_at_right_max_ratio = 0.01;
         /// Zero means disabled.
         size_t merge_selector_min_age_to_disable_right_tail_heuristic = 0;
-        /// Not a merge tree setting: set by `SimpleMergeSelector::select` when the width cap of a constraint narrows
-        /// merges (and lowers the minimum widths to the cap if they are above it). The heuristic above then stops
-        /// trimming at the minimums instead of trimming below them and rejecting the range, as the cap may leave
-        /// no other range to merge.
-        bool keep_minimum_parts_when_removing_small_parts_at_right = false;
 
         /** Heuristic:
           * Lower max_parts_to_merge_at_once automatically when number of parts in partition approaching parts_to_throw_insert
@@ -237,7 +232,7 @@ public:
 
     explicit SimpleMergeSelector(const Settings & settings_) : settings(settings_) {}
 
-    [[nodiscard]] PartsRanges select(
+    PartsRanges select(
         const PartsRanges & parts_ranges,
         const MergeConstraints & merge_constraints,
         const RangeFilter & range_filter) const override;

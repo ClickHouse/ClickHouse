@@ -10,11 +10,14 @@ class PageCache;
 class TraceCollector;
 }
 
-/// Temporarily stop memory tracking for the current thread at a level and above.
+/// Temporarily stop memory tracking for the current thread.
 ///
-/// For memory that belongs to the server and not to the query, use `ServerOwnedMemoryScope` or `makeServerOwned`
-/// from `Common/ServerOwnedMemory.h`. To only avoid `MEMORY_LIMIT_EXCEEDED`, use `LockMemoryExceptionInThread`.
-/// Use this directly at `VariableContext::Global`, for the internals of the tracker and of logging.
+/// Note, that this is more powerful way for blocking memory tracker,
+/// use this if you need to avoid accounting some memory for the user queries
+/// (i.e. the query initialize some cache)
+///
+/// In other cases (i.e. you need to just ignore MEMORY_LIMIT_EXCEEDED error)
+/// prefer LockMemoryExceptionInThread.
 struct MemoryTrackerBlockerInThread
 {
 private:
@@ -23,12 +26,8 @@ private:
     std::optional<VariableContext> previous_level;
 
 public:
-    /// level_ - block in level and above. A blocker nested in a stronger one keeps the stronger level.
+    /// level_ - block in level and above
     explicit MemoryTrackerBlockerInThread(VariableContext level_ = VariableContext::User);
-
-    /// Sets exactly `level_`, also when it is weaker than the current one: to flush memory collected under that level.
-    struct ExactLevel {};
-    MemoryTrackerBlockerInThread(VariableContext level_, ExactLevel);
 
     MemoryTrackerBlockerInThread(MemoryTrackerBlockerInThread &&) noexcept;
     MemoryTrackerBlockerInThread & operator=(MemoryTrackerBlockerInThread &&) noexcept;

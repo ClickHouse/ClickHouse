@@ -8,10 +8,11 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
-#include <Common/quoteString.h>
 #include <base/range.h>
-#include <ranges>
-#include <algorithm>
+#include <boost/range/adaptor/map.hpp>
+#include <boost/range/algorithm/copy.hpp>
+#include <boost/range/algorithm/lower_bound.hpp>
+#include <boost/range/algorithm/stable_sort.hpp>
 #include <boost/smart_ptr/make_shared.hpp>
 
 
@@ -34,16 +35,6 @@ void QuotaCache::QuotaInfo::setQuota(const QuotaPtr & quota_, const UUID & quota
     quota = quota_;
     quota_id = quota_id_;
     roles = &quota->to_roles;
-
-    /// The quota may have been written by a version with a different set of profile events.
-    /// The unknown limit is preserved in the definition but has no effect. Report it here, once per
-    /// publication of the quota, rather than in `rebuildIntervals`, which runs for every new quota key.
-    for (const auto & limits : quota->all_limits)
-        for (const auto & event_name : limits.profile_events_max | std::views::keys)
-            if (!ProfileEvents::tryGetByName(event_name))
-                LOG_WARNING(getLogger("QuotaCache"), "Quota {} defines a limit over an unknown profile event {}; this limit is ignored",
-                    backQuote(quota->getName()), backQuote(event_name));
-
     rebuildAllIntervals();
 }
 
@@ -178,7 +169,7 @@ void QuotaCache::QuotaInfo::rebuildAllIntervals()
     if (key_to_intervals.empty())
         return;
     auto current_time = std::chrono::system_clock::now();
-    for (const String & key : key_to_intervals | std::views::keys)
+    for (const String & key : key_to_intervals | boost::adaptors::map_keys)
         rebuildIntervals(key, current_time);
 }
 
@@ -202,18 +193,6 @@ boost::shared_ptr<const EnabledQuota::Intervals> QuotaCache::QuotaInfo::rebuildI
                 interval.max[quota_type_i] = *limits.max[quota_type_i];
             interval.used[quota_type_i] = 0;
         }
-
-        interval.profile_event_limits.reserve(limits.profile_events_max.size());
-        for (const auto & [event_name, event_max] : limits.profile_events_max)
-        {
-            /// An unknown profile event (reported once in `setQuota`) is skipped: its limit has no effect.
-            auto event = ProfileEvents::tryGetByName(event_name);
-            if (!event)
-                continue;
-            auto & entry = interval.profile_event_limits.emplace_back();
-            entry.event = *event;
-            entry.max = event_max;
-        }
     }
 
     /// Order intervals by durations from largest to smallest.
@@ -222,7 +201,7 @@ boost::shared_ptr<const EnabledQuota::Intervals> QuotaCache::QuotaInfo::rebuildI
     {
         bool operator()(const Interval & lhs, const Interval & rhs) const { return lhs.duration > rhs.duration; }
     };
-    std::ranges::stable_sort(intervals, GreaterByDuration{});
+    boost::range::stable_sort(intervals, GreaterByDuration{});
 
     auto it = key_to_intervals.find(key);
     if (it == key_to_intervals.end())
@@ -237,7 +216,7 @@ boost::shared_ptr<const EnabledQuota::Intervals> QuotaCache::QuotaInfo::rebuildI
         for (auto & new_interval : new_intervals->intervals)
         {
             /// Check if an interval with the same duration is already in use.
-            auto lower_bound = std::ranges::lower_bound(old_intervals, new_interval, GreaterByDuration{});
+            auto lower_bound = boost::range::lower_bound(old_intervals, new_interval, GreaterByDuration{});
             if ((lower_bound == old_intervals.end()) || (lower_bound->duration != new_interval.duration))
                 continue;
 
@@ -249,16 +228,6 @@ boost::shared_ptr<const EnabledQuota::Intervals> QuotaCache::QuotaInfo::rebuildI
                 new_interval.used[quota_type_i].store(current_interval.used[quota_type_i].load());
                 new_interval.end_of_interval.store(current_interval.end_of_interval.load());
             }
-
-            /// The sets of limited profile events may differ; keep the consumption of the events
-            /// present in both. (The lists are tiny - only explicitly mentioned events are there.)
-            for (auto & new_limit : new_interval.profile_event_limits)
-                for (const auto & old_limit : current_interval.profile_event_limits)
-                    if (old_limit.event == new_limit.event)
-                    {
-                        new_limit.used.store(old_limit.used.load());
-                        break;
-                    }
         }
         it->second = new_intervals;
     }
@@ -415,19 +384,15 @@ void QuotaCache::chooseQuotaToConsumeFor(EnabledQuota & enabled)
     /// A user/context may be governed by several quotas at once. Collect every quota whose
     /// `APPLY TO` matches; all of them are enforced together by `EnabledQuota`.
     auto new_quotas = boost::make_shared<Quotas>();
-    for (auto & info : all_quotas | std::views::values)
+    for (auto & info : all_quotas | boost::adaptors::map_values)
     {
-        if (!info.roles->match(enabled.params.user_id, enabled.params.enabled_roles)
-            || access_control.shouldSkipSQLAccessEntityForUser(info.quota_id, enabled.params.user_id))
+        if (!info.roles->match(enabled.params.user_id, enabled.params.enabled_roles))
             continue;
 
         String key = info.calculateKey(enabled);
         auto single = std::make_unique<SingleQuota>();
         single->intervals = info.getOrBuildIntervals(key);
         single->requires_client_key = (info.quota->key_type == QuotaKeyType::CLIENT_KEY) && enabled.params.client_key.empty();
-        single->keyed_by_client_address = (info.quota->key_type == QuotaKeyType::IP_ADDRESS)
-            || (info.quota->key_type == QuotaKeyType::FORWARDED_IP_ADDRESS)
-            || (info.quota->key_type == QuotaKeyType::CLIENT_KEY_OR_IP_ADDRESS && enabled.params.client_key.empty());
 
         /// For NORMALIZED_QUERY_HASH keyed quotas, set up a resolver callback
         /// so that EnabledQuota can lazily resolve intervals per query hash.
@@ -447,32 +412,11 @@ void QuotaCache::chooseQuotaToConsumeFor(EnabledQuota & enabled)
         new_quotas->push_back(std::move(single));
     }
 
-    /// Whether any governing quota defines limits over profile events. For NORMALIZED_QUERY_HASH
-    /// keyed quotas the session-level intervals are built from the same limits as the per-hash
-    /// ones, so checking the session intervals covers them too.
-    bool has_profile_event_limits = false;
-    for (const auto & single : *new_quotas)
-        for (const auto & interval : single->intervals->intervals)
-            has_profile_event_limits |= !interval.profile_event_limits.empty();
-
     /// Publish the new set: store `quotas` (always non-null, possibly empty) before updating the
     /// `empty` flag, so a concurrent reader never observes `empty == false` with a stale set.
-    ///
-    /// `has_profile_event_limits` is only a hint that lets a query skip loading `quotas` (and
-    /// taking a snapshot of its counters) when no governing quota needs it. The hint must never be
-    /// `false` while the published set has such limits, otherwise a query racing with the update
-    /// escapes the freshly installed limit. So it is raised before a set with limits is published
-    /// and lowered only after a set without them is; in between, a reader that sees `true` with
-    /// the older set just iterates over it and finds nothing to account, which is harmless.
-    if (has_profile_event_limits)
-        enabled.has_profile_event_limits = true;
-
     bool is_empty = new_quotas->empty();
     enabled.quotas.store(new_quotas);
     enabled.empty = is_empty;
-
-    if (!has_profile_event_limits)
-        enabled.has_profile_event_limits = false;
 }
 
 
@@ -481,9 +425,9 @@ std::vector<QuotaUsage> QuotaCache::getAllQuotasUsage() const
     std::lock_guard lock{mutex};
     std::vector<QuotaUsage> all_usage;
     auto current_time = std::chrono::system_clock::now();
-    for (const auto & info : all_quotas | std::views::values)
+    for (const auto & info : all_quotas | boost::adaptors::map_values)
     {
-        for (const auto & intervals : info.key_to_intervals | std::views::values)
+        for (const auto & intervals : info.key_to_intervals | boost::adaptors::map_values)
         {
             auto usage = intervals->getUsage(current_time);
             if (usage)

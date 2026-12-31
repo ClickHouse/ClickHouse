@@ -1,6 +1,0 @@
-<test>
-    <!-- A lone `count` over keys whose rows come in runs of 16, nine runs in ten of one of 10,000 frequent keys,
-         which the frozen tables of the adaptive aggregator hold. The frozen kernel compares each row with the
-         last probed row, so a row that repeats its key adds to the same count without a hash and a lookup. -->
-    <query>SELECT k, count() FROM (SELECT if(intDiv(number, 16) % 10 = 0, 1000000000 + intDiv(number, 16), intDiv(number, 16) % 10000) AS k FROM numbers_mt(400000000)) GROUP BY k FORMAT Null</query>
-</test>

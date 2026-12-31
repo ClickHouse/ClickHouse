@@ -50,8 +50,8 @@ ALTER TABLE $db.records MODIFY TTL pd + INTERVAL 1 DAY GROUP BY id SET public = 
 SELECT id, public FROM $db.records ORDER BY id;
 EOF
 
-echo "-- allowed: a grant on the column covers its subcolumns"
-${CLICKHOUSE_CLIENT} --query "GRANT SELECT(t) ON $db.records TO $user"
+echo "-- allowed: a grant on the subcolumn, which is checked by its own name"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(\`t.a\`) ON $db.records TO $user"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
 ALTER TABLE $db.records UPDATE public = t.a WHERE id = 1;
 SELECT id, public FROM $db.records ORDER BY id;
@@ -76,7 +76,7 @@ EOF
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.t UPDATE public = t.a WHERE 1; -- { serverError ACCESS_DENIED }
 EOF
-${CLICKHOUSE_CLIENT} --query "GRANT SELECT(t) ON $db.t TO $user"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT(\`t.a\`) ON $db.t TO $user"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
 ALTER TABLE $db.t UPDATE public = t.a WHERE 1;
 SELECT id, public FROM $db.t;

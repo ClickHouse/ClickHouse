@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Interpreters/FileCache/Metadata.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileSegment.h>
@@ -10,9 +9,8 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
-#include <Common/ThreadPool.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <filesystem>
 #include <unordered_set>
@@ -24,9 +22,6 @@ namespace CurrentMetrics
 {
     extern const Metric FilesystemCacheDownloadQueueElements;
     extern const Metric FilesystemCacheDelayedCleanupElements;
-    extern const Metric FilesystemCacheCleanupHelperThreads;
-    extern const Metric FilesystemCacheCleanupHelperThreadsActive;
-    extern const Metric FilesystemCacheCleanupHelperThreadsScheduled;
     extern const Metric FilesystemCacheKeys;
 }
 
@@ -45,39 +40,16 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int FILECACHE_ACCESS_DENIED;
-    extern const int CANNOT_RMDIR;
-    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace FailPoints
 {
-    extern const char file_cache_empty_key_directory_queue_memory_limit[];
     extern const char file_cache_pause_key_removal_after_deleting_directory[];
     extern const char file_cache_pause_cleanup_of_emptied_key[];
 }
 
 namespace
 {
-
-/// Returns false when the directory is missing or not empty.
-bool removeDirectoryIfEmpty(const fs::path & directory)
-{
-#if defined(_WIN32)
-    /// The native path is wide on Windows, and the narrow `rmdir` would take it in the ANSI code page.
-    if (0 == ::_wrmdir(directory.c_str()))
-        return true;
-#else
-    if (0 == ::rmdir(directory.c_str()))
-        return true;
-#endif
-
-    /// Saved because building the exception message may change `errno`.
-    const int rmdir_errno = errno;
-    if (rmdir_errno == ENOENT || rmdir_errno == ENOTEMPTY || rmdir_errno == EEXIST)
-        return false;
-    ErrnoException::throwFromPathWithErrno(
-        ErrorCodes::CANNOT_RMDIR, pathToString(directory), rmdir_errno, "Cannot remove directory {}", pathToString(directory));
-}
 
 /// What is needed to check the size of a file without the key lock.
 struct FileToCheck
@@ -139,7 +111,7 @@ KeyMetadata::KeyMetadata(
     if (!origin->weight.has_value())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create key metadata without user weight");
 
-    chassert(!created_base_directory || fs::exists(pathFromString(getPath())));
+    chassert(!created_base_directory || fs::exists(getPath()));
 }
 
 bool KeyMetadata::checkAccess(const UserID & user_id_) const
@@ -237,7 +209,7 @@ std::error_code KeyMetadata::createBaseDirectory()
         return {};
 
     std::error_code ec;
-    fs::create_directories(pathFromString(getPath()), ec);
+    fs::create_directories(getPath(), ec);
 
     if (!ec)
     {
@@ -292,9 +264,7 @@ CacheMetadata::CacheMetadata(
     size_t background_download_queue_size_limit_,
     size_t background_download_threads_,
     bool write_cache_per_user_directory_,
-    bool use_real_disk_size_,
-    size_t background_cleanup_threads_,
-    size_t background_cleanup_elements_per_thread_)
+    bool use_real_disk_size_)
     : path(path_)
     , cleanup_queue(std::make_shared<CleanupQueue>())
     , download_queue(std::make_shared<DownloadQueue>(background_download_queue_size_limit_))
@@ -303,8 +273,6 @@ CacheMetadata::CacheMetadata(
     , log(getLogger("CacheMetadata"))
     , origins(ProfileEvents::FilesystemCacheLockOriginPoolMicroseconds)
     , download_threads_num(background_download_threads_)
-    , max_cleanup_threads(background_cleanup_threads_)
-    , cleanup_elements_per_thread(background_cleanup_elements_per_thread_)
 {
 
 }
@@ -359,7 +327,7 @@ String CacheMetadata::getFileSegmentPath(
     const OriginInfo & origin,
     std::optional<size_t> size) const
 {
-    return pathToGenericString(pathFromString(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size));
+    return fs::path(getKeyPath(key, origin)) / getFileNameForFileSegment(offset, segment_kind, size);
 }
 
 String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) const
@@ -371,10 +339,10 @@ String CacheMetadata::getKeyPath(const Key & key, const OriginInfo & origin) con
         /// The id is a single path component: every carrier of a non-internal id rejects a NUL and
         /// a '/' up front via `DistributedCache::getClientIDRejectionReason`.
         chassert(!origin.user_id.contains('\0') && !origin.user_id.contains('/'));
-        return pathToGenericString(pathFromString(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str);
+        return fs::path(path) / key_type_prefix / fmt::format("{}.{}", origin.user_id, origin.weight.value()) / key_str.substr(0, 3) / key_str;
     }
 
-    return pathToGenericString(pathFromString(path) / key_type_prefix / key_str.substr(0, 3) / key_str);
+    return fs::path(path) / key_type_prefix / key_str.substr(0, 3) / key_str;
 }
 
 CacheMetadataGuard::Lock CacheMetadata::MetadataBucket::lock() const
@@ -426,7 +394,7 @@ LockedKeyPtr CacheMetadata::lockKeyMetadata(
         if (key_not_found_policy == KeyNotFoundPolicy::RETURN_NULL)
             return nullptr;
 
-        if (key_state == KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
+        if (key_state == KeyMetadata::KeyState::REMOVING)
         {
             locked_metadata->removeFromCleanupQueue();
             LOG_DEBUG(log, "Removal of key {} is cancelled", key);
@@ -704,7 +672,7 @@ void CacheMetadata::removeKeyIfQueuedForRemoval(const KeyMetadataPtr & key_metad
 {
     {
         LockedKey locked_key(key_metadata);
-        if (locked_key.getKeyState() != KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
+        if (locked_key.getKeyState() != KeyMetadata::KeyState::REMOVING)
             return;
         removeKeyDirectory(locked_key);
     }
@@ -717,7 +685,7 @@ void CacheMetadata::removeKeyIfQueuedForRemoval(const KeyMetadataPtr & key_metad
     LockedKey locked_key(key_metadata);
     /// The key could be used again while it was not locked. If it was also emptied again,
     /// then it can have a new directory, and it was queued for removal once more.
-    if (locked_key.getKeyState() != KeyMetadata::KeyState::QUEUED_FOR_REMOVAL || key_metadata->created_base_directory)
+    if (locked_key.getKeyState() != KeyMetadata::KeyState::REMOVING || key_metadata->created_base_directory)
         return;
 
     if (!locked_key.empty())
@@ -741,16 +709,16 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
     /// Reset even if the removal fails, creating an existing directory is not an error.
     locked_key.getKeyMetadata()->created_base_directory = false;
 
-    const fs::path key_directory = pathFromString(getKeyPath(key, *locked_key.getKeyMetadata()->origin));
+    const fs::path key_directory = getKeyPath(key, *locked_key.getKeyMetadata()->origin);
     const fs::path key_prefix_directory = key_directory.parent_path();
 
     try
     {
-        /// Why remove_all: because of migration to "file size in file name" we can have left over files in certain cases.
-        /// FIXME: Can we get rid of those leftovers?
-        /// Anyway remove_all here is safe since Key level lock is held throughout.
-        if (removeDirectoryIfEmpty(key_directory) || fs::remove_all(key_directory))
-            LOG_TEST(log, "Directory ({}) for key {} removed", pathToGenericString(key_directory), key);
+        if (fs::exists(key_directory))
+        {
+            fs::remove_all(key_directory);
+            LOG_TEST(log, "Directory ({}) for key {} removed", key_directory.string(), key);
+        }
     }
     catch (...)
     {
@@ -762,9 +730,10 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
     try
     {
         std::unique_lock mutex(key_prefix_directory_mutex);
-        if (removeDirectoryIfEmpty(key_prefix_directory))
+        if (fs::exists(key_prefix_directory) && fs::is_empty(key_prefix_directory))
         {
-            LOG_TEST(log, "Prefix directory ({}) for key {} removed", pathToGenericString(key_prefix_directory), key);
+            fs::remove(key_prefix_directory);
+            LOG_TEST(log, "Prefix directory ({}) for key {} removed", key_prefix_directory.string(), key);
 
             /// Also drop the per-user-id directory once empty. Safe under the
             /// same mutex: createBaseDirectory takes it as a shared_lock, so
@@ -773,8 +742,11 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
             if (write_cache_per_user_directory)
             {
                 const fs::path user_directory = key_prefix_directory.parent_path();
-                if (removeDirectoryIfEmpty(user_directory))
-                    LOG_TEST(log, "User directory ({}) for key {} removed", pathToGenericString(user_directory), key);
+                if (fs::exists(user_directory) && fs::is_empty(user_directory))
+                {
+                    fs::remove(user_directory);
+                    LOG_TEST(log, "User directory ({}) for key {} removed", user_directory.string(), key);
+                }
             }
         }
     }
@@ -785,102 +757,24 @@ void CacheMetadata::removeKeyDirectory(LockedKey & locked_key)
     }
 }
 
-void CacheMetadata::removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
-{
-    const auto key_directory = pathFromString(key_prefix_directory) / key.toString();
-    {
-        auto & bucket = getMetadataBucket(key);
-        auto lock = bucket.lock();
-        if (bucket.contains(key) || !removeDirectoryIfEmpty(key_directory))
-            return;
-    }
-    LOG_DEBUG(log, "Removed empty key directory: {}", pathToGenericString(key_directory));
-}
-
-struct CleanupTask
-{
-    /// A key which has no file segments left.
-    explicit CleanupTask(const FileCacheKey & key_)
-        : key(key_), startup_leftover(false)
-    {
-    }
-
-    /// The key directories of one key prefix directory which the initial load found empty.
-    CleanupTask(std::string && key_prefix_path_, VectorWithMemoryTracking<FileCacheKey> && startup_leftover_keys_)
-        : startup_leftover(true)
-        , key_prefix_path(std::move(key_prefix_path_))
-        , startup_leftover_keys(std::move(startup_leftover_keys_))
-    {
-    }
-
-    /// Not set for a startup leftover.
-    FileCacheKey key{};
-    bool startup_leftover;
-    /// Set only for a startup leftover: its keys have no metadata to take the path from.
-    std::string key_prefix_path;
-    VectorWithMemoryTracking<FileCacheKey> startup_leftover_keys;
-    /// Emptied keys and empty key directories which were still waiting when this task was taken.
-    size_t backlog = 0;
-};
-
 class CleanupQueue
 {
+    friend class CacheMetadata;
 public:
     void add(const FileCacheKey & key)
     {
-        {
-            std::lock_guard lock(mutex);
-            if (cancelled || !keys.insert(key).second)
-                return;
-            ++size;
-            CurrentMetrics::add(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
-        }
-        cv.notify_one();
-    }
-
-    void addEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const FileCacheKey & key)
-    {
+        bool inserted = false;
         {
             std::lock_guard lock(mutex);
             if (cancelled)
                 return;
-
-            auto it = empty_key_directories_from_startup.try_emplace(key_prefix_directory).first;
-            SCOPE_EXIT({ if (it->second.empty()) empty_key_directories_from_startup.erase(it); });
-            it->second.push_back(key);
-            ++size;
-            CurrentMetrics::add(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+            inserted = keys.insert(key).second;
         }
-        cv.notify_one();
-    }
-
-    /// Waits for a task and returns nothing when the queue is cancelled.
-    std::optional<CleanupTask> waitAndPop()
-    {
-        std::unique_lock lock(mutex);
-        cv.wait(lock, [&] { return cancelled || size != 0; });
-        return popUnlocked();
-    }
-
-    /// Returns nothing when no task is waiting or the queue is cancelled.
-    std::optional<CleanupTask> tryPop()
-    {
-        std::lock_guard lock(mutex);
-        return popUnlocked();
-    }
-
-    /// For a failed initial load: a retried load would queue the same directories again.
-    void dropEmptyKeyDirectoriesFromStartup()
-    {
-        std::lock_guard lock(mutex);
-
-        size_t dropped_elements = 0;
-        for (const auto & [_, keys_from_startup] : empty_key_directories_from_startup)
-            dropped_elements += keys_from_startup.size();
-        size -= dropped_elements;
-        CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, dropped_elements);
-
-        empty_key_directories_from_startup.clear();
+        if (inserted)
+        {
+            CurrentMetrics::add(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+            cv.notify_one();
+        }
     }
 
     void cancel()
@@ -888,138 +782,51 @@ public:
         {
             std::lock_guard lock(mutex);
             cancelled = true;
-
-            /// No task is taken from the queue after this point, so the ones which are left do not wait for cleanup anymore.
-            CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, size);
-            size = 0;
-            keys.clear();
-            empty_key_directories_from_startup.clear();
         }
         cv.notify_all();
     }
 
 private:
-    /// Emptied keys go first. A task from startup is a whole key prefix directory, so that
-    /// the cleanup threads remove directories under different parents and take this mutex less often.
-    std::optional<CleanupTask> popUnlocked()
-    {
-        if (cancelled)
-            return {};
-
-        std::optional<CleanupTask> task;
-        size_t taken_elements = 1;
-        if (!keys.empty())
-        {
-            task.emplace(keys.extract(keys.begin()).value());
-        }
-        else if (!empty_key_directories_from_startup.empty())
-        {
-            auto node = empty_key_directories_from_startup.extract(empty_key_directories_from_startup.begin());
-            taken_elements = node.mapped().size();
-            task.emplace(std::move(node.key()), std::move(node.mapped()));
-        }
-        else
-        {
-            return {};
-        }
-
-        size -= taken_elements;
-        task->backlog = size;
-        CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements, taken_elements);
-        return task;
-    }
-
     std::unordered_set<FileCacheKey> keys;
-    /// Key directories that the initial load found empty, by key prefix directory. There can be millions
-    /// of them, so the memory limit applies: the load does not queue a directory which goes over it.
-    UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<FileCacheKey>> empty_key_directories_from_startup;
-    /// Emptied keys plus key directories from startup.
-    size_t size = 0;
-    std::mutex mutex;
+    mutable std::mutex mutex;
     std::condition_variable cv;
     bool cancelled = false;
 };
 
-void CacheMetadata::runCleanupTask(const CleanupTask & task)
-{
-    if (!task.startup_leftover)
-    {
-        FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_cleanup_of_emptied_key);
-        if (auto key_metadata = getKeyMetadata(task.key, KeyNotFoundPolicy::RETURN_NULL, FileCache::getInternalOrigin()))
-            removeKeyIfQueuedForRemoval(key_metadata);
-        return;
-    }
-
-    for (const auto & key : task.startup_leftover_keys)
-    {
-        try
-        {
-            removeEmptyKeyDirectoryFromStartup(task.key_prefix_path, key);
-        }
-        catch (...)
-        {
-            /// The other directories of this task must still be removed.
-            tryLogCurrentException(log, __PRETTY_FUNCTION__);
-        }
-    }
-}
-
-void CacheMetadata::runCleanupUntilEmpty()
-{
-    while (true)
-    {
-        try
-        {
-            auto task = cleanup_queue->tryPop();
-            /// No task is waiting, so this helper thread is not needed anymore.
-            if (!task)
-                return;
-            runCleanupTask(*task);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, __PRETTY_FUNCTION__);
-        }
-    }
-}
-
 void CacheMetadata::cleanupThreadFunc()
 {
-    /// Helper threads are started when cleanup tasks pile up; each exits once it finds none left.
-    /// The queue is cancelled before this function returns, so joining them waits for one task at most,
-    /// which can be all the empty key directories of one key prefix directory.
-    /// This thread is one of `max_cleanup_threads`, and the pool needs room for one thread at least.
-    const size_t max_helper_threads = std::max<size_t>(1, max_cleanup_threads - 1);
-    ThreadPool helper_threads(
-        CurrentMetrics::FilesystemCacheCleanupHelperThreads,
-        CurrentMetrics::FilesystemCacheCleanupHelperThreadsActive,
-        CurrentMetrics::FilesystemCacheCleanupHelperThreadsScheduled,
-        /* max_threads */max_helper_threads,
-        /* max_free_threads */0,
-        /* queue_size */max_helper_threads);
-
     while (true)
     {
+        Key key;
+        {
+            std::unique_lock lock(cleanup_queue->mutex);
+            if (cleanup_queue->cancelled)
+                return;
+
+            auto & keys = cleanup_queue->keys;
+            if (keys.empty())
+            {
+                cleanup_queue->cv.wait(lock, [&](){ return cleanup_queue->cancelled || !keys.empty(); });
+                if (cleanup_queue->cancelled)
+                    return;
+            }
+
+            auto it = keys.begin();
+            key = *it;
+            keys.erase(it);
+        }
+
+        CurrentMetrics::sub(CurrentMetrics::FilesystemCacheDelayedCleanupElements);
+
         try
         {
-            auto task = cleanup_queue->waitAndPop();
-            /// Only at shutdown: with an empty queue `waitAndPop` waits, and it returns nothing once cancelled.
-            if (!task)
-                return;
-            runCleanupTask(*task);
-
-            /// This thread counts as the first one.
-            const size_t running_threads = helper_threads.active() + 1;
-            if (running_threads < max_cleanup_threads
-                && task->backlog >= running_threads * cleanup_elements_per_thread
-                && helper_threads.trySchedule([this] { runCleanupUntilEmpty(); }))
-            {
-                LOG_DEBUG(log, "Started a helper cleanup thread: {} keys were waiting for cleanup", task->backlog);
-            }
+            FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_cleanup_of_emptied_key);
+            if (auto key_metadata = getKeyMetadata(key, KeyNotFoundPolicy::RETURN_NULL, FileCache::getInternalOrigin()))
+                removeKeyIfQueuedForRemoval(key_metadata);
         }
         catch (...)
         {
-            tryLogCurrentException(log, __PRETTY_FUNCTION__);
+            tryLogCurrentException(__PRETTY_FUNCTION__);
         }
     }
 }
@@ -1245,7 +1052,8 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         }
         catch (ErrnoException & e)
         {
-            if (isNoSpaceLeftOnDevice(e.getErrno()))
+            int code = e.getErrno();
+            if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
             {
                 LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
                 break;
@@ -1349,20 +1157,6 @@ bool KeyMetadata::addToDownloadQueue(FileSegmentPtr file_segment)
     return cache_metadata->download_queue->add(file_segment);
 }
 
-void CacheMetadata::addEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key)
-{
-    fiu_do_on(FailPoints::file_cache_empty_key_directory_queue_memory_limit,
-    {
-        throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint: the queue of empty key directories is over the memory limit");
-    });
-    cleanup_queue->addEmptyKeyDirectoryFromStartup(key_prefix_directory, key);
-}
-
-void CacheMetadata::dropEmptyKeyDirectoriesFromStartup()
-{
-    cleanup_queue->dropEmptyKeyDirectoriesFromStartup();
-}
-
 void KeyMetadata::addToCleanupQueue()
 {
     cache_metadata->cleanup_queue->add(key);
@@ -1392,15 +1186,15 @@ LockedKey::~LockedKey()
     /// will be REMOVED here and we will return in the check above.
     /// See comment near cleanupThreadFunc() for more details.
 
-    key_metadata->key_state = KeyMetadata::KeyState::QUEUED_FOR_REMOVAL;
+    key_metadata->key_state = KeyMetadata::KeyState::REMOVING;
     LOG_TEST(key_metadata->logger(), "Submitting key {} for removal", getKey());
     key_metadata->addToCleanupQueue();
 }
 
 void LockedKey::removeFromCleanupQueue()
 {
-    if (key_metadata->key_state != KeyMetadata::KeyState::QUEUED_FOR_REMOVAL)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot cancel the removal of a key which is not queued for removal");
+    if (key_metadata->key_state != KeyMetadata::KeyState::REMOVING)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove non-removing");
 
     /// Just mark key_state as "not to be removed", the cleanup thread will check it and skip the key.
     key_metadata->key_state = KeyMetadata::KeyState::ACTIVE;
@@ -1409,7 +1203,7 @@ void LockedKey::removeFromCleanupQueue()
 void LockedKey::markForRemoval()
 {
     chassert(key_metadata->empty());
-    key_metadata->key_state = KeyMetadata::KeyState::QUEUED_FOR_REMOVAL;
+    key_metadata->key_state = KeyMetadata::KeyState::REMOVING;
 }
 
 void LockedKey::markAsRemoved()
@@ -1434,10 +1228,6 @@ KeyMetadata::iterator LockedKey::removeFileSegmentIfExists(size_t offset, bool c
     if (!can_be_broken && !it->second->releasable())
         return {};
 
-    /// An evicting or removed file segment is left to its evictor.
-    if (it->second->isEvictingOrRemoved(*this))
-        return {};
-
     auto file_segment = it->second->file_segment;
     return removeFileSegmentImpl(it, file_segment->lock(), can_be_broken, invalidate_queue_entry);
 }
@@ -1451,9 +1241,6 @@ KeyMetadata::iterator LockedKey::removeFileSegment(size_t offset, bool can_be_br
     /// A segment still in use (e.g. being downloaded or read) must not be detached out from
     /// under its holder; only releasable segments can be dropped unless removal is forced.
     if (!can_be_broken && !it->second->releasable())
-        return {};
-
-    if (it->second->isEvictingOrRemoved(*this))
         return {};
 
     auto file_segment = it->second->file_segment;
@@ -1503,17 +1290,16 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
 
     try
     {
-        const String path = key_metadata->getFileSegmentPath(*file_segment);
-        const fs::path fs_path = pathFromString(path);
+        const auto path = key_metadata->getFileSegmentPath(*file_segment);
         if (file_segment->downloaded_size == 0)
         {
-            chassert(!fs::exists(fs_path));
+            chassert(!fs::exists(path));
         }
-        else if (fs::exists(fs_path))
+        else if (fs::exists(path))
         {
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheRemoveFileMicroseconds);
-                fs::remove(fs_path);
+                fs::remove(path);
             }
 
             /// Clear OpenedFileCache to avoid reading from incorrect file descriptor.
