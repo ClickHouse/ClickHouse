@@ -216,7 +216,7 @@ void updateStatistics(
     const DB::Aggregator::Params & aggregator_params)
 {
     const auto & params = aggregator_params.stats_collecting_params;
-    if (!params.isCollectionAndUseEnabled() || (!data_variants && !verdict))
+    if (!params.isCollectionAndUseEnabled())
         return;
 
     size_t sum_of_sizes = 0;
@@ -232,8 +232,11 @@ void updateStatistics(
         /// The read below a linked top-K heap drops groups beyond the best `k`: only a smaller count is complete.
         const auto & top_k = aggregator_params.top_k;
         if (top_k && top_k->threshold_tracker && sum_of_sizes >= top_k->k)
-            return;
+            data_variants = nullptr;
     }
+
+    if (!data_variants && !verdict)
+        return;
 
     /// A run carries the stored sizes and verdicts over and replaces only what it measured itself, of the verdicts
     /// only that of its own kind of run. So the runs that start thawed because of a verdict do not erase it:

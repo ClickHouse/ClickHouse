@@ -816,7 +816,8 @@ static size_t tryOptimizeGroupByTopKImpl(
     if (!settings.is_explain && stats_collecting_params.isCollectionAndUseEnabled())
     {
         const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(stats_collecting_params);
-        if (hint && static_cast<Float64>(hint->sum_of_sizes) <= static_cast<Float64>(limit) * 1.5)
+        /// An entry without sizes holds only an adaptive verdict: the number of groups is unknown.
+        if (hint && hint->sum_of_sizes && static_cast<Float64>(hint->sum_of_sizes) <= static_cast<Float64>(limit) * 1.5)
             return 0;
     }
 
