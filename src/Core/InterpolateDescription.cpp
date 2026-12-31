@@ -37,7 +37,6 @@ namespace DB
             if (const auto & p = aliases.find(name); p != aliases.end())
                 name = p->second->getColumnName();
 
-            result_columns_set.insert(name);
             result_columns_order.push_back(name);
         }
     }
@@ -50,9 +49,6 @@ namespace DB
         , required_columns_map(std::move(required_columns_map_))
         , result_columns_order(std::move(result_columns_order_))
     {
-        /// The set is just the membership view of the order, so it is not carried separately.
-        for (const auto & name : result_columns_order)
-            result_columns_set.insert(name);
     }
 
     PositionalInterpolateDescription::PositionalInterpolateDescription(const InterpolateDescriptionPtr & description, const Block & header)

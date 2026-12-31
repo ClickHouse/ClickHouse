@@ -7,7 +7,6 @@
 #include <Parsers/IAST_fwd.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -33,7 +32,6 @@ struct InterpolateDescription
     ActionsDAG actions;
 
     UnorderedMapWithMemoryTracking<std::string, NameAndTypePair> required_columns_map; /// input column name -> {alias, type}
-    UnorderedSetWithMemoryTracking<std::string> result_columns_set; /// result block columns
     VectorWithMemoryTracking<std::string> result_columns_order; /// result block columns order
 };
 
