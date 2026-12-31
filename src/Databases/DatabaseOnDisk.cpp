@@ -178,8 +178,12 @@ std::pair<String, StoragePtr> createTableFromAST(
     /// those query settings
     /// In order to ignore them now we call `applySettingsFromQuery` which will move the settings from engine to query level
     auto ast = make_intrusive<ASTCreateQuery>(std::move(ast_create_query));
-    auto set_context = Context::createCopy(context);
-    InterpreterSetQuery::applySettingsFromQuery(ast, set_context);
+    /// The settings of a view belong to its query. They are applied when it runs, and may be impossible to apply now.
+    if (!ast->isView())
+    {
+        auto set_context = Context::createCopy(context);
+        InterpreterSetQuery::applySettingsFromQuery(ast, set_context);
+    }
 
     return {
         ast->getTable(),

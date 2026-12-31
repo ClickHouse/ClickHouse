@@ -1,0 +1,4 @@
+source	0
+ordinary	1	1000
+materialized	1	1000
+refreshable	1	1000
