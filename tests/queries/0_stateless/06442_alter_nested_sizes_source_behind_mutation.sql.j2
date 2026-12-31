@@ -3,11 +3,13 @@
 
 -- A part that does not store a member of a `Nested` reads it with the sizes of another array of the `Nested`. So an ALTER that
 -- takes away such an array is refused while an unfinished mutation reads or updates another member.
+-- No implicit min-max indices: a mutation of a compact part computes the index column `d` from its default, which reads `n.b`.
 
 DROP TABLE IF EXISTS t_sizes_mutation;
 CREATE TABLE t_sizes_mutation (id UInt64, x UInt64, `n.a` Array(UInt32), `n.s` String)
 ENGINE = MergeTree ORDER BY id
-SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000,
+    add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO t_sizes_mutation VALUES (1, 0, [10, 20], ''), (2, 0, [], '');
 ALTER TABLE t_sizes_mutation ADD COLUMN `n.b` Array(UInt32), ADD COLUMN d UInt64 DEFAULT length(`n.b`), ADD COLUMN al Array(UInt32) ALIAS `n.b`;
