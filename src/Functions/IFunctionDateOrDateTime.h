@@ -45,6 +45,7 @@ class FunctionDateOrDateTimeBase : public IFunction
         return true;
     }
 
+public:
     /// Whether `function` is a function of this family, which takes an optional constant time zone as its second argument.
     static bool isDateOrDateTimeFunction(const IFunctionBase & function)
     {

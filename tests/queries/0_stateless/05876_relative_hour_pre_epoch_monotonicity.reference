@@ -34,3 +34,7 @@
 -- 11. An explicit time zone argument of the key expression is used for its monotonicity
 2	4	4
 4	4	4
+-- 12. Sorting by the key expression with an explicit time zone that differs from the time zone of the column
+0
+0
+23

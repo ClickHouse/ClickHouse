@@ -120,3 +120,12 @@ SELECT
     (SELECT count() FROM t_dt64_kolkata_utc_119578 WHERE d <= toDateTime64('1970-01-01 00:00:00', 0, 'UTC')),
     (SELECT count() FROM t_dt64_kolkata_utc_119578 WHERE d >= toDateTime64('1969-12-31 23:00:00', 0, 'UTC'));
 DROP TABLE t_dt64_kolkata_utc_119578;
+
+SELECT '-- 12. Sorting by the key expression with an explicit time zone that differs from the time zone of the column';
+DROP TABLE IF EXISTS t_sort_kolkata_utc_119578;
+CREATE TABLE t_sort_kolkata_utc_119578 (d DateTime64(0, 'Asia/Kolkata')) ENGINE = MergeTree ORDER BY d;
+INSERT INTO t_sort_kolkata_utc_119578 VALUES (toDateTime64('1969-12-31 23:00:00', 0, 'UTC')), (toDateTime64('1970-01-01 00:00:00', 0, 'UTC'));
+SELECT toRelativeHourNum(d, 'UTC') AS h FROM t_sort_kolkata_utc_119578 ORDER BY h LIMIT 1;
+SELECT toRelativeHourNum(d, 'UTC') AS h FROM t_sort_kolkata_utc_119578 ORDER BY h LIMIT 1 SETTINGS optimize_read_in_order = 0;
+SELECT toRelativeHourNum(d, 'UTC') AS h FROM t_sort_kolkata_utc_119578 ORDER BY h DESC LIMIT 1;
+DROP TABLE t_sort_kolkata_utc_119578;
