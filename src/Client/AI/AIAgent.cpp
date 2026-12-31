@@ -353,7 +353,8 @@ void AIAgent::runTurn()
             /// what the model was doing.
             display.showAssistantText(step.text, /*final=*/ false);
 
-            if (++cut_off_replies > max_cut_off_replies_per_turn)
+            ++cut_off_replies;
+            if (cut_off_replies > max_cut_off_replies_per_turn)
             {
                 display.showNotice(fmt::format(
                     "The model reached the limit of {} output tokens per reply {} times in this turn, so the turn was stopped. "

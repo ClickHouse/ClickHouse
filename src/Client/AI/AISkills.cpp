@@ -265,7 +265,8 @@ private:
                 continue;
             }
 
-            const char escaped = text[++i];
+            ++i;
+            const char escaped = text[i];
             switch (escaped)
             {
                 case 'n': result += '\n'; break;
