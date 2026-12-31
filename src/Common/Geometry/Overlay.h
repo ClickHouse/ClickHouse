@@ -9,11 +9,6 @@
 /// The results are the same as the results of Boost.Geometry, including the order of the polygons and of their rings
 /// and the first point of every ring.
 
-namespace DB
-{
-struct CancellationBudget;
-}
-
 namespace DB::Geo
 {
 
@@ -22,9 +17,8 @@ template <typename CS>
 void unionOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & result);
 
 /// The intersection of two geometries.
-/// `cancellation`, if not null, is charged with the work after the search for turns: the search itself is not interrupted.
 template <typename CS>
-void intersectionOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & result, CancellationBudget * cancellation = nullptr);
+void intersectionOf(const GeometryView & a, const GeometryView & b, FlatMultiPolygon & result);
 
 /// The part of `a` that is not in `b`.
 template <typename CS>

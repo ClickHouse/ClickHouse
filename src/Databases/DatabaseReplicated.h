@@ -83,7 +83,6 @@ public:
     DatabaseReplicated(const String & name_, const String & metadata_path_, UUID uuid,
                        const String & zookeeper_name_, const String & zookeeper_path_,
                        const String & shard_name_, const String & replica_name_,
-                       bool arguments_depend_on_database_name_,
                        DatabaseReplicatedSettings db_settings_,
                        bool loading_from_existing_metadata,
                        ContextPtr context);
@@ -94,8 +93,6 @@ public:
 
     /// If current query is initial, then the following methods add metadata updating ZooKeeper operations to current ZooKeeperMetadataTransaction.
     void dropTable(ContextPtr, const String & table_name, bool sync) override;
-    /// A DROP must also update the metadata and the digest in Keeper, which needs the storage.
-    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const override { return nullptr; }
     void renameTable(ContextPtr context, const String & table_name, IDatabase & to_database,
                      const String & to_table_name, bool exchange, bool dictionary) override;
     void detachTablePermanently(ContextPtr context, const String & table_name) override;
@@ -177,7 +174,6 @@ public:
     static std::vector<ReplicasInfo> tryGetReplicasInfoBatch(std::span<const ReplicasInfoTarget> targets);
 
     void renameDatabase(ContextPtr query_context, const String & new_name) override;
-    void exchangeDatabase(ContextPtr query_context, IDatabase & other_database) override;
 
     static ASTPtr parseQueryFromMetadataInZooKeeper(
         ContextPtr context_, const String & database_name_, const String & zookeeper_path_, const String & node_name, const String & query);
@@ -304,15 +300,11 @@ private:
     const String shard_name;
     const String replica_name;
     const String replica_path;
-    /// Whether the implicit `{database}` macro was expanded in the arguments of the engine.
-    const bool arguments_depend_on_database_name;
 
     String replica_group_name;
     DatabaseReplicatedSettings db_settings;
 
     ZooKeeperPtr getZooKeeper() const;
-
-    void tryUpdateDatabaseNameInZooKeeper() const;
 
     /// Keeper paths of the replica state of one cluster of this database: `max_log_ptr`, then `active` and `log_ptr` of every replica.
     Strings getReplicasInfoPaths(const Cluster & cluster_) const;
@@ -343,10 +335,6 @@ private:
     /// Usually operation with metadata are single-threaded because of the way replication works,
     /// but StorageReplicatedMergeTree may call alterTable outside from DatabaseReplicatedDDLWorker causing race conditions.
     std::mutex metadata_mutex;
-
-    /// Held by the DDL worker while it applies an entry of the replication log or recovers the replica.
-    /// Excludes `EXCHANGE DATABASES`.
-    std::mutex replay_mutex;
 
     /// Used to serialize cluster topology fetching in `updateCluster`.
     /// The intended lock order: `cluster_update_mutex` -> `mutex`.

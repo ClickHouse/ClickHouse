@@ -80,7 +80,6 @@ public:
     {
         CurrentOffsetsMap current_offsets;
         UInt64 num_messages_read{};
-        UInt64 num_messages_skipped{};
         ExceptionsBuffer exceptions_buffer;
     };
 
@@ -186,7 +185,6 @@ public:
     TopicPartitionOffsets getAllTopicPartitionOffsets();
 
     Stat getStat() const;
-    void addNumMessagesSkipped(UInt64 num) { num_messages_skipped += num; }
 
     void setExceptionInfo(const std::string & text, bool with_stacktrace) override;
 
@@ -211,7 +209,6 @@ private:
     ExceptionsBuffer exceptions_buffer TSA_GUARDED_BY(exception_mutex);
 
     std::atomic<UInt64> num_messages_read = 0;
-    std::atomic<UInt64> num_messages_skipped = 0;
 
     std::unique_ptr<Kafka::Client> client;
     Int32 fetch_max_bytes = 1 << 20;

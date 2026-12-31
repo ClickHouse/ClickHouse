@@ -825,11 +825,9 @@ private:
         {
             /// All lookups go to the same bitmap. Keep the container found by the previous lookup across rows:
             /// values that share the high 16 bits (e.g. sorted or clustered keys) then skip the container search.
-            /// If the block is large compared to the bitmap, the other values take their container from a table.
             const AggregateFunctionGroupBitmapData<T> & bitmap_data_0
                 = *reinterpret_cast<const AggregateFunctionGroupBitmapData<T> *>((*container0)[0]);
             typename AggregateFunctionGroupBitmapData<T>::Bitmap::BulkContext context;
-            bitmap_data_0.roaring_bitmap_with_small_set.buildLookupTable(context, input_rows_count);
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 const UInt64 data1 = is_column_const[1] ? (*container1)[0] : (*container1)[i];

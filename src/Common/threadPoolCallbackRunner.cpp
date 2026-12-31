@@ -100,48 +100,6 @@ void ThreadPoolCallbackRunnerFast::operator()(std::function<void()> f)
     }
 }
 
-bool ThreadPoolCallbackRunnerFast::trySchedule(std::function<void()> f)
-{
-    if (mode == Mode::Disabled)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Thread pool runner is not initialized");
-
-    {
-        std::unique_lock lock(mutex);
-        queue.push_back(std::move(f));
-        size_t active_tasks_ = 1 + active_tasks.fetch_add(1, std::memory_order_relaxed);
-
-        if (mode == Mode::ThreadPool)
-        {
-            while (threads < max_threads && threads < active_tasks_ && !shutdown_requested)
-            {
-                if (!pool->trySchedule(NamedJob{thread_name, [this] { threadFunction(); }}))
-                    break;
-                ++threads;
-            }
-
-            if (threads == 0)
-            {
-                queue.pop_back();
-                active_tasks.fetch_sub(1, std::memory_order_relaxed);
-                return false;
-            }
-        }
-    }
-
-    if (mode == Mode::ThreadPool)
-    {
-#ifdef OS_LINUX
-        UInt32 prev_size = queue_size.fetch_add(1, std::memory_order_release);
-        if (prev_size < max_threads)
-            futexWake(&queue_size, 1);
-#else
-        queue_cv.notify_one();
-#endif
-    }
-
-    return true;
-}
-
 void ThreadPoolCallbackRunnerFast::bulkSchedule(VectorWithMemoryTracking<std::function<void()>> fs)
 {
     if (fs.empty())

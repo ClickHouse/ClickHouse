@@ -28,6 +28,7 @@ LimitTransform::LimitTransform(
     , offset(offset_)
     , always_read_till_end(always_read_till_end_)
     , with_ties(with_ties_)
+    , description(std::move(description_))
     , updater(std::move(updater_))
 {
     if (num_streams != 1 && with_ties)
@@ -51,16 +52,8 @@ LimitTransform::LimitTransform(
         ++cur_stream;
     }
 
-    for (auto & desc : description_)
-    {
-        size_t position = header_->getPositionByName(desc.column_name);
-        /// A constant column has the same value in every row, so it never ends a run of ties.
-        const auto & column = header_->getByPosition(position).column;
-        if (column && isColumnConst(*column))
-            continue;
-        sort_column_positions.push_back(position);
-        description.push_back(std::move(desc));
-    }
+    for (const auto & desc : description)
+        sort_column_positions.push_back(header_->getPositionByName(desc.column_name));
 }
 
 Chunk LimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const

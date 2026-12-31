@@ -1,6 +1,5 @@
 #include <Interpreters/InterpreterSystemQuery.h>
 
-#include <Access/Common/AccessType.h>
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -58,11 +57,7 @@ BlockIO InterpreterSystemQuery::execute()
 
     VolumePtr volume_ptr;
     if (!query.storage_policy.empty() && !query.volume.empty())
-    {
-        /// Before the lookup, so that the error does not tell whether the policy and the volume exist.
-        getContext()->checkAccess(AccessType::SYSTEM_MERGES);
         volume_ptr = getContext()->getStoragePolicy(query.storage_policy)->getVolumeByName(query.volume);
-    }
 
     SystemCommandContext command_context(
         getContext(), std::move(system_context), std::move(table_id), std::move(volume_ptr), getLogger("InterpreterSystemQuery"));

@@ -53,9 +53,6 @@ struct PrewhereExprStep
     /// Version of mutation if step is a part of on-fly mutation.
     std::optional<UInt64> mutation_version;
 
-    /// Set for every step `AlterConversions::getMutationSteps` builds; not all of them have a `mutation_version`.
-    bool is_mutation_step = false;
-
     /// True only for a step that evaluates the query's `PREWHERE` predicate. A `Filter` step may instead
     /// be a row-level-security filter, a lightweight-delete `_row_exists` mask, or an on-fly mutation
     /// (`UPDATE`/`DELETE`) filter, all of which look identical here. The PREWHERE effect ProfileEvents
@@ -457,9 +454,6 @@ public:
         /// Contains virtual columns from original block required for applying patch parts.
         Block columns_for_patches;
 
-        /// Row offsets of the rows read by this step, for applying patch parts when a column of the table hides `_part_offset`.
-        ColumnPtr part_offsets_for_patches;
-
         /// Contains columns with data versions for each column updated by patch parts.
         Block patch_versions_block;
 
@@ -564,8 +558,6 @@ public:
     static void filterColumns(Columns & columns, const FilterWithCachedCount & filter);
     static void filterBlock(Block & block, const FilterWithCachedCount & filter);
 
-    void setNeedPartOffsetsForPatches() { need_part_offsets_for_patches = true; }
-
 private:
     void fillVirtualColumns(Columns & columns, ReadResult & result);
     ColumnPtr createPartOffsetColumn(ReadResult & result);
@@ -590,8 +582,6 @@ private:
     std::optional<size_t> block_offset_position;
     std::optional<size_t> part_granule_offset_position;
     std::optional<size_t> distance_position;
-    bool table_has_part_offset_column = false;
-    bool need_part_offsets_for_patches = false;
     Block result_sample_block;  /// Block with columns that are returned by this step.
 
     FilterWithCachedCount part_offsets_filter_for_vector_search;

@@ -140,9 +140,7 @@ void Simulation::createThread(std::function<void()> user_body)
         }
     };
 
-    const UInt32 thread_id = next_thread_id;
-    ++next_thread_id;
-    threads.push_back(std::make_unique<SimulatedThread>(thread_id, params.fiber_stack_size, std::move(guarded_body)));
+    threads.push_back(std::make_unique<SimulatedThread>(next_thread_id++, params.fiber_stack_size, std::move(guarded_body)));
     ++unfinished_threads;
     scheduler.onRunnable(threads.back().get());
 }

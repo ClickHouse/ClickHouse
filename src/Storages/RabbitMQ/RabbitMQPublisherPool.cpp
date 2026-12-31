@@ -1,9 +1,9 @@
 #include <Storages/RabbitMQ/RabbitMQPublisherPool.h>
 
 #include <Common/logger_useful.h>
-#include <base/scope_guard.h>
 
 #include <algorithm>
+#include <iterator>
 
 
 namespace DB
@@ -53,10 +53,7 @@ void RabbitMQPublisherPool::release(RabbitMQPublisherPtr publisher)
         std::lock_guard lock(mutex);
         if (!is_shutdown && idle_publishers.size() < max_idle_publishers)
         {
-            idle_publishers.push_back({std::move(publisher), std::chrono::steady_clock::now(), {}});
-
-            /// `acquire` may be waiting for a publisher that is being checked, and can take this one instead.
-            pool_changed.notify_one();
+            idle_publishers.push_back({std::move(publisher), std::chrono::steady_clock::now()});
             return;
         }
     }
@@ -80,85 +77,58 @@ void RabbitMQPublisherPool::shutdown()
 
 void RabbitMQPublisherPool::cleanupIdlePublishers()
 {
-    /// The publishers released after this moment have just been used, so they are not checked.
-    const auto cleanup_start = std::chrono::steady_clock::now();
-
-    /// Closing a connection may take a while, so it is done at the end.
-    std::vector<IdlePublisher> publishers_to_disconnect;
-    size_t num_discarded = 0;
-
-    while (true)
+    std::vector<IdlePublisher> publishers_to_check;
     {
-        /// Only one publisher at a time is taken out of the pool: an `INSERT` can use the other ones meanwhile,
-        /// and waits for this one only if there are no other ones.
-        std::optional<IdlePublisher> idle;
-        {
-            std::lock_guard lock(mutex);
-            auto it = std::find_if(idle_publishers.begin(), idle_publishers.end(), [&](const IdlePublisher & candidate)
-            {
-                return candidate.released_at < cleanup_start && candidate.checked_at < cleanup_start;
-            });
-            if (it == idle_publishers.end())
-                break;
-
-            idle.emplace(std::move(*it));
-            idle_publishers.erase(it);
-            ++num_publishers_being_checked;
-        }
-
-        /// `acquire` may be waiting for this publisher, so it must be told that the check is over,
-        /// also if it ends with an exception. The publisher is put back before that.
-        SCOPE_EXIT({
-            {
-                std::lock_guard lock(mutex);
-                --num_publishers_being_checked;
-            }
-            pool_changed.notify_all();
-        });
-
-        const bool is_usable = idle->publisher->isReusable();
-
         std::lock_guard lock(mutex);
-        if (is_usable && !is_shutdown)
+        publishers_to_check.swap(idle_publishers);
+    }
+
+    std::vector<IdlePublisher> usable_publishers;
+    size_t num_discarded = 0;
+    for (auto & idle : publishers_to_check)
+    {
+        if (!idle.publisher->isReusable())
         {
-            idle->checked_at = std::chrono::steady_clock::now();
-
-            /// The pool is ordered by the time of release, and publishers may have been released in the meantime.
-            auto position = std::upper_bound(
-                idle_publishers.begin(), idle_publishers.end(), idle->released_at,
-                [](const auto & released_at, const IdlePublisher & other) { return released_at < other.released_at; });
-            idle_publishers.insert(position, std::move(*idle));
-
-            /// They may also have filled the pool, then the oldest publisher is closed.
-            while (idle_publishers.size() > max_idle_publishers)
-            {
-                publishers_to_disconnect.push_back(std::move(idle_publishers.front()));
-                idle_publishers.erase(idle_publishers.begin());
-            }
+            idle.publisher->disconnect();
+            ++num_discarded;
         }
         else
-        {
-            if (!is_usable)
-                ++num_discarded;
-            publishers_to_disconnect.push_back(std::move(*idle));
-        }
+            usable_publishers.push_back(std::move(idle));
     }
 
     if (num_discarded)
         LOG_DEBUG(log, "Discarded {} idle producer connections, which are no longer usable", num_discarded);
 
-    for (auto & idle : publishers_to_disconnect)
-        idle.publisher->disconnect();
+    std::vector<IdlePublisher> excess_publishers;
+    {
+        std::lock_guard lock(mutex);
+        if (is_shutdown)
+        {
+            excess_publishers.swap(usable_publishers);
+        }
+        else
+        {
+            /// Publishers released in the meantime are more recent, so the checked ones go to the front.
+            idle_publishers.insert(
+                idle_publishers.begin(), std::make_move_iterator(usable_publishers.begin()), std::make_move_iterator(usable_publishers.end()));
+
+            /// The released ones may have filled the pool while it was being checked, then the oldest ones are closed.
+            if (idle_publishers.size() > max_idle_publishers)
+            {
+                const auto num_excess = idle_publishers.size() - max_idle_publishers;
+                std::move(idle_publishers.begin(), idle_publishers.begin() + num_excess, std::back_inserter(excess_publishers));
+                idle_publishers.erase(idle_publishers.begin(), idle_publishers.begin() + num_excess);
+            }
+        }
+    }
+
+    for (auto & excess : excess_publishers)
+        excess.publisher->disconnect();
 }
 
 std::optional<RabbitMQPublisherPool::IdlePublisher> RabbitMQPublisherPool::popIdlePublisher()
 {
-    std::unique_lock lock(mutex);
-
-    /// See the comment on `num_publishers_being_checked`. It is the check that `acquire` does itself
-    /// for the publisher it takes, so waiting for it takes no longer than taking that publisher would.
-    pool_changed.wait(lock, [this] { return !idle_publishers.empty() || !num_publishers_being_checked; });
-
+    std::lock_guard lock(mutex);
     if (idle_publishers.empty())
         return {};
 

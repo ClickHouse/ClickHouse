@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/DataDestinationType.h>
+#include <Storages/DataDestinationType.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/KeyDescription.h>
 #include <Interpreters/AggregateDescription.h>
-#include <Parsers/TTLMode.h>
+#include <Storages/TTLMode.h>
 
 
 namespace DB

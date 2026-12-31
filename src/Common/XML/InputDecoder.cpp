@@ -21,8 +21,7 @@ constexpr size_t raw_portion_size = 4096;
 size_t MemoryInput::read(char * to, size_t size)
 {
     size_t count = std::min(size, data.size());
-    if (count)
-        memcpy(to, data.data(), count);
+    memcpy(to, data.data(), count);
     data.remove_prefix(count);
     return count;
 }

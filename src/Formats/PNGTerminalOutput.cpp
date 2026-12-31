@@ -1,6 +1,8 @@
 #include <Formats/PNGTerminalOutput.h>
 #include <base/clickhouseGetEnv.h>
 
+#if USE_SIMDUTF
+
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -8,11 +10,11 @@
 #include <string>
 #include <vector>
 
+#include <simdutf.h>
 
 #include <IO/Base64WriteBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <Common/Base64Codec.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/StringWithMemoryTracking.h>
@@ -168,7 +170,7 @@ void writeImageKitty(WriteBuffer & out, std::string_view png)
         writeChar(last ? '0' : '1', out);
         writeChar(';', out);
 
-        const size_t encoded_size = Base64::encode(png.data() + offset, len, encoded, Base64::Variant::Normal);
+        const size_t encoded_size = simdutf::binary_to_base64(png.data() + offset, len, encoded, simdutf::base64_default);
         out.write(encoded, encoded_size);
 
         writeCString("\033\\", out);
@@ -309,3 +311,5 @@ void writeImageSixel(WriteBuffer & out, const UInt8 * pixels, size_t width, size
 }
 
 }
+
+#endif

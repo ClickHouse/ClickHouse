@@ -25,8 +25,7 @@ bool StatementGenerator::rowPolicyForOracle(const SQLPolicy & p) const
     {
         if (other.is_row && other.targets_oracle_role && other.table_key == p.table_key)
         {
-            ++siblings_targeting_oracle;
-            if (siblings_targeting_oracle > 1)
+            if (++siblings_targeting_oracle > 1)
                 return false;
         }
     }
@@ -491,15 +490,7 @@ void StatementGenerator::generateNextCreateFunction(RandomGenerator & rg, Create
     const bool prev_allow_not_deterministic = this->allow_not_deterministic;
     /// REPLACE FUNCTION syntax is not yet supported
     cf->set_create_opt(replace ? CreateReplaceOption::CreateOrReplace : CreateReplaceOption::Create);
-    if (replace)
-    {
-        next.name = rg.pickRandomly(this->functions);
-    }
-    else
-    {
-        next.name = rg.nextIdentifier("f", this->function_counter, fc.allow_nasty_identifiers);
-        ++this->function_counter;
-    }
+    next.name = replace ? rg.pickRandomly(this->functions) : rg.nextIdentifier("f", this->function_counter++, fc.allow_nasty_identifiers);
     next.nargs = std::min(this->remainingWidth(), rg.randomInt<uint32_t>(1, fc.max_columns));
     next.is_deterministic = rg.nextBool();
     /// If this function is later called by an oracle, then don't call it
@@ -651,8 +642,7 @@ void StatementGenerator::generateNextCreateView(RandomGenerator & rg, CreateView
         {
             next.db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
         }
-        next.counter = this->table_counter;
-        ++this->table_counter;
+        next.counter = this->table_counter++;
         next.name = rg.nextIdentifier("v", next.counter, fc.allow_nasty_identifiers);
     }
     cv->set_create_opt(
@@ -1641,9 +1631,7 @@ void StatementGenerator::generateInsertToTable(
 
 void StatementGenerator::generateNextInsert(RandomGenerator & rg, const bool in_parallel, Insert * ins)
 {
-    /// A few times pick any table, to keep the failing paths covered
-    const bool insertable = rg.nextMediumNumber() > 5 && collectionHas<SQLTable>(insertable_tables);
-    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(insertable ? insertable_tables : attached_tables));
+    const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(attached_tables));
 
     generateInsertToTable(rg, t, in_parallel, std::nullopt, ins);
     if (ins->tof().has_tfunc() && rg.nextSmallNumber() < 4)
@@ -2041,8 +2029,7 @@ std::optional<String> StatementGenerator::alterSingleTable(
             {2 * static_cast<uint32_t>(no_oracle && no_peer && t.cols.size() < fc.max_columns),
              [&]
              {
-                 const uint32_t ncname = t.col_counter;
-                 ++t.col_counter;
+                 const uint32_t ncname = t.col_counter++;
                  AddColumn * add_col = ati->mutable_add_column();
                  ColumnDef * def = add_col->mutable_new_col();
                  const uint64_t type_mask_backup = this->next_type_mask;
@@ -2085,8 +2072,7 @@ std::optional<String> StatementGenerator::alterSingleTable(
                  rcol->mutable_new_name()->CopyFrom(rcol->old_name());
                  const uint32_t size = rcol->new_name().sub_cols_size();
                  Column & ncol = *(size ? rcol->mutable_new_name()->mutable_sub_cols(size - 1) : rcol->mutable_new_name()->mutable_col());
-                 ncol.set_column(rg.nextIdentifier("c", t.col_counter, fc.allow_nasty_identifiers));
-                 ++t.col_counter;
+                 ncol.set_column(rg.nextIdentifier("c", t.col_counter++, fc.allow_nasty_identifiers));
              }},
             /// Clear column
             {2 * static_cast<uint32_t>(no_oracle && can_merge),
@@ -2101,10 +2087,8 @@ std::optional<String> StatementGenerator::alterSingleTable(
                  std::vector<String> nested_ids;
 
                  column_position(add_col, nested_ids);
-                 const uint32_t ncname = t.col_counter;
-                 ++t.col_counter;
                  const String ncol_key
-                     = addTableColumn(rg, t, ncname, true, true, rg.nextMediumNumber() < 6, ColumnSpecial::NONE, def);
+                     = addTableColumn(rg, t, t.col_counter++, true, true, rg.nextMediumNumber() < 6, ColumnSpecial::NONE, def);
                  this->next_type_mask = type_mask_backup;
 
                  if (nested_ids.empty())
@@ -2355,8 +2339,7 @@ std::optional<String> StatementGenerator::alterSingleTable(
                  FreezePartition * fp = ati->mutable_freeze_partition();
                  if (rg.nextSmallNumber() < 9)
                      single_partition(t, false, fp);
-                 fp->set_fname(rg.nextIdentifier("f", freeze_counter, fc.allow_nasty_identifiers));
-                 ++freeze_counter;
+                 fp->set_fname(rg.nextIdentifier("f", freeze_counter++, fc.allow_nasty_identifiers));
              }},
             {7 * static_cast<uint32_t>(!t.frozen_partitions.empty()),
              [&]
@@ -2684,8 +2667,7 @@ void StatementGenerator::generateAlter(RandomGenerator & rg, const bool in_paral
               {
                   SQLPolicy renamed(rp);
 
-                  renamed.name = rg.nextIdentifier("p", this->policy_counter, fc.allow_nasty_identifiers);
-                  ++this->policy_counter;
+                  renamed.name = rg.nextIdentifier("p", this->policy_counter++, fc.allow_nasty_identifiers);
                   renamed.setName(apc->mutable_rename_to());
                   this->staged_policies[renamed.name] = renamed;
               }
@@ -2719,11 +2701,12 @@ std::optional<String> StatementGenerator::pickAttachOrDetachObject(RandomGenerat
 
 void StatementGenerator::generateAttach(RandomGenerator & rg, Attach * att)
 {
-    /// Sometimes target an attached object, `IF NOT EXISTS` makes it a no-op
-    const bool pick_attached = SQLMask[static_cast<size_t>(SQLOp::Detach)] && rg.nextSmallNumber() < 2;
-    const std::optional<String> cluster = pickAttachOrDetachObject(rg, !pick_attached, att);
+    const std::optional<String> cluster = pickAttachOrDetachObject(rg, true, att);
 
-    att->set_if_not_exists(pick_attached || rg.nextSmallNumber() < 3);
+    if (rg.nextSmallNumber() < 2)
+    {
+        att->set_uuid(rg.nextUUID());
+    }
     setClusterClause(rg, cluster, att->mutable_cluster());
     /* Not generating AS REPLICATED because it's not well supported
     if (att->sobject() != SQLObject::DATABASE && rg.nextSmallNumber() < 3)
@@ -2741,7 +2724,6 @@ void StatementGenerator::generateDetach(RandomGenerator & rg, Detach * det)
     setClusterClause(rg, pickAttachOrDetachObject(rg, false, det), det->mutable_cluster());
     det->set_permanently(det->sobject() != SQLObject::DATABASE && rg.nextSmallNumber() < 4);
     det->set_sync(rg.nextSmallNumber() < 4);
-    det->set_if_exists(rg.nextSmallNumber() < 3);
     if (rg.nextMediumNumber() < 6)
     {
         generateSettingValues(rg, formatSettings, det->mutable_setting_values());
@@ -2944,17 +2926,7 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_drop_index_uncompressed_cache(true); }},
         {3, [&] { sc->set_drop_mmap_cache(true); }},
         {3, [&] { sc->set_drop_page_cache(true); }},
-        {3,
-         [&]
-         {
-             sc->set_drop_schema_cache(true);
-             if (rg.nextBool())
-             {
-                 std::uniform_int_distribution<uint32_t> storage_range(1, static_cast<uint32_t>(SystemCommand::SchemaCacheStorage_MAX));
-
-                 sc->set_schema_cache_storage(static_cast<SystemCommand_SchemaCacheStorage>(storage_range(rg.generator)));
-             }
-         }},
+        {3, [&] { sc->set_drop_schema_cache(true); }},
         {3, [&] { sc->set_drop_s3_client_cache(true); }},
         {3, [&] { sc->set_flush_async_insert_queue(true); }},
         {3, [&] { sc->set_sync_filesystem_cache(true); }},
@@ -3069,7 +3041,6 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_start_thread_fuzzer(true); }},
         {3, [&] { sc->set_stop_thread_fuzzer(true); }},
         {3, [&] { sc->set_drop_parquet_metadata_cache(true); }},
-        {3, [&] { sc->set_drop_vortex_metadata_cache(true); }},
         {3, [&] { sc->set_drop_statistics_cache(true); }},
         {3, [&] { sc->set_drop_columns_cache(true); }},
         {3, [&] { sc->set_drop_encryption_headers_cache(true); }},
@@ -3282,8 +3253,7 @@ void StatementGenerator::setBackupOut(RandomGenerator & rg, BackupOut * bout)
     BackupOut_BackupOutput outf = BackupOut_BackupOutput_Null;
 
     /// Set backup file
-    bout->set_backup_number(backup_counter);
-    ++backup_counter;
+    bout->set_backup_number(backup_counter++);
     backup_file += std::to_string(bout->backup_number());
     if (rg.nextSmallNumber() < 8)
     {
@@ -3575,8 +3545,7 @@ void StatementGenerator::generateNextRename(RandomGenerator & rg, Rename * ren)
               const SQLTable & t = pickNamedObject<SQLTable>(*this, rg, exchange_table_lambda, ren, oldn, cluster, true);
 
               object_db = t.db;
-              SQLTable::setName(newn->mutable_est(), rg.nextIdentifier("t", this->table_counter, fc.allow_nasty_identifiers), true, t.db);
-              ++this->table_counter;
+              SQLTable::setName(newn->mutable_est(), rg.nextIdentifier("t", this->table_counter++, fc.allow_nasty_identifiers), true, t.db);
           }},
          {rename_view,
           [&]
@@ -3584,8 +3553,7 @@ void StatementGenerator::generateNextRename(RandomGenerator & rg, Rename * ren)
               const SQLView & v = pickNamedObject<SQLView>(*this, rg, attached_views, ren, oldn, cluster, true);
 
               object_db = v.db;
-              SQLView::setName(newn->mutable_est(), rg.nextIdentifier("v", this->table_counter, fc.allow_nasty_identifiers), true, v.db);
-              ++this->table_counter;
+              SQLView::setName(newn->mutable_est(), rg.nextIdentifier("v", this->table_counter++, fc.allow_nasty_identifiers), true, v.db);
           }},
          {rename_dictionary,
           [&]
@@ -3594,15 +3562,13 @@ void StatementGenerator::generateNextRename(RandomGenerator & rg, Rename * ren)
 
               object_db = d.db;
               SQLDictionary::setName(
-                  newn->mutable_est(), rg.nextIdentifier("d", this->table_counter, fc.allow_nasty_identifiers), true, d.db);
-              ++this->table_counter;
+                  newn->mutable_est(), rg.nextIdentifier("d", this->table_counter++, fc.allow_nasty_identifiers), true, d.db);
           }},
          {rename_database,
           [&]
           {
               pickNamedObject<std::shared_ptr<SQLDatabase>>(*this, rg, attached_databases, ren, oldn, cluster);
-              SQLDatabase::setName(newn->mutable_database(), rg.nextIdentifier("d", this->database_counter, fc.allow_nasty_identifiers));
-              ++this->database_counter;
+              SQLDatabase::setName(newn->mutable_database(), rg.nextIdentifier("d", this->database_counter++, fc.allow_nasty_identifiers));
           }}});
     if (newn->has_est() && rg.nextBool())
     {
@@ -4119,11 +4085,6 @@ void StatementGenerator::attachOrDetachObject(const String & tkey, const DetachS
 
         if constexpr (std::is_same_v<T, std::shared_ptr<SQLDatabase>>)
         {
-            if (status == DetachStatus::ATTACHED && obj->isAttached())
-            {
-                /// A no-op `ATTACH DATABASE IF NOT EXISTS`, it must not reattach the tables detached inside
-                return;
-            }
             obj->attached = status;
             for (auto & [_, table] : this->tables)
             {

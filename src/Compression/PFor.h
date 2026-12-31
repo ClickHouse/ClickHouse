@@ -49,13 +49,6 @@ inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, Decod
     return 0;
 }
 
-/// Skips without decoding bytes `decodeBlocks` would consume for `count` values. Has the same `end` contract.
-template <typename T>
-inline size_t skipBlocks(const uint8_t * in, size_t count, const uint8_t * end = nullptr) noexcept
-{
-    return detail::bulkSkip<T>(in, count, end);
-}
-
 /// Header of a block of zeros.
 inline constexpr uint8_t ZERO_BLOCK = 0x80;
 
@@ -95,8 +88,7 @@ public:
 
         prev = value;
         block_width = width;
-        ++block_values;
-        if (block_values == BLOCK)
+        if (++block_values == BLOCK)
         {
             full_blocks_bytes += 2 + detail::packedBytes(BLOCK, block_width);
             block_values = 0;
@@ -123,8 +115,7 @@ inline size_t compressInto(std::span<const T> in, Delta mode, uint8_t * out) noe
 {
     uint8_t * p = out;
     p += detail::putVarint(p, in.size());
-    *p = static_cast<uint8_t>(static_cast<unsigned>(mode) | (sizeof(T) == 8 ? 4u : 0u));
-    ++p;
+    *p++ = static_cast<uint8_t>(static_cast<unsigned>(mode) | (sizeof(T) == 8 ? 4u : 0u));
     p += encodeBlocks<T>(in, mode, p);
     return static_cast<size_t>(p - out);
 }
@@ -146,8 +137,7 @@ inline std::optional<Header> parseHeader(std::span<const uint8_t> in, size_t exp
     const uint8_t * p = detail::getVarintChecked(in.data(), h.end, h.count);
     if (!p || p >= h.end)
         return std::nullopt;
-    const uint8_t flags = *p;
-    ++p;
+    const uint8_t flags = *p++;
     if (flags & ~0x7u)                            // only mode (bits 0-1) and width (bit 2) are defined
         return std::nullopt;
     if ((flags & 3u) == 3u)                       // mode must be none/d0/d1

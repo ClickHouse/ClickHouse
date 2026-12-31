@@ -304,12 +304,8 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
     const DataTypes & key_types,
     DefaultsOrFilter defaults_or_filter) const
 {
-    bool is_short_circuit = std::holds_alternative<RefFilters>(defaults_or_filter);
+    bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
     chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
-
-    IColumn::Filter * default_mask = nullptr;
-    if (is_short_circuit)
-        default_mask = &std::get<RefFilters>(defaults_or_filter).get().emplace_back();
 
     if (dictionary_key_type == DictionaryKeyType::Complex)
         dict_struct.validateKeyTypes(key_types);
@@ -324,13 +320,13 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
     if (attribute_names.empty())
     {
         if (is_short_circuit)
-            default_mask->resize(keys_size);
+            std::get<RefFilter>(defaults_or_filter).get().resize(keys_size);
         return {};
     }
 
     /// With the short circuit evaluation the states of the keys are the mask of the default values.
     PaddedPODArray<UInt8> states_holder;
-    PaddedPODArray<UInt8> & states = is_short_circuit ? *default_mask : states_holder;
+    PaddedPODArray<UInt8> & states = is_short_circuit ? std::get<RefFilter>(defaults_or_filter).get() : states_holder;
     states.resize(keys_size);
 
     /// The elements of the keys are found once for all attributes.
@@ -356,7 +352,7 @@ Columns HashedArrayDictionary<dictionary_key_type, sharded>::getColumns(
         if (is_short_circuit)
         {
             result_column = getAttributeColumn(attribute, dictionary_attribute, keys_size, keys_found,
-                *default_mask, key_index_to_element_index, states.data());
+                std::get<RefFilter>(defaults_or_filter).get(), key_index_to_element_index, states.data());
         }
         else
         {
@@ -407,7 +403,7 @@ ColumnUInt8::Ptr HashedArrayDictionary<dictionary_key_type, sharded>::hasKeys(co
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
-ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getHierarchy(ColumnPtr key_column, const DataTypePtr &) const
+ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getHierarchy(ColumnPtr key_column [[maybe_unused]], const DataTypePtr &) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
@@ -475,8 +471,8 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getHierarchy(Colu
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
 ColumnUInt8::Ptr HashedArrayDictionary<dictionary_key_type, sharded>::isInHierarchy(
-    ColumnPtr key_column,
-    ColumnPtr in_key_column,
+    ColumnPtr key_column [[maybe_unused]],
+    ColumnPtr in_key_column [[maybe_unused]],
     const DataTypePtr &) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
@@ -596,10 +592,10 @@ DictionaryHierarchicalParentToChildIndexPtr HashedArrayDictionary<dictionary_key
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
 ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getDescendants(
-    ColumnPtr key_column,
+    ColumnPtr key_column [[maybe_unused]],
     const DataTypePtr &,
-    size_t level,
-    DictionaryHierarchicalParentToChildIndexPtr parent_to_child_index) const
+    size_t level [[maybe_unused]],
+    DictionaryHierarchicalParentToChildIndexPtr parent_to_child_index [[maybe_unused]]) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
@@ -1072,10 +1068,7 @@ Pipe HashedArrayDictionary<dictionary_key_type, sharded>::read(const Names & col
             {
                 size_t container_index = 0;
                 while (block >= container_blocks[container_index])
-                {
-                    block -= container_blocks[container_index];
-                    ++container_index;
-                }
+                    block -= container_blocks[container_index++];
 
                 const auto & container = key_attribute.containers[container_index];
                 const size_t blocks = container_blocks[container_index];

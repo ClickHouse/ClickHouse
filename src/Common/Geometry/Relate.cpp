@@ -1004,10 +1004,7 @@ size_t collectVectors(PointsView ring, CollectedVector * collection, size_t size
         {
             /// A segment that continues the previous one is not a new one.
             if (is_first || !collection[size - 1].sameDirection(vector))
-            {
-                collection[size] = vector;
-                ++size;
-            }
+                collection[size++] = vector;
             is_first = false;
         }
     }

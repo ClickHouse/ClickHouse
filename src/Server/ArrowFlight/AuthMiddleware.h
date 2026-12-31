@@ -33,13 +33,12 @@ class AuthMiddleware
 {
 public:
     explicit AuthMiddleware(std::shared_ptr<Session> session_, const std::string & token_, const std::string & username_,
-                            const UUID & user_id_, ArrowFlight::CallsData & calls_data_,
+                            ArrowFlight::CallsData & calls_data_,
                             const std::string & session_id_ = "", bool session_close_ = false,
                             std::chrono::steady_clock::duration session_timeout_ = std::chrono::steady_clock::duration{0})
         : session(session_)
         , token(token_)
         , username(username_)
-        , user_id(user_id_)
         , calls_data(calls_data_)
         , session_id(session_id_)
         , session_close(session_close_)
@@ -48,18 +47,12 @@ public:
     }
 
     [[nodiscard]] const std::string & getUsername() const { return username; }
-    [[nodiscard]] const UUID & getUserID() const { return user_id; }
     [[nodiscard]] const std::shared_ptr<Session> & getSession() const { return session; }
     [[nodiscard]] const std::string & getSessionId() const { return session_id; }
     [[nodiscard]] std::chrono::steady_clock::duration getSessionTimeout() const { return session_timeout; }
 
     /// Adds the headers of the response: the token a client authenticated with a password uses afterwards.
     void sendingHeaders(grpc::ServerContext & context) const;
-
-    /// Defers the teardown of the named session to `callCompleted`, the same path as `x-clickhouse-session-close`.
-    /// Closing in the middle of `doAction` would let `callCompleted` refresh prepared-statement TTLs
-    /// for a session recreated under the same id before this call finishes.
-    void requestCloseSession();
 
     /// Called once the call is handled, whatever its outcome.
     void callCompleted();
@@ -68,10 +61,9 @@ private:
     std::shared_ptr<Session> session;
     std::string token;
     std::string username;
-    UUID user_id;
     ArrowFlight::CallsData & calls_data;
     const std::string session_id;
-    bool session_close;
+    const bool session_close;
     const std::chrono::steady_clock::duration session_timeout;
 };
 
@@ -85,11 +77,11 @@ class AuthMiddlewareFactory
         explicit TokenStorage(const Poco::Util::AbstractConfiguration & config_) : config(config_) {}
 
         /// Generates unique token for given credentials and saves it in storage.
-        String getToken(const std::string & username, const std::string & password);
+        String getToken(std::string username, std::string password);
 
         /// Returns credential associated with specific token and updates expiration time for this token.
         /// If the token isn't found (never existed or expired) - returns empty optional.
-        std::optional<std::pair<std::string, std::string>> getCredentials(const std::string & token);
+        std::optional<std::pair<std::string, std::string>> getCredentials(std::string token);
 
     private:
         void cleanupExpiredTokens() TSA_REQUIRES(token_mutex);

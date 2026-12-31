@@ -16,11 +16,6 @@ namespace Poco::Net
 class Socket;
 }
 
-/// Grants the unit test access to checkTimeout/cancelBefore and to the receive-timeout state,
-/// which are otherwise internal. Keep in sync with the struct name in
-/// src/QueryPipeline/tests/gtest_remote_read_context_timeout_latch.cpp.
-struct RemoteReadContextTestAccess;
-
 namespace DB
 {
 
@@ -115,9 +110,7 @@ private:
     TimerDescriptor timer;
     Poco::Timespan timeout;
     AsyncEventTimeoutType timeout_type{};
-    /// Whether a receive timeout was DECLARED (timer fd ready while the socket was not),
-    /// not merely whether the timer fd was ever observed ready.
-    std::atomic_bool is_timeout_declared = false;
+    std::atomic_bool is_timer_alarmed = false;
     int connection_fd = -1;
     int pipe_fd[2] = { -1, -1 };
     std::atomic_bool is_pipe_alarmed = false;
@@ -129,8 +122,6 @@ private:
     bool is_query_sent = false;
     bool cancel_sent = false;
     const bool read_packet_type_separately = false;
-
-    friend struct ::RemoteReadContextTestAccess;
 };
 
 }

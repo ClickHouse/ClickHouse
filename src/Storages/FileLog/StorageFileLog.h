@@ -70,9 +70,6 @@ public:
 
     void drop() override;
 
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
-    void alter(const AlterCommands & commands, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
-
     const auto & getFormatName() const { return format_name; }
 
     enum class FileStatus : uint8_t
@@ -191,6 +188,8 @@ private:
     bool has_new_events = false;
     std::condition_variable cv;
 
+    std::atomic<bool> mv_attached = false;
+
     std::mutex file_infos_mutex;
 
     /// Written by openFilesAndSetPos under file_infos_mutex, read by threadFunc without it.
@@ -211,13 +210,6 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
-    /// Written under `file_infos_mutex`. The background task, its only writer after the constructor, reads it without the mutex.
-    bool path_loaded = false;
-
-    /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
-    void loadPath();
-    bool tryLoadPath();
-
     void loadFiles();
 
     void loadMetaFiles(bool attach);
@@ -226,7 +218,6 @@ private:
     bool isTrackedByDirectoryEvents(const String & file_name) const;
 
     void threadFunc();
-    void increaseWaitTime();
 
     size_t getPollMaxBatchSize() const;
     size_t getMaxBlockSize() const;

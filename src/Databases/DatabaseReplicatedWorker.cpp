@@ -325,11 +325,7 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
             LOG_WARNING(log, "Replica seems to be lost: our_log_ptr={}, max_log_ptr={}, local_digest={}, zk_digest={}",
                         our_log_ptr, max_log_ptr, local_digest, digest);
 
-        {
-            /// The recovery runs queries that refer to the database by name, see `DatabaseReplicated::exchangeDatabase`.
-            std::lock_guard recovery_lock{database->replay_mutex};
-            database->recoverLostReplica(zookeeper, our_log_ptr, max_log_ptr, max_log_ptr_stat.czxid);
-        }
+        database->recoverLostReplica(zookeeper, our_log_ptr, max_log_ptr, max_log_ptr_stat.czxid);
 
         fiu_do_on(FailPoints::database_replicated_delay_recovery,
         {
@@ -383,10 +379,7 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
 
 void DatabaseReplicatedDDLWorker::scheduleTasks(bool reinitialized)
 {
-    {
-        SCOPE_EXIT({ replay_lock = {}; });
-        DDLWorker::scheduleTasks(reinitialized);
-    }
+    DDLWorker::scheduleTasks(reinitialized);
     if (need_update_cached_cluster)
     {
         database->updateCluster(false /* all_groups */, true /* force_overwrite */);
@@ -502,8 +495,7 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
 
     String counter_path;
     size_t iters = 1000;
-    --iters;
-    while (iters)
+    while (--iters)
     {
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeCreateRequest(counter_lock_path, database->getFullReplicaName(), zkutil::CreateMode::Ephemeral));
@@ -521,7 +513,6 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
             zkutil::KeeperMultiException::check(code, ops, res);
 
         sleepForMilliseconds(50);
-        --iters;
     }
 
     if (counter_path.empty())
@@ -728,9 +719,6 @@ bool DatabaseReplicatedDDLWorker::shouldSkipRenamingRMVTempTable(
 
 DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_name, String & out_reason, const ZooKeeperPtr & zookeeper, bool dry_run)
 {
-    /// The previous entry of the log is done.
-    replay_lock = {};
-
     if (!dry_run)
     {
         std::lock_guard lock{mutex};
@@ -800,8 +788,7 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
                 throw Exception(ErrorCodes::UNFINISHED, "Replication was stopped");
             }
 
-            ++iteration;
-            if (max_iterations <= iteration)
+            if (max_iterations <= ++iteration)
             {
                 /// What can we do if initiator hangs for some reason? Seems like we can remove /try node.
                 /// Initiator will fail to commit ZooKeeperMetadataTransaction (including ops for replicated table) if /try does not exist.
@@ -847,9 +834,6 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
         return {};
     }
 
-    /// The query refers to the database by name from here until it is executed, see `DatabaseReplicated::exchangeDatabase`.
-    if (!dry_run)
-        replay_lock = std::unique_lock{database->replay_mutex};
     task->parseQueryFromEntry(context);
 
     if (zookeeper->exists(task->getFinishedNodePath()))

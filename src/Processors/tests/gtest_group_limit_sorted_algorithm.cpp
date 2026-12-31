@@ -65,8 +65,7 @@ Chunk makeChunk(const Block & header, const Array & keys, UInt64 first_payload, 
     for (const auto & key : keys)
     {
         columns[key_pos]->insert(key);
-        columns[payload_pos]->insert(first_payload);
-        ++first_payload;
+        columns[payload_pos]->insert(first_payload++);
         if (seen_rows_pos)
             columns[*seen_rows_pos]->insert(seen_rows);
     }
@@ -88,8 +87,7 @@ std::vector<UInt64> pullPayloads(const Processors & sources, ProcessorPtr merge,
     auto input = merge->getInputs().begin();
     for (const auto & source : sources)
     {
-        connect(source->getOutputs().front(), *input);
-        ++input;
+        connect(source->getOutputs().front(), *input++);
         processors->push_back(source);
     }
     auto * output = &merge->getOutputs().front();
@@ -228,8 +226,7 @@ TEST(GroupLimitSortedAlgorithm, WithoutSeenRowsEveryRowIsAnInputRow)
         for (const auto key : keys)
         {
             columns[0]->insert(key);
-            columns[1]->insert(first_payload);
-            ++first_payload;
+            columns[1]->insert(first_payload++);
         }
         return Chunk(std::move(columns), keys.size());
     };
@@ -315,8 +312,7 @@ TEST(GroupLimitSortedAlgorithm, InputRowsWithoutSeenCountsRankAfterSeenRows)
         for (const auto key : input_keys)
         {
             input_columns[0]->insert(key);
-            input_columns[1]->insert(payload);
-            ++payload;
+            input_columns[1]->insert(payload++);
         }
         inputs[1].chunk = Chunk(std::move(input_columns), input_keys.size());
         algorithm.initialize(std::move(inputs));

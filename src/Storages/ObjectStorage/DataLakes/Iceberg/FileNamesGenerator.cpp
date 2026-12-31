@@ -89,8 +89,7 @@ GeneratedMetadataFileWithInfo FileNamesGenerator::generateMetadataPathWithInfo()
     auto compression_suffix = toIcebergMetadataCompressionExtension(compression_method);
     if (!compression_suffix.empty())
         compression_suffix = "." + compression_suffix;
-    auto used_version = initial_version;
-    ++initial_version;
+    auto used_version = initial_version++;
     if (!use_uuid_in_metadata)
     {
         return GeneratedMetadataFileWithInfo{

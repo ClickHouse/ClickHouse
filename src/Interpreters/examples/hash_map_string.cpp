@@ -116,8 +116,7 @@ struct FastHash64
 
         while (pos != end)
         {
-            v = *pos;
-            ++pos;
+            v = *pos++;
             h ^= mix(v);
             h *= m;
         }

@@ -1,0 +1,49 @@
+With p_regexp (normal projection, hypothetical):
+status:       applicable
+With p_star (normal projection, hypothetical):
+status:       applicable
+With p_except_regexp (normal projection, hypothetical):
+status:       applicable
+With p_replace (normal projection, hypothetical):
+status:       applicable
+a change of the removed column
+With p_regexp (normal projection, hypothetical):
+status:       applicable
+With p_star (normal projection, hypothetical):
+status:       applicable
+With p_except_regexp (normal projection, hypothetical):
+status:       applicable
+With p_replace (normal projection, hypothetical):
+status:       applicable
+a change of a column they read
+With p_regexp (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
+With p_star (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
+With p_except_regexp (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
+With p_replace (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `a` was UInt64, now UInt32. Run CREATE HYPOTHETICAL PROJECTION again
+a column that is also read stays bound
+With p_replace_reads (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+With p_except_reads (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+With p_apply_except (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+With p_except_apply (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
+EXCEPT STRICT needs the removed column, as ADD PROJECTION does
+With p_strict (normal projection, hypothetical):
+status:       applicable
+With p_strict (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: the columns under `COLUMNS(\'^(a|b)$\') EXCEPT STRICT b` were (a, b), now (a). Run CREATE HYPOTHETICAL PROJECTION again

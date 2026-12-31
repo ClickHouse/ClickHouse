@@ -564,8 +564,7 @@ TEST(BackgroundSchedulePool, IncreaseThreadsCountNeverLowersPerTypeLimit)
     auto task_body = [&]
     {
         std::unique_lock lock(mutex);
-        const size_t ordinal = started;
-        ++started;
+        const size_t ordinal = started++;
         ++running;
         state_changed.notify_all();
         state_changed.wait(lock, [&] { return ordinal < released; });

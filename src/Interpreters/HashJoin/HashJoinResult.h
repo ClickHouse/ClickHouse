@@ -5,28 +5,14 @@
 namespace DB
 {
 
-class HashJoinResult
+class HashJoinResult : public IJoinResult
 {
 public:
-    struct JoinResultBlock
-    {
-        Block block;
-        /// Pointer to next block to process, if any.
-        /// Should be used once we got last result and is_last is true.
-        ScatteredBlock * next_block = nullptr;
-        bool is_last = true;
-    };
-
     struct Properties
     {
-        const JoinParameters & parameters;
+        const TableJoin & table_join;
         const Block & required_right_keys;
-        /// The position in a left block of the left key that has the values of each column of `required_right_keys`.
-        const VectorWithMemoryTracking<size_t> & required_right_keys_sources;
-        /// The column of `required_right_keys` that is the `ASOF` key. The matched rows have it already.
-        std::optional<size_t> required_asof_key;
-        /// The columns of a left block that the result has.
-        const VectorWithMemoryTracking<bool> & is_left_column_of_result;
+        const std::vector<String> & required_right_keys_sources;
 
         size_t max_joined_block_rows = 0;
         size_t max_joined_block_bytes = 0;
@@ -57,16 +43,15 @@ public:
         ScatteredBlock && block_,
         Properties properties_);
 
-    JoinResultBlock next();
+    JoinResultBlock next() override;
 
     void setNextBlock(ScatteredBlock && block);
 
     static size_t getAvgBytesPerRow(const Block & block);
 
-    /// Right table rows matched while producing the result, see `IJoinResult::getMatchedRightRows`.
-    [[nodiscard]] std::optional<size_t> getMatchedRightRows() const { return matched_right_rows; }
+    [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override { return matched_right_rows; }
 
-    ~HashJoinResult();
+    ~HashJoinResult() override;
 private:
     const LazyOutput lazy_output;
     const Properties properties;
@@ -81,6 +66,7 @@ private:
     IColumn::Offsets matched_rows;
 
     size_t next_row = 0;
+    size_t next_matched_rows_it = 0;
     size_t next_row_ref = 0;
     size_t num_joined_rows = 0;
     size_t copied_right_keys_bytes_per_row = 0;
@@ -96,6 +82,8 @@ private:
 
         IColumn::Offsets offsets;
         IColumn::Filter filter;
+
+        std::span<UInt64> matched_rows;
 
         bool is_last;
 

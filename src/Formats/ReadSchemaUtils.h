@@ -8,8 +8,6 @@
 namespace DB
 {
 
-class Block;
-
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
@@ -126,20 +124,13 @@ ColumnsDescription readSchemaFromFormat(
 /// It runs schema inference for some set of formats on the same file.
 /// If schema reader of some format successfully inferred the schema from
 /// some file, we consider that the data is in this format.
-/// With structure_is_required = false only the format name is needed, so an unusable inferred structure is not an error.
 std::pair<ColumnsDescription, String> detectFormatAndReadSchema(
     const std::optional<FormatSettings> & format_settings,
     IReadBufferIterator & read_buffer_iterator,
-    const ContextPtr & context,
-    bool structure_is_required = true);
+    const ContextPtr & context);
 
 SchemaCache::Key getKeyForSchemaCache(const String & source, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
 SchemaCache::Keys getKeysForSchemaCache(const Strings & sources, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
-
-/// The hash of the column names and types of `header` to store with the number of rows of a source read with them (see
-/// `SchemaCache::addNumRows`), or `std::nullopt` for the formats whose number of rows does not depend on them.
-std::optional<UInt128> getColumnNamesHashForNumRowsCache(
-    const String & format, const std::optional<FormatSettings> & format_settings, const Block & header, const ContextPtr & context);
 
 /// Whether the number of rows of a file can be taken from or stored to the schema cache (`use_cache_for_count_from_files`).
 /// With `input_format_allow_errors_num`/`_ratio` the number of read rows depends on which rows fail to parse with the

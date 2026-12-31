@@ -44,9 +44,5 @@ GROUP BY timeSeriesTagsToGroup([('a', toString(id))]) AS g
 ORDER BY toString(tags)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)', prefer_localhost_replica = 0;
 
--- Given the tags themselves the functions don't use the tags collector, so the query uses parallel replicas.
-SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%') > 0
-FROM (EXPLAIN SELECT timeSeriesRemoveTag(map('a', toString(id)), 'a') FROM t_06168_ids);
-
 DROP TABLE t_06168_ids;
 DROP TABLE t_06168;

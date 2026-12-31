@@ -3,7 +3,6 @@
 #include <Common/OSThreadNiceValue.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
-#include <Common/maskURIPassword.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -103,8 +102,7 @@ void configureMemoryTrackerFromSettings(bool has_trace_collector, MemoryTracker 
     if (settings[Setting::memory_tracker_fault_probability] > 0.0f)
         memory_tracker.setFaultProbability(static_cast<double>(settings[Setting::memory_tracker_fault_probability]));
 
-    memory_tracker.setSoftLimit(static_cast<Int64>(
-        std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator], std::numeric_limits<Int64>::max())));
+    memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator]);
 }
 
 ThreadGroup::ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_, FatalErrorCallback fatal_error_callback_)
@@ -356,7 +354,7 @@ void ThreadStatus::attachQueryForLog(const String & query_)
     thread_group->attachQueryForLog(local_data.query_for_logs, local_data.normalized_query_hash);
 }
 
-void ThreadGroup::attachQuerySecrets(std::shared_ptr<const QuerySecrets> secrets)
+void ThreadGroup::attachQuerySecrets(std::shared_ptr<const Strings> secrets)
 {
     std::lock_guard lock(mutex);
     shared_data.query_secrets = std::move(secrets);
@@ -368,11 +366,10 @@ void ThreadStatus::attachQuerySecrets(const Strings & secrets)
         return;
 
     /// A nested query adds to the values of the query it runs in, which its messages are part of.
-    Strings all_values;
+    auto all_secrets = std::make_shared<Strings>();
     if (local_data.query_secrets)
-        all_values = local_data.query_secrets->getValues();
-    all_values.insert(all_values.end(), secrets.begin(), secrets.end());
-    auto all_secrets = std::make_shared<const QuerySecrets>(std::move(all_values));
+        *all_secrets = *local_data.query_secrets;
+    all_secrets->insert(all_secrets->end(), secrets.begin(), secrets.end());
     local_data.query_secrets = all_secrets;
 
     if (thread_group)
@@ -779,7 +776,7 @@ void ThreadStatus::resetPerformanceCountersLastUsage()
     }
 }
 
-void ThreadStatus::initGlobalProfiler(UInt64 global_profiler_real_time_period, UInt64 global_profiler_cpu_time_period)
+void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_real_time_period, [[maybe_unused]] UInt64 global_profiler_cpu_time_period)
 {
 #if defined(QUERY_PROFILER_SUPPORTED)
     /// profilers are useless without trace collector
@@ -802,8 +799,6 @@ void ThreadStatus::initGlobalProfiler(UInt64 global_profiler_real_time_period, U
         /// GlobalProfiler is optional.
         tryLogCurrentException(LogFrequencyLimiter(log, 10), "Cannot initialize GlobalProfiler. This usually happens when RLIMIT_SIGPENDING is too low. You may tune it via pending_signals in config.", LogsLevel::warning);
     }
-#else
-    UNUSED(global_profiler_real_time_period, global_profiler_cpu_time_period);
 #endif
 }
 
@@ -900,7 +895,8 @@ void ThreadStatus::logToQueryThreadLog(QueryThreadLog & thread_log, const String
 
             if (query_context_ptr->getSettingsRef()[Setting::log_profile_events] != 0)
             {
-                element.profile_counters.emplace(performance_counters.getPartiallyAtomicSnapshot());
+                /// NOTE: Here we are in the same thread, so we can make memcpy()
+                element.profile_counters = performance_counters.getPartiallyAtomicSnapshot();
             }
         }
     });

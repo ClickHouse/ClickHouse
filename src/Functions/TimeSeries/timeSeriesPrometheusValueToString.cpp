@@ -117,17 +117,12 @@ private:
 
         size_t output_length = 0;
         if (negative)
-        {
-            output[output_length] = '-';
-            ++output_length;
-        }
+            output[output_length++] = '-';
 
         if (decimal_point <= 0)
         {
-            output[output_length] = '0';
-            ++output_length;
-            output[output_length] = '.';
-            ++output_length;
+            output[output_length++] = '0';
+            output[output_length++] = '.';
             std::fill_n(output + output_length, static_cast<size_t>(-decimal_point), '0');
             output_length += static_cast<size_t>(-decimal_point);
             std::memcpy(output + output_length, digits.data(), static_cast<size_t>(digits_length));
@@ -144,8 +139,7 @@ private:
         {
             std::memcpy(output + output_length, digits.data(), static_cast<size_t>(decimal_point));
             output_length += static_cast<size_t>(decimal_point);
-            output[output_length] = '.';
-            ++output_length;
+            output[output_length++] = '.';
             std::memcpy(output + output_length, digits.data() + decimal_point, static_cast<size_t>(digits_length - decimal_point));
             output_length += static_cast<size_t>(digits_length - decimal_point);
         }

@@ -38,9 +38,7 @@
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
 #include <Core/Block.h>
-#include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
-#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
@@ -81,11 +79,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool allow_experimental_codecs_in_received_data;
-}
-
 namespace FailPoints
 {
     extern const char receive_timeout_on_table_status_response[];
@@ -295,24 +288,21 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
         catch (DB::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            ++it;
-            if (it == addresses.end())
+            if (++it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::Net::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            ++it;
-            if (it == addresses.end())
+            if (++it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::TimeoutException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            ++it;
-            if (it == addresses.end())
+            if (++it == addresses.end())
                 throw;
             continue;
         }
@@ -681,7 +671,7 @@ void Connection::performHandshakeForSSHAuth()
 
     writeVarUInt(Protocol::Client::SSHChallengeResponse, *out);
 
-    auto pack_string_for_ssh_sign = [&](const String & challenge_)
+    auto pack_string_for_ssh_sign = [&](String challenge_)
     {
         String message;
         message.append(std::to_string(DBMS_TCP_PROTOCOL_VERSION));
@@ -942,7 +932,7 @@ void Connection::sendClusterNameAndSalt()
     pcg64_fast rng(randomSeed());
     UInt64 rand = rng();
 
-    salt = String(INTERSERVER_SALT_MARKER_V3) + encodeSHA256(&rand, sizeof(rand)).substr(0, 32 - INTERSERVER_SALT_MARKER_V3.size());
+    salt = encodeSHA256(&rand, sizeof(rand));
 
     writeStringBinary(cluster, *out);
     writeStringBinary(salt, *out);
@@ -1146,7 +1136,6 @@ void Connection::sendQuery(
     socket->setSendTimeout(timeouts.send_timeout);
 
     compression_codec = chooseNetworkCompressionCodec(settings);
-    allow_gated_codecs_in_received_data = settings && (*settings)[Setting::allow_experimental_codecs_in_received_data];
 
     query_id = query_id_;
 
@@ -1259,9 +1248,27 @@ void Connection::sendQuery(
                     "Server {} with protocol revision {} is too old for interserver secret, the minimum is {}",
                     getDescription(), server_revision, DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2);
 
-            std::string hash = calculateInterserverQueryHash(
-                server_revision, salt, nonce.value(), cluster_secret, query, query_id,
-                client_info->initial_user, external_roles_str, client_info->current_roles);
+            std::string data(salt);
+            data += std::to_string(nonce.value());
+            data += cluster_secret;
+            data += query;
+            data += query_id;
+            data += client_info->initial_user;
+            // Also for backwards compatibility
+            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_EXTERNALLY_GRANTED_ROLES)
+                data += external_roles_str;
+            /// Cover current roles in the auth hash too, matching the receiver.
+            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES && client_info->current_roles.has_value())
+            {
+                String current_roles_str;
+                WriteBufferFromString buffer(current_roles_str);
+                writeVectorBinary(*client_info->current_roles, buffer);
+                buffer.finalize();
+                data += current_roles_str;
+            }
+            /// TODO: add source/target host/ip-address
+
+            std::string hash = encodeSHA256(data);
             writeStringBinary(hash, *out);
 #else
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -1343,8 +1350,6 @@ void Connection::sendQueryPlan(const QueryPlan & query_plan)
     }
     else
     {
-        /// The only write of a plan below the version of this server. The initiator has not optimized this plan, so only
-        /// the planner can make a step that an older peer cannot read. `serialize` throws `SUPPORT_IS_DISABLED` for it.
         const auto choice = chooseQueryPlanSerialization(server_query_plan_serialization_capabilities);
         writeVarUInt(Protocol::Client::QueryPlan, *out);
         query_plan.serialize(*out, choice);
@@ -1644,10 +1649,6 @@ std::optional<Poco::Net::SocketAddress> Connection::getResolvedAddress() const
 
 bool Connection::poll(size_t timeout_microseconds)
 {
-    /// `checkPacket` has already read the type of the next packet, and the packet may have nothing else to read.
-    if (last_input_packet_type.has_value())
-        return true;
-
     ensureConnected();
     return in->poll(timeout_microseconds);
 }
@@ -1872,14 +1873,8 @@ void Connection::initMaybeCompressedInput()
     if (!maybe_compressed_in)
     {
         if (compression == Protocol::Compression::Enable)
-        {
             // Different codecs in this case are the default (e.g. LZ4) and codec NONE to skip compression in case of ColumnBLOB.
-            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
-            /// A server sends only generally available codecs, see `chooseNetworkCompressionCodec`.
-            if (!allow_gated_codecs_in_received_data)
-                compressed_in->refuseGatedCodecs();
-            maybe_compressed_in = std::move(compressed_in);
-        }
+            maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
         else
             maybe_compressed_in = in;
     }

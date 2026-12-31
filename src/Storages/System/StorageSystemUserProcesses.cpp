@@ -43,15 +43,11 @@ void StorageSystemUserProcesses::fillData(MutableColumns & res_columns, ContextP
     {
         size_t i = 0;
 
-        res_columns[i]->insert(user);
-        ++i;
-        res_columns[i]->insert(info.memory_usage);
-        ++i;
-        res_columns[i]->insert(info.peak_memory_usage);
-        ++i;
+        res_columns[i++]->insert(user);
+        res_columns[i++]->insert(info.memory_usage);
+        res_columns[i++]->insert(info.peak_memory_usage);
         {
-            IColumn * column = res_columns[i].get();
-            ++i;
+            IColumn * column = res_columns[i++].get();
 
             if (info.profile_counters)
                 ProfileEvents::dumpToMapColumn(*info.profile_counters, column, true);

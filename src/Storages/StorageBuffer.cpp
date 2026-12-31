@@ -50,6 +50,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <base/getThreadId.h>
+#include <base/range.h>
 #include <base/scope_guard.h>
 #include <Columns/IColumn.h>
 #include <Common/CurrentMetrics.h>
@@ -374,7 +375,7 @@ protected:
 
             if (metadata->isVirtualColumn(name))
                 columns.push_back(fillVirtualColumn(name, type, buffer.data.rows()));
-            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, name)))
+            else if (auto physical_column = tryGetColumnFromBlock(buffer.data, metadata->columns.getColumnOrSubcolumn(GetColumnsOptions::All, name)))
                 columns.push_back(std::move(physical_column));
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Column or subcolumn '{}' not found in Buffer table", name);
@@ -605,12 +606,8 @@ void StorageBuffer::read(
                         {
                             if (output != &predicate)
                                 new_outputs.push_back(output);
-                            else
-                            {
-                                ++occurrences;
-                                if (occurrences == 1)
-                                    new_outputs.push_back(&alias);
-                            }
+                            else if (++occurrences == 1)
+                                new_outputs.push_back(&alias);
                         }
                         if (occurrences > 1 || !remove_filter_column)
                             new_outputs.push_back(&predicate);
@@ -1568,9 +1565,6 @@ void StorageBuffer::writeBlockToDestination(
     if (query_context)
         insert_context->shareQueryMaxThreadsSnapshot(*query_context);
 
-    /// Receivers must not queue a flush: it holds a buffer lock or an async insert worker while it waits for them.
-    insert_context->setSetting("async_insert", false);
-
     /// Before the destination's metadata is read, which would otherwise tell an unauthorized user its real columns from
     /// absent ones.
     insert_context->checkAccess(AccessType::INSERT, destination_id);
@@ -1583,15 +1577,15 @@ void StorageBuffer::writeBlockToDestination(
     /** We will insert columns that are the intersection set of columns of the buffer table and the subordinate table.
       * This will support some of the cases (but not all) when the table structure does not match.
       */
-    const auto & destination_columns = destination_metadata_snapshot->getColumns();
-    const NamesAndTypesList columns_to_insert = allow_materialized
-        ? destination_columns.get(GetColumnsOptions::AllPhysicalAndEphemeral)
-        : destination_columns.getInsertable();
-
+    Block structure_of_destination_table = allow_materialized ? destination_metadata_snapshot->getSampleBlock()
+                                                              : destination_metadata_snapshot->getSampleBlockNonMaterialized();
     Block block_to_write;
-    for (const auto & dst_col : columns_to_insert)
+    for (size_t i : collections::range(0, structure_of_destination_table.columns()))
+    {
+        const auto & dst_col = structure_of_destination_table.getByPosition(i);
         if (block.has(dst_col.name))
             block_to_write.insert(block.getByName(dst_col.name));
+    }
 
     if (block_to_write.columns() == 0)
     {
@@ -1845,13 +1839,10 @@ void registerStorageBuffer(StorageFactory & factory)
 
         size_t i = 0;
 
-        String destination_database = checkAndGetLiteralArgument<String>(engine_args[i], "destination_database");
-        ++i;
-        String destination_table = checkAndGetLiteralArgument<String>(engine_args[i], "destination_table");
-        ++i;
+        String destination_database = checkAndGetLiteralArgument<String>(engine_args[i++], "destination_database");
+        String destination_table = checkAndGetLiteralArgument<String>(engine_args[i++], "destination_table");
 
-        UInt64 num_buckets = checkUnderflowAndGetUInt64(engine_args[i], "num_buckets");
-        ++i;
+        UInt64 num_buckets = checkUnderflowAndGetUInt64(engine_args[i++], "num_buckets");
         if (num_buckets == 0)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'num_buckets' must be a positive integer, got '{}'",
@@ -1862,33 +1853,18 @@ void registerStorageBuffer(StorageFactory & factory)
         StorageBuffer::Thresholds max;
         StorageBuffer::Thresholds flush;
 
-        min.time =  checkUnderflowAndGetUInt64(engine_args[i], "min_time");
-        ++i;
-        max.time =  checkUnderflowAndGetUInt64(engine_args[i], "max_time");
-        ++i;
-        min.rows =  checkUnderflowAndGetUInt64(engine_args[i], "min_rows");
-        ++i;
-        max.rows =  checkUnderflowAndGetUInt64(engine_args[i], "max_rows");
-        ++i;
-        min.bytes = checkUnderflowAndGetUInt64(engine_args[i], "min_bytes");
-        ++i;
-        max.bytes = checkUnderflowAndGetUInt64(engine_args[i], "max_bytes");
-        ++i;
+        min.time =  checkUnderflowAndGetUInt64(engine_args[i++], "min_time");
+        max.time =  checkUnderflowAndGetUInt64(engine_args[i++], "max_time");
+        min.rows =  checkUnderflowAndGetUInt64(engine_args[i++], "min_rows");
+        max.rows =  checkUnderflowAndGetUInt64(engine_args[i++], "max_rows");
+        min.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "min_bytes");
+        max.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "max_bytes");
         if (engine_args.size() > i)
-        {
-            flush.time = checkUnderflowAndGetUInt64(engine_args[i], "flush_time");
-            ++i;
-        }
+            flush.time = checkUnderflowAndGetUInt64(engine_args[i++], "flush_time");
         if (engine_args.size() > i)
-        {
-            flush.rows = checkUnderflowAndGetUInt64(engine_args[i], "flush_rows");
-            ++i;
-        }
+            flush.rows = checkUnderflowAndGetUInt64(engine_args[i++], "flush_rows");
         if (engine_args.size() > i)
-        {
-            flush.bytes = checkUnderflowAndGetUInt64(engine_args[i], "flush_bytes");
-            ++i;
-        }
+            flush.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "flush_bytes");
 
         /// If destination_id is not set, do not write data from the buffer, but simply empty the buffer.
         StorageID destination_id = StorageID::createEmpty();
@@ -1922,7 +1898,8 @@ void registerStorageBuffer(StorageFactory & factory)
                     destination_id.getNameForLogs());
 
             auto destination_metadata = destination->getInMemoryMetadataPtr(structure_context, false);
-            columns = destination_metadata->getColumns().cloneNamesTypesAndDefaults();
+            columns = destination_metadata->getColumns();
+            columns.clearColumnTTLs();
         }
 
         return std::make_shared<StorageBuffer>(
@@ -1942,7 +1919,6 @@ void registerStorageBuffer(StorageFactory & factory)
     {
         .supports_parallel_insert = true,
         .supports_schema_inference = true,
-        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(

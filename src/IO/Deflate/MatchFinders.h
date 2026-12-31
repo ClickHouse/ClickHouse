@@ -216,11 +216,9 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
         {
             hash_tab[hash][1] = hash_tab[hash][0];
             hash_tab[hash][0] = static_cast<MatchPos>(cur_pos);
-            ++in_next;
-            hash = hashBytes(loadLE32(in_next), HASH_ORDER);
+            hash = hashBytes(loadLE32(++in_next), HASH_ORDER);
             ++cur_pos;
-            --remaining;
-        } while (remaining);
+        } while (--remaining);
 
         prefetchForWrite(&hash_tab[hash]);
         next_hash = hash;
@@ -421,20 +419,14 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             EXAMINE_CANDIDATE(cur_node4);
 
             cur_node4 = static_cast<MatchPos>(row);
-            if (cur_node4 <= cutoff)
-                goto out;
-            --depth_remaining;
-            if (!depth_remaining)
+            if (cur_node4 <= cutoff || !--depth_remaining)
                 goto out;
 
             if constexpr (links >= 2)
             {
                 EXAMINE_CANDIDATE(cur_node4);
                 cur_node4 = static_cast<MatchPos>(row >> 16);
-                if (cur_node4 <= cutoff)
-                    goto out;
-                --depth_remaining;
-                if (!depth_remaining)
+                if (cur_node4 <= cutoff || !--depth_remaining)
                     goto out;
             }
 
@@ -442,18 +434,12 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             {
                 EXAMINE_CANDIDATE(cur_node4);
                 cur_node4 = static_cast<MatchPos>(row >> 32);
-                if (cur_node4 <= cutoff)
-                    goto out;
-                --depth_remaining;
-                if (!depth_remaining)
+                if (cur_node4 <= cutoff || !--depth_remaining)
                     goto out;
 
                 EXAMINE_CANDIDATE(cur_node4);
                 cur_node4 = static_cast<MatchPos>(row >> 48);
-                if (cur_node4 <= cutoff)
-                    goto out;
-                --depth_remaining;
-                if (!depth_remaining)
+                if (cur_node4 <= cutoff || !--depth_remaining)
                     goto out;
             }
         }
@@ -487,13 +473,11 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             link(cur_pos, hash4_tab[hash4]);
             hash4_tab[hash4] = static_cast<MatchPos>(cur_pos);
 
-            ++in_next;
-            const UInt32 next_seq = loadLE32(in_next);
+            const UInt32 next_seq = loadLE32(++in_next);
             hash3 = hashBytes(next_seq & 0xFFFFFF, HASH3_ORDER);
             hash4 = hashBytes(next_seq, HASH4_ORDER);
             ++cur_pos;
-            --remaining;
-        } while (remaining);
+        } while (--remaining);
 
         prefetchForWrite(&hash3_tab[hash3]);
         prefetchForWrite(&hash4_tab[hash4]);
@@ -524,13 +508,11 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             link(cur_pos, hash4_tab[hash4]);
             hash4_tab[hash4] = static_cast<MatchPos>(cur_pos);
 
-            ++in_next;
-            const UInt32 next_seq = loadLE32(in_next);
+            const UInt32 next_seq = loadLE32(++in_next);
             hash3 = hashBytes(next_seq & 0xFFFFFF, HASH3_ORDER);
             hash4 = hashBytes(next_seq, HASH4_ORDER);
             ++cur_pos;
-            --remaining;
-        } while (remaining);
+        } while (--remaining);
 
         if (insert_count != count)
         {
@@ -690,16 +672,13 @@ struct alignas(MATCHFINDER_ALIGNMENT) BinaryTreesMatchFinder
                 len = std::min(len, best_lt_len);
             }
 
-            if (cur_node <= cutoff)
-                break;
-            --depth_remaining;
-            if (!depth_remaining)
-                break;
+            if (cur_node <= cutoff || !--depth_remaining)
+            {
+                *pending_lt_ptr = MATCHFINDER_INITVAL;
+                *pending_gt_ptr = MATCHFINDER_INITVAL;
+                return matches;
+            }
         }
-
-        *pending_lt_ptr = MATCHFINDER_INITVAL;
-        *pending_gt_ptr = MATCHFINDER_INITVAL;
-        return matches;
     }
 
     ALWAYS_INLINE Match * getMatches(

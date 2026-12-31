@@ -81,9 +81,9 @@ ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
 }
 
 void StorageSystemIcebergHistory::fillData(
-    MutableColumns & res_columns,
-    ContextPtr context,
-    const ActionsDAG::Node * predicate,
+    [[maybe_unused]] MutableColumns & res_columns,
+    [[maybe_unused]] ContextPtr context,
+    [[maybe_unused]] const ActionsDAG::Node * predicate,
     std::vector<UInt8>) const
 {
 #if USE_AVRO
@@ -93,8 +93,9 @@ void StorageSystemIcebergHistory::fillData(
     context_copy->setSettings(settings_copy);
 
     const auto access = context_copy->getAccess();
-    const bool check_databases = !access->isGranted(AccessType::SHOW_DATABASES);
-    const bool check_tables = !access->isGranted(AccessType::SHOW_TABLES);
+
+    if (!access->isGranted(AccessType::SHOW_TABLES))
+        return;
 
     auto log = getLogger("SystemIcebergHistory");
 
@@ -112,13 +113,10 @@ void StorageSystemIcebergHistory::fillData(
                 // Table was dropped while acquiring the lock, skipping table
                 return;
 
-            auto object_storage = castStorage<StorageObjectStorage>(storage, DeferredTable::Skip);
+            auto * object_storage = castStorage<StorageObjectStorage>(storage, DeferredTable::Skip).get();
 
             if (!object_storage || !object_storage->isIcebergStorage())
-            {
-                LOG_DEBUG(log, "Skipping {}.{} (engine {}): not a loaded Iceberg table", database_name, table_name, storage->getName());
                 return;
-            }
 
             if (auto iceberg_metadata = std::dynamic_pointer_cast<IcebergMetadata>(object_storage->getExternalMetadata(context_copy));
                 iceberg_metadata)
@@ -136,33 +134,23 @@ void StorageSystemIcebergHistory::fillData(
         for (auto & iceberg_history_item : iceberg_history_items)
         {
             size_t column_index = 0;
-            res_columns[column_index]->insert(database_name);
-            ++column_index;
-            res_columns[column_index]->insert(table_name);
-            ++column_index;
-            res_columns[column_index]->insert(iceberg_history_item.made_current_at);
-            ++column_index;
-            res_columns[column_index]->insert(iceberg_history_item.snapshot_id);
-            ++column_index;
-            res_columns[column_index]->insert(iceberg_history_item.parent_id);
-            ++column_index;
-            res_columns[column_index]->insert(iceberg_history_item.is_current_ancestor);
-            ++column_index;
+            res_columns[column_index++]->insert(database_name);
+            res_columns[column_index++]->insert(table_name);
+            res_columns[column_index++]->insert(iceberg_history_item.made_current_at);
+            res_columns[column_index++]->insert(iceberg_history_item.snapshot_id);
+            res_columns[column_index++]->insert(iceberg_history_item.parent_id);
+            res_columns[column_index++]->insert(iceberg_history_item.is_current_ancestor);
 
             if (!iceberg_history_item.snapshot_summary)
             {
-                res_columns[column_index]->insert(Int8(-1));
-                ++column_index;
-                res_columns[column_index]->insertDefault();
-                ++column_index;
+                res_columns[column_index++]->insert(Int8(-1));
+                res_columns[column_index++]->insertDefault();
             }
             else
             {
                 const auto & snapshot_summary = iceberg_history_item.snapshot_summary;
-                res_columns[column_index]->insert(snapshot_summary->getOperation());
-                ++column_index;
-                res_columns[column_index]->insert(snapshot_summary->toMap());
-                ++column_index;
+                res_columns[column_index++]->insert(snapshot_summary->getOperation());
+                res_columns[column_index++]->insert(snapshot_summary->toMap());
             }
         }
     };
@@ -176,12 +164,8 @@ void StorageSystemIcebergHistory::fillData(
         const auto database_name_filter = extractNameFilter(predicate, "database", context_copy);
         MutableColumnPtr database_column = ColumnString::create();
         for (const auto & [name, db] : catalog.getDatabases({.with_datalake_catalogs = true, .with_remote_databases = false}))
-        {
-            if (name == DatabaseCatalog::TEMPORARY_DATABASE || (check_databases && !access->isGranted(AccessType::SHOW_DATABASES, name)))
-                continue;
             if (!database_name_filter || database_name_filter(name))
                 database_column->insert(name);
-        }
 
         Block databases_block{
             {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
@@ -209,8 +193,6 @@ void StorageSystemIcebergHistory::fillData(
 
             for (const auto & table_details : database->getLightweightTablesIteratorWithHint(context_copy, {}, true, tables_filter))
             {
-                if (check_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_details.name))
-                    continue;
                 database_column->insert(database_name);
                 table_column->insert(table_details.name);
             }
@@ -236,6 +218,9 @@ void StorageSystemIcebergHistory::fillData(
         const String database_name{databases.getDataAt(i)};
         const String table_name{tables.getDataAt(i)};
 
+        if (!access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
+            continue;
+
         DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(database_name);
         if (!database)
             continue;
@@ -246,10 +231,7 @@ void StorageSystemIcebergHistory::fillData(
         {
             storage = database->tryGetTable(table_name, context_copy);
             if (!storage)
-            {
-                LOG_DEBUG(log, "Skipping {}.{}: table unavailable", database_name, table_name);
                 continue;
-            }
         }
         catch (...)
         {
@@ -262,8 +244,6 @@ void StorageSystemIcebergHistory::fillData(
 
         try_add_history_record(database_name, table_name, storage);
     }
-#else
-    UNUSED(res_columns, context, predicate);
 #endif
 }
 Block StorageSystemIcebergHistory::getFilterSampleBlock() const

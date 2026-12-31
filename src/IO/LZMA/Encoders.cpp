@@ -218,11 +218,9 @@ private:
     void encodeIndex()
     {
         index_size = 0;
-        index_data[index_size] = INDEX_INDICATOR;
-        ++index_size;
+        index_data[index_size++] = INDEX_INDICATOR;
         /// The number of records.
-        index_data[index_size] = has_block ? 1 : 0;
-        ++index_size;
+        index_data[index_size++] = has_block ? 1 : 0;
 
         if (has_block)
         {
@@ -231,10 +229,7 @@ private:
         }
 
         while (index_size & 3)
-        {
-            index_data[index_size] = 0x00;
-            ++index_size;
-        }
+            index_data[index_size++] = 0x00;
 
         unalignedStoreLittleEndian<UInt32>(index_data + index_size, crc32(index_data, index_size));
         index_size += 4;

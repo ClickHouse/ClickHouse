@@ -1,6 +1,5 @@
 #include <Common/Exception.h>
 #include <IO/MySQLPacketPayloadReadBuffer.h>
-#include <IO/ReadHelpers.h>
 
 namespace DB
 {
@@ -29,10 +28,15 @@ bool MySQLPacketPayloadReadBuffer::nextImpl()
         has_read_header = true;
         working_buffer.resize(0);
         offset = 0;
-        UInt32 header = 0;
-        readBinaryLittleEndian(header, in);
-        payload_length = header & MAX_PACKET_LENGTH;
-        const auto packet_sequence_id = header >> 24;
+        payload_length = 0;
+        in.readStrict(reinterpret_cast<char *>(&payload_length), 3);
+
+        if (payload_length > MAX_PACKET_LENGTH)
+            throw Exception(ErrorCodes::UNKNOWN_PACKET_FROM_CLIENT,
+                "Received packet with payload larger than max_packet_size: {}", payload_length);
+
+        size_t packet_sequence_id = 0;
+        in.readStrict(reinterpret_cast<char &>(packet_sequence_id));
         if (packet_sequence_id != sequence_id)
             throw Exception(ErrorCodes::UNKNOWN_PACKET_FROM_CLIENT,
                 "Received packet with wrong sequence-id: {}. Expected: {}.", packet_sequence_id, static_cast<unsigned int>(sequence_id));

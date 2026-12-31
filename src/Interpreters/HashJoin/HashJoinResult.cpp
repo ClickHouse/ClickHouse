@@ -1,5 +1,4 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
-#include <Interpreters/JoinUtils.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
@@ -103,7 +102,7 @@ static void appendRightColumns(
     const HashJoinResult::Properties & properties)
 {
     size_t existing_columns = block.columns();
-    const auto & parameters = properties.parameters;
+    const auto & table_join = properties.table_join;
 
     /// Avoid lazy replication that grow the output size on not useful columns (e.g. small types)
     /// because it can be much slower than eager replication.
@@ -117,27 +116,38 @@ static void appendRightColumns(
     }
 
     std::set<size_t> block_columns_to_erase;
-    if (HashJoin::canRemoveColumnsFromLeftBlock(parameters))
+    if (HashJoin::canRemoveColumnsFromLeftBlock(table_join))
     {
-        const auto & is_result_column = properties.is_left_column_of_result;
-        for (size_t i = 0; i < existing_columns; ++i)
-            if (i >= is_result_column.size() || !is_result_column[i])
+        /// Keep left columns matching getOutputColumns(Left) by name AND multiplicity: it may list a
+        /// name fewer times than the physical block holds it, and the surviving count must equal
+        /// getOutputColumns(Left).size() (used as left_columns_count downstream). Cap per name.
+        std::unordered_map<std::string_view, size_t> left_output_remaining;
+        for (const auto & out_column : table_join.getOutputColumns(JoinTableSide::Left))
+            ++left_output_remaining[out_column.name];
+        for (size_t i = 0; i < block.columns(); ++i)
+        {
+            auto it = left_output_remaining.find(block.getByPosition(i).name);
+            if (it != left_output_remaining.end() && it->second > 0)
+                --it->second;
+            else
                 block_columns_to_erase.insert(i);
+        }
     }
 
     for (size_t i = 0; i < columns.size(); ++i)
     {
         ColumnWithTypeAndName col;
         col.column = std::move(columns[i]);
-        col.name = type_name[i].name;
+        col.name = table_join.renamedRightColumnName(type_name[i].name);
         col.type = type_name[i].type;
         block.insert(std::move(col));
     }
 
-    /// For `LEFT ANTI`, the upstream filter
+    bool is_asof_join = table_join.strictness() == JoinStrictness::Asof;
+    /// For `LEFT ANTI` (and `RIGHT ANTI` after `TableJoin::swapSides`), the upstream filter
     /// in `HashJoinResult::next` has already kept only unmatched rows, so right-side key
     /// columns must hold defaults rather than left key values (issue #99959).
-    bool is_left_anti_join = parameters.spec->kind == JoinKind::Left && parameters.spec->strictness == JoinStrictness::Anti;
+    bool is_left_anti_join = table_join.kind() == JoinKind::Left && table_join.strictness() == JoinStrictness::Anti;
     /// `JoinFeatures::need_filter` is always true for `is_anti_join && left`, so `block.rows()`
     /// here is the number of unmatched rows. No `filter_ptr` handling is needed.
     chassert(!is_left_anti_join || properties.need_filter);
@@ -148,8 +158,10 @@ static void appendRightColumns(
     {
         const auto & right_key = properties.required_right_keys.getByPosition(i);
         /// asof column is already in block.
-        if (properties.required_asof_key == i)
+        if (is_asof_join && right_key.name == table_join.getOnlyClause().key_names_right.back())
             continue;
+
+        const auto & right_col_name = table_join.renamedRightColumnName(right_key.name);
 
         ColumnWithTypeAndName right_col;
         if (is_left_anti_join)
@@ -160,13 +172,13 @@ static void appendRightColumns(
                 column->insertManyDefaults(block.rows());
             else
                 right_key.type->insertManyDefaultsInto(*column, block.rows());
-            right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_key.name);
+            right_col = ColumnWithTypeAndName(std::move(column), right_key.type, right_col_name);
         }
         else
         {
-            const auto & left_column = block.getByPosition(properties.required_right_keys_sources[i]);
+            const auto & left_column = block.getByName(properties.required_right_keys_sources[i]);
             const auto * filter_ptr = properties.need_filter ? nullptr : &filter;
-            right_col = copyLeftKeyColumnToRight(right_key.type, right_key.name, left_column, filter_ptr);
+            right_col = copyLeftKeyColumnToRight(right_key.type, right_col_name, left_column, filter_ptr);
         }
         block.insert(std::move(right_col));
 
@@ -435,17 +447,19 @@ size_t HashJoinResult::getAvgBytesPerRow(const Block & block)
 /// Per-row bytes of the right keys appendRightColumns copies from the left.
 static size_t getCopiedRightKeysBytesPerRow(const Block & block, const HashJoinResult::Properties & properties)
 {
+    const auto & table_join = properties.table_join;
     if (properties.required_right_keys.columns() == 0 || block.rows() == 0)
         return 0;
 
+    const bool is_asof_join = table_join.strictness() == JoinStrictness::Asof;
     size_t bytes = 0;
     for (size_t i = 0; i < properties.required_right_keys.columns(); ++i)
     {
         const auto & right_key = properties.required_right_keys.getByPosition(i);
-        if (properties.required_asof_key == i)
+        if (is_asof_join && right_key.name == table_join.getOnlyClause().key_names_right.back())
             continue;
 
-        const auto & source = block.getByPosition(properties.required_right_keys_sources[i]);
+        const auto & source = block.getByName(properties.required_right_keys_sources[i]);
         size_t key_bytes = getMaterializedByteSize(*source.column);
         /// A nullability change is not a cast, but a cast to a fixed-size type can widen every value,
         /// e.g. String to FixedString.
@@ -464,7 +478,7 @@ void HashJoinResult::setNextBlock(ScatteredBlock && block)
     next_scattered_block.emplace(std::move(block));
 }
 
-HashJoinResult::JoinResultBlock HashJoinResult::next()
+IJoinResult::JoinResultBlock HashJoinResult::next()
 {
     ScatteredBlock * next_block_ptr = next_scattered_block ? &next_scattered_block.value() : nullptr;
     if (current_row_state)
@@ -519,11 +533,12 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
     {
         /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
         /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
-        if (lazy_output.gather_selected_rows)
-            scattered_block->gather(std::move(matched_rows), properties.enable_lazy_columns_indexing);
-        else if (properties.need_filter)
+        if (properties.need_filter)
             scattered_block->filter(std::span<UInt64>{matched_rows});
-        scattered_block->filterBySelector(properties.enable_lazy_columns_indexing);
+        if (properties.enable_lazy_columns_indexing)
+            scattered_block->filterBySelectorLazily();
+        else
+            scattered_block->filterBySelector();
 
         current_row_state.emplace(GenerateCurrentRowState{
             .block = std::move(*scattered_block).getSourceBlock(),
@@ -533,6 +548,7 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
             .columns = std::move(columns),
             .offsets = std::move(offsets),
             .filter = std::move(filter),
+            .matched_rows = std::span<UInt64>{matched_rows},
             .is_last = true,
             .state_row_limit = limit_rows_per_key,
             .state_bytes_limit = limit_bytes_per_key,
@@ -543,14 +559,13 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
         return {std::move(block), next_block_ptr, !current_row_state.has_value()};
     }
 
-    chassert(!properties.need_filter);
     const size_t prev_offset = next_row ? offsets[static_cast<ssize_t>(next_row) - 1] : 0;
     size_t num_rhs_rows = offsets[static_cast<ssize_t>(next_row + num_lhs_rows) - 1] - prev_offset;
 
     auto current_scattered_block = std::move(*scattered_block);
     scattered_block = current_scattered_block.cut(num_lhs_rows);
 
-    bool add_missing = isLeftOrFull(properties.parameters.spec->kind) && properties.parameters.spec->strictness != JoinStrictness::Semi;
+    bool add_missing = isLeftOrFull(properties.table_join.kind()) && properties.table_join.strictness() != JoinStrictness::Semi;
     size_t num_skipped_not_matched_rows_in_row_ref_list = 0;
 
     IColumn::Offsets partial_offsets;
@@ -587,10 +602,15 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
     }
 
     IColumn::Filter partial_filter;
+    std::span<UInt64> partial_matched_rows;
     if (!filter.empty())
     {
         partial_filter.resize(num_lhs_rows);
         memcpySmallAllowReadWriteOverflow15(partial_filter.data(), filter.data() + next_row, num_lhs_rows);
+        const auto old_selector_it = next_matched_rows_it;
+        while (next_matched_rows_it < matched_rows.size() && matched_rows[next_matched_rows_it] < next_row + num_lhs_rows)
+            ++next_matched_rows_it;
+        partial_matched_rows = std::span<UInt64>{&matched_rows[old_selector_it], &matched_rows[next_matched_rows_it]};
     }
 
     const auto row_ref_start = next_row_ref;
@@ -639,7 +659,15 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
         }
     }
 
-    current_scattered_block.filterBySelector(properties.enable_lazy_columns_indexing);
+
+    /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
+    /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
+    if (properties.need_filter)
+        current_scattered_block.filter(partial_matched_rows);
+    if (properties.enable_lazy_columns_indexing)
+        current_scattered_block.filterBySelectorLazily();
+    else
+        current_scattered_block.filterBySelector();
 
     current_row_state.emplace(GenerateCurrentRowState{
         .block = std::move(current_scattered_block).getSourceBlock(),
@@ -649,6 +677,7 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
         .columns = std::move(rhs_columns),
         .offsets = std::move(partial_offsets),
         .filter = std::move(partial_filter),
+        .matched_rows = partial_matched_rows,
         .is_last = is_last,
         .state_row_limit = limit_rows_per_key,
         .state_bytes_limit = limit_bytes_per_key,

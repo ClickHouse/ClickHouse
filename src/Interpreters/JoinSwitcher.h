@@ -5,7 +5,7 @@
 #include <Core/Block.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/JoinParameters.h>
+#include <Interpreters/TableJoin.h>
 
 
 namespace DB
@@ -18,7 +18,7 @@ class JoinSwitcher : public IJoin
 {
 public:
     JoinSwitcher(
-        JoinParametersPtr parameters_,
+        std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block_,
         bool any_take_last_row_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
@@ -26,32 +26,32 @@ public:
     std::string getName() const override { return "JoinSwitcher"; }
 
     std::string getAlgorithm() const override { return join->getAlgorithm(); }
-    const JoinParameters & getParameters() const override { return *parameters; }
+    const TableJoin & getTableJoin() const override { return *table_join; }
     bool anyTakeLastRow() const override { return join->anyTakeLastRow(); }
 
-    /// Add chunk of data from right hand of JOIN into current join object.
+    /// Add block of data from right hand of JOIN into current join object.
     /// If join-in-memory memory limit exceeded switches to join-on-disk and continue with it.
     /// @returns false, if join-on-disk disk limit exceeded
-    bool addChunk(Chunk chunk, JoinBuildContext context) override;
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
 
-    JoinResultPtr joinChunk(Chunk chunk) override
+    void checkTypesOfKeys(const Block & block) const override
     {
-        return join->joinChunk(std::move(chunk));
+        join->checkTypesOfKeys(block);
     }
 
-    VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
+    JoinResultPtr joinBlock(Block block) override
     {
-        return join->getResultSources();
+        return join->joinBlock(block);
     }
 
-    const std::optional<Chunk> & getTotals() const override
+    const Block & getTotals() const override
     {
         return join->getTotals();
     }
 
-    void setTotals(Chunk chunk) override
+    void setTotals(const Block & block) override
     {
-        join->setTotals(std::move(chunk));
+        join->setTotals(block);
     }
 
     size_t getTotalRowCount() const override
@@ -74,14 +74,15 @@ public:
         return join->getAnalysisReport();
     }
 
-    ChunksStreamPtr getNonJoinedChunks(UInt64 max_block_size) const override
+    IBlocksStreamPtr
+    getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size) const override
     {
-        return join->getNonJoinedChunks(max_block_size);
+        return join->getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size);
     }
 
-    ChunksStreamPtr getDelayedChunks() override
+    IBlocksStreamPtr getDelayedBlocks() override
     {
-        return join->getDelayedChunks();
+        return join->getDelayedBlocks();
     }
 
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override
@@ -98,7 +99,6 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
-    void allowLeftRowsReordering() override { join->allowLeftRowsReordering(); }
 
     void onBuildPhaseFinish() override;
 
@@ -116,7 +116,7 @@ private:
     bool switched;
     bool keep_left_block_order = false;
     mutable std::mutex switch_mutex;
-    JoinParametersPtr parameters;
+    std::shared_ptr<TableJoin> table_join;
     const Block right_sample_block;
 
     /// Change join-in-memory to join-on-disk moving right hand JOIN data from one to another.

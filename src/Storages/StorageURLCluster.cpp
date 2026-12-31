@@ -93,8 +93,7 @@ StorageURLCluster::StorageURLCluster(
                            std::nullopt,
                            context,
                            glob_caller,
-                           /*check_redirect_access=*/ true,
-                           /*structure_is_required=*/false)
+                           /*check_redirect_access=*/ true)
                            .second;
 
         storage_metadata.setColumns(columns_);

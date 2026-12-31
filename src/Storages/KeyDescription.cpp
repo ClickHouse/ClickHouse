@@ -10,7 +10,6 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Common/quoteString.h>
-#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSubquery.h>
@@ -179,9 +178,6 @@ KeyDescription KeyDescription::getKeyFromAST(
             result.reverse_flags.size(), result.expression_list_ast->children.size());
 
     {
-        /// INSERTs and merges compute the key in the time zone of background merges, so its `DateTime` types must have this
-        /// time zone too: `KeyCondition` compares them with the types of the query to decide if it can use the key.
-        SessionTimezoneBlockerInThread session_timezone_blocker;
         auto expr = result.expression_list_ast->clone();
         auto all_columns = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals);
         /// Build the analyzer DAG once: `analyzeExpressionToActionsDAG` runs

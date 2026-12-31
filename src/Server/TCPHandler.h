@@ -55,7 +55,6 @@ struct ProfileInfo;
 class TCPServer;
 class NativeWriter;
 class NativeReader;
-class PushingPipelineExecutor;
 struct ClusterFunctionReadTaskResponse;
 using ClusterFunctionReadTaskResponsePtr = std::shared_ptr<ClusterFunctionReadTaskResponse>;
 
@@ -317,9 +316,8 @@ private:
     void receiveDataflowStatistics(QueryState & state);
     void receiveAddendum();
     bool receivePacketsExpectQuery(std::shared_ptr<QueryState> & state);
-    /// `executor`, if any, gives its CPU slot back while the next packet is waited for.
-    bool receivePacketsExpectData(QueryState & state, PushingPipelineExecutor * executor = nullptr) TSA_REQUIRES(callback_mutex);
-    bool receivePacketsExpectDataConcurrentWithExecutor(QueryState & state, PushingPipelineExecutor * executor = nullptr);
+    bool receivePacketsExpectData(QueryState & state) TSA_REQUIRES(callback_mutex);
+    bool receivePacketsExpectDataConcurrentWithExecutor(QueryState & state);
     /// `force` skips the interactive-delay rate limit, for callers that must know right now.
     void receivePacketsExpectCancel(QueryState & state, bool force = false) TSA_REQUIRES(callback_mutex);
 

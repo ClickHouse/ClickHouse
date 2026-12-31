@@ -36,15 +36,6 @@ inline size_t readDigits(char * res, size_t max_chars, ReadBuffer & in)
     return num_chars;
 }
 
-/// Reads the digits of a fractional part: the first `max_chars` into `res`, the ones out of precision are skipped.
-inline size_t readFractionalDigits(char * res, size_t max_chars, ReadBuffer & in)
-{
-    size_t num_chars = readDigits(res, max_chars, in);
-    while (!in.eof() && isNumericASCII(*in.position()))
-        ++in.position();
-    return num_chars;
-}
-
 inline size_t readAlpha(char * res, size_t max_chars, ReadBuffer & in)
 {
     size_t num_chars = 0;
@@ -404,7 +395,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
                     fractional->digits = static_cast<UInt8>(std::min(
                         static_cast<size_t>(std::numeric_limits<FractionalType>::digits10),
-                        readFractionalDigits(digits, sizeof(digits), in)));
+                        readDigits(digits, sizeof(digits), in)));
                     readDecimalNumber(fractional->value, fractional->digits, digits);
                 }
                 return checkParsedDateTimeRange<ReturnType, is_64>(res, overflow == DateTimeOverflow::Saturate);
@@ -423,7 +414,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
                     fractional->digits = static_cast<UInt8>(std::min(
                         static_cast<size_t>(std::numeric_limits<FractionalType>::digits10),
-                        readFractionalDigits(digits, sizeof(digits), in)));
+                        readDigits(digits, sizeof(digits), in)));
                     readDecimalNumber(fractional->value, fractional->digits, digits);
                 }
                 return checkParsedDateTimeRange<ReturnType, is_64>(res, overflow == DateTimeOverflow::Saturate);
@@ -615,8 +606,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     if (month)
                         return on_error(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot read DateTime: month is duplicated");
 
-                    /// Only numeric day and month are ambiguous. A month name (e.g. 08-Nov-2024) is parsed the same way in both styles.
-                    if (is_us_style && !in.eof() && isNumericASCII(*in.position()))
+                    if constexpr (is_us_style)
                     {
                         month = hour_or_day_of_month_or_month;
                         num_digits = readDigits(digits, sizeof(digits), in);
@@ -741,7 +731,7 @@ ReturnType parseDateTimeBestEffortImpl(
                 has_fractional = true;
 
                 ++in.position();
-                num_digits = readFractionalDigits(digits, sizeof(digits), in);
+                num_digits = readDigits(digits, sizeof(digits), in);
                 if (fractional)
                 {
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;

@@ -33,6 +33,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
@@ -58,8 +59,7 @@ public:
             return false;
 
         /// The writer emits strictly increasing positions, so a zero gap or a wrap means corruption.
-        const UInt32 gap = *next_gap;
-        ++next_gap;
+        const UInt32 gap = *next_gap++;
         if ((gap == 0) || (position > std::numeric_limits<UInt32>::max() - gap))
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupt text index positions: positions do not increase within a document");
 
@@ -321,7 +321,7 @@ TextIndexTokenPositions readTokenPositions(
         return positions;
     }
 
-    positions.stream = sources.positions_file.openStream(token_info);
+    positions.stream = sources.positions_file.openStream();
     auto & stream = *positions.stream;
 
     /// Checked before seeking: an offset outside the stream would leave the buffer out of range.
@@ -365,7 +365,7 @@ std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens 
                 for (size_t segment_idx = 0; segment_idx < token_info.offsets.size(); ++segment_idx)
                 {
                     stream->seekToMark({token_info.offsets[segment_idx], 0});
-                    sources.postings_serialization.deserializeToArray(*stream->getDataBuffer(), token_info, segment_idx, *docs, /*weights=*/ nullptr);
+                    sources.postings_serialization.deserializeToArray(*stream->getDataBuffer(), token_info, segment_idx, *docs);
                 }
             }
             cursors.push_back(std::make_shared<PostingListCursor>(PaddedPODArrayPtr(std::move(docs))));
@@ -385,7 +385,7 @@ std::vector<PostingListCursorPtr> makePhraseCursors(const TextIndexPhraseTokens 
                 it->second = sources.make_postings_stream(token_info);
 
             cursors.push_back(std::make_shared<PostingListCursor>(
-                *it->second, token_info, sources.granule.getScoringKind(), sources.postings_cache, sources.granule.getIndexIdForCaches()));
+                *it->second, token_info, sources.postings_cache, sources.granule.getIndexIdForCaches()));
         }
     }
     return cursors;
@@ -542,17 +542,20 @@ std::optional<TextIndexPositionsFile> TextIndexPositionsFile::find(
     const IMergeTreeDataPartInfoForReader & part_info,
     const MergeTreeReaderSettings & settings)
 {
+    if (index_format.version != 2)
+        return std::nullopt;
+
     const auto positions_substream = std::ranges::find_if(
         index_format.substreams,
         [](const auto & substream) { return substream.type == MergeTreeIndexSubstream::Type::TextIndexPositions; });
 
     if (positions_substream == index_format.substreams.end())
-        return std::nullopt;
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index.index.name);
 
     return TextIndexPositionsFile(index, part_info, settings, *positions_substream);
 }
 
-std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream(const TokenPostingsInfo & token_info) const
+std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream() const
 {
     /// use_page_cache_lookahead: the stream reads one token's positions forward, and its read range ends with them.
     /// The file is opened by the first read.
@@ -561,7 +564,7 @@ std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream(const 
         index->getFileName(),
         substream,
         *settings,
-        /*expected_buffer_size=*/ token_info.position_bytes,
+        /*expected_buffer_size=*/ std::nullopt,
         /*use_page_cache_lookahead=*/ true);
 }
 

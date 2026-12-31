@@ -658,7 +658,7 @@ KQLToken KQLLexer::lexString(const char * token_begin, char quote, bool verbatim
                 case 'u':
                 {
                     /// `\uXXXX`, encoded as UTF-8.
-                    if (end - pos < 4)
+                    if (pos + 4 > end)
                         return makeError(token_begin, "incomplete \\u escape in a string literal");
                     UInt32 code_point = 0;
                     for (int i = 0; i < 4; ++i)

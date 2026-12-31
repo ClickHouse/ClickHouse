@@ -2083,9 +2083,8 @@ bool Dwarf::LineNumberVM::nextDefineFile(std::string_view & program, FileName & 
         { // standard opcode
             // Skip, slurp the appropriate number of LEB arguments
             uint8_t arg_count = standardOpcodeLengths_[opcode - 1];
-            while (arg_count != 0)
+            while (arg_count--)
             {
-                --arg_count;
                 readULEB(program);
             }
             continue;
@@ -2193,9 +2192,8 @@ Dwarf::LineNumberVM::StepResult NO_SANITIZE_UNSIGNED_OVERFLOW Dwarf::LineNumberV
         // Unrecognized standard opcode, slurp the appropriate number of LEB
         // arguments.
         uint8_t arg_count = standardOpcodeLengths_[opcode - 1];
-        while (arg_count != 0)
+        while (arg_count--)
         {
-            --arg_count;
             readULEB(program);
         }
         return CONTINUE;

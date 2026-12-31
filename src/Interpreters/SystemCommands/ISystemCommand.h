@@ -3,7 +3,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Disks/IVolume.h>
 #include <Interpreters/Context_fwd.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Common/Logger.h>
 

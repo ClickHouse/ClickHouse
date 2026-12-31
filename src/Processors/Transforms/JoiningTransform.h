@@ -2,6 +2,7 @@
 
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
+#include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/ISource.h>
@@ -13,6 +14,10 @@ namespace DB
 
 class IJoin;
 using JoinPtr = std::shared_ptr<IJoin>;
+
+class NotJoinedBlocks;
+class IBlocksStream;
+using IBlocksStreamPtr = std::shared_ptr<IBlocksStream>;
 
 /// Count streams and check which is last.
 class FinishCounter
@@ -88,8 +93,7 @@ public:
 
     const JoinPtr & getJoin() const { return join; }
 
-    /// A set-operation join, except a RIGHT one, reads a row of its left side before it asks for the right side.
-    static bool readsProbeRowFirst(const IJoin & join);
+    static Block transformHeader(Block header, const JoinPtr & join);
 
     OutputPort & getFinishedSignal();
 
@@ -119,8 +123,6 @@ private:
     JoinPtr join;
     SetSpillables set_spillables;
     bool on_totals;
-    /// The source of each column of the output. Set when `on_totals`.
-    VectorWithMemoryTracking<JoinColumnSource> totals_sources;
     /// Whether this transform emits non-joined rows itself once all probe streams have drained.
     /// False when separate `NonJoinedBlocksTransform` processors own the emission.
     bool emit_non_joined;
@@ -133,14 +135,13 @@ private:
     JoinResultPtr join_result;
 
     FinishCounterPtr finish_counter;
-    ChunksStreamPtr non_joined_chunks;
+    IBlocksStreamPtr non_joined_blocks;
     size_t max_block_size;
 
     RightRowsMatchCounterPtr match_counter;
     std::optional<size_t> matched_right_rows = 0;
 
-    /// The next part of the result of `chunk`, or nothing when its result has no more parts.
-    std::optional<Chunk> readExecute(Chunk & chunk);
+    Block readExecute(Chunk & chunk);
 };
 
 class RuntimeFilter;
@@ -211,8 +212,8 @@ public:
 
     DelayedBlocksTask() = default;
     DelayedBlocksTask(const DelayedBlocksTask & other) = default;
-    explicit DelayedBlocksTask(ChunksStreamPtr delayed_chunks_, FinishCounterPtr left_delayed_stream_finish_counter_)
-        : delayed_chunks(std::move(delayed_chunks_)), left_delayed_stream_finish_counter(left_delayed_stream_finish_counter_)
+    explicit DelayedBlocksTask(IBlocksStreamPtr delayed_blocks_, FinishCounterPtr left_delayed_stream_finish_counter_)
+        : delayed_blocks(std::move(delayed_blocks_)), left_delayed_stream_finish_counter(left_delayed_stream_finish_counter_)
     {
     }
     explicit DelayedBlocksTask(DelayedBlocksBuildPtr build_)
@@ -222,7 +223,7 @@ public:
 
     /// A task is one of three: a build to take part in, the delayed blocks to join, or, with neither set, the end.
     DelayedBlocksBuildPtr build;
-    ChunksStreamPtr delayed_chunks;
+    IBlocksStreamPtr delayed_blocks;
     FinishCounterPtr left_delayed_stream_finish_counter;
 };
 
@@ -255,14 +256,14 @@ private:
     DelayedBlocksBuildPtr build = nullptr;
     /// The workers have done the build of the delayed blocks that come next.
     bool build_done = false;
-    ChunksStreamPtr delayed_chunks = nullptr;
+    IBlocksStreamPtr delayed_blocks = nullptr;
     bool finished = false;
 };
 
 class DelayedJoinedBlocksWorkerTransform final : public IProcessor
 {
 public:
-    using NonJoinedStreamBuilder = std::function<ChunksStreamPtr()>;
+    using NonJoinedStreamBuilder = std::function<IBlocksStreamPtr()>;
     /// `stream_` is the number of this worker among the workers of one `DelayedJoinedBlocksTransform`.
     explicit DelayedJoinedBlocksWorkerTransform(
         SharedHeader output_header_,
@@ -278,12 +279,12 @@ private:
     const size_t stream;
     DelayedBlocksTaskPtr task;
     Chunk output_chunk;
-    /// For building a chunk stream to access the non-joined rows.
+    /// For building a block stream to access the non-joined rows.
     NonJoinedStreamBuilder non_joined_stream_builder;
-    ChunksStreamPtr non_joined_delayed_stream = nullptr;
+    IBlocksStreamPtr non_joined_delayed_stream = nullptr;
 
     void resetTask();
-    std::optional<Chunk> nextNonJoinedChunk();
+    Block nextNonJoinedBlock();
 };
 
 /// Generates non-joined rows from the right table for a specific bucket partition
@@ -293,6 +294,7 @@ public:
     NonJoinedBlocksTransform(
         SharedHeader output_header,
         JoinPtr join_,
+        Block left_sample_block_,
         UInt64 max_block_size_,
         size_t stream_index_,
         size_t num_streams_);
@@ -300,15 +302,16 @@ public:
     String getName() const override { return "NonJoinedBlocksTransform"; }
 
 protected:
-    /// A chunk of the stream can have no rows and no columns, which `generate` cannot tell from the end.
-    std::optional<Chunk> tryGenerate() override;
+    Chunk generate() override;
 
 private:
     JoinPtr join;
+    Block left_sample_block;
+    Block result_sample_block;
     UInt64 max_block_size;
     size_t stream_index;
     size_t num_streams;
-    ChunksStreamPtr non_joined_chunks;
+    IBlocksStreamPtr non_joined_blocks;
 };
 
 }

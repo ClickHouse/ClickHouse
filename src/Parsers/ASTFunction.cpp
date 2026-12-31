@@ -3,7 +3,6 @@
 #include <string_view>
 
 #include <Parsers/ASTFunction.h>
-#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -27,9 +26,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/CommonParsers.h>
-#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
-#include <Parsers/parseIntervalKind.h>
 #include <Poco/String.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -362,7 +359,7 @@ void ASTFunction::finishFormatWithWindow(WriteBuffer & ostr, const FormatSetting
     else
     {
         ostr << "(";
-        window_definition->format(ostr, settings, state, std::move(frame));
+        window_definition->format(ostr, settings, state, frame);
         ostr << ")";
     }
 }
@@ -497,11 +494,9 @@ static bool formatNamedArgWithHiddenValue(IAST * arg, WriteBuffer & ostr, const 
     if (equal_args.size() != 2)
         return false;
 
-    equal_args[0]->format(ostr, settings, state, std::move(frame));
+    equal_args[0]->format(ostr, settings, state, frame);
     ostr << " = ";
     ostr << HIDDEN_SECRET_LITERAL;
-    if (settings.hidden_secrets)
-        settings.hidden_secrets->add(*equal_args[1]);
 
     return true;
 }
@@ -1148,16 +1143,6 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
     SecretArgumentsResult secret_arguments;
     if (arguments && !settings.show_secrets)
         secret_arguments = findSecretArguments(*this);
-    const auto record_hidden = [&](const IAST & hidden)
-    {
-        if (settings.hidden_secrets)
-            settings.hidden_secrets->add(hidden);
-    };
-    const auto record_masked = [&](const IAST & original, std::string_view masked)
-    {
-        if (settings.hidden_secrets)
-            settings.hidden_secrets->add(original, masked);
-    };
 
     const auto write_name_and_parameters = [&](WriteBuffer & out, FormatState & out_state)
     {
@@ -1173,10 +1158,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
         {
             out << '(';
             for (size_t i = 0; i < parameters->children.size(); ++i)
-            {
                 out << (i == 0 ? "" : ", ") << HIDDEN_SECRET_LITERAL;
-                record_hidden(*parameters->children[i]);
-            }
             out << ')';
         }
         else
@@ -1245,10 +1227,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         if (isNonSecretMapChild(nested_map->second, inner_arg.get()))
                             inner_arg->format(ostr, settings, state, nested_dont_need_parens);
                         else if (!formatNamedArgWithHiddenValue(inner_arg.get(), ostr, settings, state, nested_dont_need_parens))
-                        {
                             ostr << HIDDEN_SECRET_LITERAL;
-                            record_hidden(*inner_arg);
-                        }
                     }
                     ostr << ")";
                     continue;
@@ -1264,10 +1243,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                     {
                         func_ast->arguments->children[0]->format(ostr, settings, state, nested_dont_need_parens);
                         ostr << " = ";
-                        record_hidden(*func_ast->arguments->children[1]);
                     }
-                    else
-                        record_hidden(*argument);
                     ostr << HIDDEN_SECRET_LITERAL;
                     continue;
                 }
@@ -1278,13 +1254,11 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                 if (auto replaced = secret_arguments.replaced_arguments.find(i); replaced != secret_arguments.replaced_arguments.end())
                 {
                     ostr << replaced->second;
-                    record_masked(*argument, replaced->second);
                     continue;
                 }
 
                 if (secret_arguments.start <= i && i < secret_arguments.start + secret_arguments.count)
                 {
-                    const IAST * hidden = argument.get();
                     if (secret_arguments.are_named)
                     {
                         /// Print `key = ` only for a well-formed `key = value` argument. Anything else
@@ -1296,37 +1270,25 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         {
                             func_ast->arguments->children[0]->format(ostr, settings, state, nested_dont_need_parens);
                             ostr << " = ";
-                            hidden = func_ast->arguments->children[1].get();
                         }
                     }
                     if (!secret_arguments.replacement.empty())
                     {
-                        const String replacement = secret_arguments.quote_replacement
-                            ? quoteString(secret_arguments.replacement)
-                            : secret_arguments.replacement;
-                        ostr << replacement;
-                        record_masked(*hidden, replacement);
+                        if (secret_arguments.quote_replacement)
+                        {
+                            ostr << quoteString(secret_arguments.replacement);
+                        }
+                        else
+                        {
+                            ostr << secret_arguments.replacement;
+                        }
                     }
                     else
                     {
                         ostr << HIDDEN_SECRET_LITERAL;
-                        record_hidden(*hidden);
                     }
                     if (size <= secret_arguments.start + secret_arguments.count && !secret_arguments.are_named)
-                    {
-                        /// All other arguments should also be hidden.
-                        for (size_t j = i + 1; j < size; ++j)
-                            record_hidden(*arguments->children[j]);
-                        /// A message can show the hidden arguments together, like `'a', 'b'`.
-                        if (settings.hidden_secrets && i + 1 < size)
-                        {
-                            String hidden_arguments = argument->formatWithSecretsOneLine();
-                            for (size_t j = i + 1; j < size; ++j)
-                                hidden_arguments += ", " + arguments->children[j]->formatWithSecretsOneLine();
-                            settings.hidden_secrets->addText(hidden_arguments);
-                        }
-                        break;
-                    }
+                        break; /// All other arguments should also be hidden.
                     continue;
                 }
             }
@@ -1335,18 +1297,6 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
             /// Mark that we're formatting an argument of this function (needed for IN operator parentheses)
             if (arguments->children.size() > 1)
                 nested_dont_need_parens.current_function = this;
-            /// The parser reads a bare interval kind as the unit of `dateDiff`: `dateDiff(second, a, b)` is
-            /// `dateDiff('second', a, b)`. So an identifier with such a name is quoted. Parentheses around it are
-            /// redundant and are not written.
-            if (i == 0 && isDateDiffFunctionName(name))
-            {
-                const auto * identifier = argument->as<ASTIdentifier>();
-                if (identifier && identifier->alias.empty() && isIntervalKindKeyword(identifier->name()))
-                {
-                    settings.writeIdentifier(ostr, identifier->name(), /*ambiguous=*/true);
-                    continue;
-                }
-            }
             /// When formatting in function-call form (operators disabled, e.g. `EXPLAIN SYNTAX`),
             /// the function call's own `(arg1, arg2, ...)` parens already group each argument, so the
             /// argument's own `parenthesized` flag would emit redundant parens like

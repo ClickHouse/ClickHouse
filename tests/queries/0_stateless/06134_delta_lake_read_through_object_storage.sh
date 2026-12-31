@@ -25,18 +25,7 @@ INSERT INTO t_write VALUES (4, 'd');
 DROP TABLE t_write;
 "
 
-# Data files first, then the log in version order, so a copy that stops at a failed statement leaves no commit that references a missing file.
-function table_files()
-{
-    (
-        cd "$1" || exit 1
-        find . -type f -not -path './_delta_log/*' -printf '%P\n'
-        find _delta_log -type f -name '*.json' | LC_ALL=C sort
-        find _delta_log -type f -not -name '*.json' | LC_ALL=C sort
-    )
-}
-
-table_files "$DIR/t" | while read -r file; do
+(cd "$DIR/t" && find . -type f -printf '%P\n') | while read -r file; do
     echo "INSERT INTO FUNCTION s3('$S3/t/$file', 'test', 'testtest', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
     echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/t/$file', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
 done | $CLICKHOUSE_CLIENT -m
@@ -71,7 +60,7 @@ echo '-- escaped characters in the path'
 ESCAPED='e s%41#'
 cp -r "$DIR/t" "$DIR/$ESCAPED"
 AZURE_ESCAPED='e s#'
-table_files "$DIR/t" | while read -r file; do
+(cd "$DIR/t" && find . -type f -printf '%P\n') | while read -r file; do
     echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/$AZURE_ESCAPED/$file', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
 done | $CLICKHOUSE_CLIENT -m
 $CLICKHOUSE_CLIENT -m -q "
@@ -82,7 +71,7 @@ SELECT count() FROM deltaLakeAzure('$AZURE', 'cont', '$PREFIX/$AZURE_ESCAPED/', 
 
 echo '-- change data feed'
 cp -r "$CUR_DIR/data_delta_lake/kernel_data/cdf-table-with-cdc-and-dvs" "$DIR/cdf"
-table_files "$DIR/cdf" | while read -r file; do
+(cd "$DIR/cdf" && find . -type f -printf '%P\n') | while read -r file; do
     echo "INSERT INTO FUNCTION s3('$S3/cdf/$file', 'test', 'testtest', 'RawBLOB') SELECT * FROM file('$DIR/cdf/$file', 'RawBLOB');"
 done | $CLICKHOUSE_CLIENT -m
 
