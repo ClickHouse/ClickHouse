@@ -53,17 +53,30 @@ void StorageSystemKeeperCluster::fillData(MutableColumns & res_columns, ContextP
     for (const auto & m : members)
     {
         size_t i = 0;
-        res_columns[i++]->insert(m.server_id);
-        res_columns[i++]->insert(extractHost(m.endpoint));
-        res_columns[i++]->insert(m.endpoint);
-        res_columns[i++]->insert(static_cast<UInt8>(m.is_observer));
-        res_columns[i++]->insert(m.priority);
-        res_columns[i++]->insert(static_cast<UInt8>(m.is_leader));
-        res_columns[i++]->insert(static_cast<UInt8>(m.is_self));
+        res_columns[i]->insert(m.server_id);
+        ++i;
+        res_columns[i]->insert(extractHost(m.endpoint));
+        ++i;
+        res_columns[i]->insert(m.endpoint);
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(m.is_observer));
+        ++i;
+        res_columns[i]->insert(m.priority);
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(m.is_leader));
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(m.is_self));
+        ++i;
         if (m.last_log_index.has_value())
-            res_columns[i++]->insert(*m.last_log_index);
+        {
+            res_columns[i]->insert(*m.last_log_index);
+            ++i;
+        }
         else
-            res_columns[i++]->insertDefault();
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
     }
 }
 

@@ -47,7 +47,7 @@ ReplicatedDatabaseQueryStatusSource::ReplicatedDatabaseQueryStatusSource(
 {
 }
 
-ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]] const String & host_id)
+ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus(const String & host_id)
 {
     /// A present finished/<host_id> for a Replicated database always holds status 0; an absent one is the benign
     /// cleaner/retry race, not a remote error. This is a debug/sanitizer-only cross-check.
@@ -99,6 +99,7 @@ ExecutionStatus ReplicatedDatabaseQueryStatusSource::checkStatus([[maybe_unused]
                     "surfacing it via the cross-check", status_path);
     return status;
 #else
+    UNUSED(host_id);
     return ExecutionStatus{0};
 #endif
 }
@@ -117,15 +118,25 @@ Chunk ReplicatedDatabaseQueryStatusSource::generateChunkWithUnfinishedHosts() co
     {
         size_t num = 0;
         auto [shard, replica] = DatabaseReplicated::parseFullReplicaName(host_id);
-        columns[num++]->insert(shard);
-        columns[num++]->insert(replica);
+        columns[num]->insert(shard);
+        ++num;
+        columns[num]->insert(replica);
+        ++num;
         if (active_hosts_set.contains(host_id))
-            columns[num++]->insert(QueryStatus::IN_PROGRESS);
+        {
+            columns[num]->insert(QueryStatus::IN_PROGRESS);
+            ++num;
+        }
         else
-            columns[num++]->insert(QueryStatus::QUEUED);
+        {
+            columns[num]->insert(QueryStatus::QUEUED);
+            ++num;
+        }
 
-        columns[num++]->insert(unfinished_hosts.size());
-        columns[num++]->insert(current_active_hosts.size());
+        columns[num]->insert(unfinished_hosts.size());
+        ++num;
+        columns[num]->insert(current_active_hosts.size());
+        ++num;
     }
     return Chunk(std::move(columns), unfinished_hosts.size());
 }
@@ -220,11 +231,16 @@ void ReplicatedDatabaseQueryStatusSource::fillHostStatus(const String & host_id,
     if (status.code != 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "There was an error on {}: {} (probably it's a bug)", host_id, status.message);
     auto [shard, replica] = DatabaseReplicated::parseFullReplicaName(host_id);
-    columns[num++]->insert(shard);
-    columns[num++]->insert(replica);
-    columns[num++]->insert(QueryStatus::OK);
-    columns[num++]->insert(waiting_hosts.size() - num_hosts_finished);
-    columns[num++]->insert(current_active_hosts.size());
+    columns[num]->insert(shard);
+    ++num;
+    columns[num]->insert(replica);
+    ++num;
+    columns[num]->insert(QueryStatus::OK);
+    ++num;
+    columns[num]->insert(waiting_hosts.size() - num_hosts_finished);
+    ++num;
+    columns[num]->insert(current_active_hosts.size());
+    ++num;
 }
 
 Block ReplicatedDatabaseQueryStatusSource::getSampleBlock()
