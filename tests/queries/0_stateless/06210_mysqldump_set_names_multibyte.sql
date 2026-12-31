@@ -1,4 +1,4 @@
--- In a dump whose SET NAMES is big5, cp932, gbk, gb18030 or sjis, a 0x5C that is the second byte of a character is not an escape.
+-- In a dump whose character set is big5, cp932, gbk, gb18030 or sjis, a 0x5C that is the second byte of a character is not an escape.
 
 SELECT hex(b) FROM format(MySQLDump, 'b String', concat($$/*!50503 SET NAMES sjis */;
 INSERT INTO `t` VALUES ('$$, unhex('815C6E'), $$');$$));
@@ -9,7 +9,7 @@ $$)) ORDER BY id;
 
 -- A lead byte followed by a byte that cannot be the second one does not change the next escape.
 SELECT hex(s) FROM format(MySQLDump, 's String', concat($$/*!50503 SET NAMES sjis */;
-INSERT INTO `t` VALUES ('$$, unhex('81205C6E'), $$'),('$$, unhex('955C955C'), $$'),('a''b\\c');$$)) ORDER BY s;
+INSERT INTO `t` VALUES ('$$, unhex('81205C6E'), $$'),('$$, unhex('955C955C'), $$'),('$$, unhex('955C5C5C'), $$'),('$$, unhex('955C'), $$\Z'),('a''b\\c');$$)) ORDER BY s;
 
 SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET NAMES cp932;
 INSERT INTO `t` VALUES (1,'$$, unhex('955C6E'), $$');
@@ -21,6 +21,34 @@ INSERT INTO `t` VALUES (3,'$$, unhex('815C6E'), $$');
 INSERT INTO `t` VALUES (4,'$$, unhex('815C6E'), $$');
 /*!40101 SET NAMES utf8mb4 */;
 INSERT INTO `t` VALUES (5,'$$, unhex('955C6E'), $$');
+$$)) ORDER BY id;
+
+-- Every statement that changes character_set_client counts. mysqldump writes CREATE TABLE in utf8mb4.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET CHARACTER SET sjis;
+INSERT INTO `t` VALUES (1,'$$, unhex('815C6E'), $$');
+SET NAMES utf8mb4;
+/*!40101 SET character_set_client = sjis */;
+INSERT INTO `t` VALUES (2,'$$, unhex('815C6E'), $$');
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `t2` (`s` text COMMENT '$$, unhex('E38182'), $$\\');
+/*!40101 SET character_set_client = @saved_cs_client */;
+INSERT INTO `t` VALUES (3,'$$, unhex('815C6E'), $$');
+$$)) ORDER BY id;
+
+-- A quoted string of another statement ends where MySQL ends it. A backtick can be a second byte too.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET NAMES sjis;
+LOCK TABLES `$$, unhex('8360'), $$` WRITE;
+INSERT INTO `t` VALUES (1,'$$, unhex('815C6E'), $$');
+SET @a='$$, unhex('955C'), $$', character_set_client=utf8mb4;
+INSERT INTO `t` VALUES (2,'$$, unhex('815C6E'), $$');
+$$)) ORDER BY id;
+
+-- A second byte does not depend on sql_mode. With an unknown character set, every backslash is an escape.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET NAMES sjis, sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO `t` VALUES (1,'$$, unhex('815C6E'), $$');
+SET character_set_client=@never_set, sql_mode='';
+INSERT INTO `t` VALUES (2,'$$, unhex('815C6E'), $$');
 $$)) ORDER BY id;
 
 SELECT b FROM format(MySQLDump, concat($$/*!50503 SET NAMES sjis */;
