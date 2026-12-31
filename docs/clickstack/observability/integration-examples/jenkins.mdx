@@ -19,8 +19,8 @@ The Jenkins OpenTelemetry plugin turns every job and pipeline run into a trace, 
 
 ## Prerequisites {#prerequisites}
 
-- **Version:** Jenkins 2.516.3 or later for the current release of the [OpenTelemetry plugin](https://plugins.jenkins.io/opentelemetry).
-- **Tested with:** Jenkins 2.580.3 and OpenTelemetry plugin 3.1605.v37c3e29857e5, December 2026.
+- **Version:** Jenkins 2.528.1 or later. The current release of the [OpenTelemetry plugin](https://plugins.jenkins.io/opentelemetry) accepts 2.516.3, but other plugins that Jenkins installs with it don't.
+- **Tested with:** Jenkins 2.580.3 and 2.528.1, OpenTelemetry plugin 3.1605.v37c3e29857e5, December 2026.
 - Permission to install plugins and change the system configuration (**Administer**).
 
 ## Connection details {#connection-details}
@@ -123,5 +123,6 @@ Run a job, then open **Search** and select your traces source. Filter on `Servic
 
 ## Troubleshooting {#troubleshooting}
 
+- **The plugin doesn't load.** Look for `or higher required` in the Jenkins log. It names the release that one of the installed plugins needs. Update Jenkins to that release or a later one.
 - **Nothing arrives.** Check that **Configuration properties** includes `otel.exporter.otlp.protocol=http/protobuf`, and that **OTLP Endpoint** has no `/v1/traces` path. If you configured the plugin in YAML, or added the credential after Jenkins started, restart Jenkins.
 - **The Jenkins log shows `HTTP status code 401`.** Check that the credential holds only your API key, without `Bearer`. Also look for `StringCredentials with id` followed by `not found`, which means that the ID in the plugin settings doesn't match your credential.

@@ -96,6 +96,14 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
 
         LOG_INFO(log, "S3 configuration was updated");
 
+        /// The messages below do not have `endpoint` as written, because the user information is a secret.
+        if (new_uri.user_info_ignored)
+            LOG_WARNING(
+                log,
+                "The endpoint in `{}` has user information. User information is not supported in an S3 URL, so it is ignored. "
+                "Remove it from the server config.",
+                config_prefix);
+
         auto headers = auth_settings.headers;
 
         static constexpr size_t s3_max_redirects = 10;
@@ -107,7 +115,7 @@ void KeeperSnapshotManagerS3::updateS3Configuration(const Poco::Util::AbstractCo
 
         if (!new_uri.key.empty())
         {
-            LOG_ERROR(log, "Invalid endpoint defined for S3, it shouldn't contain key, endpoint: {}", endpoint);
+            LOG_ERROR(log, "Invalid endpoint defined for S3, it shouldn't contain key, endpoint: {}", new_uri.uri.toString());
             return;
         }
 

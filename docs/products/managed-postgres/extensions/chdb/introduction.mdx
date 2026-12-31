@@ -156,7 +156,7 @@ in a subsequent query.
 ## Dependencies {#dependencies}
 
 The `chdb` extension requires PostgreSQL 15 or higher and the [chDB] library
-v26.7.0 or greater (currently available only for Linux and macOS). The
+v26.7.3 or greater (currently available only for Linux and macOS). The
 simplest way to install it is via the [lib.chdb.io] shell script:
 
 ```sh
@@ -257,6 +257,13 @@ To disable the `file://` scheme in the `COPY` hook, define `NO_FILE_SCHEME`:
 
 ```sh
 make NO_FILE_SCHEME=1
+```
+
+To disable all file access and also the `file://` scheme in the `COPY` hook,
+use [chDB] library v26.12 or later and define `NO_FILE_ACCESS`:
+
+```sh
+make NO_FILE_ACCESS=1
 ```
 
 To install the extension in a custom prefix on PostgreSQL 18 or later, pass

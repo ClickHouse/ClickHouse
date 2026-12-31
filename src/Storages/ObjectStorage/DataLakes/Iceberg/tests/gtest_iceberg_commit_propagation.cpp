@@ -82,6 +82,7 @@ public:
     ObjectStorageType getType() const override { return ObjectStorageType::None; }
     std::string getCommonKeyPrefix() const override { return ""; }
     std::string getDescription() const override { return "test stub"; }
+    std::string getDataLocation() const override { return "test stub"; }
     String getObjectsNamespace() const override { return ""; }
     bool isRemote() const override { return true; }
     void startup() override { }
