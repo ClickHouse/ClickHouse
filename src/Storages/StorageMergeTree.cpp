@@ -3184,28 +3184,34 @@ void StorageMergeTree::loadDeduplicationLog()
         /// the data of the logged part went through a mutation, which an ordinary `MergeTree` does not count as a drop.
         /// A covering part of `DROP`/`DETACH`/`TRUNCATE`/`REPLACE PARTITION` keeps the mutation version of the part it
         /// covers, with the level increased by one, so it is not kept unless that part was mutated. In that case the
-        /// covering part is still recognized while the part it covers is present as an outdated part: it has the same
-        /// block range and mutation version and the level below by one, which a result of a mutation never has (a
-        /// mutation keeps the level and increases the mutation version). Only when the covered part was mutated and has
-        /// already been removed, the block ids of a drop not recorded in the log because of a lost leadership are kept,
-        /// as they were before this reconciliation existed.
+        /// covering part is still recognized while the part it covers is present as an outdated part with rows: it has
+        /// the same block range and mutation version and the level below by one, which a result of a mutation never has
+        /// (a mutation keeps the level and increases the mutation version). A merge of a single part has this shape too:
+        /// `OPTIMIZE ... FINAL` after a delete-to-empty mutation makes an empty part from an empty one. So a covered part
+        /// without rows is not taken for a drop (a merge that removes every row of a part with rows by TTL still is).
+        /// The block ids
+        /// of a drop not recorded in the log because of a lost leadership are kept, as they were before this
+        /// reconciliation existed, only when the covered part was mutated and has already been removed, or was empty.
         if ((*settings)[MergeTreeSetting::leader_election])
         {
             std::unordered_map<String, std::vector<DataPartPtr>> active_parts_by_partition;
             for (const auto & part : getDataPartsVectorForInternalUsage())
                 active_parts_by_partition[part->info.getPartitionId()].push_back(part);
 
-            SetWithMemoryTracking<MergeTreePartInfo> outdated_part_infos;
+            /// Only the outdated parts with rows: a part that covers an empty one with the level above by one is also
+            /// what a merge of that single empty part produces (`OPTIMIZE ... FINAL` after a delete-to-empty mutation).
+            SetWithMemoryTracking<MergeTreePartInfo> non_empty_outdated_part_infos;
             for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
-                outdated_part_infos.insert(part->info);
+                if (part->rows_count != 0)
+                    non_empty_outdated_part_infos.insert(part->info);
 
-            auto is_covering_part_of_outdated_part = [&](const MergeTreePartInfo & info)
+            auto is_covering_part_of_non_empty_outdated_part = [&](const MergeTreePartInfo & info)
             {
                 if (info.level == 0)
                     return false;
                 MergeTreePartInfo covered = info;
                 covered.level -= 1;
-                return outdated_part_infos.contains(covered);
+                return non_empty_outdated_part_infos.contains(covered);
             };
 
             for (const auto & logged_part : new_deduplication_log->getPartInfos())
@@ -3220,7 +3226,7 @@ void StorageMergeTree::loadDeduplicationLog()
                         if (part->rows_count != 0)
                             return true;
                         return part->info.mutation > logged_part.getDataVersion()
-                            && !is_covering_part_of_outdated_part(part->info);
+                            && !is_covering_part_of_non_empty_outdated_part(part->info);
                     });
                 }
 

@@ -19,13 +19,19 @@ disk="disk(name = '${disk_name}', type = s3_plain_rewritable, metadata_snapshot_
 
 # The probes of `wait_for_leader` are in another partition, and nothing is merged except by `OPTIMIZE`, so the part
 # of the block is changed only by the mutation in the first cases, and by the merge and the mutation in the last one.
-$CLICKHOUSE_CLIENT -m -q "
-DROP TABLE IF EXISTS elected;
+# The outdated parts are kept: the last case needs them at the takeover.
+function create_table()
+{
+    $CLICKHOUSE_CLIENT -m -q "
+    DROP TABLE IF EXISTS elected;
 
-CREATE TABLE elected (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY x >= 1000
-SETTINGS disk = ${disk}, leader_election = 1, leader_election_heartbeat_interval = 3, leader_election_session_timeout = 10,
-    non_replicated_deduplication_window = 100, remove_empty_parts = 0, max_bytes_to_merge_at_max_space_in_pool = 1;
-"
+    CREATE TABLE elected (x UInt64) ENGINE = MergeTree ORDER BY x PARTITION BY x >= 1000
+    SETTINGS disk = ${disk}, leader_election = 1, leader_election_heartbeat_interval = 3, leader_election_session_timeout = 10,
+        non_replicated_deduplication_window = 100, remove_empty_parts = 0, max_bytes_to_merge_at_max_space_in_pool = 1,
+        old_parts_lifetime = 3600;
+    "
+}
+create_table
 
 probe=1000
 function wait_for_leader()
@@ -83,5 +89,18 @@ $CLICKHOUSE_CLIENT -q "ALTER TABLE elected DELETE WHERE x < 1000 SETTINGS mutati
 insert_two_blocks
 takeover
 insert_two_blocks
+
+# A merge of the single empty part has the shape of the empty part that covers a dropped part: the same block range
+# and mutation version, the level above by one, and the merged part is kept as outdated. It is not a drop, though.
+echo '-- an insert, the deletion of all its rows, a merge of the empty part, a retry, a takeover, a retry'
+create_table
+wait_for_leader
+insert_block
+$CLICKHOUSE_CLIENT -q "ALTER TABLE elected DELETE WHERE x < 1000 SETTINGS mutations_sync = 1"
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE elected PARTITION 0 FINAL SETTINGS optimize_skip_merged_partitions = 0"
+$CLICKHOUSE_CLIENT -q "SELECT active, level, rows FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND partition = '0' ORDER BY active, level, rows"
+insert_block
+takeover
+insert_block
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE elected"

@@ -11,3 +11,10 @@
 1
 0
 0
+-- an insert, the deletion of all its rows, a merge of the empty part, a retry, a takeover, a retry
+3
+0	0	0
+0	0	3
+1	1	0
+0
+0
