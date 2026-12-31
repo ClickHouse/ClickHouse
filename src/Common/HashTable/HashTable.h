@@ -17,6 +17,7 @@
 #include <Common/HashTable/HashTableGrowthBudget.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/ProfileEvents.h>
 
 #include <boost/noncopyable.hpp>
 
@@ -40,6 +41,11 @@
   * Also, key in hash table must be of a type, such as that zero bytes is compared equals to zero key.
   */
 
+
+namespace ProfileEvents
+{
+    extern const Event RobinHoodHashTableFallbacks;
+}
 
 namespace DB
 {
@@ -355,6 +361,12 @@ static_assert(sizeof(HashTableGrowerWithPrecalculation<>) == DB::CH_CACHE_LINE_S
   * Hash tables check the mode only if the grower has the `isRobinHood` method (see `GrowerWithRobinHood`),
   * so there is no cost for other growers.
   *
+  * The higher load factor relies on the keys being spread evenly over the buffer. They are not when they come in the order
+  * of their places, for example from another hash table with the same hash function (an inner GROUP BY by the same keys),
+  * or when the hash function is poor for them. Then the keys pile up in a part of the buffer, and every insert into the pile
+  * moves it, see `onCellsShifted`. The grower detects that and keeps the hash table at most half full until its next growth,
+  * as it is without the Robin Hood mode.
+  *
   * Requirements to the cell: obtaining the hash value with `getHash` must be cheap (the hash is saved or cheap to compute),
   * and the hash table must not keep pointers to cells while inserting other elements,
   * because an insertion may move other elements along the collision resolution chain.
@@ -368,6 +380,8 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     UInt8 size_degree = initial_size_degree;
     bool robin_hood = false;
     RobinHoodMode robin_hood_mode = RobinHoodMode::Always;
+    /// See `onCellsShifted`. It is at most `shifted_cells_debt_limit`.
+    UInt32 shifted_cells_debt = 0;
     size_t precalculated_mask = (1ULL << initial_size_degree) - 1;
     size_t precalculated_max_fill = 1ULL << (initial_size_degree - 1);
     HashTableGrowthBudget * budget = nullptr;
@@ -387,6 +401,7 @@ class alignas(DB::CH_CACHE_LINE_SIZE) HashTableGrowerWithPrecalculationAndRobinH
     {
         size_degree = size_degree_;
         robin_hood = robin_hood_;
+        shifted_cells_debt = 0;
         precalculated_mask = (1ULL << size_degree) - 1;
         precalculated_max_fill = maxFill(size_degree, robin_hood);
     }
@@ -410,6 +425,43 @@ public:
         chassert(mode != RobinHoodMode::OnMemoryPressure || budget_);
         robin_hood_mode = mode;
         budget = budget_;
+    }
+
+    /// With evenly spread keys, an insert at the max load factor moves about 50 cells on average, and fewer below it.
+    static constexpr size_t shifted_cells_allowed_per_insert = 64;
+    static constexpr size_t shifted_cells_debt_limit = 4096;
+
+    /** The hash table calls it when an insert in the Robin Hood mode has moved `num_cells` cells, `num_elems` is the number
+      * of elements before the insert. Returns true if the grower has lowered the max load factor to 0.5 until the next growth.
+      *
+      * It is a leaky bucket: every such insert adds the cells it moved above the allowance, and removes what it left
+      * of the allowance. Inserts into a pile of keys move much more than the allowance, one after another, so the bucket
+      * overflows after a few hundred of them, long before they cost more than a growth of the hash table. With evenly
+      * spread keys it can overflow only next to the max load factor, where the hash table grows anyway.
+      *
+      * A hash table that is less than half full does not grow at once: it grows when it gets half full, as it does
+      * without the Robin Hood mode, so it never takes more memory than it takes without that mode.
+      * The mode `OnMemoryPressure` is not changed: there the growth is what the hash table avoids.
+      */
+    bool onCellsShifted(size_t num_cells, size_t num_elems)
+    {
+        if (robin_hood_mode != RobinHoodMode::Always)
+            return false;
+
+        size_t debt = shifted_cells_debt + num_cells;
+        debt = debt > shifted_cells_allowed_per_insert ? debt - shifted_cells_allowed_per_insert : 0;
+        if (debt <= shifted_cells_debt_limit)
+        {
+            shifted_cells_debt = static_cast<UInt32>(debt);
+            return false;
+        }
+
+        shifted_cells_debt = 0;
+        const size_t lowered_max_fill = std::max(num_elems, maxFill(size_degree, false));
+        if (lowered_max_fill >= precalculated_max_fill)
+            return false;
+        precalculated_max_fill = lowered_max_fill;
+        return true;
     }
 
     /// Makes the grower describe half the cells in the Robin Hood mode. Returns false and changes nothing outside the mode
@@ -737,6 +789,14 @@ protected:
     void NO_INLINE shiftCellsRight(size_t place_value)
     {
         size_t empty_place = findEmptyCell(place_value);
+
+        if constexpr (GrowerWithRobinHood<Grower>)
+        {
+            /// Long shifts, one after another, mean that the keys pile up, and the grower makes the hash table grow sooner.
+            const size_t num_cells = empty_place >= place_value ? empty_place - place_value : empty_place + grower.bufSize() - place_value;
+            if (grower.onCellsShifted(num_cells, m_size))
+                ProfileEvents::increment(ProfileEvents::RobinHoodHashTableFallbacks);
+        }
 
         if (empty_place < place_value)
         {

@@ -100,7 +100,7 @@ struct ReverseIndexHashTableCell
 
     /// Special case when we want to compare with something not in index_column.
     /// When we compare something inside column default keyEquals checks only that row numbers are equal.
-    [[nodiscard]] bool keyEquals(std::string_view object, size_t hash_ [[maybe_unused]], const State & state) const
+    [[nodiscard]] bool keyEquals(std::string_view object, size_t hash_, const State & state) const
     {
         auto index = key;
         if constexpr (has_base_index)
@@ -382,7 +382,12 @@ public:
         return {hash_data.data(), hash_data.size()};
     }
 
-    size_t allocatedBytes() const { return index ? index->getBufferSizeInBytes() : 0; }
+    size_t allocatedBytes() const
+    {
+        if (!index)
+            return 0;
+        return index->getBufferSizeInBytes() + (saved_hash ? saved_hash->allocatedBytes() : 0);
+    }
 
 private:
     ColumnType * column = nullptr;

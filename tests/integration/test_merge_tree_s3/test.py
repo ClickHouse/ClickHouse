@@ -1076,7 +1076,7 @@ def test_s3_engine_heavy_write_check_mem(
     node.query(
         "CREATE TABLE s3_test"
         " ("
-        "   key UInt32 CODEC(NONE), value String CODEC(NONE)"
+        "   key UInt32, value String"
         " )"
         " ENGINE S3('http://resolver:8085/root/data/test-upload.csv', 'minio', '{minio_secret_key}', 'CSV')",
     )

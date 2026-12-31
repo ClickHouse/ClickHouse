@@ -152,7 +152,6 @@ Which dialect will be used to parse query.
 Supported values:
 - `clickhouse` (default) — standard ClickHouse SQL.
 - `kusto` — Kusto Query Language. Requires the beta setting `enable_kusto_dialect`.
-- `prql` — PRQL. Requires the experimental setting `enable_prql_dialect`.
 - `polyglot` — transpiles SQL from other dialects (MySQL, PostgreSQL, etc.) into ClickHouse SQL. Requires the experimental setting `enable_polyglot_dialect`.
 - `promql` — PromQL (Prometheus Query Language) evaluated over a TimeSeries table, configured by the `promql_database`, `promql_table`, and `promql_evaluation_time` settings.
 - `clickhouse_json` — instead of SQL text, the query is interpreted as a JSON AST (the output of `parseQueryToJSON`). The `SET` query is still recognized in plain form so that the dialect can be switched back. Requires the experimental setting `enable_json_ast_dialect`.
@@ -404,6 +403,7 @@ Parallel `INSERT SELECT` has effect only if the `SELECT` part is executed in par
 For a plain `INSERT`, the input data is read and parsed as a single stream, and the pipeline is then resized to this many streams for writing.
 The write-side parallelization applies only to synchronous plain `INSERT`s: asynchronous inserts ([`async_insert`](#async_insert) `= 1`) are stored in a queue and flushed in the background, so they are unaffected by this setting and always stay single-stream.
 The writing side is parallelized only when it is safe to do so; otherwise it stays single-stream and this setting has no effect on it. In particular, the write is kept single-stream when [`use_strict_insert_block_limits`](#use_strict_insert_block_limits) is enabled, a destination table (or a table it forwards to) deduplicates inserted blocks, and insert deduplication is enabled for the query (see [`deduplicate_insert`](#deduplicate_insert)), when the destination has dependent materialized views — including views of a table the destination forwards to, e.g. behind an `Alias` — (unless [`parallel_view_processing`](#parallel_view_processing) is enabled and the dependent view chains are free of deduplication hazards — deduplication in the views is disabled ([`deduplicate_blocks_in_dependent_materialized_views`](#deduplicate_blocks_in_dependent_materialized_views)) or no dependent view path can deduplicate), and always for `Buffer` and `Distributed` destinations. A `Buffer` flushes in its own context and a `Distributed` forwards the write to a remote shard (which may itself buffer the data), so this query's deduplication settings do not govern the final write and it is kept single-stream regardless of them. A non-parallel quorum insert ([`insert_quorum`](#insert_quorum) is `2` or greater, or `'auto'`, and [`insert_quorum_parallel`](#insert_quorum_parallel) is disabled) also stays single-stream, because it permits only one in-flight quorum part per table.
+An `INSERT` of data sent by the client, also through the `input` table function, stays single-stream when `input_format_max_block_wait_ms` is not `0`. Otherwise the received rows could wait for more data before they are written.
 Higher values will lead to higher memory usage.
 )", 0, \
         {"26.8", 1, 0, "Changed the default from 1 (no parallel execution) to auto (0), which resolves to the number of CPU cores available to the server, reduced under memory pressure via `max_insert_threads_min_free_memory_per_thread`. This parallelizes `INSERT SELECT` by default. Set to 1 to restore the previous single-threaded behavior."}) \
@@ -557,6 +557,12 @@ Timeout for receiving data from the network, in seconds. If no bytes were receiv
     DECLARE(Seconds, send_timeout, DBMS_DEFAULT_SEND_TIMEOUT_SEC, R"(
 Timeout for sending data to the network, in seconds. If a client needs to send some data but is not able to send any bytes in this interval, the exception is thrown. If you set this setting on the client, the 'receive_timeout' for the socket will also be set on the corresponding connection end on the server.
 )", 0) \
+    DECLARE(Milliseconds, sync_request_timeout_ms, DBMS_DEFAULT_SYNC_REQUEST_TIMEOUT_SEC * 1000, R"(
+Timeout in milliseconds for synchronous request-response protocol calls, such as `Ping` and `TablesStatusRequest`, made by the server over its connections to other servers (for example, by the `remote` table function, `Distributed` tables, and parallel replicas).
+
+This setting does not affect `clickhouse-client`. For its own connection, `clickhouse-client` uses the `sync_request_timeout` key of its configuration file, in seconds (fractional values are allowed).
+)", 0, \
+        {"27.1", DBMS_DEFAULT_SYNC_REQUEST_TIMEOUT_SEC * 1000, DBMS_DEFAULT_SYNC_REQUEST_TIMEOUT_SEC * 1000, "New setting to configure the timeout of synchronous protocol requests such as `Ping` and `TablesStatusRequest` on server-side connections."}) \
     DECLARE(Seconds, tcp_keep_alive_timeout, DEFAULT_TCP_KEEP_ALIVE_TIMEOUT /* less than DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC */, R"(
 The time in seconds the connection needs to remain idle before TCP starts sending keepalive probes
 )", 0) \
@@ -1339,6 +1345,18 @@ This setting also affects broken batches (that may appears because of abnormal s
 You should not rely on automatic batch splitting, since this may hurt performance.
 </Note>
 )", 0, distributed_directory_monitor_split_batch_on_failure) \
+    DECLARE(UInt64, distributed_background_insert_max_retries, 0, R"(
+The maximum number of failed attempts to send a file of a background (asynchronous) `INSERT` into a [Distributed](/reference/engines/table-engines/special/distributed) table.
+After this many failed attempts (each failed attempt to send a batch containing the file counts), the file is marked as broken: it is moved to the `broken` subdirectory of the table data directory and is not sent anymore. Its data does not reach the remote shard unless it is recovered manually.
+
+Possible values:
+
+- 0 — Unlimited: the file is retried until it is sent (unless the error is one that marks the file as broken immediately, such as a corrupted file).
+- Positive integer — The maximum number of failed attempts.
+
+The number of attempts is kept in memory, so it starts from zero again after a server restart or reattaching the table.
+)", 0, \
+        {"27.1", 0, 0, "New setting to limit the number of failed attempts to send a file of a background `INSERT` into a `Distributed` table."}) \
     \
     DECLARE(Bool, optimize_trivial_view_pushdown_to_distributed, true, R"(
 When enabled, for views over [Distributed](/reference/engines/table-engines/special/distributed) tables whose `SELECT` list contains only column references, `*`,
@@ -1390,6 +1408,7 @@ Move more conditions from WHERE to PREWHERE and do reads from disk and filtering
     DECLARE(Bool, move_primary_key_columns_to_end_of_prewhere, true, R"(
 Move PREWHERE conditions containing primary key columns to the end of AND chain. It is likely that these conditions are taken into account during primary key analysis and thus will not contribute a lot to PREWHERE filtering.
 Only the conditions on a prefix of the primary key columns are moved, and the prefix ends with the first column that has no `=` or `IN` condition.
+The conditions on the primary key columns that follow a range on an earlier primary key column are ordered by cost like the other conditions. If one of them reads a primary key column that can have wide values, such as `String`, the cost uses the uncompressed size of all such columns.
 )", 0) \
     DECLARE(Bool, allow_reorder_prewhere_conditions, true, R"(
 When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering. With `parquet_adaptive_prewhere_step_order`, also allow the reader to reorder the `PREWHERE` steps it runs.
@@ -1635,6 +1654,8 @@ Reject primary/secondary indexes and sorting keys with identical expressions, an
     DECLARE(Bool, allow_minmax_index_for_json, false, R"(
 Allow creating minmax skip indexes on JSON (Object) columns. Disabled by default because the minmax
 index serialization path cannot handle heterogeneous Field values that JSON columns may contain.
+
+A JSON column of such an index is never used to skip granules: its bounds may not cover all the values of a granule.
 )", FEATURE_GATE, \
         {"26.7", true, false, "Forbid creating minmax skip index on JSON columns by default because the index serialization cannot handle heterogeneous Field values"}) \
     DECLARE(Bool, allow_suspicious_ttl_expressions, false, R"(
@@ -1659,6 +1680,10 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected. A column of a `MergeTree` table cannot be renamed to `_part`, `_part_offset` or `_part_data_version`.
 )", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
+    DECLARE(Bool, allow_default_expressions_that_always_fail, false, R"(
+Allow a `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression of a column that fails every time it is computed, for example an expression of type `Array(Float32)` for a column of type `Float32`, or a lambda function whose body fails for every array element. Otherwise `CREATE TABLE`, `ATTACH TABLE` with a full definition and `ALTER TABLE` reject such an expression, which would fail later at `INSERT` or `SELECT`. An expression that fails only for some values, such as converting a `String` to `UInt32`, is allowed. Tables that already have such an expression are loaded regardless of this setting.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "Reject column default expressions that fail every time they are computed"}) \
     DECLARE(Bool, allow_nondeterministic_engine_arguments, false, R"(
 Allows non-deterministic functions, such as `getSetting`, `getMacro`, `getServerSetting`, `now` or `dictGet`, and
 subqueries in the arguments of the engine of a new table or database, and of the table function of
@@ -1854,6 +1879,18 @@ The table below shows the behavior of this setting for various date-time functio
 | `toStartOfMinute` | Returns `DateTime`<br/>*Note: Wrong results for values outside 1970-2106 range* | Returns `DateTime` for `DateTime` input<br/>Returns `DateTime64` for `DateTime64` input |
 | `timeSlot` | Returns `DateTime`<br/>*Note: Wrong results for values outside 1970-2106 range* | Returns `DateTime` for `DateTime` input<br/>Returns `DateTime64` for `DateTime64` input |
 )", 0) \
+    DECLARE(Bool, allow_implicit_string_conversion_in_like, true, R"(
+When enabled, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` automatically cast a non-string left operand to `String` before matching.
+The pattern must still be a `String`.
+
+For example, the following query matches numbers whose string representation starts with `4`.
+```sql
+SELECT number FROM system.numbers WHERE number LIKE '4%' LIMIT 5;
+```
+
+When disabled, the left operand must be a `String`, `FixedString`, or `Enum`.
+)", 0, \
+        {"27.1", false, true, "Auto-cast non-string haystack to String in LIKE/ILIKE expressions."}) \
     DECLARE(Bool, to_start_of_interval_preserves_argument_type, true, R"(
 Makes the function `toStartOfInterval` (and its aliases `time_bucket` and `date_bin`) return a value of the same type as its first argument:
 `Date` for `Date`, `Date32` for `Date32`, `DateTime` for `DateTime` and `DateTime64` with the same scale for `DateTime64`, regardless of the interval unit.
@@ -1909,7 +1946,7 @@ Possible values:
     \
     DECLARE(Bool, group_by_use_nulls, false, R"(
 Changes the way the [GROUP BY clause](/reference/statements/select/group-by) treats the types of aggregation keys.
-When the `ROLLUP`, `CUBE`, or `GROUPING SETS` specifiers are used, some aggregation keys may not be used to produce some result rows.
+When the `ROLLUP`, `CUBE`, `GROUPING SETS`, or `WITH TOTALS` modifiers are used, some aggregation keys may not be used to produce some result rows (for example, the `WITH TOTALS` summary row).
 Columns for these keys are filled with either default value or `NULL` in corresponding rows depending on this setting.
 
 Possible values:
@@ -1917,10 +1954,27 @@ Possible values:
 - 0 — The default value for the aggregation key type is used to produce missing values.
 - 1 — ClickHouse executes `GROUP BY` the same way as the SQL standard says. The types of aggregation keys are converted to [Nullable](/reference/data-types/nullable). Columns for corresponding aggregation keys are filled with [NULL](/reference/syntax#null) for rows that didn't use it.
 
+With `WITH TOTALS` and `group_by_use_nulls = 1`, real `GROUP BY` keys whose types can be wrapped in `Nullable` are reported as `NULL` in the summary row. Keys whose types cannot be made `Nullable` (for example `Array` or `Map`) keep their default value. A constant key that is folded away before aggregation is not a real key column, so it also keeps its constant value in the summary row. This applies only when `group_by_use_nulls_with_totals` is enabled.
+
 See also:
 
 - [GROUP BY clause](/reference/statements/select/group-by)
+- [group_by_use_nulls_with_totals](#group_by_use_nulls_with_totals)
 )", 0) \
+    \
+    DECLARE(Bool, group_by_use_nulls_with_totals, true, R"(
+When enabled together with [group_by_use_nulls](#group_by_use_nulls), the `GROUP BY` keys of a query with the `WITH TOTALS` modifier are converted to [Nullable](/reference/data-types/nullable) and are reported as `NULL` in the totals row, like for `ROLLUP`, `CUBE`, and `GROUPING SETS`.
+
+When disabled, `group_by_use_nulls` does not affect `WITH TOTALS`: the totals row contains the default values of the keys, and the keys keep their types unless `ROLLUP`, `CUBE`, or `GROUPING SETS` makes them `Nullable`.
+
+Disable this setting (or use `compatibility` with a version before 27.1) during a rolling upgrade of a cluster that runs distributed `GROUP BY ... WITH TOTALS` queries with `group_by_use_nulls = 1`, because older servers expect non-`Nullable` keys in the totals row.
+
+Possible values:
+
+- 0 — `group_by_use_nulls` is not applied to `WITH TOTALS`.
+- 1 — `group_by_use_nulls` is applied to `WITH TOTALS`.
+)", 0, \
+        {"27.1", false, true, "`group_by_use_nulls` now also applies to `WITH TOTALS`: the keys become `Nullable` and are `NULL` in the totals row. `compatibility` with versions before 27.1 restores the previous behavior."}) \
     \
     DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
 Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
@@ -2293,6 +2347,9 @@ compares equal to every other. A partition expression can tell exactly those val
 one key can land in different partitions, and skipping the cross-partition merge would return all of them.
 The exclusion also applies when a float is nested inside a key column, for example `Tuple(Float64, UInt8)`
 or `Array(Float64)`.
+
+A partition expression that applies `assumeNotNull` to a `Nullable` column is excluded too: every `NULL` compares
+equal to every other, while `assumeNotNull` returns the value stored under each one.
 )", 0, \
         {"26.2", true, true, "New setting"}) \
     DECLARE(Bool, split_parts_ranges_into_intersecting_and_non_intersecting_final, true, R"(
@@ -2318,6 +2375,8 @@ once for the whole query, such as `currentUser()`, `now()` or the set of `IN (su
 optimization; the set of a `Set` table, which can change while the query runs, does. Floating-point columns
 or columns containing floating-point (such as `Tuple(Float64, ...)`, `Array(Float64)`, `Nullable(Float64)`, etc.)
 are excluded because `-0.0` and `0.0` deduplicate as one key while a policy condition can tell them apart.
+So is a policy that applies `assumeNotNull` to a `Nullable` column: every `NULL` deduplicates as one key, while
+`assumeNotNull` returns the value stored under each one.
 `GraphiteMergeTree` rolls up rows with different times into one row, so for it only the path column counts, and only
 when it is the first `ORDER BY` column.
 
@@ -2334,7 +2393,7 @@ and you want FINAL to select the winning row before filtering. When disabled, PR
 Note: PREWHERE is also deferred, regardless of this setting, whenever a row policy is deferred by
 `apply_row_policy_after_final`, because the row policy must be applied before PREWHERE. That happens when the
 policy expression is non-deterministic, or reads a column that is not in ORDER BY, or reads an ORDER BY column
-whose type is or contains a floating-point type.
+whose type is or contains a floating-point type, or applies `assumeNotNull` to a `Nullable` column.
 
 Possible values:
 
@@ -2355,8 +2414,15 @@ partition column, but is only correct when rows with the same primary key cannot
 in different partitions — e.g. event-log tables whose partition column is set at insert
 time and never changes.
 
-This setting only affects partitioned tables whose partition-key columns are not contained
-in the sorting key; for other tables partition pruning is always applied.
+This setting only affects partitioned tables where at least one of these is true:
+
+- The partition-key columns are not contained in the sorting key.
+- A partition-key column has a floating-point type, or a type that contains one. `-0.0` and `0.0` are equal
+  in the sorting key, but the partition expression can tell them apart.
+- The partition key applies `assumeNotNull` to a `Nullable` column. All `NULL`s are equal in the sorting key,
+  but `assumeNotNull` returns the value stored under each one.
+
+For other tables partition pruning is always applied.
 
 Possible values:
 
@@ -2934,6 +3000,26 @@ Enable the bulk filtering algorithm for indices. It is expected to be always bet
 )", 0, secondary_indices_enable_bulk_filtering, \
         {"26.10", true, true, "Added an alias for setting `secondary_indices_enable_bulk_filtering`."}, \
         {"25.5", false, true, "A new algorithm for filtering by data skipping indices"}) \
+    DECLARE(Bool, use_minmax_index_bulk_filtering, true, R"(
+Evaluate `minmax` skip indexes in batches. This speeds up index analysis for parts with many granules.
+
+This requires [secondary_indexes_enable_bulk_filtering](#secondary_indexes_enable_bulk_filtering). Unsupported conditions are evaluated one granule at a time.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to evaluate minmax skip indexes in vectorized chunks. Enabled by default."}) \
+    DECLARE(UInt64, minmax_index_bulk_filtering_min_granules, 1024, R"(
+The minimum number of granules of a `minmax` skip index in a data part to evaluate the index in batches with [use_minmax_index_bulk_filtering](#use_minmax_index_bulk_filtering). A smaller part is evaluated one granule at a time, because preparing the batched evaluation costs more than it saves on a few granules.
+
+Possible values:
+
+- 0 — Evaluate every part in batches.
+- Positive integer — The minimum number of granules.
+)", 0, \
+        {"27.1", 0, 1024, "New setting to skip the bulk evaluation of minmax skip indexes for parts with few granules."}) \
     DECLARE(Float, max_streams_to_max_threads_ratio, 1, R"(
 Allows you to use more sources than the number of threads - to more evenly distribute work across threads. It is assumed that this is a temporary solution since it will be possible in the future to make the number of sources equal to the number of threads, but for each source to dynamically select available work for itself.
 )", 0) \
@@ -3466,7 +3552,7 @@ Write exception in output format to produce valid output. Works with JSON and XM
     DECLARE(UInt64, http_response_buffer_size, 0, R"(
 The number of bytes to buffer in the server memory before sending a HTTP response to the client or flushing to disk (when http_wait_end_of_query is enabled).
 )", 0) \
-    DECLARE(String, framing_output_format, "None", R"(
+    DECLARE(FramingOutputFormat, framing_output_format, FramingOutputFormat::None, R"(
 Allows to multiplex different parts of the query response in a single stream: chunks of data, totals and extremes, progress packets, profile events (metrics), and server logs - everything that the native protocol supports.
 
 Framing formats are independent of output formats: they encapsulate bytes produced by any output format, by separating and potentially encoding these chunks of bytes. The concatenation of the payloads of all `data`, `totals` and `extremes` packets is exactly what the output format would have produced without framing. Auxiliary packets (progress, logs, profile events, exceptions) are represented as JSON.
@@ -3508,6 +3594,7 @@ Result:
 {"packet":"progress","progress":{"read_rows":"3","read_bytes":"24","total_rows_to_read":"3","result_rows":"3","result_bytes":"24","elapsed_ns":"1265958"}}
 ```
 )", BETA, \
+        {"27.1", "None", "None", "The type changed from `String` to an enumeration: an unknown value is rejected when the setting is assigned, and the values are case-sensitive."}, \
         {"26.8", "None", "None", "New setting to select a framing format that multiplexes data, totals, extremes, progress, logs, and profile events packets in a single output stream over HTTP."}) \
     \
     DECLARE(Bool, fsync_metadata, true, R"(
@@ -3577,16 +3664,17 @@ Determine which side of the join should be the build table (also called inner, t
 - 'true': Always swap tables (the left table is the build table).
 )", 0, \
         {"24.12", "false", "auto", "New setting. Right table was always chosen before."}) \
-DECLARE(UInt64, query_plan_optimize_join_order_limit, 10, R"(
+DECLARE(UInt64, query_plan_optimize_join_order_limit, 12, R"(
 Optimize the order of joins within the same subquery. Currently only supported for very limited cases.
 Value is the maximum number of tables to optimize.
 )", 0, \
+        {"27.1", 10, 12, "Reorder up to 12 tables of a join together, as many as the DPsub join order algorithm plans"}, \
         {"25.12", 1, 10, "Allow JOIN reordering with more tables by default"}, \
         {"25.9", 1, 1, "New setting"}) \
 DECLARE(UInt64, query_plan_optimize_join_order_max_searched_plans, 100000, R"(
 Maximum number of partial plans the join order optimizer may enumerate before giving up and falling back to the next algorithm in `query_plan_optimize_join_order_algorithm`.
 This bounds optimization time deterministically (independent of wall-clock) on dense join graphs such as cliques or stars, where the search space grows exponentially.
-Set to 0 to disable the limit. Has no effect on the default `query_plan_optimize_join_order_limit`, where the search always stays well below this bound.
+Set to 0 to disable the limit. It applies to the algorithms `dpsize` and `dphyp`.
 )", EXPERIMENTAL, \
         {"26.6", 0, 100000, "New setting to bound the number of partial plans the join order optimizer enumerates before falling back to the next algorithm."}) \
 DECLARE(UInt64, query_plan_optimize_join_order_randomize, 0, R"(
@@ -4388,6 +4476,8 @@ Possible values:
 Preferred block size in bytes for the spill files of external `ORDER BY`, `DISTINCT` and `LIMIT BY`, and for the blocks that merging these files returns. Smaller blocks reduce memory usage when merging spill files.
 
 The block size is estimated from average row size, and a block keeps at least 128 rows, so blocks with large rows can exceed this target. Set to `0` to size blocks by the row limit only.
+
+For external `ORDER BY` a spilled block is also at most an eighth of the sorted run written to the file.
 )", 0, \
         {"24.5", 0, DEFAULT_BLOCK_SIZE * 256, "Prefer maximum block bytes for external sort, reduce the memory usage during merging."}) \
     DECLARE(UInt64, max_bytes_before_external_sort, 0, R"(
@@ -4395,6 +4485,7 @@ Cloud default value: half the memory amount per replica.
 
 Enables or disables execution of `ORDER BY` clauses in external memory. See [ORDER BY Implementation Details](/reference/statements/select/order-by#implementation-details)
 If memory usage during ORDER BY operation exceeds this threshold in bytes, the 'external sorting' mode (spill data to disk) is activated.
+The threshold is divided between the streams that sort in parallel, but a stream spills only once it holds at least the smaller of the threshold and about 16 MiB.
 
 Possible values:
 
@@ -4801,7 +4892,7 @@ The same limit also bounds the number of nodes created by substituting `WITH` el
 
 The same limit also bounds the number of nodes copied when the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The nodes of the query and every copy of a body or of an argument are counted, including the copies that a later replacement drops.
 
-When a query or a stored expression is analyzed, the limit applies to every expression. For a query, it also applies to the number of nodes in the whole query together with its subqueries. The limit also applies to the total number of nodes in the copies of lambda functions and SQL user-defined functions that the analysis makes when it replaces their calls. The copies that it drops later are counted too. If one of these limits is exceeded, the query fails with the `BAD_ARGUMENTS` error.
+When a query or a stored expression is analyzed, the limit applies to every expression. For a query, it also applies to the number of nodes in the whole query together with its subqueries. The limit also applies to the total number of nodes in the copies of lambda functions and SQL user-defined functions that the analysis makes when it replaces their calls. The copies that it drops later are counted too. The bodies that the function composition operator `|` copies and walks, and the `tupleElement` calls that it creates for a member access such as `x.a`, are counted as copies of lambda functions, including the copies that a later composition drops. If one of these limits is exceeded, the query fails with the `BAD_ARGUMENTS` error.
 )", 0) \
     \
     DECLARE(Float, ast_fuzzer_runs, 0, R"(
@@ -5779,6 +5870,8 @@ When enabled and aggregation in order is active, pushes LIMIT into the aggregati
     DECLARE(Bool, enable_adaptive_aggregator, true, R"(
 Enables the adaptive `GROUP BY` algorithm: every thread aggregates into its local hash table until it reaches `adaptive_aggregator_freeze_threshold` keys or its hash-table buffer reaches `adaptive_aggregator_freeze_threshold_bytes`, then the table freezes, so that rows of already-seen (frequent) keys keep updating it in place, while new (rare) keys are staged by their hash into per-partition buffers and aggregated exactly once, inside the bucket-parallel merge, which takes the partitions a few at a time in cache-sized tables. Frequent keys stay in small cache-resident tables, and rare keys are stored and processed once instead of once per thread.
 
+If the frequent keys change during the scan, a thread can start a new local hash table.
+
 The settings `max_bytes_before_external_group_by` and `max_bytes_ratio_before_external_group_by` control when the adaptive aggregator spills staged records and local hash tables to disk.
 )", 0, \
         {"26.8", false, true, "New setting to enable adaptive `GROUP BY` aggregation that freezes each thread's local hash table once it reaches `adaptive_aggregator_freeze_threshold` keys, so frequent keys keep aggregating in the small local tables while rare keys are routed by their hash into per-bucket backlogs and aggregated exactly once, inside the bucket-parallel merge; this stores and processes rare keys once instead of once per thread."}) \
@@ -5791,9 +5884,9 @@ The memory size at which the adaptive aggregator freezes a thread's local hash t
 )", 0, \
         {"26.9", 4194304, 4194304, "New setting bounding the adaptive aggregator's frozen local tables in bytes, whichever of it and the key-count threshold is reached first; 0 disables the byte bound."}) \
     DECLARE(Bool, adaptive_aggregator_disable_thaw, false, R"(
-Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that threads in later runs of the query start with thawed tables. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with a `max(...) DESC` or `min(...) ASC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
+Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that threads in later runs of the query start with thawed tables. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with an `avg(...)` in either direction, `max(...) DESC`, `min(...) ASC`, `sum(...) DESC`, `countIf(...) DESC` or `sumIf(...) DESC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
 
-With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
+With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. A thread can still start a new local table.
 )", 0, \
         {"26.11", false, false, "New setting to keep the adaptive aggregator's local tables frozen whatever the repeats of the staged keys, ignoring a thaw verdict remembered in the hash-table statistics."}) \
     DECLARE_WITH_ALIAS(Bool, adaptive_aggregator_combine_rows, true, R"(
@@ -6289,6 +6382,16 @@ Connection pool push/pop retries number for PostgreSQL table engine and database
     DECLARE(Bool, postgresql_connection_pool_auto_close_connection, false, R"(
 Close connection before returning connection to the pool.
 )", 0) \
+    DECLARE(Bool, postgresql_decode_bytea, true, R"(
+Read `bytea` and `bytea[]` columns of PostgreSQL into `String` and `FixedString` as bytes, and write such columns from bytes.
+It applies to the `postgresql` table function, the `PostgreSQL` table and database engines, and dictionaries with the PostgreSQL source.
+A condition on such a column is evaluated by ClickHouse and is not sent to PostgreSQL.
+
+If disabled, a value of these types is read and written in its PostgreSQL text form, for example `\xdeadbeef` for four bytes.
+
+A dictionary takes the value of this setting when it is created or loaded from the metadata, not from the query that reads it.
+)", 0, \
+        {"27.1", false, true, "Read and write `bytea` columns of PostgreSQL as bytes instead of their text form."}) \
     DECLARE(Float, postgresql_fault_injection_probability, 0.0f, R"(
 Approximate probability of failing internal (for replication) PostgreSQL queries. Valid value is in interval [0.0f, 1.0f]
 )", 0, \
@@ -6298,9 +6401,10 @@ Maximum number of allowed addresses (For external storages, table functions, etc
 
 The `url` table function and the `URL` table engine generate the addresses of a pattern one by one, so for them this limits how many addresses a single query is allowed to generate rather than how large the pattern is. A query that stops early, for example under a `LIMIT`, can use a pattern that describes many more addresses than this. A `_path` or `_file` predicate is applied to every generated address, so the ones it rejects are counted as well.
 )", 0) \
-    DECLARE_WITH_ALIAS(Bool, allow_url_wildcard_from_index_pages, false, R"(
-Allow wildcard expansion for `url()` and `ENGINE = URL` from HTTP index pages.
-)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_url_wildcard_from_index_pages, \
+    DECLARE_WITH_ALIAS(Bool, allow_url_wildcard_from_index_pages, true, R"(
+Allow the `url` table function and the `URL` table engine to expand `*` and `**` in URL paths by reading HTTP directory listings.
+)", FEATURE_GATE, allow_experimental_url_wildcard_from_index_pages, \
+        {"27.1", false, true, "Enable wildcard expansion from HTTP index pages by default for the `url` table function and the `URL` table engine."}, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_url_wildcard_from_index_pages`."}, \
         {"26.7", false, false, "New setting to enable expanding wildcards in the `url` table function by listing HTTP index pages. At the time the setting was named `allow_experimental_url_wildcard_from_index_pages`, which is now an alias of it."}) \
     DECLARE(UInt64, url_wildcard_max_directories_to_read, 100000, R"(
@@ -6625,7 +6729,7 @@ Possible values:
 - 1 — Optimization enabled.
 )", 0) \
     DECLARE(Bool, optimize_min_max_from_files, true, R"(
-Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
+Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the `Parquet` format read by the table functions/engines `file`, `url`, `s3`, `azureBlobStorage` and `hdfs` (not to data lakes or files inside archives) and to the `Vortex` format read by the table function/engine `file`, for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
 
 Possible values:
 
@@ -6915,6 +7019,20 @@ A function tells where it is monotonic, and this is how an index is used for `fl
 Nothing else is changed: the comparison of the function is not replaced by a range of the expression, as the function with one comparison is faster than two comparisons, and indexes use the function as it is.
 )", 0, \
         {"27.1", false, true, "New setting to simplify a filter with a comparison of a monotonic function of a numeric expression and comparisons of the expression itself."}) \
+    DECLARE(Bool, optimize_idempotent_and_involutive_functions, true, R"(
+Use that a second call of a function can be redundant. A function `f` is idempotent if `f(f(x)) = f(x)`, for example `lower`, `trim`, `toDate` or `floor`. It is an involution if `f(f(x)) = x`, for example `reverse`, `bitNot` or `negate`.
+
+There are three optimizations:
+
+- Nested calls are simplified: `lower(lower(x))` is replaced by `lower(x)`, and `reverse(reverse(x))` by `x`. The calls can come from different queries, for example from a view and from a query that reads it.
+- Indexes on `x` are used for a comparison of an involution with a constant: for `reverse(x) = 'abc'`, the index analysis also uses `x = 'cba'`. This works for `=`, `!=`, `IN` and `NOT IN`.
+- Nothing is read for a comparison of an idempotent function with a constant that the function never returns, for example `lower(x) = 'ABC'`. This works for `=` and `IN`.
+
+`floor`, `ceil` and `trunc` with a number of decimal places also count as idempotent. For `Float32` and `Float64`, a second call of them can return a slightly different value. The second call is not made.
+
+Available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting to simplify nested calls of idempotent functions and involutions, and to use indexes for a comparison of such a function with a constant."}) \
     DECLARE(Bool, normalize_function_names, true, R"(
 Normalize function names to their canonical names
 )", 0, \
@@ -7730,6 +7848,27 @@ Possible values:
 
 - string: name of preferred projection
 )", 0) \
+    DECLARE_WITH_ALIAS(Bool, optimize_use_projection_time_keys, true, R"(
+Allows an aggregate projection keyed by a `DateTime` column rounded to a unit of time to serve a query that asks for a function of the same or of a larger unit.
+
+A key such as `toStartOfMinute(t)`, `toStartOfHour(t)`, `toDate(t)` or `toStartOfMonth(t)` has one group per unit of time. A function that has one value over every such group is computed from the key instead of `t`, in the keys and in the filter of a query, so the projection is read and its groups are merged further. Without this setting the projection is used only if the query contains the expression of the key itself.
+
+- A key that is a day (`toStartOfDay(t)`, `toDate(t)`, `toDate32(t)`, a `CAST` of `t` to `Date` or `Date32`) or a longer unit (`toMonday(t)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toStartOfQuarter(t)`, `toStartOfYear(t)`, `toStartOfInterval(t, INTERVAL 1 MONTH)`) computes the functions of a calendar day that have one value over the unit. For example, `toStartOfDay(t)` computes `CAST(t AS Date)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toYYYYMM(t)` and `toYear(t)`, and `toStartOfMonth(t)` computes `toYYYYMM(t)`, `toStartOfQuarter(t)` and `toYear(t)`.
+- A key that is a part of a day (`toStartOfMinute(t)`, `toStartOfFiveMinutes(t)`, `toStartOfTenMinutes(t)`, `toStartOfFifteenMinutes(t)`, `timeSlot(t)`, `toStartOfHour(t)`, `toStartOfInterval(t, INTERVAL 30 MINUTE)`, `dateTrunc('hour', t)`) computes the functions of a calendar day and the functions of a part of a day that is a whole number of the parts of the key long. For example, `toStartOfMinute(t)` computes `toStartOfFifteenMinutes(t)`, `toStartOfHour(t)`, `toHour(t)`, `toDate(t)` and `toStartOfMonth(t)`.
+- A comparison of `t` with a constant is computed from a key that does not decrease when `t` grows, if the constant is a boundary between its groups: `t >= '2024-03-01 10:00:00'` from the key `toStartOfHour(t)`, `t < '2024-04-01 00:00:00'` from the keys `toDate(t)`, `toStartOfMonth(t)` and `toYYYYMM(t)`. It also covers filters such as `toYear(t) = 2024`, which the setting `optimize_time_filter_with_preimage` rewrites to such comparisons.
+
+The result is the same as without the projection: whether a function has one value over the groups of a key depends on the time zones, and it is checked when the query is planned. For example, `toStartOfHour(t)` computes `toDate(t)` in `UTC` and in `Asia/Kolkata`, and it computes `toDate(t, 'Europe/Berlin')` for a `DateTime('UTC')` column, but not `toDate(t, 'Asia/Kolkata')`, where the days start at half past an hour of `UTC`. `toStartOfTenMinutes(t)` does not compute `toDate(t)` in `Asia/Kathmandu`, whose offset from `UTC` is 5:45. In a time zone east of `UTC`, `toDate(t)` is not computed from the key `toStartOfDay(t)`, because `toStartOfDay` of the first hours of 1970-01-01 `UTC` is the start of the next day there, while the key `toDate(t)` computes everything. `DateTime64` expressions are not supported.
+
+The projection was computed with the settings of the `INSERT`. To use a time key for another expression, `t` must be a column and the key must specify the time zone in the column type or as a literal argument. For example, use `toStartOfHour(t)` with `t DateTime('UTC')` or `toStartOfHour(t, 'UTC')` with `t DateTime`. The other arguments of the key must be literals, as in `INTERVAL 5 MINUTE`.
+
+This optimization applies to projections without a `WHERE` clause. The query can reuse other keys that are columns or meet the same time key requirements, and aggregates over columns such as `sum(x)` or aggregates without arguments such as `count()`.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, optimize_use_projection_day_keys, \
+        {"27.1", false, true, "New setting to compute functions of time from a key of an aggregate projection that is the time rounded to a unit."}) \
     DECLARE(UInt64, max_projection_rows_to_use_projection_index, 1'000'000, R"(
 If the number of rows to read from the projection index is less than or equal to this threshold, ClickHouse will try to apply the projection index during query execution.
 )", 0, \
@@ -8091,7 +8230,8 @@ Possible values:
 - Positive integer >= 0.
 )", 0) \
     DECLARE(Seconds, query_cache_herd_wait_timeout, 300, R"(
-Maximum time in seconds (fractional values allowed) to wait for another execution of the same top-level `SELECT` to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Maximum time in seconds (fractional values allowed) to wait for another execution of the same `SELECT` or cacheable subquery to populate the [query cache](/concepts/features/performance/caches/query-cache).
+Different outer queries can share a cached subquery. To avoid circular waits, a query already computing a cached subquery does not wait for another one.
 A query that reaches this timeout executes independently. The timeout includes retries after failed executions and is capped at one year.
 Set to `0` to disable waiting. Queries with a minimum run count or duration for caching do not wait.
 )", 0, \
@@ -8808,6 +8948,7 @@ Possible values:
 )", 0) \
     DECLARE(Bool, query_plan_top_k_through_join, true, R"(
 Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` down through a join when the sort key only references columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows the preserved-side input must produce before joining.
+It also pushes `ORDER BY <prefix> LIMIT n` when only a leading part of the sort key references the preserved side and the planner can prove that this part is unique there, for example because it is the `GROUP BY` or `DISTINCT` key of a subquery. Through a chain of such joins, the sort goes to the first input where the prefix is unique.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:
@@ -8827,9 +8968,15 @@ Possible values:
 )", 0, \
         {"26.11", false, true, "New setting to move bounded sorting below `ARRAY JOIN` when its keys do not depend on expanded columns."}) \
     DECLARE(Bool, query_plan_aggregation_bucket_top_k, true, R"(
-Toggles a query-plan-level optimization which, when a final aggregation feeds `ORDER BY` over the aggregation's outputs with `LIMIT n` and the plan proves the per-bucket selection exact, keeps only each two-level bucket's best n groups during the aggregation's final merge or conversion. The result is exact: a group outside its own bucket's best n has at least n groups ahead of it globally, so it cannot be in the global top n.
+Enables top-K selection when a final aggregation feeds `ORDER BY` on an aggregate followed by `LIMIT n`. Each bucket can keep its best n groups during the final merge or conversion. With an `OFFSET`, the selection adds the offset to n.
 
-For ordering by `count` or `uniqExact`, the optimization can select the best groups during the final conversion by their counts, and for ordering by any other aggregate whose result is comparable (for example `sum`, `avg`, `uniq` or `max`, without `COLLATE`) by that aggregate's finalized result: in every bucket when the limit plus the offset is at most 50, and above that only in a bucket that holds at least 64 times as many groups as the limit plus the offset. A `max` in descending or a `min` in ascending order is selected by its value instead, when it has no combinator and its argument is an integer of up to 64 bits, date, date-time, `Decimal32`, `Decimal64`, `Enum` or `IPv4`, or, since version 27.1, a `Nullable` one ordered with `NULLS LAST` (the default): in the same buckets, or in every bucket with the adaptive aggregator (see `enable_adaptive_aggregator`), which then also skips merging the groups that cannot reach the top n. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
+If `ORDER BY` has more columns, the aggregation also keeps every group tied at the cutoff on the first column. For example, with `ORDER BY count() DESC, user_id LIMIT 10`, a group can lose by count only if at least ten groups have a larger count. The final sort breaks ties by `user_id`. When too many groups tie, the entire bucket can go to the final sort. The optimization does not apply to `LIMIT WITH TIES` or `WITH FILL`.
+
+A `HAVING` comparison on the same aggregate can narrow the selection before the first n groups are found. For example, with `HAVING count() > 100 ORDER BY count() DESC LIMIT 10`, the merge can skip groups whose count cannot exceed 100. The comparison must keep the leading range of the sort order (`>` or `>=` for descending, `<` or `<=` for ascending), with a constant that can be represented exactly in the aggregate's result type. The query still applies `HAVING` to the groups the aggregation returns.
+
+For ordering by `count` or `uniqExact`, the optimization can select the best groups during the final conversion by their counts, and for ordering by any other aggregate whose result is comparable (for example `sum`, `avg`, `uniq` or `max`, without `COLLATE`) by that aggregate's finalized result: in every bucket when the limit plus the offset is at most 50, and above that only in a bucket that holds at least 64 times as many groups as the limit plus the offset. A `max` in descending or a `min` in ascending order is selected by its value instead, when it has no combinator and its argument is an integer of up to 64 bits, date, date-time, `Decimal32`, `Decimal64`, `Enum` or `IPv4`, or, since version 27.1, a `Nullable` one ordered with `NULLS LAST` (the default): in the same buckets, or in every bucket with the adaptive aggregator (see `enable_adaptive_aggregator`), which then also skips merging the groups that cannot reach the top n. Since version 27.1, a `sum`, `countIf` or `sumIf` in descending order is selected by its value too, when its value argument is an integer of up to 32 bits and its condition a `UInt8`, either of which can be `Nullable` (with `NULLS LAST`, the default, when the result is `Nullable`): in the same buckets, or in every bucket with the adaptive aggregator, which then also skips merging the groups whose values cannot add up to the top n. For aggregates whose merged values can be bounded from their partial states, it can instead use a threshold merge (Fagin's Threshold Algorithm), which skips merging groups that cannot reach the top n. This supports `count`, `sum` of unsigned integers whose result is `UInt64` (`UInt8` to `UInt64` arguments; wide unsigned integers such as `UInt128` are excluded), and `uniqExact` in descending order, and `max` in descending and `min` in ascending order for integer, date, date-time, decimal, and enum types (floating point, `UUID`, `IPv4`, `IPv6`, `String`, `FixedString`, and other types are excluded). The `If` and `Null` combinators keep the threshold merge only for `count`, unsigned `sum`, and `uniqExact`, and only when the result is not nullable (for example `countIf`, `sumIf` of a non-`Nullable` argument, or `uniqExact` of a `Nullable` argument); `sum` and `sumIf` of a `Nullable` argument (whose result is `Nullable`), `maxIf`, `minIf`, and `max` or `min` of a `Nullable` argument use the ordinary merge. The algorithm is chosen automatically according to the aggregate, query shape, and distribution of partial states.
+
+For `avg` in either sort direction, the adaptive aggregator can skip groups whose best partial average cannot reach the top n. This works for integers up to 64 bits, floating-point numbers, `Decimal32`, `Decimal64`, dates, times and intervals, including `Nullable` arguments with `NULLS LAST`. The comparison allows for rounding. If the sum could overflow or the order puts NULLs or NaNs first, the selection uses the finalized results.
 
 A group outside its bucket's best n is not finalized, except for the rank aggregate when the selection is by its finalized result, and the threshold merge does not merge it either. So this is not only a performance toggle: the other aggregates of the query can stop being merged or finalized on the groups that cannot reach the top n. A query that raised an exception while merging or finalizing one of those aggregates on such a group can return rows instead. Setting this to 0 keeps the previous behavior.
 
@@ -9957,6 +10104,9 @@ Since version 27.1, filters are not applied inside a view whose query contains a
 
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
 
+Since version 27.1, the query that a materialized view runs on an `INSERT` into its source does not apply the filters of the `INSERT` or of the session to the inserted rows.
+A filter on the source in the `SETTINGS` of the view's own query still applies to them.
+
 <Warning>
 `additional_table_filters` is not an access-control mechanism, even when a [settings constraint](/concepts/features/configuration/settings/constraints-on-settings) prevents users from changing it.
 Conditions of the query, such as `PREWHERE`, can be evaluated before this filter, so they can see the rows it excludes.
@@ -9968,8 +10118,9 @@ To restrict which rows a user can read, use [row policies](/concepts/features/se
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
 In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
-This includes the query that such a materialized view runs on an `INSERT` into its source.
 A `DEFINER` view uses the value from the settings of its definer.
+The query that any materialized view runs on an `INSERT` into its source does not use the value of the `INSERT` or of the session.
+A filter in the `SETTINGS` of the view's own query still applies.
 
 **Example**
 
@@ -10972,6 +11123,8 @@ This options will produce different results depending on the settings used.
 
 With `parallel_replicas_mode` `sampling_key`, or a custom key mode on a cluster with more than one shard, each replica returns its own part of the result of the shard. The replicas of a shard are used together only when the initiator aggregates or fully sorts these parts itself (for example an aggregation without `GROUP BY` keys). Otherwise, for example for `GROUP BY` with `distributed_aggregation_memory_efficient` or for `ORDER BY`, the shard is read from one replica.
 
+The query sent to the shard must also read only one table, and `additional_table_filters` must be empty. With `sampling_key`, a table sent by `GLOBAL IN`, `GLOBAL INNER JOIN` or `GLOBAL LEFT JOIN` does not count.
+
 ### Parallel processing using `SAMPLE` key
 
 A query may be processed faster if it is executed on several servers in parallel. But the query performance may degrade in the following cases:
@@ -11056,6 +11209,22 @@ Parts virtually divided into segments to be distributed between replicas for par
 )", 0, \
         {"24.9", 128, 0, "Value for this setting now determined automatically"}, \
         {"24.1", 128, 128, "Add new setting to control segment size in new parallel replicas coordinator implementation"}) \
+    DECLARE(UInt64, parallel_replicas_batches_per_replica, 32, R"(
+The number of batches, at least, in which a replica takes its share of the data in a query with parallel replicas that has more replicas than this value.
+
+The share of a replica is the data to read divided by the number of replicas. A replica asks the coordinator for work in batches, and what it has not taken of its share yet can be read by other replicas if it is slow. A batch is not larger than the share divided by the number of replicas, or by the value of this setting if there are more replicas than that. So with up to this many replicas the setting changes nothing, and with more replicas the number of requests to the coordinator grows in proportion to the number of replicas instead of its square. A batch is read from an object storage by requests of its own, so the number of requests to the storage grows the same way.
+
+A larger value distributes the work more evenly when the replicas are not equally fast, and a smaller value makes fewer requests. `0` means that the share is always divided by the number of replicas.
+)", 0, \
+        {"27.1", 0, 32, "New setting. Before it, a batch was bounded as with `0`."}) \
+    DECLARE(UInt64, parallel_replicas_min_bytes_per_task, 2 * DBMS_DEFAULT_BUFFER_SIZE, R"(
+The minimum size of a read task in a query with parallel replicas, in bytes of the compressed columns to read.
+
+A replica asks the coordinator for one task for each of its threads at once. With many replicas, or with a read that is small for their number, the bound of a batch (see [`parallel_replicas_batches_per_replica`](#parallel_replicas_batches_per_replica)) makes tasks of a few granules, and so do the settings of the task size when the columns to read are small. Every batch costs a request to the coordinator, and every task costs requests to an object storage. With this setting a task is not smaller than this size. It is still not larger than a half of what one thread reads of the share of a replica, so a replica takes its share in two batches at least. The setting does not apply to reading in the order of the sorting key.
+
+`0` turns it off.
+)", 0, \
+        {"27.1", 0, 2097152, "New setting. Before it, a task had no minimum size in bytes, as with `0`."}) \
     DECLARE(Bool, parallel_replicas_local_plan, true, R"(
 In a query with parallel replicas, the initiator executes its own part of the reading through a locally built query plan instead of sending a query to itself over the network, which avoids the overhead of the network round trip. Used only if `parallel_replicas_prefer_local_replica` is enabled.
 
@@ -11350,6 +11519,56 @@ Possible values:
 - 1 - A later definition of a CTE name shadows the earlier ones.
 )", 0, \
         {"26.10", false, false, "New compatibility setting. When enabled, the analyzer accepts a CTE name defined more than once in a single `WITH` clause and lets a later definition shadow the earlier ones, as the query analysis before v24.3 did."}) \
+    DECLARE(Bool, enable_case_insensitive_syntax, false, R"(
+Make the query analyzer match identifiers ignoring case. When enabled, the query behaves as if every name in it and in the schema were written in lower case (ASCII): the identifiers and aliases of the query are lower-cased when the query tree is built, and databases, tables, columns and their qualifiers are matched ignoring case, so `SELECT Id FROM MixedTab` reads the column `Id` of the table `MixedTab`, and a mixed-case schema returns the results of its all-lower-case twin.
+
+Columns: names that differ only in case within one table expression collide. `id` and `Id` are then `AMBIGUOUS_IDENTIFIER` for every spelling, the exact one included; they are reachable only through a `*` or a `COLUMNS('regexp')` matcher, which still returns both. The same holds for static subcolumns (the `Tuple` elements `X` and `x`, also before a path, as in `t.X.Abc`) and for the name lists of `COLUMNS(a, b)`, `EXCEPT`, `REPLACE`, `INTERPOLATE` and a recursive CTE `USING KEY`. A single mixed-case column is reached by any spelling. A name present in more than one table of a `FROM` is resolved by the usual join-tree rules (`single_join_prefer_left_table`), as its lower-case twin would be.
+
+Databases and tables: the name is looked up exactly (after lower-casing) first, and only on a miss are that step's objects scanned ignoring case. A single match resolves to its real, stored name; several matches that differ only in case with no exact one fail with `AMBIGUOUS_IDENTIFIER`. Access checks, `system.query_log` and the queries sent to shards use the real names, and ambiguity is reported only among the objects the user may see. The table list of a database whose listing is a remote call (a `MySQL`, `PostgreSQL` or data lake catalog database) is not scanned. The keys of `additional_table_filters` are matched with the tables and aliases of the query ignoring case.
+
+Text expanded into the running query is lower-cased as the query is: SQL UDF bodies, `ALIAS` column expressions, `CHECK` constraints used by the optimizer and watermark expressions, including a subquery inside them. So a SQL UDF whose parameters differ only in case (`(X, x) -> ...`) fails with `BAD_ARGUMENTS` when called with the setting on, and an expanded expression that names a column of a table with `id` and `Id` fails with `AMBIGUOUS_IDENTIFIER`.
+
+Functions: names of functions are lower-cased when the query tree is built, like identifiers, and matched ignoring case, so `TOSTRING(1)`, `UNTUPLE((1, 2))` and `GROUPING(...)` all work; this covers ordinary, aggregate (with combinators) and window functions. The result column of a function call is named by the lower-cased call, so `SELECT toString(1)` returns `tostring(1)`, and `CREATE TABLE ... AS SELECT toString(x)` creates a column with the lower-case name. A table key in that `CREATE TABLE` and the column list of a later `INSERT` are read as written, so they must use the lower-case name; a lower-case alias for the column avoids this. `EXPLAIN SYNTAX` prints the call with its lower-cased name (`EXPLAIN SYNTAX SELECT TOSTRING(1)` prints `tostring(1)`); a `SHOW CREATE` and `system.functions.create_query`, by contrast, keep the written spelling. A lambda whose alias matches the call name ignoring case wins over a function of that name, as any alias does. The name of a function call is lower-cased like any name, and a UDF (SQL, executable or WebAssembly) is found only by exactly that lower-cased name, so a UDF whose name has an upper-case letter is not found (`MyAdd` is looked up as `myadd`); define and call such a function in lower case, where any spelling reaches it.
+
+Table functions: the name of the table function itself is matched exactly, so write it in its real case (`remote`, not `REMOTE`); its arguments, however, are lower-cased like the rest of the query. An argument that is a single identifier is looked up in lower case, so an object it names whose name has an upper-case letter is not found and must be passed as a string literal instead (`remote('127.0.0.2', 'db', 'MixedT')` works, `remote('127.0.0.2', db, MixedT)` does not). A function call written inside an argument is lower-cased too, so `merge(REGEXP(...), ...)` is not recognised because its `REGEXP` becomes `regexp`.
+
+Shards: a shard applies the setting to the query text it receives, so it resolves that text ignoring case like an initiator does. Two result columns whose names differ only in case, including when a string literal inside them is the only difference (`countIf(name = 'A')`, `countIf(name = 'a')`), are `MULTIPLE_EXPRESSIONS_FOR_ALIAS` on the shard; a `*` over a shard table whose columns differ only in case is `AMBIGUOUS_IDENTIFIER`; and a `Distributed` table over `TT` reads `tt` when both exist on the shard, because the shard lower-cases the name and then matches `tt` exactly. A dynamic `JSON` / `Dynamic` path keeps its written spelling through a shard, as it does on a local table, so `SELECT j.Abc FROM remote(...)` reads `Abc`; two such paths that differ only in case cannot be read together (`SELECT j.Abc, j.abc FROM remote(...)` is `MULTIPLE_EXPRESSIONS_FOR_ALIAS`), because their result names collide once lower-cased, while each reads correctly on its own.
+
+Read as written, whatever the setting: object names in DDL, the `INSERT` target, `ALTER` and mutations (`ALTER TABLE ... UPDATE` / `DELETE`); `DEFAULT` / `MATERIALIZED` column expressions; row policy filters, so the setting of the reader does not change which rows a policy shows (a policy that sets this setting in the `SETTINGS` of its own subquery is resolved ignoring case there, whatever value the reader has); the stored `SELECT` bodies of views, materialized views and projections; a dynamic `JSON` or `Dynamic` path (`J.Abc` reads the path `Abc`, `j.abc` reads `abc`, including the typed, `.:Type` and `^` forms, and through a shard too), whatever type wraps it (`Nullable`, `Array`, `Tuple`, `Variant`); a `Map` key read as a subcolumn (`m.key_Abc` reads the key `Abc`); and string-literal arguments, such as a dictionary name in `dictGet`. A stored definition carries the setting switched off, so `getSetting('enable_case_insensitive_syntax')` returns `false` inside it; that is how its body is read as written, the part a shard re-evaluates (a `remote`, `cluster` or `Distributed` inside the body) included, so a view whose body reads two result columns whose names differ only in a string literal (`CREATE VIEW v AS SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote(...)`) returns its row rather than failing with `MULTIPLE_EXPRESSIONS_FOR_ALIAS`. The one exception that reads a stored body ignoring case is a body trivial enough to be inlined into a `Distributed` table (`optimize_trivial_view_pushdown_to_distributed`, on by default): the shard then applies the setting to that body, so a stored `SELECT id, Id FROM <Distributed>` fails with `AMBIGUOUS_IDENTIFIER` and a stored read of a `Distributed` over `TT` returns `tt` when both `TT` and `tt` exist on the shard; set `optimize_trivial_view_pushdown_to_distributed = 0` to read such a body as written. A view body that sets this setting in its own `SETTINGS` (`CREATE VIEW v AS SELECT ID AS x FROM mixedt SETTINGS enable_case_insensitive_syntax = 1`) is resolved ignoring case whatever value the reader has. The read-as-written body also governs text expanded while it is read: a SQL UDF body is lower-cased in a query with the setting on, but read as written when the UDF is called inside the view. While the setting is on, views are not inlined (`analyzer_inline_views` has no effect).
+
+Result column names: an identifier names its result column in lower case, so `SELECT Id, x AS Foo` returns `id` and `foo`, and a qualified identifier is named as its all-lower-case twin prints it with the setting off, so `SELECT x.Id FROM l AS x` returns `id`. A `*` or `COLUMNS('re')` matcher keeps the real column names, a dynamic path is named as the query spells it, and a function call is named by the lower-cased call.
+
+Consequences:
+
+- Every column of the `information_schema` tables exists in both cases (`table_name` and `TABLE_NAME`), so with this setting a column of them referenced by name is `AMBIGUOUS_IDENTIFIER`; read them through a `*` matcher.
+- A query valid with the setting off can behave differently with it on, because names that differ only in case become one.
+
+Limitations:
+
+- Quoted identifiers are lower-cased too, and aliases and lambda parameters are folded, so `SELECT 1 AS a, 2 AS A` and `WITH t(a, A)` are rejected as duplicates and a nested lambda parameter can shadow an outer one of the same name ignoring case.
+- A subquery whose `SETTINGS` turn this setting on inside an outer query that keeps it off folds only its own identifiers, so it cannot reach a mixed-case column of the outer query by another spelling; the spelling across the boundary must match the outer name.
+- The opposite nesting, a subquery whose `SETTINGS` turn the setting off inside an outer query that keeps it on, reaches the outer query's columns in any spelling but not its aliases or CTEs, which keep their real case, so `WITH 5 AS Five SELECT (SELECT Five + 1 SETTINGS enable_case_insensitive_syntax = 0)` fails while `five` works.
+- A dictionary name given to `dictGet` as a bare identifier is lower-cased, so a mixed-case `MyDict` is not found; pass it as a string literal.
+- The name of a parameter of a parameterized view is passed as an identifier in a table function argument and is lower-cased, while the view's placeholder is read as written, so a parameter whose name has an upper-case letter (`{Pid:UInt32}`) cannot be passed (`UNKNOWN_QUERY_PARAMETER`); define the parameter in lower case (`{pid:UInt32}`), and it can then be given in any case.
+- A bare identifier that names a niladic function (one callable without parentheses) in another case is read as that function, including as an operand of `IN`, so `'x' IN CurrentDatabase` calls `currentDatabase` where a table named `CurrentDatabase` would otherwise be read.
+- With `serialize_query_plan = 1`, a table function in the subquery of a row policy (`USING id IN (SELECT id FROM view(SELECT id FROM Allowed))`) is sent to the shard as text, and the shard reads it ignoring case.
+- A table function nested inside `remote` or `cluster` whose name has an upper-case letter is lower-cased and then not matched to its registered spelling, so it is not found (`remote('127.0.0.1', mergeTreeTextIndex(...))`, `remote('127.0.0.1', mergeTreeAnalyzeIndexes(...))` and `remote('127.0.0.1', generateSeries(1, 3))` fail with `UNKNOWN_FUNCTION`); the same table function at the top level works.
+- A cluster or a named collection with an upper-case letter in its name cannot be passed to a table function as a bare identifier, even in its exact spelling (`cluster(MyCluster, ...)` is `CLUSTER_DOESNT_EXIST`); pass it as a string literal.
+- A `Distributed` read whose remote database has a sibling that differs only in case is `AMBIGUOUS_IDENTIFIER` on the shard.
+- The early fold that short-circuits a constant `and` / `or` does not recognise a lower-cased name, so an expression that contains `!=`, `<=`, `>=` or a function whose registered name has an upper-case letter is not folded early; the result is unchanged, but a scalar subquery that the fold would otherwise skip is executed.
+- A key of `additional_table_filters` written in another case is not applied to a table read inside a stored view body, because the body is read as written and the key is then matched exactly; write the real table name for a view's inner table.
+- A `COLUMNS(...)` list has no original spelling, so a dynamic path inside it (`COLUMNS(j.Abc)`) is read lower-cased.
+- A column whose name is also a path of a `JSON`, `Dynamic` or `Map` column next to it (`j.Abc` next to `j JSON`) is matched like that path: the part after `j.` is compared as written. So `j.Abc` reads the column, `j.ABC` reads the path `ABC` of `j`, and a second column `j.abc` does not collide with `j.Abc`. In a name list of `COLUMNS`, `EXCEPT` or `REPLACE`, in a `USING` key and in an `ALIAS` column expression such a column is matched ignoring case, as any other column. Two spellings quoted as one name, with no table name before them, read the same value in one `SELECT` (`SELECT "j.ABC", "j.Abc"`), so write them without quotes.
+- A sharding key expression passed to `remote` / `cluster` that names a column with an upper-case letter (`remote('127.0.0.{2,3}', db, t, cityHash64(Id))`) fails with `UNKNOWN_IDENTIFIER`, and it has no string-literal form; a sharding key stored in the `Distributed` table definition works.
+- The initiator sends the setting with the query when it is on, so it overrides the shard user's profile; but a query whose initiator has it off fails to find the columns (`NOT_FOUND_COLUMN_IN_BLOCK`) if a shard turns it on from the profile of the user the cluster connects as. Give that user the same value as the initiator.
+- Enable the setting on a cluster only after every replica and shard knows it.
+
+Possible values:
+
+- 0 - Identifiers are case-sensitive.
+- 1 - Identifiers are case-insensitive.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to make the query analyzer treat identifiers case-insensitively."}) \
     DECLARE(Bool, enable_identifier_resolve_cache, true, R"(
 Enable the identifier resolution cache in the query analyzer. The cache shares resolved alias nodes to prevent AST explosion when the same alias is referenced multiple times. Set to false to disable caching if incorrect results are suspected.
 )", 0, \
@@ -11717,6 +11936,14 @@ snapshot, for [`use_iceberg_table_statistics_ndv`](#use_iceberg_table_statistics
 or Unity catalog throws.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
+    DECLARE(Bool, delta_lake_write_table_statistics_ndv, false, R"(
+An `INSERT` into a Delta Lake table records the number of distinct values of each column: the HLL sketches of the inserted values,
+unioned with those of the previous version, go to a Puffin file under `_clickhouse_statistics/` of the table, referenced by
+the `clickhouse.tableStatistics` domain of the `domainMetadata` in the same commit. Nothing is recorded if the table
+protocol has no `domainMetadata` writer feature, or the table has rows but no statistics of its latest version, for example
+after a commit by another writer.
+)", 0, \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
 An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the
 previous snapshot, the way `MergeAppend` of Iceberg Java does, instead of only adding new manifest files. This bounds the
@@ -12207,7 +12434,7 @@ Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimi
 )", BETA, \
         {"26.8", "", "", "New setting"}) \
     DECLARE(Bool, use_ai_call_result_cache, true, R"(
-When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature` are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
+When enabled, an AI function reuses a response that the server already received for the same request of the same user, in this or an earlier query, instead of sending the request to the provider again. Requests with a non-zero `temperature`, and requests of `aiGenerate` and `aiTranslate` without `temperature`, are always sent. The size of the cache is set by the server setting [`ai_call_result_cache_size`](/reference/settings/server-settings/settings).
 )", BETA, \
         {"26.12", false, true, "New setting"}) \
     \
@@ -12224,12 +12451,14 @@ Allows to use the `MaterializedPostgreSQL` table engine.
 Enables the experimental aggregate function `sequenceNextNode`, which is used for funnel analysis. If disabled, using `sequenceNextNode` throws an exception.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_funnel_functions, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_funnel_functions`."}) \
-    DECLARE(Bool, allow_experimental_nlp_functions, false, R"(
-Enable experimental functions for natural language processing.
-)", EXPERIMENTAL | FEATURE_GATE) \
-    DECLARE(Bool, allow_experimental_hash_functions, false, R"(
+    DECLARE_WITH_ALIAS(Bool, allow_nlp_functions, false, R"(
+Enable functions for natural language processing.
+)", BETA | FEATURE_GATE, allow_experimental_nlp_functions, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_nlp_functions`. The natural language processing functions were moved to Beta."}) \
+    DECLARE_WITH_ALIAS(Bool, allow_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-)", EXPERIMENTAL | FEATURE_GATE) \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_hash_functions, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_hash_functions`."}) \
     DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
 Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
 )", EXPERIMENTAL | FEATURE_GATE, \
@@ -12415,6 +12644,7 @@ Enable evaluation of LIKE/ILIKE queries by scanning the inverted text index dict
 
 The accelerated patterns are `%value%`, `value%` and `%value`, as well as the `startsWith` and `endsWith` calls that `optimize_rewrite_like_perfect_affix` rewrites into `value%` and `%value`.
 A `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` or `multiSearchAnyCaseInsensitiveUTF8` call with one needle is searched as `%value%`.
+The functions `mapContainsKeyLike` and `mapContainsValueLike` are accelerated for the same patterns if the index is built on `mapKeys` or `mapValues` of the map.
 )", 0, \
         {"26.4", true, true, "New setting"}) \
     DECLARE(UInt64, text_index_like_min_pattern_length, 4, R"(
@@ -12485,7 +12715,8 @@ Intersections of 256 or more tokens always use leapfrog.
         {"26.10", "auto", "auto", "New setting superseding `text_index_lazy_intersection_density_threshold`: selects the posting list intersection algorithm in lazy posting list apply mode. `auto` keeps the previous default behavior, so `compatibility` must not change it."}) \
     DECLARE(Bool, stop_refreshable_materialized_views_on_startup, false, R"(
 On server startup, prevent scheduling of refreshable materialized views, as if with SYSTEM STOP VIEWS. You can manually start them with `SYSTEM START VIEWS` or `SYSTEM START VIEW <name>` afterwards. Also applies to newly created views. Has no effect on non-refreshable materialized views.
-)", EXPERIMENTAL) \
+)", 0, \
+        {"27.1", false, false, "The setting is no longer experimental. The default is unchanged."}) \
     \
     DECLARE_WITH_ALIAS(Bool, enable_database_materialized_postgresql, false, R"(
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
@@ -12534,11 +12765,6 @@ Enable the Kusto Query Language (KQL) dialect - an alternative to SQL.
 )", BETA, allow_experimental_kusto_dialect, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_kusto_dialect`."}, \
         {"26.10", false, false, "The Kusto Query Language (KQL) dialect was moved to Beta."}, \
-        {"25.1", true, false, "A new setting"}) \
-    DECLARE_WITH_ALIAS(Bool, enable_prql_dialect, false, R"(
-Enable PRQL - an alternative to SQL.
-)", EXPERIMENTAL, allow_experimental_prql_dialect, \
-        {"26.11", false, false, "Added an alias for setting `allow_experimental_prql_dialect`."}, \
         {"25.1", true, false, "A new setting"}) \
     DECLARE_WITH_ALIAS(Bool, enable_polyglot_dialect, false, R"(
 Enable polyglot SQL transpiler - transpiles SQL from 30+ dialects (MySQL, PostgreSQL, SQLite, Snowflake, DuckDB, etc.) into ClickHouse SQL.
@@ -12646,14 +12872,15 @@ until a later run. Does nothing for a table of the format version 1.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_cleanup_old_data_files_compaction, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_cleanup_old_data_files_compaction`."}, \
         {"26.5", false, false, "New setting"}) \
-    DECLARE(Bool, allow_experimental_iceberg_compaction, false, R"(
-Allow to explicitly use 'OPTIMIZE' for iceberg tables.
-)", EXPERIMENTAL, \
+    DECLARE_WITH_ALIAS(Bool, allow_iceberg_compaction, false, R"(
+Allows explicit `OPTIMIZE` queries on `Iceberg` tables.
+)", EXPERIMENTAL, allow_experimental_iceberg_compaction, \
+        {"27.1", false, false, "Added an alias for setting `allow_experimental_iceberg_compaction`."}, \
         {"25.8", 0, 0, "New setting"}) \
     DECLARE(UInt64, iceberg_manifest_min_count_to_compact, 100, R"(
 Minimum number of manifest files required to trigger manifest-only compaction via `OPTIMIZE TABLE ... MANIFEST`.
 If the current number of manifest files is less than or equal to this threshold, compaction is skipped.
-`OPTIMIZE TABLE ... MANIFEST` requires `allow_experimental_iceberg_compaction` to be enabled.
+`OPTIMIZE TABLE ... MANIFEST` requires `allow_iceberg_compaction` to be enabled.
 
 `INSERT` into an Iceberg table merges the small data manifest files of the current snapshot within the same commit when
 their number in the new snapshot would exceed this threshold, unless
@@ -12696,7 +12923,6 @@ Make distributed query plan.
 
 Enabling it automatically adjusts settings that control features not supported by distributed query plans yet:
 - `enable_parallel_replicas = 0` and `automatic_parallel_replicas_mode = 0` — the distributed plan does its own work distribution;
-- `correlated_subqueries_use_in_memory_buffer = 0`;
 - `compile_expressions = 0`;
 - `query_plan_direct_read_from_text_index = 0`.
 )", BETA, \
@@ -12772,12 +12998,12 @@ Possible values:
 - Integer from 1 to 22. Higher levels compress better and slower.
 )", EXPERIMENTAL, \
         {"26.11", 1, 1, "New setting for the level of ZSTD compression of the streaming exchange of a distributed query plan."}) \
-    DECLARE(NonZeroUInt64, distributed_plan_exchange_max_packet_bytes, 256_MiB, R"(
+    DECLARE(NonZeroUInt64, distributed_plan_exchange_max_packet_bytes, 1024_MiB, R"(
 The largest body of one packet of the streaming exchange between the tasks of a distributed query plan, in bytes after compression. A sender sends a large chunk as several packets, each with a range of its rows. A row that does not fit in one packet makes the query fail, except for a runtime filter, which is then not used. A receiver rejects a packet that states a larger size.
 
 Versions without this setting accept at most the default, so use a larger value only when all servers that run the tasks of the query have this setting.
 )", EXPERIMENTAL, \
-        {"27.1", 268435456, 268435456, "New setting for the largest packet of the streaming exchange of a distributed query plan; it was a fixed limit before."}) \
+        {"27.1", 1073741824, 1073741824, "New setting for the largest packet of the streaming exchange of a distributed query plan; it was a fixed limit before."}) \
     DECLARE(UInt64, distributed_execution_formats_version, 0, R"(
 The version of the formats of the data that the tasks of a distributed query plan exchange: the `Native` revision of the exchanged blocks, of their temporary files and of runtime filter sets, and the version of the marks of the read buckets. The initiator sends the version with every task, and its workers write and read the data in its formats.
 
@@ -13220,6 +13446,10 @@ grouping lanes on the device as there are readers, up to eight.
         {"26.11", true, true, "Obsolete: the legacy Delta Lake reader was removed, `delta-kernel-rs` is always used."}, \
         {"26.8", true, true, "New name of `allow_experimental_delta_kernel_rs`, which is no longer experimental and is kept as an alias. The default is unchanged."}, \
         {"25.5", false, true, "New setting. Introduced under the name `allow_experimental_delta_kernel_rs`, which is now an alias of it; the row is carried forward under the canonical name so that it keeps the whole history."}) \
+    ALIAS(Bool, enable_prql_dialect, false, "Obsolete setting, does nothing.", SettingsTierType::OBSOLETE, allow_experimental_prql_dialect, \
+        {"27.1", false, false, "Obsolete: the PRQL dialect was removed."}, \
+        {"26.11", false, false, "Added an alias for setting `allow_experimental_prql_dialect`."}, \
+        {"25.1", true, false, "A new setting"}) \
     MAKE_OBSOLETE(M, String, function_implementation, "") \
     MAKE_OBSOLETE(M, Bool, allow_experimental_query_deduplication, false, \
         {"26.6", false, false, "The setting is obsolete, the feature has been removed."}) \
@@ -14047,7 +14277,12 @@ String SettingsImpl::changedToPackedString() const
     auto it = by_compatibility.begin();
     for (size_t i = 0; i < num_settings; ++i)
     {
-        const auto * expected = it != by_compatibility.end() && it->index == i ? &*it++ : nullptr;
+        const CompatibilityChanges::Change * expected = nullptr;
+        if (it != by_compatibility.end() && it->index == i)
+        {
+            expected = &*it;
+            ++it;
+        }
         if (!accessor.isValueChanged(*this, i))
         {
             if (expected)
@@ -14473,7 +14708,8 @@ NameToNameMap readQueryParameters(ReadBuffer & in)
         if (name.empty())
             break;
 
-        if (++num_parameters > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_parameters;
+        if (num_parameters > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("query parameters");
 
         std::ignore = BaseSettingsHelpers::readFlags(in);
@@ -14490,9 +14726,9 @@ void Settings::write(WriteBuffer & out) const
     impl->write(out);
 }
 
-void Settings::read(ReadBuffer & in, bool skip_invalid_values)
+size_t Settings::read(ReadBuffer & in, bool skip_invalid_values, Strings * unknown_names)
 {
-    impl->read(in, skip_invalid_values);
+    return impl->read(in, skip_invalid_values, unknown_names);
 }
 
 void Settings::writeEmpty(WriteBuffer & out)

@@ -387,7 +387,7 @@ Log out and sign in through SAML again to verify admin access before removing yo
 
 **Cause:** you're still logged in to the first organization.
 
-**Fix:** log out, then log in to the other organization.
+**Fix:** open the organization switcher in the console sidebar and select the other organization, which is listed with a **SAML** label. If it isn't listed, log out and log in through that organization's direct link (`https://console.clickhouse.cloud/?connection={organizationId}`). See [How do I use SAML SSO with multiple organizations?](#faq) for when an organization appears in the switcher.
 
 </Accordion>
 
@@ -417,7 +417,14 @@ ClickHouse Cloud supports multi-organization SSO with a separate connection per 
 
 Your first login to each organization must use its direct link (`https://console.clickhouse.cloud/?connection={organizationId}`). This first login provisions your account in that organization. If your organization has SCIM enabled, you can skip this step because your account will already be provisioned.
 
-For subsequent sign-ins, log in to any of your SAML organizations. Your other SAML organizations are available in the organization switcher in the console sidebar, and selecting one signs you into that organization through its SSO.
+For subsequent sign-ins, log in to any of your SAML organizations. While you're signed in through SAML, your other SAML organizations are listed in the organization switcher in the console sidebar, in a separate section with a **SAML** label. Selecting one logs you out of the current organization and redirects you to the identity provider of the selected organization to sign in.
+
+An organization appears in the switcher when both of the following are true:
+
+- You have an account in it with the same email address, either from an earlier SAML sign-in or from SCIM provisioning.
+- Your email domain is a verified domain of that organization's SAML connection.
+
+If you belong to only one organization and have no other SAML organizations to switch to, the organization switcher isn't shown.
 
 If you don't want users on your domain routed to an organization automatically when they enter their email at `https://console.clickhouse.cloud`, open a support ticket to remove that behavior.
 
