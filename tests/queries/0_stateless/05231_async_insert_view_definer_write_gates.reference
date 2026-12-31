@@ -1,0 +1,12 @@
+-- accepted, the definer may write
+iceberg, through a view	1
+iceberg, through a view on the source	2
+-- accepted, the error of a definer that cannot resolve the target is ignored
+2
+-- refused when one of two definers behind an alias may not write, whichever it is
+-- accepted when both may write
+iceberg, two views behind an alias	4
+-- both insert modes agree when one of two definers without an alias may not write
+2
+iceberg, two views without an alias	1	1	4
+-- the access check comes before the refusal
