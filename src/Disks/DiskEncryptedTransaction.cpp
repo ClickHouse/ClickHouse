@@ -1,6 +1,5 @@
 #include <Disks/DiskEncryptedTransaction.h>
 
-#if USE_SSL
 #include <IO/FileEncryptionCommon.h>
 #include <Common/Exception.h>
 #include <boost/algorithm/hex.hpp>
@@ -107,5 +106,3 @@ std::unique_ptr<WriteBufferFromFileBase> DiskEncryptedTransaction::writeFileImpl
 }
 
 }
-
-#endif

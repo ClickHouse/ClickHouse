@@ -426,6 +426,7 @@ void hashAggregatorParams(const Aggregator::Params & params, const Block * heade
     hash.update(params.only_merge);
 
     /// The top-K and `HAVING` strategies used, without their limits and thresholds.
+    hash.update(params.bucket_top_k.keepsTies());
     hash.update(params.bucket_top_k.hasRank());
     if (params.bucket_top_k.hasRank())
     {
@@ -681,7 +682,7 @@ void hashStep(const ArrayJoinStep & array_join, SipHash & hash)
 void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 {
     const Block * header = firstInputHeader(aggregating);
-    hashAggregatorParams(aggregating.getParams(), header, hash);
+    hashAggregatorParams(aggregating.makeAggregatorParams(), header, hash);
     hashGroupingSets(aggregating.getGroupingSetsParamsList(), header, hash);
     hash.update(aggregating.isFinal());
     hash.update(aggregating.isGroupByUseNulls());
@@ -693,7 +694,7 @@ void hashStep(const AggregatingStep & aggregating, SipHash & hash)
 void hashStep(const MergingAggregatedStep & merging_aggregated, SipHash & hash)
 {
     const Block * header = firstInputHeader(merging_aggregated);
-    hashAggregatorParams(merging_aggregated.getParams(), header, hash);
+    hashAggregatorParams(merging_aggregated.makeAggregatorParams(), header, hash);
     hashGroupingSets(merging_aggregated.getGroupingSetsParamsList(), header, hash);
 }
 
