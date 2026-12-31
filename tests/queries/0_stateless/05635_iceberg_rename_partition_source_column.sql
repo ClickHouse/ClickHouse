@@ -5,6 +5,7 @@
 -- `RENAME COLUMN` of the source column of a partition field of an Iceberg table failed with `UNKNOWN_IDENTIFIER`:
 -- the `PARTITION BY` clause of the stored table definition was not updated, while Iceberg refers to the column by its id.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 
 CREATE TEMPORARY TABLE iceberg_path AS

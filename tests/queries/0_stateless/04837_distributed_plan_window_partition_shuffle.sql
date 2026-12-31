@@ -60,4 +60,22 @@ SELECT sum(cityHash64(a, v, s, roll, rn)) FROM
     FROM t_window_shuffle
 ) SETTINGS make_distributed_plan = 0;
 
+-- The per-bucket partitioned sort fans out: a bucket task runs the window on several lanes.
+SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_shuffle ORDER BY a, v FORMAT Null
+SETTINGS distributed_plan_fallback_to_local_execution = 0, log_processors_profiles = 1, log_comment = '04837_window_lanes';
+SET make_distributed_plan = 0;
+SYSTEM FLUSH LOGS query_log, processors_profile_log;
+SELECT 'window runs on several lanes in a bucket:', max(windows) > 1
+FROM
+(
+    SELECT p.query_id, countIf(p.name = 'WindowTransform') AS windows
+    FROM system.processors_profile_log AS p
+    WHERE p.event_date >= yesterday() AND p.event_time >= now() - INTERVAL 10 MINUTE
+      AND p.initial_query_id IN (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
+          AND log_comment = '04837_window_lanes' AND type = 'QueryFinish' AND is_initial_query)
+    GROUP BY p.query_id
+);
+
 DROP TABLE t_window_shuffle;

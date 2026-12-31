@@ -3,6 +3,8 @@
 -- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
 -- https://github.com/ClickHouse/ClickHouse/issues/129912
 
+SET allow_nondeterministic_engine_arguments = 1;
+
 -- The width applies to the unscaled value.
 SELECT icebergTruncate(10, toDecimal32('1.234567', 6));
 SELECT icebergTruncate(10, toDecimal32('-1.234567', 6));

@@ -11,16 +11,19 @@
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Interpreters/ExpressionActions.h>
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslBTreeMap.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <roaring/roaring.hh>
 
 namespace DB
 {
 
 class TextIndexAnalyzer;
+enum class TextIndexColumnSource : uint8_t;
 class MergeTreeIndexConditionText;
 
-using PostingsBlocksMap = absl::flat_hash_map<std::string_view, absl::btree_map<size_t, PostingListPtr>>;
+using PostingsBlocksMap = AbslFlatHashMap<std::string_view, AbslBTreeMap<size_t, PostingListPtr>>;
 
 /// A part of "direct read from text index" optimization.
 /// This reader fills virtual columns for text search filters
@@ -34,7 +37,7 @@ public:
     MergeTreeReaderTextIndex(
         const IMergeTreeReader * main_reader_,
         IndexReadTask index_read_task_,
-        NamesAndTypesList columns_,
+        const NamesAndTypesList & columns_,
         MergeTreeIndexGranulePtr index_granule_);
 
     size_t readRows(
@@ -97,8 +100,8 @@ private:
     [[nodiscard]] MergeTreeDataPartPtr getDataPart() const;
 
     void readGranule();
-    /// Sets per-column flags from the analyzer's verdict.
-    void classifyVirtualColumns();
+    /// Fills `column_sources` and builds the fallback path if it is needed.
+    void initializeColumnSources();
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
     /// Returns the postings folded by the index analysis for the query of the column, if they answer it
     /// completely (no postings of the query are read per mark) and lazy mode is off, and nullptr otherwise.
@@ -118,15 +121,10 @@ private:
     /// Also creates the cursors of the column in `lazy_cursors`.
     ResolvedSearch resolveSearch(size_t column_idx);
 
-    /// Fills a virtual column for an abandoned pattern query by evaluating the virtual column's
-    /// default expression (the original search predicate) on the physical columns.
+    /// Evaluates a virtual column for an abandoned pattern query from the virtual column's
+    /// default expression (the original search predicate) on the physical columns, for all rows of the block.
     /// Used when the dictionary scan was cut short and pattern tokens are incomplete.
-    void fillColumnFallback(
-        IColumn & column,
-        const String & column_name,
-        const Block & physical_block,
-        size_t offset,
-        size_t num_rows) const;
+    ColumnPtr evaluateFallback(const String & column_name, const Block & physical_block) const;
 
     PostingListCursorPtr makeLazyCursor(std::string_view token, const TokenPostingsInfo & token_info);
 
@@ -157,13 +155,10 @@ private:
     /// Physical columns that fallback_reader reads (union across all fallback expressions).
     NamesAndTypesList fallback_columns_list;
     /// Per-virtual-column compiled expression of the original search predicate.
-    /// Executed on the physical columns when use_fallback[i] is true.
-    absl::flat_hash_map<String, ExpressionActionsPtr> fallback_expressions;
-    /// Per-virtual-column flag: true if this column's query was abandoned during the scan
-    /// and the predicate must be evaluated directly via fallback_expressions.
-    std::vector<bool> use_fallback;
+    /// Executed on the physical columns when the source of the column is `Predicate`.
+    AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
-    absl::flat_hash_map<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
+    AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
 
     /// The position data (.pos file), of which a stream is opened for each token of a phrase query. Empty if the part has no positions.
     std::optional<TextIndexPositionsFile> positions_file;
@@ -175,8 +170,8 @@ private:
     const PostingList empty_postings;
 
     bool is_initialized = false;
-    /// Virtual columns that are always true.
-    std::vector<bool> is_always_true;
+    /// Per virtual column. Empty until the first read after `granule` is set.
+    VectorWithMemoryTracking<TextIndexColumnSource> column_sources;
     std::unique_ptr<MergeTreeIndexDeserializationState> deserialization_state;
     std::optional<PostingsSerialization> postings_serialization;
 
@@ -200,7 +195,7 @@ private:
     struct PhraseChunk
     {
         size_t begin = 0;
-        PaddedPODArrayPtr matching;
+        PODArrayPtr matching;
     };
     std::vector<PhraseChunk> phrase_chunks;
 

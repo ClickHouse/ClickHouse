@@ -3,6 +3,7 @@
 #include <utility>
 
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NumberTraits.h>
@@ -182,7 +183,8 @@ namespace
                         if (!seen_data[position]) [[unlikely]]
                         {
                             seen_data[position] = 1;
-                            positions[num_positions++] = position;
+                            positions[num_positions] = position;
+                            ++num_positions;
                             found_regular += position >= num_special_positions;
                         }
                     }
@@ -196,7 +198,8 @@ namespace
                         if (!seen_data[position])
                         {
                             seen_data[position] = 1;
-                            positions[num_positions++] = position;
+                            positions[num_positions] = position;
+                            ++num_positions;
                             found_regular += position >= num_special_positions;
                         }
                     }
@@ -216,12 +219,18 @@ namespace
                 continue;
             const T * it = std::find(data + row, data + end, static_cast<T>(special));
             if (it != data + end)
-                found[num_found++] = {static_cast<size_t>(it - data), static_cast<T>(special)};
+            {
+                found[num_found] = {static_cast<size_t>(it - data), static_cast<T>(special)};
+                ++num_found;
+            }
         }
         if (num_found == 2 && found[1].first < found[0].first)
             std::swap(found[0], found[1]);
         for (size_t i = 0; i < num_found; ++i)
-            positions[num_positions++] = found[i].second;
+        {
+            positions[num_positions] = found[i].second;
+            ++num_positions;
+        }
 
         res->getData().resize(num_positions);
         return res;
@@ -1144,6 +1153,20 @@ ColumnPtr ColumnLowCardinality::getMinimalDictionary(UInt64 offset, UInt64 limit
     }
 
     return getDictionary().getNestedColumn()->index(*positions, 0);
+}
+
+void ColumnLowCardinality::filterArrayElements(IColumn::Offsets & offsets, FilterView filt)
+{
+    /// Like `filter` above, writes to the indexes, which the owner of this column has to own uniquely.
+    IColumn & indexes = *idx.getIndexesPtr();
+    switch (idx.getSizeOfIndexType())
+    {
+        case sizeof(UInt8): filterArraysImplInPlace<UInt8>(assert_cast<ColumnUInt8 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt16): filterArraysImplInPlace<UInt16>(assert_cast<ColumnUInt16 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt32): filterArraysImplInPlace<UInt32>(assert_cast<ColumnUInt32 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt64): filterArraysImplInPlace<UInt64>(assert_cast<ColumnUInt64 &>(indexes).getData(), offsets, filt); break;
+        default: throwUnexpectedLowCardinalityIndexType(idx.getSizeOfIndexType());
+    }
 }
 
 PaddedPODArray<UInt64> ColumnLowCardinality::getDistinctIndexes(size_t offset, size_t limit) const

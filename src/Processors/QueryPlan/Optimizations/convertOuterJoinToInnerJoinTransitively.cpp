@@ -52,7 +52,7 @@ NodeSet collectNullPropagatingInputs(const ActionsDAG::Node * root)
         const auto * node = stack.back();
         stack.pop_back();
 
-        if (!visited.insert(node).second)
+        if (!visited.insert(node).second || node->isArrayJoin())
             continue;
 
         switch (node->type)
@@ -415,8 +415,9 @@ void convertJoinKind(
         join_operator.kind = JoinKind::Inner;
 }
 
-void visit(QueryPlan::Node & root)
+bool visit(QueryPlan::Node & root)
 {
+    bool converted = false;
     std::optional<ConstantColumns> constant_columns;
     auto reads_constant = [&](const QueryPlan::Node * child, const NameSet & reads)
     {
@@ -484,12 +485,14 @@ void visit(QueryPlan::Node & root)
             if (join->getJoinOperator().strictness == JoinStrictness::Asof)
                 right.clear();
 
+            const auto kind_before = join->getJoinOperator().kind;
             convertJoinKind(
                 *join, node, left, right, reads_constant(node.children[0], left_reads), reads_constant(node.children[1], right_reads));
 
             /// NULLs on a side this join can still null-extend may be introduced here, so a constraint
             /// observed above it is not guaranteed below it. Its padded columns are full above it.
             const auto kind = join->getJoinOperator().kind;
+            converted |= kind != kind_before;
             if (kind == JoinKind::Left || kind == JoinKind::Full)
             {
                 right.clear();
@@ -564,7 +567,7 @@ void visit(QueryPlan::Node & root)
 
         if (const auto * aggregating = typeid_cast<const AggregatingStep *>(&step))
         {
-            auto keys = aggregating->isGroupByUseNulls() ? NameSet{} : groupingKeys(aggregating->getParams().keys, aggregating->getGroupingSetsParamsList());
+            auto keys = aggregating->isGroupByUseNulls() ? NameSet{} : groupingKeys(aggregating->getKeyNames(), aggregating->getGroupingSetsParamsList());
             stack.push_back({node.children.front(), std::move(keys), std::move(representation_read_columns)});
             continue;
         }
@@ -573,7 +576,7 @@ void visit(QueryPlan::Node & root)
         {
             stack.push_back(
                 {node.children.front(),
-                 groupingKeys(merging_aggregated->getParams().keys, merging_aggregated->getGroupingSetsParamsList()),
+                 groupingKeys(merging_aggregated->getKeyNames(), merging_aggregated->getGroupingSetsParamsList()),
                  std::move(representation_read_columns)});
             continue;
         }
@@ -657,16 +660,18 @@ void visit(QueryPlan::Node & root)
         for (auto * child : node.children)
             stack.push_back({child, {}, representation_read_columns});
     }
+
+    return converted;
 }
 
 }
 
-void convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+bool convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
 {
     if (!optimization_settings.optimize_plan || !optimization_settings.convert_outer_join_to_inner_join_transitively)
-        return;
+        return false;
 
-    visit(root);
+    return visit(root);
 }
 
 }
