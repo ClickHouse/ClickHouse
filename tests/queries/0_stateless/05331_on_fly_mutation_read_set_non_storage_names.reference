@@ -41,10 +41,14 @@ qualified name, element of a tuple alias, both
 2	10
 1	11
 2	11
+1	11
+2	11
 1	10
 2	10
 1	10
 2	10
+1	11
+2	11
 1	11
 2	11
 flattened nested group
@@ -98,3 +102,8 @@ an ALIAS prefix and a Nested group bind what the analyzer binds
 2	1
 1	3
 2	1
+a table qualifier of several parts
+1	10
+2	10
+1	10
+2	10

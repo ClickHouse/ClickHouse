@@ -5,7 +5,7 @@
 -- A pending command may name things that are not storage columns: an ALIAS column, a lambda
 -- parameter, an alias defined in the expression, a table-qualified name, a flattened Nested group.
 -- On-fly reads must resolve them to the storage columns they read, and close over the earlier
--- commands that write those columns. Each arm is read once on the fly and once materialized.
+-- commands that write those columns. Each case is read once on the fly and once materialized.
 
 SET alter_sync = 0, mutations_sync = 0;
 SET apply_mutations_on_fly = 1;
@@ -125,25 +125,28 @@ CREATE TABLE t_qualified
     b UInt64,
     d UInt64,
     e UInt64,
+    f UInt64,
     c UInt64,
     al Tuple(x UInt64, y UInt64) ALIAS (c, c + 1)
 )
 ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_qualified (id, b, d, e, c) VALUES (1, 0, 0, 0, 5), (2, 0, 0, 0, 6);
+INSERT INTO t_qualified (id, c) VALUES (1, 5), (2, 6);
 SYSTEM STOP MERGES t_qualified;
 
 ALTER TABLE t_qualified UPDATE c = 10 WHERE 1;
 -- Only the assignments to the selected columns survive, so each SELECT checks one spelling.
-ALTER TABLE t_qualified UPDATE b = t_qualified.c, d = t_qualified.al.x, e = al.y WHERE 1;
+ALTER TABLE t_qualified UPDATE b = t_qualified.c, d = t_qualified.al.x, e = al.y, f = `al.y` WHERE 1;
 SELECT id, b FROM t_qualified ORDER BY id;
 SELECT id, d FROM t_qualified ORDER BY id;
 SELECT id, e FROM t_qualified ORDER BY id;
+SELECT id, f FROM t_qualified ORDER BY id;
 
 SYSTEM START MERGES t_qualified;
 ALTER TABLE t_qualified UPDATE c = c WHERE 1 SETTINGS mutations_sync = 2;
 SELECT id, b FROM t_qualified ORDER BY id;
 SELECT id, d FROM t_qualified ORDER BY id;
 SELECT id, e FROM t_qualified ORDER BY id;
+SELECT id, f FROM t_qualified ORDER BY id;
 
 DROP TABLE t_qualified;
 
@@ -299,3 +302,21 @@ SELECT id, c FROM t_prefix ORDER BY id;
 SELECT id, d FROM t_prefix ORDER BY id;
 
 DROP TABLE t_prefix;
+
+SELECT 'a table qualifier of several parts';
+
+DROP TABLE IF EXISTS `ns.t_path`;
+
+CREATE TABLE `ns.t_path` (id UInt8, b UInt64, d UInt64, c UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO `ns.t_path` (id, c) VALUES (1, 5), (2, 6);
+SYSTEM STOP MERGES `ns.t_path`;
+
+SET enable_table_namespaces = 1;
+ALTER TABLE `ns.t_path` UPDATE c = 10 WHERE 1;
+ALTER TABLE `ns.t_path` UPDATE b = ns.t_path.c, d = {CLICKHOUSE_DATABASE:Identifier}.ns.t_path.c WHERE 1;
+SELECT id, b FROM `ns.t_path` ORDER BY id;
+SELECT id, d FROM `ns.t_path` ORDER BY id;
+
+-- Background mutations use the server settings, where `enable_table_namespaces` is off, so this one is not materialized.
+KILL MUTATION WHERE database = currentDatabase() AND table = 'ns.t_path' SYNC FORMAT Null;
+DROP TABLE `ns.t_path`;

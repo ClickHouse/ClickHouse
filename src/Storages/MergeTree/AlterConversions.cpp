@@ -5,16 +5,18 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MutationCommands.h>
+#include <Analyzer/Identifier.h>
+#include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
-#include <Parsers/StorageID.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/StorageID.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -44,6 +46,7 @@ namespace Setting
 {
     extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool enable_table_namespaces;
 }
 
 namespace ErrorCodes
@@ -730,6 +733,7 @@ public:
         , prefer_name_after_table_qualifier(context_->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn])
         , allow_compound_nested_members(
               context_->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested])
+        , allow_table_paths(context_->getSettingsRef()[Setting::enable_table_namespaces])
     {
     }
 
@@ -765,15 +769,21 @@ public:
 
             /// A name reads the columns of the one interpretation the analyzer binds, in its order: the whole name (first the name after
             /// `table.` with `analyzer_compatibility_prefer_alias_over_subcolumn`), then after `table.`, then after `database.table.`.
-            const bool qualified_by_table = name_parts.size() > 1 && name_parts[0] == table_id.table_name;
-            if (qualified_by_table && prefer_name_after_table_qualifier && addNameAfterQualifier(name_parts, 1, columns))
+            const Identifier full_name(name_parts);
+            const size_t table_parts = numberOfPartsMatchingTableName(full_name, 0, table_id.table_name, allow_table_paths);
+            const bool qualified_by_table = table_parts > 0 && table_parts < name_parts.size();
+            if (qualified_by_table && prefer_name_after_table_qualifier && addNameAfterQualifier(name_parts, table_parts, columns))
                 return;
             if (addNameAfterQualifier(name_parts, 0, columns))
                 return;
-            if (qualified_by_table && addNameAfterQualifier(name_parts, 1, columns))
+            if (qualified_by_table && addNameAfterQualifier(name_parts, table_parts, columns))
                 return;
-            if (name_parts.size() > 2 && name_parts[0] == table_id.database_name && name_parts[1] == table_id.table_name)
-                addNameAfterQualifier(name_parts, 2, columns);
+            if (name_parts[0] == table_id.database_name)
+            {
+                const size_t parts = numberOfPartsMatchingTableName(full_name, 1, table_id.table_name, allow_table_paths);
+                if (parts > 0 && parts + 1 < name_parts.size())
+                    addNameAfterQualifier(name_parts, parts + 1, columns);
+            }
             return;
         }
 
@@ -791,23 +801,27 @@ private:
                 name += '.';
             name += name_parts[i];
         }
-        if (addCandidate(name, columns))
-            return true;
 
-        /// The shortest ALIAS prefix whose type has the rest as a subcolumn, as the analyzer binds it.
         const auto & columns_desc = metadata.getColumns();
-        String prefix_name;
-        for (size_t i = qualifier_parts; i + 1 < name_parts.size(); ++i)
+        if (const auto * column = columns_desc.tryGet(name))
         {
-            if (i > qualifier_parts)
-                prefix_name += '.';
-            prefix_name += name_parts[i];
+            addColumn(*column, columns);
+            return true;
+        }
 
-            const auto * prefix = columns_desc.tryGet(prefix_name);
-            if (prefix && prefix->default_desc.kind == ColumnDefaultKind::Alias
-                && prefix->type->tryGetSubcolumnType(std::string_view(name).substr(prefix_name.size() + 1)))
+        if (metadata.virtuals.has(name))
+        {
+            columns.insert(name);
+            return true;
+        }
+
+        /// The shortest prefix that is a column whose type has the rest as a subcolumn, as the analyzer binds it.
+        for (const auto & [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+        {
+            const auto * column = columns_desc.tryGet(String(column_name));
+            if (column && column->type->tryGetSubcolumnType(subcolumn_name))
             {
-                addColumnOrSubcolumn(prefix_name, columns);
+                addColumn(*column, columns);
                 return true;
             }
         }
@@ -824,57 +838,36 @@ private:
                 continue;
             if (!allow_compound_nested_members && column.name.find('.', member_prefix.size()) != String::npos)
                 continue;
-            addColumnOrSubcolumn(column.name, columns);
+            addColumn(column, columns);
             found_member = true;
         }
         return found_member;
     }
 
-    bool addCandidate(const String & name, NameOrderedSet & columns)
+    void addColumn(const ColumnDescription & column, NameOrderedSet & columns)
     {
-        if (addColumnOrSubcolumn(name, columns))
-            return true;
-
-        if (metadata.virtuals.has(name))
+        const auto & expression = column.default_desc.expression;
+        if (column.default_desc.kind != ColumnDefaultKind::Alias)
         {
-            columns.insert(name);
-            return true;
+            columns.insert(column.name);
+            return;
         }
 
-        return false;
-    }
+        if (!expression || !followed_aliases.emplace(column.name).second)
+            return;
 
-    bool addColumnOrSubcolumn(const String & name, NameOrderedSet & columns)
-    {
-        const auto & columns_desc = metadata.getColumns();
-        auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-        if (!column)
-            return false;
-
-        auto name_in_storage = column->getNameInStorage();
-        const auto * description = columns_desc.tryGet(name_in_storage);
-        if (!description || description->default_desc.kind != ColumnDefaultKind::Alias)
-        {
-            columns.insert(name_in_storage);
-            return true;
-        }
-
-        if (!description->default_desc.expression || !followed_aliases.emplace(name_in_storage).second)
-            return true;
-
-        const auto nondeterministic = findFirstNonDeterministicFunction(description->default_desc.expression, context);
+        const auto nondeterministic = findFirstNonDeterministicFunction(expression, context);
         if (nondeterministic.nondeterministic_function_name)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "ALTER UPDATE/ALTER DELETE statement reads ALIAS column {} defined with non-deterministic function '{}' "
                 "and cannot be applied on fly",
-                name_in_storage, *nondeterministic.nondeterministic_function_name);
+                column.name, *nondeterministic.nondeterministic_function_name);
 
         /// A definition is authored at table scope, so the enclosing lambdas do not bind its names.
         std::vector<String> enclosing_lambda_parameters;
         lambda_parameters.swap(enclosing_lambda_parameters);
-        collect(*description->default_desc.expression, columns);
+        collect(*expression, columns);
         lambda_parameters.swap(enclosing_lambda_parameters);
-        return true;
     }
 
     const StorageInMemoryMetadata & metadata;
@@ -882,6 +875,7 @@ private:
     ContextPtr context;
     bool prefer_name_after_table_qualifier;
     bool allow_compound_nested_members;
+    bool allow_table_paths;
     /// Each definition is walked once, which bounds diamond-shaped chains of aliases.
     NameSet followed_aliases;
     std::vector<String> lambda_parameters;
