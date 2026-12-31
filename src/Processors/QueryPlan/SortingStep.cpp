@@ -623,7 +623,6 @@ void SortingStep::mergingSorted(
             /// ran concurrently. Bounds the number of concurrently open readers.
             /*virtual_row_prefetch_window=*/ pipeline.getNumThreads(),
             /*have_all_inputs_=*/ true,
-            /// The sorting downstream may need little more than the limit: do not make it wait for a whole block.
             /*first_block_size=*/ limit_ || use_buffering ? 0 : read_ahead_limit);
 
         pipeline.addTransform(std::move(transform));

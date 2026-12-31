@@ -61,7 +61,6 @@ public:
     [[nodiscard]] UInt64 totalAllocatedBytes() const { return total_allocated_bytes; }
     [[nodiscard]] UInt64 maxBlockSize() const { return max_block_size; }
 
-    /// Return the first block after `rows` rows and double the size of every next one up to the maximum. 0 keeps the maximum.
     void setFirstBlockSize(UInt64 rows)
     {
         if (rows)
@@ -99,7 +98,6 @@ protected:
     const bool use_average_block_size = false;
     const std::optional<size_t> max_dynamic_subcolumns;
 
-    /// See `setFirstBlockSize`.
     UInt64 current_block_size = max_block_size;
 
     bool need_flush = false;

@@ -1307,13 +1307,11 @@ Pipe ReadFromMergeTree::readFromPool(
     return pipe;
 }
 
-/// A reverse read needs the final mark.
 static bool canHaveVirtualRowBound(const IMergeTreeDataPart & part, bool read_in_reverse)
 {
     return !read_in_reverse || part.index_granularity->hasFinalMark();
 }
 
-/// Loads the indexes `indexWithVirtualRowBound` needs and that are not in memory at once: on remote storage each is a request of its own.
 static void loadIndexesForVirtualRows(const DataPartsVector & parts, bool read_in_reverse)
 {
     DataPartsVector parts_to_load;
@@ -1340,7 +1338,7 @@ static void loadIndexesForVirtualRows(const RangesInDataParts & parts_with_range
 }
 
 /// The index of `part` if it has the first `num_key_columns` PK columns, `nullptr` otherwise.
-/// `optimizeIndexColumns` may drop trailing PK columns.
+/// `optimizeIndexColumns` may drop trailing PK columns, and a reverse read needs the final mark.
 static IMergeTreeDataPart::IndexPtr indexWithVirtualRowBound(const IMergeTreeDataPart & part, size_t num_key_columns, bool read_in_reverse)
 {
     if (!canHaveVirtualRowBound(part, read_in_reverse))
@@ -1591,10 +1589,8 @@ Pipe ReadFromMergeTree::readInOrder(
 
     const Block pk_header = use_virtual_row ? makeVirtualRowHeader() : Block{};
 
-    /// On followers, skip constructing source processors for parts the initiator's stream
-    /// doesn't own (`nullptr`). Projection parts are keyed by parent part info + projection name. If the
-    /// initiator didn't send a response (older protocol), `initiator_selected_parts` is
-    /// nullopt and we build sources for every part (legacy behavior).
+    /// On followers, `nullptr` for parts the initiator's stream doesn't own. Projection parts are keyed by parent part info +
+    /// projection name. An initiator with an older protocol sends no response (nullopt), then every part is read.
     auto get_selected_ranges = [&](const RangesInDataPart & part_with_ranges) -> const MarkRanges *
     {
         if (!initiator_selected_parts)
@@ -2798,8 +2794,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     bool need_preliminary_merge = (parts_with_ranges.size() > settings[Setting::read_in_order_two_level_merge_threshold]);
 
     /// Preliminary MergingSortedTransform consumes virtual row, so it won't reach downstream sorting and optimization won't work.
-    /// It also returns nothing before it has a whole block. With a smaller limit the final merge alone opens only the parts
-    /// it reaches. (The limit is 0 if there is a filter.)
+    /// It also ignores the limit. `input_order_info->limit` is 0 if there is a filter.
     const bool limit_below_one_block = input_order_info->limit && input_order_info->limit < block_size.max_block_size_rows;
     if (emitsVirtualRowPerBlock() || (virtual_row_conversion && limit_below_one_block))
         need_preliminary_merge = false;
@@ -2839,7 +2834,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     /// since the initiator is the authority on split topology.
     const bool need_split = is_local_plan_initiator || !is_parallel_reading_from_replicas;
 
-    /// `readInOrder` runs once per split, so load the indexes of all splits here. A follower does not know its parts yet.
+    /// A follower does not know its parts yet.
     if (virtual_row_conversion && need_split)
         loadIndexesForVirtualRows(parts_with_ranges, read_type == ReadType::InReverseOrder);
 
@@ -5497,7 +5492,7 @@ bool ReadFromMergeTree::everyPartHasVirtualRowBound(bool read_in_reverse) const
         return indexWithVirtualRowBound(*part.data_part, num_key_columns, read_in_reverse) != nullptr;
     };
 
-    /// Parts usually drop the same key columns: find that out from one index, not from all of them.
+    /// Parts usually drop the same trailing key columns.
     if (!parts.empty() && !has_bound(parts.front()))
         return false;
 
