@@ -37,7 +37,8 @@ SELECT DISTINCT type FROM system.columns WHERE database = currentDatabase() AND 
 DROP TABLE mv_uuid2_inner;
 
 -- The positional argument 2 of the Azure data-lake table functions is the blob path, which stays as is.
+-- Data lake table functions reject an explicit compression, see https://github.com/ClickHouse/ClickHouse/pull/105667
 DROP TABLE IF EXISTS t_uuid2_azure_path;
-CREATE TABLE t_uuid2_azure_path (k UInt8) AS icebergAzure('DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:1/devstoreaccount1;', 'cont', 'id UUID', 'CSV', 'k UUID');
+CREATE TABLE t_uuid2_azure_path (k UInt8) AS icebergAzure('DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:1/devstoreaccount1;', 'cont', 'id UUID', 'Parquet');
 SELECT position(create_table_query, 'UUID2') = 0 FROM system.tables WHERE database = currentDatabase() AND name = 't_uuid2_azure_path';
 DROP TABLE t_uuid2_azure_path;
