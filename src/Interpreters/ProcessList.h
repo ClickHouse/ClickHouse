@@ -736,6 +736,9 @@ public:
     {
         Lock lock(mutex);
         max_insert_queries_amount = max_insert_queries_amount_;
+        /// Wake queries waiting at the query-kind limit: a raised limit may admit them now. Not every waiter
+        /// has a liveness callback that would make it recheck the limit periodically.
+        query_finished.notify_all();
     }
 
     size_t getMaxInsertQueriesAmount() const
@@ -760,6 +763,9 @@ public:
     {
         Lock lock(mutex);
         max_select_queries_amount = max_select_queries_amount_;
+        /// Wake queries waiting at the query-kind limit: a raised limit may admit them now. Not every waiter
+        /// has a liveness callback that would make it recheck the limit periodically.
+        query_finished.notify_all();
     }
 
     size_t getMaxSelectQueriesAmount() const
@@ -809,8 +815,9 @@ public:
 
     /// Cancel the queries of the MySQL connection `connection_id` that are still being admitted (see
     /// `admission_waiters`), for MySQL `KILL QUERY <connection_id>`. Queries of other users are cancelled
-    /// only if `may_kill_other_users` (the `KILL QUERY` privilege). Returns the number of cancelled queries.
-    size_t cancelAdmissionOfMySQLConnection(UInt64 connection_id, const String & current_user, bool may_kill_other_users);
+    /// only if `may_kill_other_users` (the `KILL QUERY` privilege). The owner is matched by the immutable user ID,
+    /// not by the name, which may be reused by another account after a rename. Returns the number of cancelled queries.
+    size_t cancelAdmissionOfMySQLConnection(UInt64 connection_id, const std::optional<UUID> & current_user_id, bool may_kill_other_users);
 
     /// With except_ddl_backups_and_restores, BACKUP and RESTORE parts of ON CLUSTER operations run by the DDL worker are not cancelled.
     void killAllQueries(bool except_ddl_backups_and_restores = false);
