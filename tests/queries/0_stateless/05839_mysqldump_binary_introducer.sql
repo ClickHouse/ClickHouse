@@ -350,6 +350,38 @@ SET sql_mode=@mode;
 INSERT INTO `t` VALUES (3,'A\ZB');
 $$) ORDER BY id;
 
+-- The same holds for a versioned comment, but `mysqldump --events` writes whole statements in such a block, which end with `;;`.
+SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO t VALUES (1,'A\ZB');
+DELIMITER ;;
+CREATE PROCEDURE p() BEGIN SELECT 1; /*!50003 SET sql_mode='' */; END ;;
+DELIMITER ;
+INSERT INTO t VALUES (2,'A\ZB');$$) ORDER BY id;
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+DELIMITER ;;
+/*!50003 SET sql_mode='' */ ;;
+/*!50106 CREATE*/ /*!50117 DEFINER=`root`@`localhost`*/ /*!50106 EVENT e ON SCHEDULE EVERY 1 DAY DO SET @a = 1 */ ;;
+DELIMITER ;
+INSERT INTO t VALUES (1,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+\d ;;
+CREATE PROCEDURE p1() BEGIN SELECT 1; SET sql_mode=''; END ;;
+\d ;
+INSERT INTO t VALUES (2,'A\ZB');$$) ORDER BY id;
+
+-- A stored program can start in a versioned comment.
+SELECT id, hex(s) FROM format(MySQLDump, 'id UInt8, s String', $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+/*!50003 CREATE PROCEDURE p1() */ /*!50003 SET sql_mode='' */;
+INSERT INTO t VALUES (1,'A\ZB');
+/*!50003 CREATE PROCEDURE p2() */ SET sql_mode='';
+INSERT INTO t VALUES (2,'A\ZB');
+CREATE /*!50003 PROCEDURE p3() */ SET sql_mode='';
+INSERT INTO t VALUES (3,'A\ZB');
+/*!999999\- enable the sandbox mode */
+SET sql_mode='';
+INSERT INTO t VALUES (4,'A\ZB');$$) ORDER BY id;
+
 -- A `CREATE` of something else than a table does not end the search for the first table.
 SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$/* comment */ CREATE VIEW v AS SELECT 1;
 CREATE DATABASE d;

@@ -724,8 +724,9 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
 
 }
 
-/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it if it is a `SET` statement.
-static void readVersionedComment(ReadBuffer & in, MySQLDumpSession & session)
+/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it if it is a whole `SET` statement.
+/// `starts_statement` is false if its statement starts before it. Returns whether the text after it starts a statement.
+static bool readVersionedComment(ReadBuffer & in, bool starts_statement, MySQLDumpSession & session)
 {
     String code;
     while (code.size() < 6 && !in.eof() && isNumericASCII(*in.position()))
@@ -746,27 +747,34 @@ static void readVersionedComment(ReadBuffer & in, MySQLDumpSession & session)
 
     SetStatement statement = tokenizeSetStatement(code, /*inside_versioned_comment=*/ true, backslash_escapes);
     if (statement.tokens.empty())
-        return;
-    if (!statement.tokens[0].isWord("set"))
-    {
-        applyOtherStatement(statement.tokens[0].text, statement.tokens, session);
-        return;
-    }
+        return starts_statement;
 
-    /// The statement goes on after the comment, e.g. `/*!40101 SET */ sql_mode = ''`, so the reader cannot tell what it does.
     skipWhitespaceIfAny(in);
-    if (!in.eof() && *in.position() != ';')
+    const bool ends_statement = in.eof() || checkChar(';', in);
+    if (!statement.tokens[0].isWord("set"))
+        applyOtherStatement(statement.tokens[0].text, statement.tokens, session);
+    else if (!ends_statement)
     {
+        /// The statement goes on after the comment, e.g. `/*!40101 SET */ sql_mode = ''`, so the reader cannot tell what it does.
         forgetSession(session);
-        return;
     }
-    statement.certain = statement.certain && runs;
-    applySetStatement(code, statement, 1, session);
+    else if (!starts_statement || (session.has_custom_delimiter && !checkChar(';', in)))
+    {
+        /// It can be a part of a stored program, which does not run. `mysqldump --events` ends a whole statement with `;;`.
+        forgetNamedSettings(code, statement.tokens, session);
+    }
+    else
+    {
+        statement.certain = statement.certain && runs;
+        applySetStatement(code, statement, 1, session);
+    }
+    return ends_statement || (starts_statement && !runs);
 }
 
 static bool skipUntilRowStartedWithOneOfKeywords(
     const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String & keyword_out, MySQLDumpSession & session)
 {
+    bool starts_statement = true;
     while (true)
     {
         skipWhitespaceIfAny(in);
@@ -778,13 +786,15 @@ static bool skipUntilRowStartedWithOneOfKeywords(
         if (checkString("/*", in))
         {
             if (checkChar('!', in))
-                readVersionedComment(in, session);
+                starts_statement = readVersionedComment(in, starts_statement, session);
             else
                 copyComment(in, nullptr);
         }
         else if (checkString("--", in) || checkChar('#', in))
             skipToNextLineOrEOF(in);
-        else if (!checkChar(';', in))
+        else if (checkChar(';', in))
+            starts_statement = true;
+        else
         {
             String keyword;
             while (!in.eof() && isSetWordChar(*in.position()))
@@ -807,12 +817,14 @@ static bool skipUntilRowStartedWithOneOfKeywords(
             const SetStatement statement = tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes);
             const SetTokens & tokens = statement.tokens;
 
-            /// After `DELIMITER $$` of the `mysql` client, a `;` can end a part of a stored program, which does not run, and the text
-            /// before it can have several statements. The text of `DELIMITER ;` can end with the one before it.
-            const bool may_be_part_of_statement = session.has_custom_delimiter || keyword == "delimiter";
-            if (tokens.empty() ? keyword == "delimiter" : tokens.back().isWord("delimiter"))
+            /// After `DELIMITER $$` or `\d $$` of the `mysql` client, a `;` can end a part of a stored program, which does not run, and
+            /// the text before it can have several statements. The text of `DELIMITER ;` can end with the one before it.
+            const bool is_delimiter = keyword == "delimiter" || (keyword.empty() && text.starts_with("\\d"));
+            const bool may_be_part_of_statement = session.has_custom_delimiter || is_delimiter || !starts_statement;
+            starts_statement = true;
+            if (tokens.empty() ? is_delimiter : tokens.back().isWord("delimiter"))
                 session.has_custom_delimiter = !in.eof() && *in.position() == ';';
-            else if (keyword == "delimiter")
+            else if (is_delimiter)
                 session.has_custom_delimiter = true;
 
             if (may_be_part_of_statement)
