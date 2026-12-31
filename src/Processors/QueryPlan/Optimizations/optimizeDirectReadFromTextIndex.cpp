@@ -995,19 +995,21 @@ private:
         ASTPtr exact_default_expression;
         if (has_exact_search)
         {
-            /// In a default expression the name of an `EPHEMERAL` column means that column, not the stored subcolumn that the predicate reads.
+            /// In a default expression the name of an `EPHEMERAL` column or of its subcolumn means that column, not the stored subcolumn that the predicate reads.
             const auto & columns = storage_snapshot->metadata->getColumns();
             const bool reads_name_of_ephemeral = anyReachableNode({&function_node}, [&](const ActionsDAG::Node * node)
             {
-                const auto * column = node->type == ActionsDAG::ActionType::INPUT ? columns.tryGet(node->result_name) : nullptr;
-                return column && column->default_desc.kind == ColumnDefaultKind::Ephemeral;
+                const auto column = node->type == ActionsDAG::ActionType::INPUT
+                    ? columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, node->result_name)
+                    : std::nullopt;
+                return column && columns.get(column->getNameInStorage()).default_desc.kind == ColumnDefaultKind::Ephemeral;
             });
 
             if (reads_name_of_ephemeral)
             {
                 LOG_TRACE(
                     getLogger("optimizeDirectReadFromTextIndex"),
-                    "Cannot use direct reading from text index. Predicate '{}' reads a subcolumn that has the name of an EPHEMERAL column",
+                    "Cannot use direct reading from text index. Predicate '{}' reads a subcolumn that has the name of an EPHEMERAL column or of its subcolumn",
                     function_node.result_name);
                 return &function_node;
             }
