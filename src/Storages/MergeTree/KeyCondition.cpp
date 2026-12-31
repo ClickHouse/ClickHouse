@@ -1698,8 +1698,9 @@ static bool readsValueUnderConstantNull(const ActionsDAG::Node & node)
     {
         if (is_lambda(arg))
             return std::ranges::any_of(arg->children, [&](const auto * captured) { return is_constant(captured) && !is_lambda(captured); });
+        /// A NULL can be inside an array. A set has no `Field`, it reads as NULL.
         if (is_constant(arg))
-            return arg->column->onlyNull();
+            return arg->column->getDataType() != TypeIndex::Set && KeyCondition::fieldHasNullInside((*arg->column)[0]);
         /// A function of constants is not always folded, e.g. `identity(0)` has no `column`.
         return arg->type == ActionsDAG::ActionType::FUNCTION && std::ranges::all_of(arg->children, is_constant);
     };

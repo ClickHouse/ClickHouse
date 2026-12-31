@@ -14,6 +14,7 @@ projection	[]
 projection keeps the row	[5]
 partition value	[1,2,3]
 partition value that is not folded	[2]
+partition value with a NULL inside	[[NULL]]
 column with the name of the expression	[7]
 function of it, set index	[7]
 function of it, key	[7]
@@ -25,6 +26,7 @@ group key	4	1
 still used: an aggregate projection	33
 still pruned: a column	1
 still pruned: a constant	1
+still pruned: a set	1
 still pruned: a lambda	1
 still pruned: the other condition	1
 still pruned: the other partition value	1

@@ -35,6 +35,11 @@ INSERT INTO t_assume_p VALUES (1, 0), (2, 0), (3, 1);
 SELECT 'partition value', arraySort(groupArray(id)) FROM t_assume_p WHERE id < assumeNotNull(nullIf(p, 0) + 42) SETTINGS use_constant_folding_in_index_analysis = 1;
 SELECT 'partition value that is not folded', groupArray(id) FROM t_assume_p WHERE id < 100 AND assumeNotNull(id + nullIf(identity(p), 0)) = 2 SETTINGS use_constant_folding_in_index_analysis = 1; -- `id < 100` keeps the index in use
 
+DROP TABLE IF EXISTS t_assume_array;
+CREATE TABLE t_assume_array (arr Array(Nullable(UInt32))) ENGINE = MergeTree ORDER BY tuple() PARTITION BY arr SETTINGS allow_nullable_key = 1;
+INSERT INTO t_assume_array SELECT [nullIf(materialize(0), 0) + 43];
+SELECT 'partition value with a NULL inside', groupArray(arr) FROM t_assume_array WHERE arrayExists(x -> assumeNotNull(x) = 43, arr) SETTINGS use_constant_folding_in_index_analysis = 1;
+
 -- The unknown value must not be taken for a column that has the name of the expression.
 DROP TABLE IF EXISTS t_assume_name;
 CREATE TABLE t_assume_name (`assumeNotNull(plus(nullIf(0, 0), 42))` UInt32) ENGINE = MergeTree ORDER BY `assumeNotNull(plus(nullIf(0, 0), 42))`;
@@ -82,6 +87,7 @@ SELECT 'still used: an aggregate projection', count() FROM t_assume_aggregate WH
 
 SELECT 'still pruned: a column', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE assumeNotNull(k) = 2) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT 'still pruned: a constant', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE id = assumeNotNull(materialize(toNullable(2)))) WHERE explain ILIKE '%Parts: 1/3%';
+SELECT 'still pruned: a set', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume_p WHERE assumeNotNull(if(id IN (1, 2), toNullable(id), id + 5)) = 8 SETTINGS use_skip_indexes_on_data_read = 0) WHERE explain ILIKE '%Parts: 1/2%';
 SELECT 'still pruned: a lambda', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE id = arraySum(arrayMap(x -> assumeNotNull(x) + 1, [materialize(toNullable(1))]))) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT 'still pruned: the other condition', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume WHERE id = 2 AND assumeNotNull(nullIf(materialize(0), 0) + 42)) WHERE explain ILIKE '%Parts: 1/3%';
 SELECT 'still pruned: the other partition value', count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM t_assume_p WHERE p = 1 AND id < assumeNotNull(nullIf(p, 0) + 42) SETTINGS use_constant_folding_in_index_analysis = 1) WHERE explain ILIKE '%Parts: 1/2%';
@@ -89,6 +95,7 @@ SELECT 'still pruned: OR with a partition value', count() > 0 FROM (EXPLAIN inde
 
 DROP TABLE t_assume;
 DROP TABLE t_assume_p;
+DROP TABLE t_assume_array;
 DROP TABLE t_assume_projection;
 DROP TABLE t_assume_name;
 DROP TABLE t_assume_parent;
