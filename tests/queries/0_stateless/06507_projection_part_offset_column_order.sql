@@ -8,7 +8,7 @@ DROP TABLE IF EXISTS partial;
 DROP TABLE IF EXISTS res;
 
 CREATE TABLE t (i Int32, j Int32, PROJECTION p (SELECT *, _part_offset ORDER BY j))
-ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1;
+ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t SELECT 100 + number, 10 - number FROM numbers(5);
 CREATE TABLE m AS t ENGINE = Merge(currentDatabase(), '^t$');
 
@@ -44,7 +44,7 @@ TRUNCATE TABLE res;
 
 SELECT 'some parts have no projection';
 CREATE TABLE partial (i Int32, j Int32)
-ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1;
+ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO partial SELECT 200 + number, number FROM numbers(5);
 ALTER TABLE partial ADD PROJECTION p (SELECT *, _part_offset ORDER BY j);
 INSERT INTO partial SELECT 100 + number, 10 - number FROM numbers(5);
