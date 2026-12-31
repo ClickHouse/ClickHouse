@@ -1240,10 +1240,30 @@ static QueryTreeNodePtr getChainToInExpression(const QueryTreeNodePtr & expressi
     return createCastFunction(expression_node, uint8_type, context);
 }
 
-/// The type of @constant in the set that replaces its comparison with @in_expression (see `getChainToInExpression`),
-/// or nullptr if the set and the comparison can match different rows.
+/// Whether a comparison of @expression_type with a constant of @constant_type compares a `Bool` with a string.
+/// Tuples are compared element by element.
+static bool comparesBoolWithString(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const auto left_type = removeLowCardinalityAndNullable(expression_type);
+    const auto right_type = removeLowCardinalityAndNullable(constant_type);
+
+    const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left_type.get());
+    const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right_type.get());
+    if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
+    {
+        for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            if (comparesBoolWithString(left_tuple->getElement(i), right_tuple->getElement(i)))
+                return true;
+        return false;
+    }
+
+    return hasBoolInTypeTree(left_type) && anyInTypeTree(*right_type, [](const IDataType & type) { return isStringOrFixedString(type); });
+}
+
+/// The type of @constant in the set that replaces its comparison with an expression of @expression_type, or nullptr if
+/// the set and the comparison can match different rows. @in_expression is the left side of the `IN` (see `getChainToInExpression`).
 static DataTypePtr getChainToInConstantType(
-    const ConstantNode * constant, const QueryTreeNodePtr & in_expression, bool is_bool_cast, const ContextPtr & context)
+    const ConstantNode * constant, const DataTypePtr & expression_type, const QueryTreeNodePtr & in_expression, const ContextPtr & context)
 {
     auto constant_type = constant->getResultType();
     if (auto uint8_type = replaceBoolWithUInt8(constant_type))
@@ -1251,7 +1271,12 @@ static DataTypePtr getChainToInConstantType(
 
     /// The set converts each element to the expression's type, while the comparison it
     /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-    if (!tryConvertToColumnType(constant, removeLowCardinality(in_expression->getResultType()), context))
+    const auto converted_value = tryConvertToColumnType(constant, removeLowCardinality(in_expression->getResultType()), context);
+    if (!converted_value)
+        return nullptr;
+
+    /// A NaN is not equal to itself in a comparison, but the set finds it. A string constant is a NaN only after the conversion.
+    if (anyFieldSatisfies(*converted_value, isNaNField))
         return nullptr;
 
     /// A `Bool` inside an `Array` constant and so on is normalized in the set.
@@ -1259,7 +1284,7 @@ static DataTypePtr getChainToInConstantType(
         return nullptr;
 
     /// A string compared with a `Bool` is parsed as `Bool`, with `bool_true_representation` and so on, not as `UInt8`.
-    if (is_bool_cast && anyInTypeTree(*constant_type, [](const IDataType & type) { return isStringOrFixedString(type); }))
+    if (comparesBoolWithString(expression_type, constant->getResultType()))
         return nullptr;
 
     return constant_type;
@@ -1297,7 +1322,6 @@ static void convertNotEqualsChainToNotIn(
             std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
             continue;
         }
-        const bool is_bool_cast = expression_node != expression.node;
 
         /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
         const auto not_in_function_name
@@ -1328,7 +1352,7 @@ static void convertNotEqualsChainToNotIn(
                 chassert(literal);
             }
 
-            auto literal_type = getChainToInConstantType(literal, expression_node, is_bool_cast, context);
+            auto literal_type = getChainToInConstantType(literal, expression.node->getResultType(), expression_node, context);
             if (!literal_type)
                 all_constants_convert_losslessly = false;
 
@@ -3119,7 +3143,6 @@ private:
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;
             }
-            const bool is_bool_cast = expression_node != expression.node;
 
             /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
             const auto in_function_name
@@ -3159,7 +3182,7 @@ private:
                 }
 
                 /// A NULL constant is excluded above, so `getChainToInConstantType` never sees it.
-                auto literal_type = getChainToInConstantType(literal, expression_node, is_bool_cast, getContext());
+                auto literal_type = getChainToInConstantType(literal, expression.node->getResultType(), expression_node, getContext());
                 if (!literal_type)
                     all_constants_convert_losslessly = false;
 
