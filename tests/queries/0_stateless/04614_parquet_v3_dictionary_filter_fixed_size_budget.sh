@@ -30,8 +30,9 @@ ${CLICKHOUSE_CLIENT} --query="
     settings output_format_parquet_row_group_size = 20000, output_format_parquet_max_dictionary_size = 100000000, engine_file_truncate_on_insert = 1, max_block_size = 1000000;
 "
 
-# Isolate the dictionary filter and keep it always applicable.
-CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_format_parquet_page_filter_push_down=0 --input_format_parquet_bloom_filter_push_down=0 --optimize_move_to_prewhere=0 --use_cache_for_count_from_files=0 --input_format_parquet_dictionary_filter_push_down=100000000"
+# Isolate the dictionary filter and keep it always applicable. The query condition cache would prune the
+# row groups of a repeated predicate whatever the budget is.
+CH="${CLICKHOUSE_CLIENT} --input_format_parquet_filter_push_down=0 --input_format_parquet_page_filter_push_down=0 --input_format_parquet_bloom_filter_push_down=0 --optimize_move_to_prewhere=0 --use_cache_for_count_from_files=0 --use_query_condition_cache=0 --input_format_parquet_dictionary_filter_push_down=100000000"
 
 run() {
     local watermark="$1"
