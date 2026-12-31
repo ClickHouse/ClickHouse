@@ -81,13 +81,13 @@ struct CoreAnalysisResult
     PreparedSets::Subqueries unbuilt_subquery_sets;
 };
 
-/// Collect the names by which an identifier of the expression may read a column, each with a dot at the end:
-/// the name as written, and the name without a `table` or `db.table` qualifier. An identifier built from a column
-/// name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a single part, while the
-/// analyzer resolves it part by part, so the names are compared as strings, not by the parts of the identifier.
-/// Returns false if the expression contains a wildcard, a column matcher, a parameterized identifier, or a call of a
-/// SQL UDF - those may reference columns not named in the AST: the body of a SQL UDF can read a column that is not its
-/// argument (`u -> u + y`), and the analyzer inlines it only later.
+/// Collect the names by which an identifier of the expression may read a column, each with a trailing dot:
+/// the name as written, and without a `table` or `db.table` qualifier. An identifier built from
+/// a column name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a
+/// single part, while the analyzer resolves it part by part. Returns false if the expression contains
+/// a wildcard, a column matcher, a parameterized identifier, or a call of a SQL UDF - those may reference
+/// columns not named in the AST: the body of a SQL UDF can read a column that is not its argument
+/// (`u -> u + y`), and the analyzer inlines it only later.
 static bool collectReferencedNames(const IAST & ast, SetWithMemoryTracking<String> & names)
 {
     checkStackSize();
