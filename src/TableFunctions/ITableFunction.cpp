@@ -549,10 +549,17 @@ bool ITableFunction::areWrittenAsValues(const ASTs & arguments, std::optional<si
         if (is_value(arguments[i]))
             continue;
 
+        if (const auto * key_and_value = tryGetKeyAndValue(arguments[i]))
+        {
+            /// `1 = 1` is an expression, not a named argument.
+            if (!(*key_and_value)[0]->as<ASTIdentifier>() || !is_value((*key_and_value)[1]))
+                return false;
+            continue;
+        }
+
         const auto * function = arguments[i]->as<ASTFunction>();
-        if (!function || !function->arguments || !std::ranges::all_of(function->arguments->children, is_value))
-            return false;
-        if (function->name != "equals" && !(function->name == "query" && query_argument == i))
+        if (!function || function->name != "query" || query_argument != i
+            || !function->arguments || !std::ranges::all_of(function->arguments->children, is_value))
             return false;
     }
     return true;

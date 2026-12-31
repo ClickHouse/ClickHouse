@@ -62,6 +62,7 @@ CREATE TABLE t_fq_copy AS t_fq_list;
 -- The engine would store the value of the expression instead of the expression.
 CREATE TABLE t_fq_expr AS fuzzQuery(concat('SELECT ', '1'), 500, 5);
 CREATE TABLE t_fj_nc_expr AS fuzzJSON(${NC_FJ}, random_seed = 2 + 3);
+CREATE TABLE t_fj_equality AS fuzzJSON('{}', 1 = 1);
 CREATE TABLE t_ex_macro AS executable(getMacro('test'), TSV, 'x UInt8');
 CREATE TABLE t_mongo_expr AS mongodb('127.0.0.1:1', 'db', 'c', 'u', 'p', 'x UInt8', oid_columns = concat('x', ''));
 CREATE TABLE t_my_expr AS mysql('127.0.0.1:${CLICKHOUSE_PORT_MYSQL}', currentDatabase(), src, 'default', '');
@@ -133,6 +134,7 @@ DROP TABLE t_my_nc;
 DROP TABLE t_fq_copy;
 DROP TABLE t_fq_list;
 DROP TABLE t_fq_expr;
+DROP TABLE t_fj_equality;
 DROP TABLE t_ex_macro;
 DROP TABLE t_ex_quoted;
 DROP TABLE t_ex_list;

@@ -4,6 +4,7 @@ t_ex_list	Executable	CREATE TABLE db.t_ex_list (`x` UInt8) AS executable(\'s_063
 t_ex_macro	Executable	CREATE TABLE db.t_ex_macro (`x` UInt8) AS executable(getMacro(\'test\'), TSV, \'x UInt8\')
 t_ex_quoted	Executable	CREATE TABLE db.t_ex_quoted (`x` UInt8) AS executable(\'s_06319.sh "a b"\', TSV, \'x UInt8\')
 t_fj	FuzzJSON	CREATE TABLE db.t_fj (`json` String) ENGINE = FuzzJSON(\'{"a": 1}\', 5)
+t_fj_equality	Proxy	CREATE TABLE db.t_fj_equality (`json` String) AS fuzzJSON(\'{}\', 1 = 1)
 t_fj_nc	FuzzJSON	CREATE TABLE db.t_fj_nc (`json` String) ENGINE = FuzzJSON(nc_fj_06319_db, random_seed = 5)
 t_fj_nc_expr	Proxy	CREATE TABLE db.t_fj_nc_expr (`json` String) AS fuzzJSON(nc_fj_06319_db, random_seed = (2 + 3))
 t_fq	FuzzQuery	CREATE TABLE db.t_fq (`query` String) ENGINE = FuzzQuery(\'SELECT 1\', 500, 5)

@@ -691,7 +691,7 @@ For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]
 
 For the `iceberg*`, `deltaLake*` and `hudi` functions, the engine (`Iceberg*`, `DeltaLake*`, `Hudi`) takes the same arguments without `structure`. An `Iceberg` or `DeltaLake` table reads its columns from the existing table when it is created. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`s3_base`), an `iceberg*` or `deltaLake*` call with a `structure` or in a `CREATE OR REPLACE` or `REPLACE` query, a session that reads a change data feed (`delta_lake_snapshot_start_version`), and every `paimon*` call is stored as written.
 
-For `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`, the engine (`MySQL`, `PostgreSQL`, `MSSQL`, `Oracle`, `MongoDB`, `YTsaurus`, `Executable`, `FuzzQuery`, `FuzzJSON`) takes the arguments as they are written, without `structure` and with `SETTINGS` as the `SETTINGS` of the table. For these, the query is stored as written when:
+For `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`, the engine (`MySQL`, `PostgreSQL`, `MSSQL`, `Oracle`, `MongoDB`, `YTsaurus`, `Executable`, `FuzzQuery`, `FuzzJSON`) takes the arguments as they are written, without `structure` and with `SETTINGS` as the `SETTINGS` of the table. The options and the oid columns of `mongodb` become positional arguments; the options are an empty string if only the oid columns are given. For these, the query is stored as written when:
 
 - it has a column list;
 - an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`), except the input queries of `executable` and `query('...')` in `mssql` and `oracle`;
@@ -699,7 +699,7 @@ For `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable
 - `mysql` uses a named collection together with `SETTINGS`;
 - `mongodb` uses a named collection;
 - `ytsaurus` runs without `enable_ytsaurus_table_function` or `enable_ytsaurus_table_engine`;
-- the script of `executable` has quotes, escapes or repeated spaces.
+- the script of `executable` has quotes, escapes, or whitespace other than single spaces between its words.
 
 If `ytsaurus` runs with `ytsaurus_check_table_schema = 0`, the table gets the setting `check_table_schema = 0`.
 

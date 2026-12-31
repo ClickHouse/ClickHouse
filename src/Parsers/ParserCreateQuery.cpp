@@ -2246,7 +2246,7 @@ For these, a query with a column list, `jdbc` and `odbc` over a named collection
 
 Since version 27.1, a table created `AS iceberg(...)`, `AS deltaLake(...)`, `AS hudi(...)` or one of their storage variants (`icebergS3`, `icebergAzure`, `icebergHDFS`, `icebergLocal`, `deltaLakeS3`, `deltaLakeAzure`, `deltaLakeLocal`) is also stored as a table of the engine: `Iceberg`, `DeltaLake`, `Hudi` or the variant's engine. The existing table is read, never created. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`s3_base`), an `iceberg*` or `deltaLake*` call with a `structure` or in a `CREATE OR REPLACE` or `REPLACE` query, a session that reads a change data feed (`delta_lake_snapshot_start_version`), and every `paimon*` call is stored as written. Such a table works as one created with the engine: an `Iceberg` table follows the schema of the table at each read.
 
-Since version 27.1, a table created `AS mysql(...)`, `AS postgresql(...)`, `AS mssql(...)`, `AS oracle(...)`, `AS mongodb(...)`, `AS ytsaurus(...)`, `AS executable(...)`, `AS fuzzQuery(...)` or `AS fuzzJSON(...)` is also stored as a table of the engine, with the arguments as written. For these, the query is stored as written when:
+Since version 27.1, a table created `AS mysql(...)`, `AS postgresql(...)`, `AS mssql(...)`, `AS oracle(...)`, `AS mongodb(...)`, `AS ytsaurus(...)`, `AS executable(...)`, `AS fuzzQuery(...)` or `AS fuzzJSON(...)` is also stored as a table of the engine, with the arguments as written. The options and the oid columns of `mongodb` become positional arguments; the options are an empty string if only the oid columns are given. For these, the query is stored as written when:
 
 - it has a column list;
 - an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`), except the input queries of `executable` and `query('...')` in `mssql` and `oracle`;
@@ -2254,7 +2254,7 @@ Since version 27.1, a table created `AS mysql(...)`, `AS postgresql(...)`, `AS m
 - `mysql` uses a named collection together with `SETTINGS`;
 - `mongodb` uses a named collection;
 - `ytsaurus` runs without `enable_ytsaurus_table_function` or `enable_ytsaurus_table_engine`;
-- the script of `executable` has quotes, escapes or repeated spaces.
+- the script of `executable` has quotes, escapes, or whitespace other than single spaces between its words.
 
 Such a table reads with the columns stored when it was created. If `ytsaurus` runs with `ytsaurus_check_table_schema = 0`, the table gets the setting `check_table_schema = 0`.
 
