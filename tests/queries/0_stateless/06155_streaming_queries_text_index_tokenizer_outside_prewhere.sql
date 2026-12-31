@@ -37,8 +37,8 @@ SELECT count() FROM tab_a WHERE hasAnyTokens(tags, ['make-payment-check']) SETTI
 SELECT count() FROM tab_a STREAM BOUNDED WHERE hasAnyTokens(tags, ['make-payment-check']) SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 
 SELECT '-- WHERE, PREWHERE enabled';
-SELECT count() FROM (SELECT id FROM tab_a WHERE hasAnyTokens(tags, ['make-payment-check'])) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
-SELECT count() FROM (SELECT id FROM tab_a STREAM BOUNDED WHERE hasAnyTokens(tags, ['make-payment-check'])) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT uniqExact(id) FROM (SELECT id FROM tab_a WHERE hasAnyTokens(tags, ['make-payment-check'])) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT uniqExact(id) FROM (SELECT id FROM tab_a STREAM BOUNDED WHERE hasAnyTokens(tags, ['make-payment-check'])) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 
 SELECT '-- explicit PREWHERE';
 SELECT count() FROM tab_a PREWHERE hasAnyTokens(tags, ['make-payment-check']);
@@ -84,12 +84,12 @@ SELECT count() FROM tab_b WHERE hasAnyTokens(s, 'hello') SETTINGS optimize_move_
 SELECT count() FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello') SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 
 SELECT '-- WHERE, PREWHERE enabled';
-SELECT count() FROM (SELECT id FROM tab_b WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
-SELECT count() FROM (SELECT id FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT uniqExact(id) FROM (SELECT id FROM tab_b WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT uniqExact(id) FROM (SELECT id FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 
 SELECT '-- WHERE, PREWHERE enabled: the read round uses the text index';
-SELECT count() FROM (SELECT id FROM tab_b WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
-SELECT count() FROM (SELECT id FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+SELECT uniqExact(id) FROM (SELECT id FROM tab_b WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+SELECT uniqExact(id) FROM (SELECT id FROM tab_b STREAM BOUNDED WHERE hasAnyTokens(s, 'hello')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
 
 DROP TABLE tab_b;
 
@@ -115,11 +115,11 @@ SELECT count() FROM tab_c WHERE hasToken(s, 'HELLO') SETTINGS optimize_move_to_p
 SELECT count() FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO') SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
 
 SELECT '-- WHERE, PREWHERE enabled';
-SELECT count() FROM (SELECT id FROM tab_c WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
-SELECT count() FROM (SELECT id FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT uniqExact(id) FROM (SELECT id FROM tab_c WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SELECT uniqExact(id) FROM (SELECT id FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 
 SELECT '-- WHERE, PREWHERE enabled: the read round uses the text index';
-SELECT count() FROM (SELECT id FROM tab_c WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
-SELECT count() FROM (SELECT id FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+SELECT uniqExact(id) FROM (SELECT id FROM tab_c WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
+SELECT uniqExact(id) FROM (SELECT id FROM tab_c STREAM BOUNDED WHERE hasToken(s, 'HELLO')) SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, use_query_condition_cache = 0, force_data_skipping_indices = 'idx_s';
 
 DROP TABLE tab_c;
