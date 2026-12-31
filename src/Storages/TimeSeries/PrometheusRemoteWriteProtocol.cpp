@@ -3,6 +3,8 @@
 #include "config.h"
 #if USE_PROMETHEUS_PROTOBUFS
 
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
@@ -370,6 +372,12 @@ std::shared_ptr<TimeSeriesPrecalculatedIDs> lookUpKnownTimeSeries(
     const ContextPtr & context,
     PaddedPODArray<UInt8> & known)
 {
+    /// The cache tells which time series are stored, and the INSERT checks the access only later.
+    const auto storage_id = storage.getStorageID();
+    const Strings columns{TimeSeriesColumnNames::MetricName, TimeSeriesColumnNames::Tags, samples.name};
+    if (!context->getAccess()->isGranted(AccessType::INSERT, storage_id.database_name, storage_id.table_name, columns))
+        return nullptr;
+
     const auto & samples_array = assert_cast<const ColumnArray &>(*samples.column);
     TimestampsArrays timestamps_arrays;
     timestamps_arrays.reserve(2);

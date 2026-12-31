@@ -58,6 +58,7 @@ def cleanup_after_test():
             DROP TABLE IF EXISTS view SYNC;
             DROP TABLE IF EXISTS prometheus SYNC;
             DROP TABLE IF EXISTS prometheus_v2 SYNC;
+            DROP USER IF EXISTS writer;
             """
         )
 
@@ -88,13 +89,17 @@ def post(protocol, series, path, metadata=False):
     return send(node.ip_address, 9093, path, request)
 
 
+def sum_events(*events):
+    names = ", ".join(f"'{event}'" for event in events)
+    return int(node.http_query(f"SELECT sum(value) FROM system.events WHERE event IN ({names})"))
+
+
 # Returns the number of the time series queued without their labels.
 def write(protocol, series, path="/write?async_insert=1", metadata=False):
-    query = "SELECT sum(value) FROM system.events WHERE event = 'PrometheusRemoteWriteKnownTimeSeries'"
-    before = int(node.http_query(query))
+    before = sum_events("PrometheusRemoteWriteKnownTimeSeries")
     response = post(protocol, series, path, metadata)
     assert response.status_code == requests.codes.no_content, response.text
-    return int(node.http_query(query)) - before
+    return sum_events("PrometheusRemoteWriteKnownTimeSeries") - before
 
 
 def check_last_value(query, timestamp):
@@ -146,6 +151,39 @@ def test_known_series_are_stored_the_same(protocol, version):
     check([(KNOWN[::-1] + KNOWN[1:2] + [("empty", "")], [TIMESTAMP + DAY + 30])], 1)
     check_last_value("known{instance='host:1'}", TIMESTAMP + DAY + 30)
     assert node.query("SELECT uniqExact(id) FROM timeSeriesTags(prometheus)") == "4\n"
+
+
+@pytest.mark.parametrize("protocol", ["v1", "v2"])
+def test_labels_of_known_series_are_not_queued(protocol):
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
+    all_labels = [[("__name__", "known"), ("instance", str(i)), ("label", "x" * 1000)] for i in range(100)]
+
+    def get_queued_bytes(timestamp, num_known):
+        before = sum_events("AsyncInsertBytes")
+        assert write(protocol, [(labels, [timestamp]) for labels in all_labels]) == num_known
+        return sum_events("AsyncInsertBytes") - before
+
+    assert get_queued_bytes(TIMESTAMP, 0) > 100 * 1000
+    assert get_queued_bytes(TIMESTAMP + 15, 100) < 100 * 1000 / 2
+    check_last_value("known{instance='7'}", TIMESTAMP + 15)
+
+
+# The deduplication cache tells which time series are stored.
+def test_series_are_looked_up_only_with_the_grant():
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
+    assert write("v1", [(KNOWN, [TIMESTAMP])]) == 0
+    node.query("CREATE USER writer IDENTIFIED WITH no_password")
+
+    path = "/write?async_insert=1&user=writer"
+    events = ("PrometheusRemoteWriteKnownTimeSeries", "TimeSeriesTagsDeduplicationCacheHits")
+    before = sum_events(*events)
+    response = post("v1", [(KNOWN, [TIMESTAMP + 15])], path)
+    assert response.status_code == requests.codes.forbidden, response.text
+    assert "ACCESS_DENIED" in response.text, response.text
+    assert sum_events(*events) == before
+
+    node.query("GRANT INSERT ON default.* TO writer")
+    assert write("v1", [(KNOWN, [TIMESTAMP + 15])], path) == 1
 
 
 @pytest.mark.parametrize("protocol", ["v1", "v2"])
