@@ -1,5 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas, and the recall block below depends on it)
 -- End-to-end coverage for the `turboquant` method of the `Quantized(...)` vector codec: the 2-bit Lloyd-Max code of
 -- each rotated coordinate, a cosine estimator that, like `rabitq`, drops the vector norm and is therefore cosine-only.
 -- This checks the whole path - encode, the per-part codes subcolumn, and the two-stage shortlist rewrite ranked with

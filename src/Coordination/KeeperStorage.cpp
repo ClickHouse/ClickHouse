@@ -476,7 +476,7 @@ void KeeperStorage::UncommittedState::cleanup(int64_t commit_zxid)
     for (auto it = session_and_auth.begin(); it != session_and_auth.end();)
     {
         auto & auths = it->second;
-        std::erase_if(auths, [commit_zxid](auto auth_pair) { return auth_pair.first <= commit_zxid; });
+        std::erase_if(auths, [commit_zxid](const auto & auth_pair) { return auth_pair.first <= commit_zxid; });
         if (auths.empty())
             it = session_and_auth.erase(it);
         else
@@ -1041,7 +1041,8 @@ KeeperDigest KeeperStorage::getNodesDigest(bool committed, bool lock_transaction
 /// Allocate new session id with the specified timeouts
 int64_t KeeperStorage::getSessionID(int64_t session_timeout_ms)
 {
-    auto result = session_id_counter++;
+    auto result = session_id_counter;
+    ++session_id_counter;
     session_and_timeout.insert_or_assign(result, session_timeout_ms);
     session_expiry_queue.addNewSessionOrUpdate(result, session_timeout_ms);
     return result;

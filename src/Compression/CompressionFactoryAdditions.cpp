@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 #include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/StringUtils.h>
@@ -153,13 +154,13 @@ void CompressionCodecFactory::validateCodec(
 }
 
 void CompressionCodecFactory::validateCodecString(
-    const String & compression_codec, const CodecValidationSettings & validation_settings) const
+    const String & compression_codec, const CodecValidationSettings & validation_settings, bool reject_type_specific_codecs) const
 {
     ParserCodec codec_parser;
     auto ast = parseQuery(codec_parser, "(" + compression_codec + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     checkCodecChainIsNotColumnLevelOnly(ast);
 
-    validateCodecAndGetPreprocessedASTImpl(ast, {}, validation_settings.settings, /*sanity_check=*/ false);
+    validateCodecAndGetPreprocessedASTImpl(ast, {}, validation_settings.settings, /*sanity_check=*/ false, reject_type_specific_codecs);
 }
 
 namespace
@@ -199,6 +200,37 @@ bool typeContainsMap(const DataTypePtr & type)
     return false;
 }
 
+/// Whether the values of the type get their data types at insert (`Dynamic`, `JSON`), after the codec is validated.
+bool typeHasDataTypesKnownAtInsert(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & t) { return isDynamic(t) || isObject(t); });
+}
+
+}
+
+void CompressionCodecFactory::checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const IDataType & column_type) const
+{
+    if (!typeHasDataTypesKnownAtInsert(column_type))
+        return;
+
+    /// At insert, the codec of the column is created from `codec`, the chain as stored, for each of those data types.
+    for (const auto & element : codec->as<const ASTFunction &>().arguments->children)
+    {
+        /// `FirstApplicable` selects an alternative for each data type, and `Default` is resolved for it.
+        if (CompressionCodecFirstApplicable::isFirstApplicable(element))
+            continue;
+        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+        if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
+            continue;
+        const auto & properties = getFamilyProperties(name);
+        const bool with_width = properties.fixes_width_without_type && arguments && !arguments->children.empty();
+        if (properties.is_applicable_to_type && !with_width)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Codec {} is applicable only to some data types, so it cannot be used for a column of type {}, whose values "
+                "get their data types at insert. Use it inside {} to apply it only to the data types it supports, e.g. "
+                "{}({}, ZSTD). (Note: you can enable setting 'allow_suspicious_codecs' to skip this check).",
+                name, column_type.getName(), FIRST_APPLICABLE_CODEC_NAME, FIRST_APPLICABLE_CODEC_NAME, name);
+    }
 }
 
 void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings)
@@ -275,7 +307,8 @@ void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & 
 }
 
 void CompressionCodecFactory::validateCodecWithFirstApplicable(
-    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const
+    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
+    bool reject_type_specific_codecs) const
 {
     /// The combinator itself is validated as an alternative, so that all of its alternatives are.
     for (const auto & element : ast->as<const ASTFunction &>().arguments->children)
@@ -288,7 +321,8 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
 
     if (!column_type)
     {
-        validateCodecAndGetPreprocessedASTImpl(CompressionCodecFirstApplicable::resolveInChain(ast, nullptr), {}, settings, sanity_check);
+        validateCodecAndGetPreprocessedASTImpl(
+            CompressionCodecFirstApplicable::resolveInChain(ast, nullptr), {}, settings, sanity_check, reject_type_specific_codecs);
         return;
     }
 
@@ -302,7 +336,7 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
 
         const auto & substream_type = substream_path.back().data.type;
         const ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(ast, substream_type.get());
-        validateCodecAndGetPreprocessedASTImpl(resolved, substream_type, settings, sanity_check);
+        validateCodecAndGetPreprocessedASTImpl(resolved, substream_type, settings, sanity_check, reject_type_specific_codecs);
 
         /// See the same check in `validateCodecAndGetPreprocessedASTImpl`, which does not see the whole column here.
         if (typeContainsMap(column_type) && get(resolved, substream_type.get())->isLossyCompression())
@@ -320,18 +354,24 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
 ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedAST(
     const ASTPtr & ast, const DataTypePtr & column_type, const CodecValidationSettings & validation_settings) const
 {
-    const bool sanity_check = validation_settings.settings && !(*validation_settings.settings)[Setting::allow_suspicious_codecs];
-    return validateCodecAndGetPreprocessedASTImpl(ast, column_type, validation_settings.settings, sanity_check);
+    const Settings * settings = validation_settings.settings;
+    const bool sanity_check = settings && !(*settings)[Setting::allow_suspicious_codecs];
+    ASTPtr result = validateCodecAndGetPreprocessedASTImpl(
+        ast, column_type, settings, sanity_check, /*reject_type_specific_codecs=*/ !column_type);
+    if (column_type && sanity_check)
+        checkCodecIsApplicableToDataTypesKnownAtInsert(result, *column_type);
+    return result;
 }
 
 ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
-    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const
+    const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check,
+    bool reject_type_specific_codecs) const
 {
     /// `FirstApplicable` is kept as written, to be resolved for the data type of every substream when compressing,
     /// so that it follows a change of the type of the column.
     if (CompressionCodecFirstApplicable::isInChain(ast))
     {
-        validateCodecWithFirstApplicable(ast, column_type, settings, sanity_check);
+        validateCodecWithFirstApplicable(ast, column_type, settings, sanity_check, reject_type_specific_codecs);
         return ast;
     }
 
@@ -465,6 +505,21 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Codec {} requires the column type to compress and can only be specified for a column",
                         codec_family_name);
+
+                /// Without a data type, the codec is created again for the data type of every column. A lossy codec has
+                /// its own rejection, which `allow_suspicious_codecs` does not lift.
+                if (!column_type && reject_type_specific_codecs && !result_codec->isLossyCompression() && settings
+                    && !(*settings)[Setting::allow_suspicious_codecs])
+                {
+                    const auto & properties = getFamilyProperties(codec_family_name);
+                    if (properties.is_applicable_to_type && !properties.fixes_width_without_type)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Codec {} is applicable only to some data types, so it cannot be used where the column data type "
+                            "is unknown: as a default or TTL recompression codec. Use it inside {} to apply it only to the "
+                            "data types it supports, e.g. {}({}, ZSTD). "
+                            "(Note: you can enable setting 'allow_suspicious_codecs' to skip this check).",
+                            codec_family_name, FIRST_APPLICABLE_CODEC_NAME, FIRST_APPLICABLE_CODEC_NAME, codec_family_name);
+                }
 
                 codecs_descriptions->children.emplace_back(result_codec->getCodecDescription());
             }
