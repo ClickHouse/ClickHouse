@@ -126,6 +126,8 @@ public:
 
         /// If result of this not is deterministic. Checks only this node, not a subtree.
         [[nodiscard]] bool isDeterministic() const;
+        /// an arrayJoin call, or the action that a plan of an older server has for it
+        [[nodiscard]] bool isArrayJoin() const;
         /// Follows alias nodes to the expression they name.
         [[nodiscard]] const Node * getWithoutAlias() const;
         void toTree(JSONBuilder::JSONMap & map) const;
@@ -745,6 +747,14 @@ public:
     static NodeRawConstPtrs extractConjunctionAtoms(const Node * predicate);
     /// Same, in the written order, the order `and` evaluates them.
     static NodeRawConstPtrs extractConjunctionAtomsInWrittenOrder(const Node * predicate);
+
+    /// Whether the condition uses a join runtime filter. The mark it looks for is not serialized, so it is always `false`
+    /// for the conditions of a deserialized plan.
+    static bool dependsOnJoinRuntimeFilter(const Node * condition);
+
+    /// Removes the conjuncts that use a join runtime filter from the filter column, the output `filter_output`.
+    /// Returns whether there are no other conjuncts: the filter column is unchanged then, and the step must not filter anymore.
+    bool removeJoinRuntimeFilterConditions(size_t filter_output, bool removes_filter);
 
     [[nodiscard]] UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -
