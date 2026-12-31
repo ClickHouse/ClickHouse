@@ -1279,13 +1279,6 @@ void AlterCommand::apply(
             for (const auto & dependent : metadata.getExpressionAliasesDependingOn({column_name}))
                 metadata.dropImplicitIndicesForColumn(dependent);
         }
-
-        /// A lossy codec makes the implicit index of the column, and of the expression aliases that read it,
-        /// describe values the parts written from now on do not return. A codec can become lossy without
-        /// a `CODEC` clause too: `FirstApplicable` picks its codec by the type, so a type change alone can
-        /// switch it to a lossy one. Re-check every time, the same way the replicated metadata path does.
-        metadata.dropImplicitIndicesOverLossyColumns();
-
     }
     else if (type == MODIFY_ORDER_BY)
     {
@@ -2517,6 +2510,15 @@ void AlterCommands::apply(
             throw Exception(exception.code(), "Cannot apply ALTER because the codecs of a column would become invalid: {}", exception.message());
         }
     }
+
+    /// A lossy codec makes the implicit index of the column, and of the expression aliases that read it,
+    /// describe values the parts written from now on do not return. A codec can become lossy without
+    /// a `CODEC` clause too: `FirstApplicable` picks its codec by the type, so a type change alone can
+    /// switch it to a lossy one. Check the final columns, after their codecs are validated, the same way
+    /// the replicated metadata path does: an intermediate command of the batch may pair a codec with a
+    /// type it does not support (`MODIFY COLUMN e String, MODIFY COLUMN e CODEC(ZSTD)` of `e CODEC(T64)`).
+    if (columns_changed)
+        metadata_copy.dropImplicitIndicesOverLossyColumns();
 
     if (metadata_copy.table_ttl.definition_ast != nullptr)
     {
