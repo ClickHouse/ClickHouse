@@ -996,12 +996,26 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = '';
 )", 0, \
         {"27.1", "", "", "New setting. Excludes provided columns from statistics materialization during merges"}) \
     DECLARE(Bool, serialize_statistics_bounds_with_column_type, false, R"(
-When enabled, the minimum and maximum of `minmax` and `basic` statistics are written with the serialization
-of the column type, in statistics file format `V5`, instead of the generic `Field` encoding of `V4`.
-Older versions cannot read the statistics files of `V5`, so do not enable it before all replicas are upgraded:
-the statistics of the parts written with it have to be rematerialized after a downgrade.
+When enabled, the statistics files are written in format `v5` at least, see
+[statistics_serialization_version](#statistics_serialization_version).
 )", 0, \
         {"26.12", false, false, "New setting"}) \
+    DECLARE(MergeTreeStatisticsSerializationVersion, statistics_serialization_version, MergeTreeStatisticsSerializationVersion::V6, R"(
+The format version of the statistics files of data parts.
+
+Older versions cannot read the formats added after them, and fail queries and merges that read such statistics.
+During a rolling upgrade, pin the format with the profile-level `compatibility` setting on the already upgraded
+servers, so that they keep writing the format that older servers can still read. With
+`serialize_statistics_bounds_with_column_type`, the format is `v5` at least.
+
+Possible values:
+
+- `v4` — The minimum and maximum of `minmax` and `basic` statistics are written with the generic `Field` encoding.
+- `v5` — The minimum and maximum of `minmax` and `basic` statistics are written with the serialization of the column type.
+- `v6` — As `v5`, and a `Dynamic` column has statistics of the values of each of its types: a `Dynamic` column accepts
+  every statistics type, which is built for the types of values it supports.
+)", 0, \
+        {"27.1", "v4", "v6", "New setting. Controls the format version of statistics files, `v6` adds the statistics of each type of `Dynamic` columns. Reverts to 'v4' under older compatibility so that newer servers keep writing the format that older servers can read during a rolling upgrade."}) \
     DECLARE(Bool, materialize_skip_indexes_on_merge, true, R"(
 When enabled, merges build and store skip indices for new parts.
 Otherwise they can be created/stored by explicit [MATERIALIZE INDEX](/reference/statements/alter/skipping-index#materialize-index)

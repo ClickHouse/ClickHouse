@@ -174,6 +174,7 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
+#include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
@@ -1437,7 +1438,7 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
             parts_statistics[part_index] = {};
         });
 
-    return estimator_builder.getEstimator();
+    return estimator_builder.getEstimator(required_columns_set);
 }
 
 ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
@@ -2201,7 +2202,14 @@ void MergeTreeData::checkProperties(
                 && old_metadata.columns.has(col.name)
                 && old_metadata.columns.get(col.name).statistics.contains("minmax"));
 
-        MergeTreeStatisticsFactory::instance().validate(col.statistics, col.type, allow_deprecated_minmax);
+        /// The statistics already declared are accepted under any version: a lowered version keeps them, but does not
+        /// build the statistics of the types of `Dynamic` columns.
+        const auto * old_column = is_alter ? old_metadata.columns.tryGet(col.name) : nullptr;
+        const bool keeps_statistics = old_column && old_column->type->equals(*col.type) && old_column->statistics == col.statistics;
+        const auto statistics_version = is_stored_definition || keeps_statistics
+            ? LATEST_STATISTICS_FILE_VERSION
+            : getStatisticsFileVersion(effective_settings);
+        MergeTreeStatisticsFactory::instance().validate(col.statistics, col.type, statistics_version, allow_deprecated_minmax);
     }
 
     checkKeyExpression(*new_sorting_key.expression, new_sorting_key.sample_block, "Sorting", allow_nullable_key_);
@@ -8481,8 +8489,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 /*reject_type_specific_codecs=*/ std::string_view(setting_name) == "default_compression_codec");
     }
 
-    auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *settings_from_storage);
-    addImplicitStatistics(new_metadata.columns, auto_statistics_types);
+    const auto implicit_statistics = getNewImplicitStatisticsTypes(new_metadata, *settings_from_storage);
+    addImplicitStatistics(new_metadata.columns, implicit_statistics.types, implicit_statistics.version);
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Only the state after all commands can decide, because one command can
@@ -9920,22 +9928,27 @@ void MergeTreeData::changeSettings(
     }
 }
 
-std::pair<String, bool> MergeTreeData::getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const
+MergeTreeData::ImplicitStatistics MergeTreeData::getNewImplicitStatisticsTypes(
+    const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const
 {
+    const auto old_version = getStatisticsFileVersion(old_settings);
     if (getStorageID().database_name == DatabaseCatalog::SYSTEM_DATABASE)
-        return {"", false};
+        return {"", old_version, false};
 
-    Field new_statistics_types = new_metadata.getSettingChange("auto_statistics_types");
-
-    if (new_statistics_types.isNull())
+    /// The settings that are not set in the table definition, either never or since a reset, have the engine defaults.
+    auto new_settings = getDefaultSettings();
+    for (const auto * name : {"auto_statistics_types", "statistics_serialization_version", "serialize_statistics_bounds_with_column_type"})
     {
-        /// Not set in the table definition, either never or since a reset: the engine default applies.
-        String default_types = (*getDefaultSettings())[MergeTreeSetting::auto_statistics_types];
-        String old_types = old_settings[MergeTreeSetting::auto_statistics_types];
-        return std::make_pair(default_types, default_types != old_types);
+        Field value = new_metadata.getSettingChange(name);
+        if (!value.isNull())
+            new_settings->set(name, value);
     }
 
-    return std::make_pair(new_statistics_types.safeGet<String>(), true);
+    String new_types = (*new_settings)[MergeTreeSetting::auto_statistics_types];
+    const auto new_version = getStatisticsFileVersion(*new_settings);
+    const bool changed = !new_metadata.getSettingChange("auto_statistics_types").isNull()
+        || new_types != old_settings[MergeTreeSetting::auto_statistics_types].value || new_version != old_version;
+    return {std::move(new_types), new_version, changed};
 }
 
 void MergeTreeData::PartsTemporaryRename::addPart(const String & part_name, const String & old_dir, const String & new_dir, const DiskPtr & disk)

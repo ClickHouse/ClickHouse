@@ -22,6 +22,7 @@
 #include <Interpreters/InsertDeduplication.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/StatisticsCache.h>
+#include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
@@ -1091,7 +1092,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
                 exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_settings);
 
             const auto & all_columns = metadata_snapshot->getColumns();
-            statistics = ColumnsStatistics(all_columns, exclude_column_names);
+            statistics = ColumnsStatistics(all_columns, getStatisticsFileVersion(*data.getSettings()), exclude_column_names);
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.
             std::erase_if(statistics, [&](const auto & entry) { return !all_columns.hasPhysical(entry.first); });

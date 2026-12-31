@@ -121,7 +121,8 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     if (!metadata)
         return true;
 
-    const auto * column = metadata->getColumns().tryGet(column_name);
+    /// The statistics of a subcolumn come from those of its column, see `ColumnStatistics::getSubcolumnsStatistics`.
+    const auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
     if (!column)
         return false;
 
@@ -463,7 +464,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
         {
             /// `isNull(col)` / `isNotNull(col)` — populate the corresponding null-check set.
             column_name = func.getArgumentAt(0).getColumnName();
-            if (metadata && !metadata->getColumns().tryGet(column_name))
+            if (metadata && !metadata->getColumns().tryGet(column_name) && !column_estimators.contains(column_name))
                 return false;
             atom_it->second(out, column_name, Field{});
             return true;
@@ -527,7 +528,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                     /// branch further down. Use that same default here, so that crossing the limit cannot
                     /// change the estimate for such an atom - and skip the size-based path, which would
                     /// otherwise read `set_size / <no cardinality>` as "matches everything".
-                    if (metadata && !metadata->getColumns().tryGet(lhs_name))
+                    if (metadata && !metadata->getColumns().tryGet(lhs_name) && !column_estimators.contains(lhs_name))
                     {
                         const Float64 equal_factor = getEqualFactor(set_type, columns[0]->size());
                         out.selectivity = Selectivity::fromDefaultFactor(negative ? 1.0 - equal_factor : equal_factor);
@@ -607,7 +608,14 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                 }
             }
 
-            if (metadata)
+            /// The statistics know the type of the values they compare the constant with, also for a subcolumn and without
+            /// `metadata`.
+            const auto estimator_it = column_estimators.find(column_name);
+            if (estimator_it != column_estimators.end() && isCompatibleStatistics(metadata, estimator_it->second.stats, column_name))
+            {
+                column_type = removeLowCardinalityAndNullable(estimator_it->second.stats->getValuesType());
+            }
+            else if (metadata)
             {
                 const ColumnDescription * column_desc = metadata->getColumns().tryGet(column_name);
                 if (column_desc)
@@ -806,9 +814,29 @@ void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_
     estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
 }
 
-ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator() const
+ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator(const NameSet & required_columns) const
 {
-    return has_data ? estimator : nullptr;
+    if (!has_data)
+        return nullptr;
+
+    /// The statistics of subcolumns describe the relation only after all parts are merged.
+    auto & column_estimators = estimator->column_estimators;
+    std::vector<std::pair<String, ColumnStatisticsPtr>> subcolumns_statistics;
+    for (const auto & [column_name, column_estimator] : column_estimators)
+    {
+        for (auto & [subcolumn_name, subcolumn_stats] : column_estimator.stats->getSubcolumnsStatistics())
+        {
+            String name = column_name + "." + subcolumn_name;
+            if (required_columns.empty() || required_columns.contains(name))
+                subcolumns_statistics.emplace_back(std::move(name), std::move(subcolumn_stats));
+        }
+    }
+
+    /// A column whose name is the one of the subcolumn keeps its own statistics.
+    for (auto & [subcolumn_name, subcolumn_stats] : subcolumns_statistics)
+        column_estimators.try_emplace(std::move(subcolumn_name), ConditionSelectivityEstimator::ColumnEstimator{std::move(subcolumn_stats)});
+
+    return estimator;
 }
 
 ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Selectivity::applyNot() const
@@ -851,7 +879,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Column
         else
         {
             if (range.left == range.right)
-                result += static_cast<Float64>(stats->getNonNullRowCount()) * getEqualFactor(stats->getDataType());
+                result += static_cast<Float64>(stats->getNonNullRowCount()) * getEqualFactor(stats->getValuesType());
             else
                 result += static_cast<Float64>(stats->getNonNullRowCount()) * default_cond_range_factor;
             uses_default = true;

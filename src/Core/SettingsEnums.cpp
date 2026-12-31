@@ -659,6 +659,13 @@ IMPLEMENT_SETTING_ENUM(
      {"v3_with_scoring", MergeTreeTextIndexSerializationVersion::V3_WithScoring}})
 
 IMPLEMENT_SETTING_ENUM(
+    MergeTreeStatisticsSerializationVersion,
+    ErrorCodes::BAD_ARGUMENTS,
+    {{"v4", MergeTreeStatisticsSerializationVersion::V4},
+     {"v5", MergeTreeStatisticsSerializationVersion::V5},
+     {"v6", MergeTreeStatisticsSerializationVersion::V6}})
+
+IMPLEMENT_SETTING_ENUM(
     MergeTreePartMinMaxIndexColumns,
     ErrorCodes::BAD_ARGUMENTS,
     {{"partition_key_only", MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY},

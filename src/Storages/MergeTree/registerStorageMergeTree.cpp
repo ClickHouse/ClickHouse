@@ -25,6 +25,7 @@
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/StatisticsDescription.h>
 
 #include <Parsers/ASTCreateQuery.h>
@@ -1211,7 +1212,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (!statistics_types_str.empty() && args.table_id.database_name != DatabaseCatalog::SYSTEM_DATABASE)
         {
-            addImplicitStatistics(metadata.columns, statistics_types_str);
+            addImplicitStatistics(metadata.columns, statistics_types_str, getStatisticsFileVersion(*storage_settings));
         }
 
         if (args.query.columns_list && args.query.columns_list->projections)
@@ -2995,6 +2996,14 @@ EXPLAIN indexes = 1 SELECT count() FROM test_stats WHERE value > 5000;
 | uniq_v2  | ✔                                                  | ✔    | ✔                     | ✔    | ✗              |
 
 All of the above also accept `Nullable` and `LowCardinality(Nullable)` wrappers of the listed types. `basic` may additionally be declared on any other type (including composite types such as `Array`, `Tuple`, and `Map`), where it records only the default-value count.
+
+#### Statistics of `Dynamic` columns {#statistics-of-dynamic-columns}
+
+With the MergeTree setting `statistics_serialization_version` set to `v6` (the default), a `Dynamic` column accepts every statistics type. The statistics are built separately for the values of each type stored in the column, each with the statistics types that support it, and the number of values of each type is recorded. `basic` also describes the column as a whole.
+
+When every value of the column in the queried parts has the same type `T`, a filter on the column, such as `d = 5` or `d > '2024-01-01'`, is estimated as a filter on a `Nullable(T)` column. A filter on the subcolumn `d.T` of a type that can be inside `Nullable` is estimated in the same way, whatever the other types are. `IS NULL` is estimated from the number of values of each type, and the number of distinct values of the column is the sum of those of its types.
+
+The values of the shared variant (the types beyond `max_types`) are counted by their types too. With the formats before `v6`, only `basic` can be declared on a `Dynamic` column.
 
 ### Supported operations {#supported-operations}
 

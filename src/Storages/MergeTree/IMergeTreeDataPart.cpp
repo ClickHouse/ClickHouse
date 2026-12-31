@@ -1668,6 +1668,26 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     }
 }
 
+namespace
+{
+
+/// The `Dynamic` column of a subcolumn `d.T`, whose statistics have those of the values of `T`.
+/// A physical column literally named `d.T` wins.
+std::optional<String> tryGetDynamicColumnOfSubcolumn(const String & column_name, const ColumnsDescription & columns)
+{
+    if (columns.tryGet(column_name))
+        return std::nullopt;
+
+    for (auto dot = column_name.find('.'); dot != std::string::npos; dot = column_name.find('.', dot + 1))
+    {
+        if (const auto * column = columns.tryGet(column_name.substr(0, dot)))
+            return isDynamic(column->type) ? std::optional<String>(column->name) : std::nullopt;
+    }
+    return std::nullopt;
+}
+
+}
+
 std::vector<std::pair<String, const ColumnDescription *>> IMergeTreeDataPart::getStatisticsFilesToLoad(
     const NameSet & required_columns, const PackedFilesReader * packed_reader) const
 {
@@ -1699,6 +1719,8 @@ std::vector<std::pair<String, const ColumnDescription *>> IMergeTreeDataPart::ge
             /// `optimize_functions_to_subcolumns=1`, keep stats for the parent column in that case.
             if (required_column.ends_with(".null"))
                 probe(required_column.substr(0, required_column.size() - std::string_view(".null").size()));
+            if (auto dynamic_column = tryGetDynamicColumnOfSubcolumn(required_column, all_columns))
+                probe(*dynamic_column);
         }
     }
     else
@@ -1913,9 +1935,12 @@ bool IMergeTreeDataPart::areStatisticsCached(const NameSet & required_columns, c
     {
         if (!is_cached(column_name))
             return false;
-        /// `loadStatistics` also loads the statistics of the parent column of a `.null` subcolumn.
+        /// `loadStatistics` also loads the statistics of the parent column of a `.null` subcolumn and of a subcolumn of
+        /// a `Dynamic` column.
         if (column_name.ends_with(".null")
             && !is_cached(column_name.substr(0, column_name.size() - std::string_view(".null").size())))
+            return false;
+        if (auto dynamic_column = tryGetDynamicColumnOfSubcolumn(column_name, all_columns); dynamic_column && !is_cached(*dynamic_column))
             return false;
     }
 

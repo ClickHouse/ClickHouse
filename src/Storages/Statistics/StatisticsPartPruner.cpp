@@ -70,17 +70,15 @@ namespace
 {
 
 /// Returns true when a column's statistics description can produce a numeric min/max range for
-/// part pruning: an explicit `MinMax` statistic, or `Basic` on a numeric/temporal column.
+/// part pruning: `MinMax` or `Basic` on a column whose type can track min/max. A declared `MinMax`
+/// alone is not enough: `Dynamic` accepts it for the statistics of its types, not of the column.
 /// Nullable non-numeric `Basic` statistics (NULL count only) are not sufficient on their own:
 /// `LIKE '%x%'` on `Nullable(String)` cannot use that count, and treating it as prunable would
 /// load per-part statistics with no chance to prune.
 bool statisticsHasMinMaxForPartPruning(const ColumnStatisticsDescription & stats_desc)
 {
-    if (stats_desc.types_to_desc.contains(StatisticsType::MinMax))
-        return true;
-    if (stats_desc.types_to_desc.contains(StatisticsType::Basic))
-        return removeLowCardinalityAndNullable(stats_desc.data_type)->isValueRepresentedByNumber();
-    return false;
+    return (stats_desc.types_to_desc.contains(StatisticsType::MinMax) || stats_desc.types_to_desc.contains(StatisticsType::Basic))
+        && canStatisticsTrackMinMax(stats_desc.data_type);
 }
 
 /// If `name` is the virtual `<parent>.null` null-map (from `IS NULL` rewritten by

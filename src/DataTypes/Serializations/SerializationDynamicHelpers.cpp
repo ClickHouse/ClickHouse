@@ -65,22 +65,19 @@ ColumnPtr createIndexes(
 
 }
 
-FlattenedDynamicColumn flattenDynamicColumn(const ColumnDynamic & dynamic_column)
+FlattenedDynamicColumn flattenDynamicColumnWithoutIndexes(const ColumnDynamic & dynamic_column)
 {
     const auto & variant_info = dynamic_column.getVariantInfo();
     const auto & variant_types = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants();
     const auto & variant_column = dynamic_column.getVariantColumn();
     auto shared_variant_discr = dynamic_column.getSharedVariantDiscriminator();
     FlattenedDynamicColumn flattened_dynamic_column;
-    /// Mapping from the discriminator of a variant to an index of this type in flattened list.
-    std::unordered_map<ColumnVariant::Discriminator, size_t> discriminator_to_index;
     for (ColumnVariant::Discriminator i = 0; i != variant_types.size(); ++i)
     {
         /// SharedVariant will be processed later.
         if (i == shared_variant_discr)
             continue;
 
-        discriminator_to_index[i] = flattened_dynamic_column.types.size();
         flattened_dynamic_column.types.push_back(variant_types[i]);
         flattened_dynamic_column.columns.push_back(variant_column.getVariantPtrByGlobalDiscriminator(i));
     }
@@ -107,14 +104,37 @@ FlattenedDynamicColumn flattenDynamicColumn(const ColumnDynamic & dynamic_column
     /// Append the deserialized shared-variant columns to the flattened list.
     flattened_dynamic_column.columns.reserve(flattened_dynamic_column.columns.size() + shared_variant_columns.size());
     flattened_dynamic_column.types.reserve(flattened_dynamic_column.types.size() + shared_variant_columns.size());
-    /// Mapping from the type name from shared variant to an index of this type in flattened list.
-    std::unordered_map<String, size_t> shared_variant_type_to_index;
     for (const auto & [type_name, column_with_type] : shared_variant_columns)
     {
-        shared_variant_type_to_index[type_name] = flattened_dynamic_column.columns.size();
         flattened_dynamic_column.columns.push_back(column_with_type.first->getPtr());
         flattened_dynamic_column.types.push_back(column_with_type.second);
     }
+
+    return flattened_dynamic_column;
+}
+
+FlattenedDynamicColumn flattenDynamicColumn(const ColumnDynamic & dynamic_column)
+{
+    auto flattened_dynamic_column = flattenDynamicColumnWithoutIndexes(dynamic_column);
+
+    /// The variants come first, in the order of their discriminators, then the types from the shared variant.
+    std::unordered_map<ColumnVariant::Discriminator, size_t> discriminator_to_index;
+    const auto & variant_info = dynamic_column.getVariantInfo();
+    const size_t num_variants = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants().size();
+    size_t index = 0;
+    for (ColumnVariant::Discriminator i = 0; i != num_variants; ++i)
+    {
+        if (i != dynamic_column.getSharedVariantDiscriminator())
+        {
+            discriminator_to_index[i] = index;
+            ++index;
+        }
+    }
+
+    /// Mapping from the type name from shared variant to an index of this type in flattened list.
+    std::unordered_map<String, size_t> shared_variant_type_to_index;
+    for (; index != flattened_dynamic_column.types.size(); ++index)
+        shared_variant_type_to_index[flattened_dynamic_column.types[index]->getName()] = index;
 
     /// Now choose type for indexes column and create it.
     size_t num_indexes = flattened_dynamic_column.types.size() + 1; /// +1 for NULL index.

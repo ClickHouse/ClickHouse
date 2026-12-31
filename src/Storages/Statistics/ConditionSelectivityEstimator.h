@@ -139,6 +139,7 @@ public:
 
 private:
     friend class ColumnStatistics;
+    friend class DynamicSubcolumnStatistics;
 
     struct ColumnEstimator
     {
@@ -205,8 +206,9 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
-    /// The estimator, or nullptr if no statistics were added.
-    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// The estimator, or nullptr if no statistics were added. With `required_columns`, the statistics of subcolumns are
+    /// made only for the required ones. Empty means all.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator(const NameSet & required_columns = {}) const;
     /// The estimator also when no statistics were added: it knows the rows and estimates every condition by a default factor.
     [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimatorWithoutColumnStatistics() const { return estimator; }
 

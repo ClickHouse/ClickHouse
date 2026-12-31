@@ -20,6 +20,7 @@
 #include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/Statistics/DynamicColumnStatistics.h>
 #include <Storages/Statistics/StatisticsBasic.h>
 #include <Storages/Statistics/StatisticsCountMinSketch.h>
 #include <Storages/Statistics/StatisticsMinMax.h>
@@ -430,16 +431,21 @@ bool ColumnStatistics::structureEquals(const ColumnStatistics & other) const
 
 std::shared_ptr<ColumnStatistics> ColumnStatistics::cloneEmpty() const
 {
+    auto result = MergeTreeStatisticsFactory::instance().get(stats_desc);
+    result->copyStructureFrom(*this);
+    return result;
+}
+
+void ColumnStatistics::copyStructureFrom(const ColumnStatistics & other)
+{
     /// The statistics are recreated from their descriptions, which does not reproduce the structure of
     /// statistics deserialized from an older format (e.g. `basic` without a default-value count), so
     /// copy it explicitly: the clone must be compatible with the original (see `structureEquals`).
-    auto result = MergeTreeStatisticsFactory::instance().get(stats_desc);
-    for (const auto & [type, single_stats] : result->stats)
+    for (const auto & [type, single_stats] : stats)
     {
-        if (auto it = stats.find(type); it != stats.end())
+        if (auto it = other.stats.find(type); it != other.stats.end())
             single_stats->copyStructureFrom(*it->second);
     }
-    return result;
 }
 
 UInt64 IStatistics::estimateCardinality() const
@@ -733,13 +739,58 @@ void dropUnusableStatistics(ColumnStatistics::StatsMap & stats, ColumnStatistics
 
 }
 
+UInt64 ColumnStatistics::getStatTypesMask() const
+{
+    UInt64 stat_types_mask = 0;
+    for (const auto & [type, _] : stats)
+        stat_types_mask |= 1ULL << static_cast<UInt8>(type);
+    return stat_types_mask;
+}
+
 void ColumnStatistics::serialize(WriteBuffer & buf, StatisticsFileVersion version) const
 {
-    if (version != StatisticsFileVersion::V4 && version != StatisticsFileVersion::V5)
+    if (version < StatisticsFileVersion::V4 || version > StatisticsFileVersion::V6)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write statistics file of version {}", static_cast<UInt16>(version));
 
-    /// Layout (V4 and V5, which differ only in the payload of `minmax` and `basic`):
-    ///   UInt16  version
+    writeBinaryLittleEndian(static_cast<UInt16>(version), buf);
+    serializeBody(buf, version);
+}
+
+ColumnStatisticsPtr ColumnStatistics::deserialize(ReadBuffer & buf, const DataTypePtr & data_type)
+{
+    UInt16 version_raw{};
+    readBinaryLittleEndian(version_raw, buf);
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        /// Old s390x files contain native-order counters and aggregate states. The statistics are
+        /// optional, so ignore them like statistics for a stale column type until rematerialized.
+        const auto old_version = static_cast<StatisticsFileVersion>(std::byteswap(version_raw));
+        if (old_version >= StatisticsFileVersion::V1 && old_version <= StatisticsFileVersion::V5)
+        {
+            LOG_TRACE(getLogger("ColumnStatistics"), "Skipping legacy big-endian statistics until rematerialized");
+            return nullptr;
+        }
+    }
+    const auto version = static_cast<StatisticsFileVersion>(version_raw);
+
+    if (version < StatisticsFileVersion::V1 || version > StatisticsFileVersion::V6)
+        throw Exception(
+            ErrorCodes::ILLEGAL_STATISTICS,
+            "Tried to read statistics file with unsupported format version {}. "
+            "Please run `ALTER TABLE [db.]table MATERIALIZE STATISTICS ALL` to regenerate the statistics.",
+            version_raw);
+
+    ColumnStatisticsDescription stats_desc;
+    stats_desc.data_type = data_type;
+    auto result = MergeTreeStatisticsFactory::instance().get(stats_desc);
+    if (!result->deserializeBody(buf, version))
+        return nullptr;
+    return result;
+}
+
+void ColumnStatistics::serializeBody(WriteBuffer & buf, StatisticsFileVersion version) const
+{
+    /// Layout (V4 - V6; V5 changed the payload of `minmax` and `basic`), after the version:
     ///   UInt64  stat_types_mask
     ///   String  stored_type_name   — column type at write time; deserialization returns nullptr on mismatch
     ///   UInt64  rows
@@ -747,18 +798,17 @@ void ColumnStatistics::serialize(WriteBuffer & buf, StatisticsFileVersion versio
     ///       UInt64  stat_size
     ///       <stat_size> bytes of per-statistics payload
     /// The per-stat size prefix lets a reader skip statistics types it doesn't recognize.
-    writeBinaryLittleEndian(static_cast<UInt16>(version), buf);
-
-    UInt64 stat_types_mask = 0;
-    for (const auto & [type, _] : stats)
-        stat_types_mask |= 1ULL << static_cast<UInt8>(type);
-
-    writeBinaryLittleEndian(stat_types_mask, buf);
+    writeBinaryLittleEndian(getStatTypesMask(), buf);
     writeStringBinary(stats_desc.data_type->getName(), buf);
 
     /// As the column row count is always useful, save it in any case
     writeBinaryLittleEndian(rows, buf);
 
+    serializeStats(buf, version);
+}
+
+void ColumnStatistics::serializeStats(WriteBuffer & buf, StatisticsFileVersion version) const
+{
     /// Write each statistics blob with a length prefix. Statistics that can compute their exact
     /// serialized size can stream directly to the destination; the others keep the temp-buffer
     /// fallback needed for the V4 prefix.
@@ -807,40 +857,15 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::createBasicFromSummary(
     return column_stats;
 }
 
-std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf, const DataTypePtr & data_type)
+bool ColumnStatistics::deserializeBody(ReadBuffer & buf, StatisticsFileVersion version)
 {
-    UInt16 version_raw{};
-    readBinaryLittleEndian(version_raw, buf);
-    if constexpr (std::endian::native == std::endian::big)
-    {
-        /// Old s390x files contain native-order counters and aggregate states. The statistics are
-        /// optional, so ignore them like statistics for a stale column type until rematerialized.
-        const auto old_version = static_cast<StatisticsFileVersion>(std::byteswap(version_raw));
-        if (old_version >= StatisticsFileVersion::V1 && old_version <= StatisticsFileVersion::V5)
-        {
-            LOG_TRACE(getLogger("ColumnStatistics"), "Skipping legacy big-endian statistics until rematerialized");
-            return nullptr;
-        }
-    }
-    auto version = static_cast<StatisticsFileVersion>(version_raw);
-
-    if (version != StatisticsFileVersion::V1 && version != StatisticsFileVersion::V2
-        && version != StatisticsFileVersion::V3 && version != StatisticsFileVersion::V4
-        && version != StatisticsFileVersion::V5)
-        throw Exception(
-            ErrorCodes::ILLEGAL_STATISTICS,
-            "Tried to read statistics file with unsupported format version {}. "
-            "Please run `ALTER TABLE [db.]table MATERIALIZE STATISTICS ALL` to regenerate the statistics.",
-            version_raw);
-
     UInt64 stat_types_mask = 0;
     readBinaryLittleEndian(stat_types_mask, buf);
 
     const auto & factory = MergeTreeStatisticsFactory::instance();
-    ColumnStatisticsDescription stats_desc;
-    stats_desc.data_type = data_type;
+    const auto & data_type = stats_desc.data_type;
 
-    /// V4 / V5 layout: stored_type_name, then per-stat size prefix. Return nullptr if the stored
+    /// V4 / V5 layout: stored_type_name, then per-stat size prefix. Return false if the stored
     /// column type differs from the current type — statistics built on a different type are
     /// stale (e.g. a MODIFY COLUMN mutation is in progress) and must not be used.
     /// V3 is the same layout without `stored_type_name`, so it has no such guard, exactly like
@@ -849,7 +874,7 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
     /// V3 layout: same layout as V4 but without the `stored_type_name` field, and the only
     /// conflict is bit 4 of `stat_types_mask`, which meant the reverted `NullCount` in V3
     /// and means `Basic` in V4 — the deserializer skips it.
-    if (version == StatisticsFileVersion::V3 || version == StatisticsFileVersion::V4 || version == StatisticsFileVersion::V5)
+    if (version >= StatisticsFileVersion::V3)
     {
         if (version != StatisticsFileVersion::V3)
         {
@@ -863,64 +888,13 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
                     "Statistics will be ignored until rematerialized after the MODIFY COLUMN mutation completes.",
                     stored_type_name,
                     data_type->getName());
-                return nullptr;
+                return false;
             }
         }
 
-        UInt64 rows_value = 0;
-        readBinaryLittleEndian(rows_value, buf);
-
-        auto result = std::make_shared<ColumnStatistics>(stats_desc);
-        result->rows = rows_value;
-
-        for (size_t i = 0; i < static_cast<size_t>(StatisticsType::Max); ++i)
-        {
-            if (!(stat_types_mask & (1ULL << i)))
-                continue;
-
-            UInt64 stat_size = 0;
-            readBinaryLittleEndian(stat_size, buf);
-
-            auto type = static_cast<StatisticsType>(i);
-
-            if (version == StatisticsFileVersion::V3 && type == StatisticsType::Basic)
-            {
-                /// In V3, this was the NullCount statistics -> ignore
-                buf.ignore(stat_size);
-                continue;
-            }
-
-            if (auto stat_ptr = factory.tryCreateSingle(type, data_type))
-            {
-                /// Track bytes consumed so we can detect a per-stat parser drift and either pad the
-                /// remainder or refuse to continue on overrun (which would corrupt the next stat).
-                const auto count_before = buf.count();
-                stat_ptr->deserialize(buf, version);
-                const auto consumed = static_cast<UInt64>(buf.count() - count_before);
-                if (consumed < stat_size)
-                    buf.ignore(stat_size - consumed);
-                else if (consumed > stat_size)
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_STATISTICS,
-                        "Statistics deserialization for type {} consumed {} bytes but stat_size was {}. "
-                        "The statistics file may be corrupted.",
-                        statisticsTypeToString(type),
-                        consumed,
-                        stat_size);
-
-                auto ast = make_intrusive<ASTIdentifier>(statisticsTypeToString(type));
-                result->stats_desc.types_to_desc.emplace(type, SingleStatisticsDescription(type, ast, false));
-                result->stats[type] = std::move(stat_ptr);
-            }
-            else
-            {
-                /// Unknown / unsupported statistics type for this column type. Skip it.
-                buf.ignore(stat_size);
-            }
-        }
-
-        dropUnusableStatistics(result->stats, result->stats_desc);
-        return result;
+        readBinaryLittleEndian(rows, buf);
+        deserializeStats(buf, version, stat_types_mask);
+        return true;
     }
 
     /// V1 / V2 legacy path: no per-stat size prefix. All listed types must be known.
@@ -931,15 +905,74 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::deserialize(ReadBuffer & buf
             stat_types.push_back(static_cast<StatisticsType>(i));
     }
     stats_desc.types_to_desc = factory.get(stat_types, data_type);
+    stats = factory.get(stats_desc)->stats;
+    readBinaryLittleEndian(rows, buf);
 
-    auto result = factory.get(stats_desc);
-    readBinaryLittleEndian(result->rows, buf);
-
-    for (const auto & [_, desc] : result->stats)
+    for (const auto & [_, desc] : stats)
         desc->deserialize(buf, version);
 
-    dropUnusableStatistics(result->stats, result->stats_desc);
-    return result;
+    dropUnusableStatistics(stats, stats_desc);
+    return true;
+}
+
+void ColumnStatistics::deserializeStats(ReadBuffer & buf, StatisticsFileVersion version, UInt64 stat_types_mask)
+{
+    const auto & factory = MergeTreeStatisticsFactory::instance();
+    for (size_t i = 0; i < 64; ++i)
+    {
+        if (!(stat_types_mask & (1ULL << i)))
+            continue;
+
+        UInt64 stat_size = 0;
+        readBinaryLittleEndian(stat_size, buf);
+
+        /// A statistics type of a newer version. The statistics of the types of a `Dynamic` column follow, so it is
+        /// skipped by its size.
+        if (i >= static_cast<size_t>(StatisticsType::Max))
+        {
+            buf.ignore(stat_size);
+            continue;
+        }
+
+        auto type = static_cast<StatisticsType>(i);
+
+        if (version == StatisticsFileVersion::V3 && type == StatisticsType::Basic)
+        {
+            /// In V3, this was the NullCount statistics -> ignore
+            buf.ignore(stat_size);
+            continue;
+        }
+
+        if (auto stat_ptr = factory.tryCreateSingle(type, stats_desc.data_type))
+        {
+            /// Track bytes consumed so we can detect a per-stat parser drift and either pad the
+            /// remainder or refuse to continue on overrun (which would corrupt the next stat).
+            const auto count_before = buf.count();
+            stat_ptr->deserialize(buf, version);
+            const auto consumed = static_cast<UInt64>(buf.count() - count_before);
+            if (consumed < stat_size)
+                buf.ignore(stat_size - consumed);
+            else if (consumed > stat_size)
+                throw Exception(
+                    ErrorCodes::ILLEGAL_STATISTICS,
+                    "Statistics deserialization for type {} consumed {} bytes but stat_size was {}. "
+                    "The statistics file may be corrupted.",
+                    statisticsTypeToString(type),
+                    consumed,
+                    stat_size);
+
+            auto ast = make_intrusive<ASTIdentifier>(statisticsTypeToString(type));
+            stats_desc.types_to_desc.emplace(type, SingleStatisticsDescription(type, ast, false));
+            stats[type] = std::move(stat_ptr);
+        }
+        else
+        {
+            /// Unknown / unsupported statistics type for this column type. Skip it.
+            buf.ignore(stat_size);
+        }
+    }
+
+    dropUnusableStatistics(stats, stats_desc);
 }
 
 size_t ColumnStatistics::allocatedBytes() const
@@ -967,14 +1000,14 @@ String ColumnStatistics::getNameForLogs() const
     return ret;
 }
 
-ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns)
+ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, StatisticsFileVersion version, const NameSet & exclude_columns)
 {
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)
     {
         if (!column.statistics.empty() && !exclude_columns.contains(column.name))
-            emplace(column.name, factory.get(column));
+            emplace(column.name, factory.get(column, version));
     }
 }
 
@@ -1096,8 +1129,24 @@ MergeTreeStatisticsFactory & MergeTreeStatisticsFactory::instance()
     return instance;
 }
 
+namespace
+{
+
+bool isSupportedStatistics(
+    const MergeTreeStatisticsFactory::Validator & validator,
+    const SingleStatisticsDescription & desc,
+    const DataTypePtr & data_type,
+    StatisticsFileVersion version)
+{
+    if (version >= StatisticsFileVersion::V6 && isDynamic(data_type))
+        return true;
+    return validator(desc, data_type);
+}
+
+}
+
 void MergeTreeStatisticsFactory::validate(
-    const ColumnStatisticsDescription & stats, const DataTypePtr & data_type, bool allow_deprecated_minmax) const
+    const ColumnStatisticsDescription & stats, const DataTypePtr & data_type, StatisticsFileVersion version, bool allow_deprecated_minmax) const
 {
     for (const auto & [type, desc] : stats.types_to_desc)
     {
@@ -1110,14 +1159,23 @@ void MergeTreeStatisticsFactory::validate(
         if (it == validators.end())
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Unknown statistic type '{}'", type);
 
-        if (!it->second(desc, data_type))
+        if (!isSupportedStatistics(it->second, desc, data_type, version))
+        {
+            if (isDynamic(data_type))
+                throw Exception(
+                    ErrorCodes::ILLEGAL_STATISTICS,
+                    "Statistics of type '{}' on a column of type {} need the statistics of its types, which the statistics "
+                    "files of format 'v6' have. Set the MergeTree setting `statistics_serialization_version` to 'v6'",
+                    type, data_type->getName());
+
             throw Exception(
                 ErrorCodes::ILLEGAL_STATISTICS, "Statistics of type '{}' does not support data type type {}", type, data_type->getName());
+        }
     }
 }
 
-ColumnStatisticsDescription
-MergeTreeStatisticsFactory::cloneWithSupportedStatistics(const ColumnStatisticsDescription & stats, const DataTypePtr & data_type) const
+ColumnStatisticsDescription MergeTreeStatisticsFactory::cloneWithSupportedStatistics(
+    const ColumnStatisticsDescription & stats, const DataTypePtr & data_type, StatisticsFileVersion version) const
 {
     ColumnStatisticsDescription result;
     result.data_type = data_type;
@@ -1128,24 +1186,33 @@ MergeTreeStatisticsFactory::cloneWithSupportedStatistics(const ColumnStatisticsD
         if (it == validators.end())
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Unknown statistic type '{}'", entry.first);
 
-        if (it->second(entry.second, data_type))
+        if (isSupportedStatistics(it->second, entry.second, data_type, version))
             result.types_to_desc.insert(entry);
     }
 
     return result;
 }
 
-ColumnStatisticsPtr MergeTreeStatisticsFactory::get(const ColumnDescription & column_desc) const
+ColumnStatisticsPtr MergeTreeStatisticsFactory::get(const ColumnDescription & column_desc, StatisticsFileVersion version) const
 {
-    return get(column_desc.statistics);
+    return get(column_desc.statistics, version);
 }
 
-ColumnStatisticsPtr MergeTreeStatisticsFactory::get(const ColumnStatisticsDescription & stats_desc) const
+ColumnStatisticsPtr MergeTreeStatisticsFactory::get(const ColumnStatisticsDescription & stats_desc, StatisticsFileVersion version) const
 {
-    auto column_stat = std::make_shared<ColumnStatistics>(stats_desc);
+    const bool is_dynamic = stats_desc.data_type && isDynamic(stats_desc.data_type);
+    std::shared_ptr<ColumnStatistics> column_stat;
+    if (is_dynamic)
+        column_stat = std::make_shared<DynamicColumnStatistics>(stats_desc, version >= StatisticsFileVersion::V6);
+    else
+        column_stat = std::make_shared<ColumnStatistics>(stats_desc);
 
     for (const auto & [type, desc] : stats_desc.types_to_desc)
     {
+        /// The other statistics of a `Dynamic` column are built for its types.
+        if (is_dynamic && type != StatisticsType::Basic)
+            continue;
+
         auto it = creators.find(type);
         if (it == creators.end())
             throw Exception(
@@ -1249,7 +1316,7 @@ void removeImplicitStatistics(ColumnsDescription & columns)
 }
 
 
-void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str)
+void addImplicitStatistics(ColumnsDescription & columns, const String & statistics_types_str, StatisticsFileVersion version)
 {
     if (statistics_types_str.empty())
         return;
@@ -1266,7 +1333,7 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
         ColumnStatisticsDescription stats_desc;
         stats_desc.data_type = column.type;
         stats_desc.types_to_desc = stats_ast_map;
-        stats_desc = factory.cloneWithSupportedStatistics(stats_desc, column.type);
+        stats_desc = factory.cloneWithSupportedStatistics(stats_desc, column.type, version);
 
         if (!stats_desc.empty())
         {

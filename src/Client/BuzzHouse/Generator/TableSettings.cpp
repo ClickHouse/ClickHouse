@@ -741,6 +741,15 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
     {"skip_empty_columns_on_insert", trueOrFalseSetting},
     {"sleep_before_commit_local_part_in_replicated_table_ms", shortSleepMsSetting},
     {"sleep_before_loading_outdated_parts_ms", shortSleepMsSetting},
+    {"statistics_serialization_version",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {"'v4'", "'v5'", "'v6'"};
+             return rg.pickRandomly(choices);
+         },
+         {"'v4'", "'v5'", "'v6'"},
+         false)},
     {"string_serialization_version",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)

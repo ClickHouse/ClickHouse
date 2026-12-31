@@ -622,6 +622,16 @@ enum class MergeTreeTextIndexSerializationVersion : uint8_t
 
 DECLARE_SETTING_ENUM(MergeTreeTextIndexSerializationVersion)
 
+/// Version of the statistics files of data parts, see `StatisticsFileVersion`. The values are the on-disk version numbers.
+enum class MergeTreeStatisticsSerializationVersion : uint8_t
+{
+    V4 = 4,
+    V5 = 5,
+    V6 = 6,
+};
+
+DECLARE_SETTING_ENUM(MergeTreeStatisticsSerializationVersion)
+
 /// NOTE: Part level min-max index depends on strict columns order.
 ///       That means if you want to add new columns segment to index - it will not be materialized until
 ///       previous segment will be materialized in all data parts via mutation or merge.

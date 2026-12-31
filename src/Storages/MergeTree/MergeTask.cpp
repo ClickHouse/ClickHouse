@@ -56,6 +56,7 @@
 #include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/RowsSourcesTemporaryFile.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
@@ -1195,7 +1196,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         if (!exclude_columns_string.empty())
             exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_ctx->context->getSettingsRef());
 
-        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns(), exclude_column_names);
+        global_ctx->gathered_data.statistics = ColumnsStatistics(
+            global_ctx->metadata_snapshot->getColumns(), getStatisticsFileVersion(*merge_tree_settings), exclude_column_names);
     }
 
     if (global_ctx->rows_reduction != RowsReduction::None)
@@ -1254,6 +1256,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
                 if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
                     || (column_stats->hasSum() && !it->second->hasSum())
+                    || !column_stats->canMergeNestedStatistics(*it->second)
                     || columns_with_replaced_data.contains(column_name)
                     || part_alter_conversions->isColumnDropped(column_name, share_nested))
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());

@@ -1430,7 +1430,16 @@ public:
     /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
     void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
 
-    std::pair<String, bool> getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
+    struct ImplicitStatistics
+    {
+        /// The value of `auto_statistics_types`.
+        String types;
+        /// The version of the statistics files, which decides the implicit statistics of `Dynamic` columns.
+        StatisticsFileVersion version;
+        /// Whether the implicit statistics may differ from those of `old_settings`.
+        bool changed;
+    };
+    ImplicitStatistics getNewImplicitStatisticsTypes(const StorageInMemoryMetadata & new_metadata, const MergeTreeSettings & old_settings) const;
     static void verifySortingKey(const KeyDescription & sorting_key);
 
     /// True iff the resolved sorting key (column list or data types) differs between two metadata snapshots.
