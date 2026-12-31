@@ -39,7 +39,7 @@ OutputBlockColumns prepareOutputBlockColumns(
             /// The ColumnAggregateFunction column captures the shared ownership of the arena with the aggregate function states.
             ColumnAggregateFunction & column_aggregate_func = assert_cast<ColumnAggregateFunction &>(*aggregate_columns[i]);
 
-            for (auto & pool : aggregates_pools)
+            for (const auto & pool : aggregates_pools)
                 column_aggregate_func.addArena(pool);
 
             aggregate_columns_data[i] = &column_aggregate_func.getData();
@@ -56,7 +56,7 @@ OutputBlockColumns prepareOutputBlockColumns(
                 {
                     /// The ColumnAggregateFunction column captures the shared ownership of the arena with aggregate function states.
                     if (auto * column_aggregate_func = typeid_cast<ColumnAggregateFunction *>(&subcolumn))
-                        for (auto & pool : aggregates_pools)
+                        for (const auto & pool : aggregates_pools)
                             column_aggregate_func->addArena(pool);
                 };
 
