@@ -158,7 +158,7 @@ ENGINE = Iceberg('s3://<path>);
 
 ## Catalog-managed Delta tables {#catalog-managed-delta-tables}
 
-Unity Catalog managed tables can use catalog commits (the `catalogManaged` Delta table feature). The catalog ratifies their newest commits before they are published to `_delta_log`. A `DataLakeCatalog` database with `catalog_type = 'unity'` reads such a table up to the latest version the catalog reports, including commits that are not published yet, and takes its schema from those commits. This costs one request to the catalog each time a query looks up such a table, so all reads of the table in the query see the same version.
+Unity Catalog managed tables can use catalog commits (the `catalogManaged` Delta table feature). The catalog ratifies their newest commits before they are published to `_delta_log`. A `DataLakeCatalog` database with `catalog_type = 'unity'` reads such a table up to the latest version the catalog reports, including commits that are not published yet, and takes its schema from those commits. This costs one request to the catalog each time a query looks up such a table. Without parallel replicas, all reads of the table in the query see the same version. With parallel replicas, each replica looks up the table again and can read a later version.
 
 Writing to a catalog-managed table and reading its change data feed are not supported. Reading one by its path, with the `DeltaLake` table engine or the `deltaLake` table function, throws an exception, because without the catalog the newest commits are not visible.
 
