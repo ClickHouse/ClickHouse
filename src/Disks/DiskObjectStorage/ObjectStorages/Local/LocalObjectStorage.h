@@ -20,7 +20,7 @@ namespace DB
 struct LocalObjectStorageSettings
 {
     LocalObjectStorageSettings(String disk_name_, String key_prefix_, bool read_only_)
-        : disk_name(disk_name_), key_prefix(key_prefix_), read_only(read_only_)
+        : disk_name(std::move(disk_name_)), key_prefix(std::move(key_prefix_)), read_only(read_only_)
     {
     }
 
@@ -44,6 +44,8 @@ public:
     std::string getCommonKeyPrefix() const override { return settings.key_prefix; }
 
     std::string getDescription() const override { return description; }
+
+    std::string getDataLocation() const override { return "/"; }
 
     bool isReadOnly() const override { return settings.read_only; }
 

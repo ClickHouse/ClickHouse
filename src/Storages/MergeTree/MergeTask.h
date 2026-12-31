@@ -25,7 +25,7 @@
 #include <Storages/MergeTree/IExecutableTask.h>
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
 #include <Storages/MergeTree/MergeCheckpoint.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 #include <Storages/MergeTree/MergedBlockOutputStream.h>
 #include <Storages/MergeTree/MergedColumnOnlyOutputStream.h>
 #include <Storages/MergeTree/MergeProgress.h>

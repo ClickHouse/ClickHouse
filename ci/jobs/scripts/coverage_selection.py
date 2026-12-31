@@ -1,6 +1,7 @@
 """Coverage contract, query construction and scoring of the targeted test selection."""
 
 import json
+import statistics
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -591,7 +592,13 @@ def rank_candidates(
 
 
 def protect_selection(
-    changed, failed, candidates, normalize, config=SELECTION_CONFIG, master_uncovered=()
+    changed,
+    failed,
+    candidates,
+    normalize,
+    config=SELECTION_CONFIG,
+    master_uncovered=(),
+    durations=None,
 ):
     records = {}
     for source, tests in (
@@ -614,18 +621,49 @@ def protect_selection(
                 }
     mandatory_count = len(records)
     rejected = []
-    for candidate in candidates:
-        name = normalize(candidate["test"])
-        if name in records:
-            records[name]["sources"].append("primary_coverage")
-            records[name]["score"] = candidate["score"]
-            records[name]["features"] = candidate["features"]
-        elif len(records) < config.max_selected_tests_temporary:
-            records[name] = {**candidate, "test": name, "sources": ["primary_coverage"]}
-        else:
-            rejected.append(
-                {**candidate, "test": name, "admission_reason": "temporary_ceiling"}
-            )
+    budget_ms = config.coverage_time_budget_ms
+    if budget_ms:
+        if durations is None:
+            raise ValueError("coverage_time_budget_ms is set, but no test durations are given")
+        # A test without a measured duration counts as the median one.
+        default_ms = statistics.median(durations.values())
+        pool = []
+        for candidate in candidates:
+            name = normalize(candidate["test"])
+            if name in records:
+                records[name]["sources"].append("primary_coverage")
+                records[name]["score"] = candidate["score"]
+                records[name]["features"] = candidate["features"]
+            else:
+                pool.append((name, candidate, durations.get(name, default_ms)))
+        # The sort is stable: candidates of equal score per millisecond keep their rank order.
+        pool.sort(key=lambda entry: -entry[1]["score"] / entry[2])
+        used_ms = 0
+        for name, candidate, duration_ms in pool:
+            if used_ms + duration_ms <= budget_ms:
+                used_ms += duration_ms
+                records[name] = {**candidate, "test": name, "sources": ["primary_coverage"]}
+            else:
+                rejected.append(
+                    {**candidate, "test": name, "admission_reason": "time_budget"}
+                )
+        mandatory_overflow = 0
+    else:
+        for candidate in candidates:
+            name = normalize(candidate["test"])
+            if name in records:
+                records[name]["sources"].append("primary_coverage")
+                records[name]["score"] = candidate["score"]
+                records[name]["features"] = candidate["features"]
+            elif len(records) < config.max_selected_tests_temporary:
+                records[name] = {**candidate, "test": name, "sources": ["primary_coverage"]}
+            else:
+                rejected.append(
+                    {**candidate, "test": name, "admission_reason": "temporary_ceiling"}
+                )
+        mandatory_overflow = max(
+            0, mandatory_count - config.max_selected_tests_temporary
+        )
     selected = list(records.values())
     for rank, record in enumerate(selected, 1):
         record["rank"] = rank
@@ -634,8 +672,6 @@ def protect_selection(
         "rejected": rejected,
         "selected_count": len(selected),
         "mandatory_count": mandatory_count,
-        "mandatory_overflow": max(
-            0, mandatory_count - config.max_selected_tests_temporary
-        ),
+        "mandatory_overflow": mandatory_overflow,
         "ceiling_truncated": bool(rejected),
     }

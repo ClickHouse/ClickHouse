@@ -1,7 +1,5 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include "config.h"
 
-#if USE_SSL
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/HTTPConnectionPool.h>
@@ -267,7 +265,7 @@ void Client::refreshCertificatesTask(const Poco::Util::AbstractConfiguration & c
                 return;
             }
 
-            auto order_callback = [&](std::string token)
+            auto order_callback = [&](const std::string & token)
             {
                 auto path = zkutil::joinZooKeeperPath(zookeeper_path, acme_hostname, "challenges", token);
 
@@ -486,8 +484,9 @@ std::string Client::requestChallenge(const std::string & uri)
         LOG_WARNING(log, "Got ACME challenge request, but private key is not yet initialized");
         sleepForSeconds(1);
 
-        if (retry_budget-- == 0)
+        if (retry_budget == 0)
             break;
+        --retry_budget;
     }
 
     if (!keys_initialized)
@@ -543,4 +542,3 @@ std::string Client::requestChallenge(const std::string & uri)
 
 }
 }
-#endif

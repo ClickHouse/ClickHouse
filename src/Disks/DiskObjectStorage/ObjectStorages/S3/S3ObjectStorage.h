@@ -42,7 +42,7 @@ private:
         bool for_disk_s3_ = true,
         const S3CredentialsRefreshCallback & credentials_refresh_callback_ = {},
         bool client_restricts_server_credentials_ = true)
-        : uri(uri_)
+        : uri(std::move(uri_))
         , disk_name(disk_name_)
         , client(std::move(client_))
         , client_restricts_server_credentials(client_restricts_server_credentials_)
@@ -69,6 +69,8 @@ public:
     std::string getCommonKeyPrefix() const override { return uri.key; }
 
     std::string getDescription() const override { return uri.endpoint; }
+
+    std::string getDataLocation() const override { return uri.endpoint; }
 
     ObjectStorageType getType() const override { return ObjectStorageType::S3; }
 

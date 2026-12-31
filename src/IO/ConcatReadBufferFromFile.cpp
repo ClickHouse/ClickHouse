@@ -93,7 +93,8 @@ bool ConcatReadBufferFromFile::nextImpl()
         buffers[current].in->position() = pos;
         while ((current < buffers.size()) && buffers[current].in->eof())
         {
-            current_start_pos += buffers[current++].size;
+            current_start_pos += buffers[current].size;
+            ++current;
             if (current < buffers.size())
                 buffers[current].in->seek(0, SEEK_SET);
         }
@@ -154,10 +155,16 @@ off_t ConcatReadBufferFromFile::seek(off_t off, int whence)
     }
 
     while (new_position < static_cast<off_t>(current_start_pos))
-        current_start_pos -= buffers[--current].size;
+    {
+        --current;
+        current_start_pos -= buffers[current].size;
+    }
 
     while (new_position >= static_cast<off_t>(current_start_pos + buffers[current].size))
-        current_start_pos += buffers[current++].size;
+    {
+        current_start_pos += buffers[current].size;
+        ++current;
+    }
 
     buffers[current].in->seek(new_position - current_start_pos, SEEK_SET);
     setWorkingBufferFromCurrent();

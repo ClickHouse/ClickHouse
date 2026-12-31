@@ -231,6 +231,13 @@ target_compile_definitions(_jemalloc PRIVATE -DJEMALLOC_NO_PRIVATE_NAMESPACE)
 # Do not rename je_malloc to malloc (and friends)
 target_compile_definitions(_jemalloc INTERFACE -DJEMALLOC_NO_RENAME)
 
+if (OS_FREEBSD)
+    # libthr calls these two functions around `fork` (see `JEMALLOC_MUTEX_INIT_CB`), so that the child does not
+    # inherit a mutex locked by a thread that exists only in the parent. Nothing else refers to them, and that is
+    # not enough for the linker to pull `jemalloc_fork.c` from the static library: libthr would call those of libc.
+    target_link_options(_jemalloc INTERFACE "LINKER:--undefined=_malloc_prefork" "LINKER:--undefined=_malloc_postfork")
+endif ()
+
 # Because our coverage callbacks call malloc, and recursive call of malloc could not work.
 target_compile_options(_jemalloc PRIVATE ${WITHOUT_COVERAGE_FLAGS_LIST})
 
