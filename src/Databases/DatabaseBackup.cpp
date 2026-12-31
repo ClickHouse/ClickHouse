@@ -29,6 +29,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 
@@ -278,6 +279,16 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
 
     auto storage_policy_name = buildStoragePolicyName(local_database_name, config);
     settings->changes.setSetting("storage_policy", Field(storage_policy_name));
+
+    if (storage->ttl_table)
+    {
+        for (const auto & child : storage->ttl_table->children)
+        {
+            auto & ttl = child->as<ASTTTLElement &>();
+            if (ttl.mode == TTLMode::MOVE)
+                ttl.if_exists = true;
+        }
+    }
 }
 
 }
