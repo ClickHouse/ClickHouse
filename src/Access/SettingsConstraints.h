@@ -88,6 +88,8 @@ public:
     [[nodiscard]] bool empty() const { return constraints.empty(); }
 
     void set(const String & full_name, const Field & min_value, const Field & max_value, const VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability writability);
+    [[nodiscard]] bool has(std::string_view full_name) const;
+    void erase(std::string_view full_name);
     void get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
     void get(const MergeTreeSettings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
 

@@ -35,8 +35,10 @@ NodeRef appendCraftedEntry(BlockPtr & block, NodeAction action, uint32_t path_su
 {
     char entry[64] = {};
     char * p = entry;
-    *p++ = static_cast<char>(static_cast<uint8_t>(action));
-    char * varints_size_byte = p++;
+    *p = static_cast<char>(static_cast<uint8_t>(action));
+    ++p;
+    char * varints_size_byte = p;
+    ++p;
 
     char * varints_begin = p;
     DB::GroupVarint4x32::encode(p, path_suffix_size, 0, 0, 0);

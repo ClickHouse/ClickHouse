@@ -154,7 +154,9 @@ static inline void writeProbablyQuotedStringImpl(std::string_view s, WriteBuffer
         /// `interval AS DAY` parses as INTERVAL literal
         && !isCaseInsensitiveEqual(s, "interval")
         /// `EXCEPT strict` parses as EXCEPT STRICT modifier
-        && !isCaseInsensitiveEqual(s, "strict"))
+        && !isCaseInsensitiveEqual(s, "strict")
+        /// `SYSTEM FLUSH LOGS on` parses as the start of `ON CLUSTER`
+        && !isCaseInsensitiveEqual(s, "on"))
     {
         writeString(s, buf);
     }
@@ -299,7 +301,8 @@ NO_INLINE size_t writeFloatTextFastPathFloat32Rounded(Float32 f32, int16_t exp, 
     char * start = buffer;
     if (raw < 0)
     {
-        *buffer++ = '-';
+        *buffer = '-';
+        ++buffer;
         raw = -raw;
     }
     UInt32 v = static_cast<UInt32>(raw);
@@ -346,7 +349,8 @@ NO_INLINE size_t writeFloatTextFastPathFloat64Rounded(Float64 f64, int16_t exp, 
     char * start = buffer;
     if (raw < 0)
     {
-        *buffer++ = '-';
+        *buffer = '-';
+        ++buffer;
         raw = -raw;
     }
     UInt64 v = static_cast<UInt64>(raw);

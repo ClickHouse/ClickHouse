@@ -148,7 +148,7 @@ private:
     void scheduleStreamingTasksImpl() override;
 
     size_t read_attempts = 0;
-    mutable bool drop_table = false;
+    mutable std::atomic<bool> drop_table = false;
 
     RabbitMQConsumerPtr createConsumer();
     std::atomic<bool> initialized = false;
@@ -181,7 +181,7 @@ private:
     bool streamToViews(UInt64 cycle_epoch, bool wait_on_worker);
     bool hasDependencies(const StorageID & table_id);
 
-    static VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode);
+    static VirtualColumnsDescription createVirtuals(StreamingHandleErrorMode handle_error_mode, const ColumnsDescription & columns);
 
     static String getRandomName()
     {

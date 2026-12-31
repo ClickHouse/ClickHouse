@@ -22,7 +22,8 @@ ActionsDAG addMissingDefaults(
     const ColumnsDescription & columns,
     ContextPtr context,
     bool null_as_default,
-    bool share_nested_offsets)
+    bool share_nested_offsets,
+    bool nested_sizes_from_defaults)
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
     auto & index = actions.getOutputs();
@@ -54,6 +55,11 @@ ActionsDAG addMissingDefaults(
 
     FunctionOverloadResolverPtr func_builder_replicate = FunctionFactory::instance().get("replicate", context);
 
+    /// For each nested structure, the member with a default whose sizes its members without a default take.
+    NameToNameMap nested_sizes_sources;
+    if (share_nested_offsets && nested_sizes_from_defaults)
+        nested_sizes_sources = getNestedSizesSources(header, required_columns, columns, null_as_default);
+
     /// We take given columns from the input block and missed columns without default value
     /// (default and materialized will be computed later).
     for (const auto & column : required_columns)
@@ -79,6 +85,10 @@ ActionsDAG addMissingDefaults(
             continue;
         }
 
+        /// Computed later from the sizes of a member of the same nested structure that has a default expression.
+        if (array_type && offsets_name != column.name && columns.has(column.name) && nested_sizes_sources.contains(offsets_name))
+            continue;
+
         /** It is necessary to turn a constant column into a full column, since in part of blocks (from other parts),
         *  it can be full (or the interpreter may decide that it is constant everywhere).
         */
@@ -88,7 +98,7 @@ ActionsDAG addMissingDefaults(
     }
 
     /// Computes explicitly specified values by default and materialized columns.
-    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default))
+    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default, nested_sizes_sources))
     {
         /// An expression may read a subcolumn of a column that has just been filled with the default value of its type
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that column here: the caller has

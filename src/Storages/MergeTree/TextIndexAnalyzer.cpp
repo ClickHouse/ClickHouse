@@ -1,7 +1,9 @@
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
+#include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Columns/ColumnString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <cmath>
@@ -50,6 +52,17 @@ std::optional<RowsRange> TextIndexAnalyzer::ReadableRows::clipRowsRange(const Ro
     }
 
     return clipped;
+}
+
+size_t TextIndexAnalyzer::ReadableRows::countRowsInRange(const RowsRange & rows_range) const
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+    {
+        if (auto intersection = range.intersectWith(rows_range))
+            num_rows += intersection->end - intersection->begin + 1;
+    }
+    return num_rows;
 }
 
 PostingList TextIndexAnalyzer::ReadableRows::clipPostings(const PostingList & postings)
@@ -342,6 +355,69 @@ void TextIndexAnalyzer::addPostings(std::string_view token, const PostingList & 
     });
 }
 
+std::optional<PostingsBlockFilter> TextIndexAnalyzer::getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const
+{
+    auto it = queries_by_token.find(token);
+    if (it == queries_by_token.end())
+        return std::nullopt;
+
+    /// The rows of a block outside the folded postings of an `All` query are dropped by the intersection,
+    /// so the block can be skipped if every query that takes the postings (see `processTokenOperation`) is such a query.
+    VectorWithMemoryTracking<const PostingList *> folded_postings;
+    UInt64 num_folded_rows = 0;
+    for (const auto & query_hash : it->second)
+    {
+        const auto & query_builder = query_builders.at(query_hash);
+        if (query_builder.is_failed || query_builder.is_bypassed)
+            continue;
+
+        auto search_mode = query_builder.query->getSearchMode();
+        bool need_all_tokens = search_mode == TextSearchMode::All || search_mode == TextSearchMode::Phrase;
+
+        if (!need_all_tokens || !query_builder.postings)
+        {
+            folded_postings.clear();
+            break;
+        }
+
+        folded_postings.push_back(&*query_builder.postings);
+        num_folded_rows += query_builder.postings->cardinality();
+    }
+
+    /// Decoding a part of the list pays off only if it skips at least half of the blocks: a token read again
+    /// is decoded in whole from the cached segment (see `MergeTreeIndexGranuleText::readPostingsForAnalysis`).
+    const UInt64 num_blocks = (token_info.cardinality + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
+
+    /// The folded postings are clipped to the readable rows already. A folded row selects at most one block.
+    if (!folded_postings.empty() && num_folded_rows * 2 <= num_blocks)
+    {
+        PostingList united_postings;
+        const PostingList * rows_postings = folded_postings.front();
+        if (folded_postings.size() > 1)
+        {
+            for (const auto * postings : folded_postings)
+                united_postings |= *postings;
+            rows_postings = &united_postings;
+        }
+
+        PaddedPODArray<UInt32> rows(rows_postings->cardinality());
+        rows_postings->toUint32Array(rows.data());
+        return PostingsBlockFilter({}, std::move(rows));
+    }
+
+    if (readable_rows)
+    {
+        chassert(!token_info.ranges.empty());
+        RowsRange token_rows_range(token_info.ranges.front().begin, token_info.ranges.back().end);
+
+        /// The share of the readable rows estimates the share of the blocks to decode.
+        if (readable_rows->countRowsInRange(token_rows_range) * 2 <= token_rows_range.end - token_rows_range.begin + 1)
+            return PostingsBlockFilter(readable_rows->getRanges(), std::nullopt);
+    }
+
+    return std::nullopt;
+}
+
 void TextIndexAnalyzer::setReadableRows(std::vector<RowsRange> readable_ranges)
 {
     readable_rows.reset();
@@ -625,6 +701,52 @@ void TextIndexAnalyzer::detachQueryFromTokens(const UInt128 & query_hash, const 
     /// Also detach already-discovered dynamic pattern tokens (not in `query->getTokens`).
     for (const auto & [query_token, _] : query_builder.tokens)
         queries_by_token[query_token].erase(query_hash);
+}
+
+TextIndexColumnSource TextIndexAnalyzer::getColumnSource(const TextSearchQuery & query, size_t num_rows_in_part, double hint_max_selectivity) const
+{
+    if (query.getTokens().empty() && query.getPatterns().empty())
+    {
+        /// Token and phrase searches with no search tokens never match (row-level returns 0, e.g. when a
+        /// postprocessor maps every needle token to empty). Encode this as an explicit no-match so direct
+        /// read agrees with the row-scan path; otherwise an always-true virtual column would wrongly keep
+        /// all rows once granule pruning cannot mask it (e.g. under OR).
+        if (query.getFunctionName() == "hasAnyTokens" || query.getFunctionName() == "hasAllTokens"
+            || query.getSearchMode() == TextSearchMode::Phrase)
+            return TextIndexColumnSource::AlwaysFalse;
+
+        /// Always return true for empty needles.
+        return TextIndexColumnSource::AlwaysTrue;
+    }
+
+    const auto & query_builder = getQueryBuilder(query);
+
+    /// Query is definitely false (e.g. a required token in All mode is missing).
+    if (query_builder.is_failed)
+        return TextIndexColumnSource::AlwaysFalse;
+
+    if (query_builder.is_bypassed)
+        return query.getDirectReadMode() == TextIndexDirectReadMode::Hint ? TextIndexColumnSource::AlwaysTrue : TextIndexColumnSource::Predicate;
+
+    if (query.getSearchMode() != TextSearchMode::Phrase || query.getDirectReadMode() != TextIndexDirectReadMode::Exact || num_rows_in_part == 0)
+        return TextIndexColumnSource::Postings;
+
+    /// Reading large position lists for common phrases is slower than evaluating `hasPhrase` on the column.
+    /// Estimate the phrase cardinality as the intersection of its tokens, taken as independent.
+    /// Cardinalities (granule) and `num_rows_in_part` (part) share scale - a text index has whole-part granularity.
+    double log_cardinality = 0.0;
+    for (const auto & token : query.getTokens())
+    {
+        auto it = all_token_infos.find(token);
+        if (it == all_token_infos.end())
+            return TextIndexColumnSource::Postings;
+        log_cardinality += std::log(static_cast<double>(it->second->cardinality));
+    }
+
+    log_cardinality -= static_cast<double>(query.getTokens().size() - 1) * std::log(static_cast<double>(num_rows_in_part));
+    return std::exp(log_cardinality) > static_cast<double>(num_rows_in_part) * hint_max_selectivity
+        ? TextIndexColumnSource::Predicate
+        : TextIndexColumnSource::Postings;
 }
 
 void TextIndexAnalyzer::markAllQueriesFailed()

@@ -15,10 +15,10 @@ namespace DB
 
 class ColumnLowCardinality;
 
-/// Positions of the non-constant `DISTINCT` key columns in the header (all columns when `columns` is
-/// empty). Shared by the `DISTINCT` transforms and `DistinctStep`, which must agree on what the key columns
+/// The non-constant columns of the `DISTINCT` key `columns`, which are positions in the header (all columns when
+/// `columns` is empty). Shared by the `DISTINCT` transforms and `DistinctStep`, which must agree on what the key columns
 /// are.
-ColumnNumbers calculateDistinctKeyColumnsPositions(const Block & header, const Names & columns);
+ColumnNumbers calculateDistinctKeyColumnsPositions(const Block & header, const ColumnNumbers & columns);
 
 /// The `LowCardinality` optimization in `DISTINCT` tracks seen dictionary indices in a bitmap and skips
 /// hash table insertions for rows whose index was already seen. This helps when many rows share few
@@ -106,7 +106,7 @@ public:
     /// `DISTINCT` treats `NULL` as a value. Remaining keys use the nested, non-nullable columns.
     DistinctSetFilter(
         const Block & header,
-        const Names & columns,
+        const ColumnNumbers & columns,
         const SizeLimits & set_size_limits_,
         bool skip_null_keys_ = false);
 

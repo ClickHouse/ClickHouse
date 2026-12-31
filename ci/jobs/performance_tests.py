@@ -236,6 +236,8 @@ FALLBACK_SHARED_MIN_FRACTION = 0.8
 FALLBACK_SHARED_DAYS = 7
 # A PR fails when a query of a test it adds or changes has at least this many runs on the
 # tested server and corr(run number, time) and time(last run) / time(first run) above these.
+# If the PR changes only files under tests/ and the reference is a build made like its own, the reference server's
+# runs must also have one of the two above these.
 RUN_TREND_MIN_RUNS = 5
 RUN_TREND_MIN_CORR = 0.8
 RUN_TREND_MIN_GROWTH = 1.2
@@ -2175,7 +2177,7 @@ class PerfDashboardUnavailable(PerfDashboardError):
 
 
 # Measured backend-outage signatures in the dashboard's application errors.
-DASHBOARD_OUTAGE_SIGNATURES = ("connect: connection refused", "context canceled", "Unknown table expression identifier")
+DASHBOARD_OUTAGE_SIGNATURES = ("connect: connection refused", "context canceled", "Unknown table expression identifier", ": EOF")
 
 
 def dashboard_did_not_answer(status, body):
@@ -2786,6 +2788,19 @@ def _parse_query_run(fields):
     return (int(fields[1]), int(fields[3]), int(run.group(1)), float(fields[4])) if run else None
 
 
+def _reference_rises(reference):
+    """Whether `(run, time)` pairs of the reference server have corr(run, time) or time(last run) / time(first run)
+    above the run-trend bounds. True without enough runs to judge (the reference server did not run the query)."""
+    if len(reference) < RUN_TREND_MIN_RUNS:
+        return True
+    runs, times = zip(*sorted(reference))
+    if len(set(runs)) == 1 or len(set(times)) == 1:
+        return False
+    return statistics.correlation(runs, times) > RUN_TREND_MIN_CORR or (
+        times[0] > 0 and times[-1] / times[0] > RUN_TREND_MIN_GROWTH
+    )
+
+
 def read_query_runs(query_runs_path, test_names):
     """The runs of the queries of `test_names` in compare.sh's `test, query_index, query_id, version, time` rows, as
     {(test, query_index): ([(run, time)] of the reference server, [(run, time)] of the tested one)}.
@@ -2845,6 +2860,7 @@ def find_run_trends(series, read_only):
                     "growth": growth,
                     "tested": times,
                     "reference": [t for _, t in sorted(reference)],
+                    "reference_rises": _reference_rises(reference),
                 }
             )
     return trends
@@ -2925,6 +2941,9 @@ def changed_tests_gate(info, test_files, workdir, same_build):
             trends = find_run_trends(query_runs, read_only)
             # A PR that changes only tests, compared with a build made like its own, runs the same code on both servers.
             tests_only = same_build and all(f.removeprefix("./").startswith("tests/") for f in changed_files)
+            # Then a rise on the tested server alone is its own drift.
+            if tests_only:
+                trends = [t for t in trends if t["reference_rises"]]
             unstable = find_unstable_queries(
                 workdir, query_runs, names, tests_only, {(t["test"], t["query_index"]) for t in trends}
             )
@@ -3390,6 +3409,20 @@ def rebuild_table(port, source, destination):
         Shell.check(f'{client} --query "DROP TABLE {source} SYNC"', strict=True, verbose=True)
 
 
+def rewrite_table(port, table):
+    # Same purpose as rebuild_table, in one pass over the data. Only for a table attached as a single part
+    # with stored counts of default values: REWRITE PARTS chooses the serialization of each column from
+    # these counts, and keeps the number of parts, the part type and the mark format.
+    client = _perf_client(port)
+    if Shell.get_output(f'{client} --query "EXISTS TABLE {table}"').strip() != "1":
+        raise RuntimeError(f"rewrite_table: {table} is not attached")
+    # See rebuild_table for both settings.
+    Shell.check(f'{client} --query "ALTER TABLE {table} MODIFY SETTING use_const_adaptive_granularity = 1, old_parts_lifetime = 0"', strict=True, verbose=True)
+    Shell.check(f'{client} --query "ALTER TABLE {table} REWRITE PARTS SETTINGS mutations_sync = 1"', strict=True, verbose=True)
+    remove_outdated_parts(client, table)
+    Shell.check(f'{client} --query "ALTER TABLE {table} RESET SETTING use_const_adaptive_granularity, old_parts_lifetime"', strict=True, verbose=True)
+
+
 def rebuild_database(port, database):
     # Rebuild every table of the database in place. Each table ends as one part.
     client = _perf_client(port)
@@ -3495,9 +3528,8 @@ def attach_datasets(port, server_db):
 
 
 def populate_data(port):
-    # Rebuild the datasets on one server, sequentially. The three hits inserts
-    # share the per-user memory limit (~28GiB) and hits_100m_single alone uses
-    # ~21GiB, so running them in parallel is killed by the OvercommitTracker.
+    # Rebuild the datasets on one server, sequentially: the inserts share the
+    # per-user memory limit (~28GiB).
     # A dedicated marker table is created only after all tables are
     # rebuilt: it is the "done" signal for the re-entrant restart() skip. Table
     # existence cannot serve as the marker, because the in-place *_single tables
@@ -3509,8 +3541,9 @@ def populate_data(port):
     Shell.check(f'{client} --query "CREATE DATABASE IF NOT EXISTS test"', strict=True, verbose=True)
     # The hits, tpch and tpcds datasets are rebuilt.
     # The values dataset keeps its tarball parts.
-    rebuild_table(port, "default.hits_10m_single", "default.hits_10m_single")
-    rebuild_table(port, "default.hits_100m_single", "default.hits_100m_single")
+    rewrite_table(port, "default.hits_10m_single")
+    rewrite_table(port, "default.hits_100m_single")
+    # The parts of hits_v1 have no stored counts of default values.
     rebuild_table(port, "datasets.hits_v1", "test.hits")
     rebuild_database(port, "tpch10")
     rebuild_database(port, "tpcds")
@@ -3846,6 +3879,9 @@ def main():
             # irrelevant to query performance.
             f"sed -i '/<log_readahead_commit_window_bytes>/d' {perf_right_config}/config.d/keeper_port.xml",
             f"sed -i '/<changelog_prefill_next_file>/d' {perf_right_config}/config.d/keeper_port.xml",
+            # The same for a feature flag of Keeper that the reference binary does not know:
+            # it refuses to start with `Invalid feature flag defined in config for Keeper`.
+            f"sed -i '/<increment>/d' {perf_right_config}/config.d/keeper_port.xml",
             f"chmod +x {ch_path}/clickhouse",
             # The reference build (left) is downloaded as a bare `clickhouse`
             # binary, but the patched build (right) was only symlinked under its
@@ -4042,7 +4078,7 @@ def main():
             f"cp -rv {perf_right_config} {perf_left}/",
             # Make copies of the original db for both servers. Use hardlinks instead
             # of copying to save space. The datasets are attached as-is; each
-            # server re-inserts them into its final tables on startup (see
+            # server rewrites or re-inserts them on startup (see
             # populate_data), so the parts are written by that server's own
             # binary and settings instead of the frozen tarball format.
             f"rm -rf {perf_left}/db {perf_right}/db",
