@@ -267,8 +267,7 @@ private:
     }
 };
 
-/// Not inlined, to keep its variables out of the frame of `ParserDataType::parseImpl`, which is recursive and runs on
-/// the small stack of a coroutine when a type is read from a remote server.
+/// Not inlined, to keep its variables out of the frame of `ParserDataType::parseImpl`, which can recurse on a small coroutine stack.
 NO_INLINE bool parseTypeName(IParser::Pos & pos, String & type_name, String & type_name_upper, Expected & expected)
 {
     ParserIdentifier name_parser;
