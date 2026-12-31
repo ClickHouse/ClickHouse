@@ -142,6 +142,9 @@ public:
     bool startUsing(const ConfigCreator & config_creator);
     void stopUsing();
     bool isInUse() const { return in_use; }
+
+    /// Shown in `system.kafka_consumers`. Thread-safe.
+    void setExceptionInfo(const std::string & text) { kafka_consumer->setExceptionInfo(text, /* with_stacktrace = */ false); }
     UInt64 getLastUsedUsec() const { return last_used_usec; }
     bool hasConsumer() const { return kafka_consumer->hasConsumer(); }
 

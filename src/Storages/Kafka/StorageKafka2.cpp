@@ -1397,6 +1397,12 @@ void StorageKafka2::threadFunc(size_t idx)
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
+
+        /// Show the error of streaming, e.g. of parsing a message or of a materialized view, in `system.kafka_consumers`.
+        const auto exception_str = getCurrentExceptionMessage(/* with_stacktrace = */ true);
+        std::lock_guard lock(consumers_mutex);
+        if (idx < consumers.size() && consumers[idx])
+            consumers[idx]->setExceptionInfo(exception_str);
     }
 
     if (incremented_mv_streamers)
