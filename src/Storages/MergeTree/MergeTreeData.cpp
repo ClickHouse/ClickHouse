@@ -7905,32 +7905,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     if (is_initial_alter && std::ranges::any_of(commands, is_clear_column_command))
     {
-        const auto & new_columns = new_metadata.getColumns();
         const NameSet key_columns = getKeyStorageColumns(new_metadata);
-        MaterializedColumnDependencies materialized_dependencies(new_columns, local_context);
+        MaterializedColumnDependencies materialized_dependencies(new_metadata.getColumns(), local_context);
 
         for (const AlterCommand & command : commands)
         {
             if (!is_clear_column_command(command))
                 continue;
 
-            NameSet cleared_columns;
-            if (new_columns.has(command.column_name))
-            {
-                cleared_columns.insert(command.column_name);
-            }
-            else
-            {
-                /// The members of a Nested group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
-                const String prefix = command.column_name + ".";
-                for (const auto & column : new_columns.getAllPhysical())
-                    if (column.name.starts_with(prefix))
-                        cleared_columns.insert(column.name);
-            }
-
             for (const auto & key_column : key_columns)
             {
-                if (!materialized_dependencies.findColumnsToRecalculate(key_column, cleared_columns).empty())
+                if (!materialized_dependencies.findColumnsToRecalculate(key_column, {command.column_name}).empty())
                     throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                         "Cleared column {} affects MATERIALIZED column {}, which is a key column. Cannot CLEAR it",
                         backQuoteIfNeed(command.column_name), backQuoteIfNeed(key_column));

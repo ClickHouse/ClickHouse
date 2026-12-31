@@ -22,6 +22,26 @@ CREATE TABLE t (`n.a` UInt8, gap UInt8, `n.sign` Int8) ENGINE = CollapsingMergeT
 ALTER TABLE t MODIFY COLUMN `n.sign` Int8 AFTER `n.a`, DROP COLUMN n; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 DROP TABLE t;
 
+-- One Wide and one Compact part.
+SELECT 'a MATERIALIZED key reads a member';
+CREATE TABLE t (id UInt8, y Int32, `n.a` Array(Int32), mx Int32 MATERIALIZED arraySum(`n.b`) + y, `n.b` Array(Int32)) ENGINE = MergeTree ORDER BY mx
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t;
+INSERT INTO t (id, y, `n.a`, `n.b`) VALUES (1, 1, [7], [100]), (2, 50, [7], [1]), (3, 60, [7], [2]), (4, 3, [7], [200]);
+ALTER TABLE t MODIFY SETTING min_bytes_for_wide_part = 1000000000;
+INSERT INTO t (id, y, `n.a`, `n.b`) VALUES (5, 1, [7], [100]), (6, 50, [7], [1]), (7, 60, [7], [2]), (8, 3, [7], [200]);
+SELECT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active ORDER BY name;
+SYSTEM START MERGES t;
+ALTER TABLE t CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t CLEAR COLUMN n IN PARTITION tuple(); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t RENAME COLUMN `n.b` TO `n.c`, CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't';
+SELECT *, mx FROM t ORDER BY id;
+ALTER TABLE t MODIFY COLUMN mx Int32 DEFAULT 0;
+ALTER TABLE t CLEAR COLUMN n;
+SELECT * FROM t ORDER BY id;
+DROP TABLE t;
+
 SELECT 'views';
 CREATE TABLE t (`n.b` Array(UInt8), x UInt8, `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY x;
 CREATE MATERIALIZED VIEW v ENGINE = Null AS SELECT `n.a` FROM t;
