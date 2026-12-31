@@ -123,8 +123,10 @@ master_artifacts = [
 workflow = Workflow.Config(
     name="MasterCI",
     event=Workflow.Event.PUSH,
-    branches=[BASE_BRANCH],
-    engine=Workflow.Engine.GH_ACTIONS,
+    # The second branch is a throwaway test branch so the native-engine run can be
+    # exercised off master; remove it once the switch is validated.
+    branches=[BASE_BRANCH, "worktree-ci-master-native-engine"],
+    engine=Workflow.Engine.PRAKTIKA,
     jobs=[
         *master_build_jobs,
         JobConfigs.docker_server,
