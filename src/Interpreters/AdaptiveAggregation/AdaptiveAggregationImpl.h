@@ -28,9 +28,11 @@
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowArguments.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
+#include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKAvg.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKNullKey.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKThreshold.h>
+#include <Interpreters/AdaptiveAggregation/TopK/BucketTopK.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 namespace DB
@@ -210,12 +212,12 @@ struct AdaptiveAggregationSession
         AdaptivePartitionLayout layout_,
         const TemporaryDataOnDiskScopePtr & tmp_data,
         size_t max_bytes_before_external_group_by,
-        std::unique_ptr<AdaptiveTopKPruning> top_k_pruning_,
+        const BucketTopK & top_k,
         bool starts_thawed_)
         : producers(producers_)
         , layout(layout_)
         , starts_thawed(starts_thawed_)
-        , top_k_pruning(std::move(top_k_pruning_))
+        , top_k_pruning(top_k.prunes() ? std::make_unique<AdaptiveTopKPruning>(top_k.bound()) : nullptr)
         , spill_streams(layout_.numPartitions(), tmp_data, max_bytes_before_external_group_by)
     {
     }
@@ -249,13 +251,26 @@ struct AdaptiveAggregationSession
     const bool starts_thawed;
 
     /// Set for a descending top-K by `count`, `uniqExact`, `uniqExactIf`, `max`, `sum`, `countIf` or `sumIf`, or an
-    /// ascending one by `min`. Producers hand over their bins or, if they have none, their tables. After all producers finish,
+    /// ascending one by `min`, or either order by `avg`. Producers hand over their bins or their tables.
     /// `Aggregator::prepareAdaptiveMerge` keeps it only if the merge can prune by `top_k_threshold`.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
 
+    /// The first sample decides for all producers. The merge can use bins only if every producer
+    /// accounted for its staged rows (see `Aggregator::accountAdaptiveLearningRows`).
+    enum class CountBins : UInt8
+    {
+        Undecided,
+        Collect,
+        Skip,
+    };
+
+    std::atomic<CountBins> count_bins{CountBins::Undecided};
+
+    [[nodiscard]] bool skipCountBins() const { return count_bins.load(std::memory_order_relaxed) == CountBins::Skip; }
+
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
     /// while the producers run: `Aggregator::prepareAdaptiveMerge` creates it after the finish barrier for
-    /// every bucket merge of a top-K (see `merge_by_buckets`) but that of a positive-sum rank without the pruning.
+    /// every bucket merge of a top-K except a positive sum or an `avg` without pruning.
     std::unique_ptr<AdaptiveTopKThreshold> top_k_threshold;
 
     /// Finished producers hand over their staged records under this mutex. The memory scheduler can
@@ -295,11 +310,14 @@ struct AdaptiveAggregationSession
     size_t records = 0;
     size_t record_bytes = 0;
 
-    /// A rank that `bucket_top_k` groups of a descending top-K are known to reach, the floor that the merge's
+    /// A rank that K groups of a descending top-K are known to reach, the floor that the merge's
     /// threshold starts from (see `AdaptiveTopKThreshold`): the largest of the floors of the producers' tables, those
     /// that went to disk included, each the threshold of the ranks of one table (see
     /// `Aggregator::accountAdaptiveTable`). Published under the same mutex.
     UInt64 top_k_floor = 0;
+
+    /// Bounds the numerator and rounding error of `avg` across all producers.
+    AdaptiveTopKAvg top_k_avg;
 
     /// The NULL key of a top-K over a method that keeps it in a slot of its own (see `AdaptiveTopKNullKey`).
     /// The producers that hold the NULL key add their ranks under the same mutex (see
@@ -337,6 +355,7 @@ struct AdaptiveMergeTask
     AdaptiveRecordRanges ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
+    PaddedPODArray<UInt64> best_hash_bits;
 
     /// Where the states of a spilled group are read back before they merge into those of its key, and the
     /// arena of the memory that they allocate (see `Aggregator::mergeSpilledStates`).
@@ -630,6 +649,7 @@ struct AdaptiveAggregationProducer
     /// `AdaptiveAggregationSession::top_k_floor`) and ranks the NULL key (see `AdaptiveTopKNullKey`).
     size_t estimated_merge_work = 0;
     UInt64 top_k_floor = 0;
+    AdaptiveTopKAvg top_k_avg;
     AdaptiveTopKNullKey::TableRanks null_key_ranks;
 
     /// The tracked memory of the producer's table just after a write to disk emptied it. The buffers of an
@@ -676,18 +696,13 @@ struct AdaptiveAggregationProducer
     /// only at finish. The bins cover all of the producer's tables, so a spill never resets them.
     void ensureTopKBins()
     {
-        if (!session->top_k_pruning || count_bins.isAllocated())
+        if (!session->top_k_pruning || top_k_bins.isAllocated() || session->skipCountBins())
             return;
-        if (session->top_k_pruning->isPositiveSum())
-            count_bins.allocatePositiveSums();
-        else
-            count_bins.allocate(session->top_k_pruning->isExtremum());
+        top_k_bins.allocate(session->top_k_pruning->bound());
     }
 
-    AdaptiveTopKCountBins count_bins;
-    PaddedPODArray<UInt64> extremum_keys;
-    PaddedPODArray<Int64> value_images;
-    PaddedPODArray<Int64> condition_images;
+    AdaptiveTopKBins top_k_bins;
+    BucketTopK::Scratch top_k_scratch;
 };
 
 }
