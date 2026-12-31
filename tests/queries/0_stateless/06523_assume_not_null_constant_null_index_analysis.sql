@@ -41,6 +41,21 @@ CREATE TABLE t_assume_name (`assumeNotNull(plus(nullIf(0, 0), 42))` UInt32) ENGI
 INSERT INTO t_assume_name VALUES (7);
 SELECT 'column with the name of the expression', groupArray(`assumeNotNull(plus(nullIf(0, 0), 42))`) FROM t_assume_name WHERE assumeNotNull(nullIf(materialize(0), 0) + 42) = 42;
 
+-- The same for an expression over the unknown value: these columns have the names that index analysis could give to it.
+DROP TABLE IF EXISTS t_assume_parent;
+CREATE TABLE t_assume_parent
+(
+    `plus(, 1)` UInt16, `mapKeys()` Array(String), arr Array(UInt8), `arrayStringConcat(arrayMap(lambda(tuple(x), __depends_on_argument_names_), arr))` String,
+    INDEX i1 `plus(, 1)` TYPE set(0), INDEX i2 `mapKeys()` TYPE tokenbf_v1(256, 2, 0), INDEX i3 `mapKeys()` TYPE text(tokenizer = array),
+    INDEX i4 `arrayStringConcat(arrayMap(lambda(tuple(x), __depends_on_argument_names_), arr))` TYPE tokenbf_v1(256, 2, 0)
+)
+ENGINE = MergeTree ORDER BY `plus(, 1)`;
+INSERT INTO t_assume_parent VALUES (7, ['b'], [1], 'c');
+SELECT 'function of it, set index', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE assumeNotNull(nullIf(materialize(0), 0)) + 1 = 1;
+SELECT 'function of it, key', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE assumeNotNull(nullIf(materialize(0), 0)) + 1 = 1 SETTINGS analyze_index_match_key_by_structure = 0, use_skip_indexes = 0;
+SELECT 'map with it, text indexes', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE mapContains(map('a', assumeNotNull(nullIf(materialize('d'), 'd'))), 'a');
+SELECT 'lambda with it, text index', groupArray(`plus(, 1)`) FROM t_assume_parent WHERE arrayStringConcat(arrayMap(x -> assumeNotNull(if(x = 0, NULL, toString(x))), arr)) = '1';
+
 -- Two lambdas with an unknown value must not be taken for each other when the key is matched by names.
 DROP TABLE IF EXISTS t_assume_lambda;
 CREATE TABLE t_assume_lambda (arr Array(UInt32)) ENGINE = MergeTree ORDER BY arraySum(arrayMap(x -> assumeNotNull(if(x = 0, CAST(NULL, 'Nullable(UInt32)'), x)), arr));
@@ -76,6 +91,7 @@ DROP TABLE t_assume;
 DROP TABLE t_assume_p;
 DROP TABLE t_assume_projection;
 DROP TABLE t_assume_name;
+DROP TABLE t_assume_parent;
 DROP TABLE t_assume_lambda;
 DROP TABLE t_assume_lazy;
 DROP TABLE t_assume_group;

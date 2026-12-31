@@ -382,12 +382,6 @@ void appendLambdaColumnName(
     /// The lambda body is a value expression whose reconstructed name must match the original
     /// expression exactly, so truthiness-only rewrites must not apply.
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
-
-    /// An unnamed input is an unknown value, so lambdas with different bodies would get the same name.
-    if (!constants_by_value
-        && std::ranges::any_of(inverted_capture_dag.dag->getInputs(), [](const auto * input) { return input->result_name.empty(); }))
-        writeString(depends_on_argument_names_prefix, out);
-
     /// The body of a key lambda is named as a key too: its constants must get the names of a key (`for_key`).
     appendColumnNameWithoutAlias(
         *inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false, constants_by_value);
@@ -459,6 +453,10 @@ void appendColumnNameWithoutAlias(
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT:
+            /// An unnamed input is an unknown value, see `cloneDAGWithInversionPushDown`.
+            if (node.result_name.empty() && !constants_by_value)
+                writeString(depends_on_argument_names_prefix, out);
+
             writeString(node.result_name, out);
             break;
         case ActionsDAG::ActionType::COLUMN:
@@ -554,8 +552,15 @@ void appendColumnNameWithoutAlias(
 
 String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr & context, bool legacy = false)
 {
+    if (const auto * column = node.getWithoutAlias(); column->type == ActionsDAG::ActionType::INPUT)
+        return column->result_name;
+
     WriteBufferFromOwnString out;
     appendColumnNameWithoutAlias(node, out, context, legacy);
+
+    /// Any other name could be the name of a column.
+    if (out.str().contains(depends_on_argument_names_prefix))
+        return {};
 
     return std::move(out.str());
 }

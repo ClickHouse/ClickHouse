@@ -714,6 +714,9 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     }
 
     const auto column_name = key_node.getColumnName();
+    if (column_name.empty())
+        return false;
+
     auto key_index = getKeyIndex(column_name);
     const auto map_key_index = getKeyIndex(fmt::format("mapKeys({})", column_name));
     const auto map_value_index = getKeyIndex(fmt::format("mapValues({})", column_name));
