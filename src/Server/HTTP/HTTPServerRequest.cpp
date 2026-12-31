@@ -142,14 +142,19 @@ bool HTTPServerRequest::checkPeerConnected() const
     /// to a slow client holds for the whole send, so the progress callback would stall behind it.
     /// Looking only at the file descriptor is safe and never blocks.
     /// See https://github.com/ClickHouse/ClickHouse/issues/96737
-#ifdef POLLRDHUP
     if (secure)
     {
+#ifdef POLLRDHUP
         pollfd pfd{.fd = socket.impl()->sockfd(), .events = POLLRDHUP, .revents = 0};
         int rc = poll(&pfd, 1, 0);
         return !(rc > 0 && (pfd.revents & (POLLRDHUP | POLLHUP | POLLERR | POLLNVAL)));
-    }
+#else
+        /// Without `POLLRDHUP`, check only the raw file descriptor (a non-blocking peek and `poll`) for the
+        /// same reason: the TLS-aware overload for a `StreamSocket` would take the SSL lock. An unread
+        /// `close_notify` keeps such a connection reading as alive until the transport reports a hangup.
+        return !isSocketPeerClosed(Socket(static_cast<Socket::Handle>(socket.impl()->sockfd())), PeerHalfClose::Allowed);
 #endif
+    }
     /// The unread bytes are the request body, and a client may half-close its sending side after a complete
     /// request (or end an EOF-delimited body that way) while it still waits for the response.
     return !isSocketPeerClosed(socket, PeerHalfClose::Allowed);
