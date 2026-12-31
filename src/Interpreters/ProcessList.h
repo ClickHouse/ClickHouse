@@ -356,7 +356,6 @@ public:
     /// Removes a pipeline to the QueryStatus
     void removePipelineExecutor(IExecutor * e);
 
-    /// Whether a pipeline of the query is being executed.
     bool hasPipelineExecutors() const
     {
         std::lock_guard lock(executors_mutex);

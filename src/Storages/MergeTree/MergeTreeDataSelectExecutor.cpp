@@ -432,7 +432,6 @@ std::vector<std::optional<size_t>> MergeTreeDataSelectExecutor::buildPrimaryKeyT
 }
 
 /// Returns a function that sends the progress to the client and reads a cancel from it, at most once per `interactive_delay`.
-/// It can throw and can be called from several threads.
 static std::function<void()> getUpdateClientCallback(const ContextPtr & context)
 {
     /// While no pipeline of the query runs, nothing else sends the progress to the client and reads a cancel from it.
