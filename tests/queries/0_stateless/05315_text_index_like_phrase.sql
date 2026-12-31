@@ -236,7 +236,7 @@ ORDER BY log_comment;
 
 DROP TABLE tab_many;
 
--- A search that is given up does not keep all the tokens it matched, in any of the 50 parts.
+-- A search that is given up does not keep all the tokens it matched, in any of the 25 parts.
 DROP TABLE IF EXISTS tab_parts;
 
 CREATE TABLE tab_parts
@@ -247,15 +247,15 @@ CREATE TABLE tab_parts
 )
 ENGINE = MergeTree
 ORDER BY id
-PARTITION BY intDiv(id, 8000);
+PARTITION BY intDiv(id, 80);
 
-INSERT INTO tab_parts SELECT number, concat('error user', toString(number), repeat(' padding', 10)) FROM numbers(400000);
-OPTIMIZE TABLE tab_parts FINAL;
+-- 100 distinct tokens in each row, 8000 in each part.
+INSERT INTO tab_parts SELECT number, concat('error', arrayStringConcat(arrayMap(x -> concat(' user', toString(number * 100 + x)), range(100)))) FROM numbers(2000);
 
 SELECT 'like, memory limit', count() FROM tab_parts WHERE message LIKE '%error user%'
-SETTINGS log_comment = '05315_parts_like', text_index_like_max_postings_to_read = 50, max_block_size = 8192, max_memory_usage = '25M';
+SETTINGS log_comment = '05315_parts_like', text_index_like_max_postings_to_read = 50, max_memory_usage = '12M';
 SELECT 'ilike, memory limit', count() FROM tab_parts WHERE message ILIKE '%ERROR USER%'
-SETTINGS log_comment = '05315_parts_ilike', text_index_like_max_postings_to_read = 50, max_block_size = 8192, max_memory_usage = '25M';
+SETTINGS log_comment = '05315_parts_ilike', text_index_like_max_postings_to_read = 50, max_memory_usage = '12M';
 
 SYSTEM FLUSH LOGS query_log;
 

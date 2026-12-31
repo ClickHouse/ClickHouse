@@ -77,7 +77,7 @@ like, budget of all tokens	64
 05315_many_ilike_prefix	17	0	1
 05315_many_like	14	1	0
 05315_many_like_in_budget	17	0	1
-like, memory limit	400000
-ilike, memory limit	400000
-05315_parts_ilike	50
-05315_parts_like	50
+like, memory limit	2000
+ilike, memory limit	2000
+05315_parts_ilike	25
+05315_parts_like	25
