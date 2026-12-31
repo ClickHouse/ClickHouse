@@ -1,8 +1,14 @@
 ---
 title: 'Demo application'
-description: 'Demo application for observability'
-keywords: ['observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'Grafana', 'OTel']
+description: 'The OpenTelemetry demo application, forked to send logs, metrics, and traces to ClickStack'
+keywords: ['observability', 'logs', 'traces', 'metrics', 'OpenTelemetry', 'ClickStack', 'OTel', 'demo']
 doc_type: 'guide'
 ---
 
-The OpenTelemetry project includes a [demo application](https://opentelemetry.io/docs/demo/). A maintained fork of this application with ClickHouse as a data source for logs and traces can be found [here](https://github.com/ClickHouse/opentelemetry-demo). The [official demo instructions](https://opentelemetry.io/docs/demo/docker-deployment/) can be followed to deploy this demo with docker. In addition to the [existing components](https://opentelemetry.io/docs/demo/collector-data-flow-dashboard/), an instance of ClickHouse will be deployed and used for the storage of logs and traces.
+The OpenTelemetry project includes a [demo application](https://opentelemetry.io/docs/demo/), the OpenTelemetry Astronomy Shop. ClickHouse maintains a [fork of this application for ClickStack](https://github.com/ClickHouse/opentelemetry-demo). When deployed, it sends logs, metrics, and traces to a local ClickHouse deployment, which you can explore in the ClickStack UI. In addition to the [existing components](https://opentelemetry.io/docs/demo/collector-data-flow-dashboard/), the fork deploys ClickHouse for storage. See the [repository](https://github.com/ClickHouse/opentelemetry-demo) for instructions to deploy the demo with Docker Compose or on Kubernetes.
+
+The following ClickStack guides also use data from this demo:
+
+- [Sample data](/clickstack/example-datasets/sample-data): load a sample dataset of logs, traces, and metrics from the OpenTelemetry demo into ClickStack.
+- [Remote demo data](/clickstack/example-datasets/remote-demo-data): connect the ClickStack UI to a remote dataset captured from the ClickStack fork of the OpenTelemetry demo. The same data powers the hosted demo at [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com).
+- [Monitoring Kubernetes](/clickstack/example-datasets/kubernetes): collect logs and metrics from a Kubernetes cluster with ClickStack, optionally deploying the ClickStack fork of the OpenTelemetry demo to generate traffic.
