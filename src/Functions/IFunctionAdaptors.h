@@ -124,6 +124,7 @@ public:
     }
 
     bool isStateful() const override { return function->isStateful(); }
+    bool isBlockDependent() const override { return function->isBlockDependent(arguments); }
     bool hasObservableSideEffects() const override { return function->hasObservableSideEffects(); }
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
     bool isBooleanValued() const override { return function->isBooleanValued(); }

@@ -197,6 +197,11 @@ inline bool isLambdaBodyStateful(const ExpressionActions & expression_actions)
     return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.isStateful(); });
 }
 
+inline bool isLambdaBodyBlockDependent(const ExpressionActions & expression_actions)
+{
+    return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.isBlockDependent(); });
+}
+
 inline bool isLambdaBodyExpensive(const ExpressionActions & expression_actions)
 {
     return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.isExpensive(); });
@@ -308,6 +313,7 @@ public:
     bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
+    bool isBlockDependent() const override { return isLambdaBodyBlockDependent(*expression_actions); }
     bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
@@ -462,6 +468,7 @@ public:
     bool isDeterministic() const override { return isLambdaBodyDeterministic(*expression_actions); }
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
+    bool isBlockDependent() const override { return isLambdaBodyBlockDependent(*expression_actions); }
     bool dependsOnArgumentNames() const override { return isLambdaBodyDependentOnArgumentNames(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
 

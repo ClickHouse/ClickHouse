@@ -422,20 +422,17 @@ static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWi
     return lazy_executed_nodes.contains(node);
 }
 
-/// Can the function return another value for the same row when it is executed again, like `arrayShuffle`?
-static bool canReturnAnotherValue(const ActionsDAG::Node * node)
+/// Must the function be executed at most once for a row? A random function like `arrayShuffle` returns another value when it is executed
+/// again, and each execution of an expensive function like `aiGenerate` sends requests to an external service.
+static bool mustBeExecutedOncePerRow(const ActionsDAG::Node * node)
 {
-    /// The value of a stateful function depends on all rows it is executed for, so it is not a value of the row.
-    /// An expensive function like `aiGenerate` is stateful only to count its calls.
+    /// The result of a block-dependent function like `blockSize` describes all rows it is executed for, so it is not a value of the row.
     auto is_excluded = [](const IFunctionBase & function)
-    {
-        return function.isDeterministicInScopeOfQuery() || (function.isStateful() && !function.isExpensive());
-    };
+        { return !function.isExpensive() && (function.isDeterministicInScopeOfQuery() || function.isBlockDependent()); };
 
-    if (node->type != ActionsDAG::ActionType::FUNCTION || WhichDataType(node->result_type).isFunction())
-        return false;
-    return !is_excluded(*node->function_base) || std::ranges::any_of(node->children, [&](const auto * child)
-        { return WhichDataType(child->result_type).isFunction() && !allNodeFunctions(*child, is_excluded); });
+    return node->type == ActionsDAG::ActionType::FUNCTION && !WhichDataType(node->result_type).isFunction()
+        && (!is_excluded(*node->function_base) || std::ranges::any_of(node->children, [&](const auto * child)
+            { return WhichDataType(child->result_type).isFunction() && !allNodeFunctions(*child, is_excluded); }));
 }
 
 /// A node with one consumer is executed again each time this consumer is.
@@ -809,7 +806,7 @@ void ExpressionActions::linearizeActions(
         if (action.is_lazy_executed && countConsumers(node, reverse_info) >= 2
             && !hasOrderSensitiveFunctions(node, has_order_sensitive_functions_cache))
             action.is_shared_lazy_executed = true;
-        action.is_executed_once_per_row = canReturnAnotherValue(node) && canBeExecutedSeveralTimes(node, lazy_executed_nodes, reverse_info);
+        action.is_executed_once_per_row = mustBeExecutedOncePerRow(node) && canBeExecutedSeveralTimes(node, lazy_executed_nodes, reverse_info);
 
         for (const auto & parent : cur_info.parents)
         {
@@ -1012,12 +1009,8 @@ namespace
     class FunctionExecutedOncePerRow final : public IFunction
     {
     public:
-        FunctionExecutedOncePerRow(FunctionBasePtr function_, size_t num_rows, bool dry_run_)
-            : function(std::move(function_))
-            , dry_run(dry_run_)
-            , value_positions(num_rows, NOT_EXECUTED)
-        {
-        }
+        FunctionExecutedOncePerRow(FunctionBasePtr function_, size_t num_rows)
+            : function(std::move(function_)), value_positions(num_rows, num_rows) {}
 
         String getName() const override { return function->getName(); }
         size_t getNumberOfArguments() const override { return function->getArgumentTypes().size() + 1; }
@@ -1036,7 +1029,7 @@ namespace
             for (size_t i = 0; i < num_rows; ++i)
             {
                 auto & position = value_positions[row_numbers[i]];
-                is_new_row[i] = position == NOT_EXECUTED;
+                is_new_row[i] = position == value_positions.size();
                 position = is_new_row[i] ? num_values++ : position;
                 positions->getData()[i] = position;
                 is_same_order &= position == i;
@@ -1048,27 +1041,22 @@ namespace
                 if (num_new_rows != num_rows)
                     for (auto & argument : new_arguments)
                         argument.column = argument.column->filter(is_new_row, num_new_rows);
-                auto new_values = function->execute(new_arguments, function->getResultType(), num_new_rows, dry_run)->convertToFullIfWrapped();
-                if (values->empty())
-                    values = new_values;
-                else
+                auto new_values = function->execute(new_arguments, function->getResultType(), num_new_rows, /*dry_run=*/ false)->convertToFullIfWrapped();
+                if (!values->empty())
                 {
                     /// A column that was returned before can share data with `values`.
                     auto mutable_values = IColumn::mutate(std::move(values));
                     mutable_values->insertRangeFrom(*new_values, 0, num_new_rows);
-                    values = std::move(mutable_values);
+                    new_values = std::move(mutable_values);
                 }
-                if (num_new_rows == num_rows)
-                    return new_values;
+                values = std::move(new_values);
             }
             return is_same_order && num_rows == num_values ? values : values->index(*positions, 0);
         }
 
     private:
-        static constexpr UInt64 NOT_EXECUTED = std::numeric_limits<UInt64>::max();
-
         FunctionBasePtr function;
-        bool dry_run;
+        /// For each row of the block, the position of its value in `values`, or the number of rows when it is not executed yet.
         /// Only one thread executes the actions for a block.
         mutable PaddedPODArray<UInt64> value_positions;
         mutable ColumnPtr values = function->getResultType()->createColumn();
@@ -1076,7 +1064,7 @@ namespace
 }
 
 /// Turns the function and its arguments into the ones for `ColumnFunction` that execute it once for each row.
-static FunctionBasePtr executeOncePerRow(const FunctionBasePtr & function, ColumnsWithTypeAndName & arguments, size_t num_rows, bool dry_run)
+static FunctionBasePtr executeOncePerRow(const FunctionBasePtr & function, ColumnsWithTypeAndName & arguments, size_t num_rows)
 {
     auto row_numbers = ColumnUInt64::create(num_rows);
     iota(row_numbers->getData().data(), num_rows, UInt64(0));
@@ -1085,7 +1073,7 @@ static FunctionBasePtr executeOncePerRow(const FunctionBasePtr & function, Colum
     DataTypes argument_types = function->getArgumentTypes();
     argument_types.insert(argument_types.begin(), arguments.front().type);
     return std::make_shared<FunctionToFunctionBaseAdaptor>(
-        std::make_shared<FunctionExecutedOncePerRow>(function, num_rows, dry_run), std::move(argument_types), function->getResultType());
+        std::make_shared<FunctionExecutedOncePerRow>(function, num_rows), std::move(argument_types), function->getResultType());
 }
 
 static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
@@ -1158,9 +1146,8 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
 
             if (action.is_lazy_executed)
             {
-                auto function = action.node->function_base;
-                if (action.is_executed_once_per_row)
-                    function = executeOncePerRow(function, arguments, num_rows, dry_run);
+                auto function = action.is_executed_once_per_row
+                    ? executeOncePerRow(action.node->function_base, arguments, num_rows) : action.node->function_base;
                 res_column.column = ColumnFunction::create(
                     num_rows,
                     std::move(function),

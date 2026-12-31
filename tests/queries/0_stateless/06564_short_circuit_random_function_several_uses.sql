@@ -71,3 +71,23 @@ SELECT 'force_enable', countIf(a != b AND a != 0 AND b != 0) FROM
     SELECT if(number != 7, s, 0) AS a, if(number != 8, s, 0) AS b FROM numbers(1000)
 )
 SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+SELECT 'seed', countIf(a != b AND a != 0 AND b != 0) FROM
+(
+    WITH arrayShuffle([number, number + 1], 42) AS s
+    SELECT if(number != 7, s[1], 0) AS a, if(number > 100, s[1], 0) AS b FROM numbers(1000)
+);
+
+-- A function that describes the block is executed for all rows that the condition selects.
+SELECT 'block', uniqExact(b1), uniqExact(b2), uniqExact(b3), sum(a1 + a2 + a3) > 0 FROM
+(
+    WITH
+        blockSerializedSize(arrayShuffle([number])) AS s1,
+        arrayMap(x -> blockSerializedSize(x), [number])[1] AS s2,
+        lowCardinalityIndices(toLowCardinality(toString(arrayShuffle([number])[1]))) AS s3
+    SELECT
+        if(number = 3, s1, 0) AS a1, if(number >= 0, s1, 0) AS b1,
+        if(number = 3, s2, 0) AS a2, if(number >= 0, s2, 0) AS b2,
+        if(number = 3, s3, 0) AS a3, if(number >= 0, s3, 0) AS b3
+    FROM numbers(4)
+);

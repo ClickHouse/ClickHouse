@@ -71,7 +71,7 @@ public:
         /// Lazily executed and used by several consumers: its result is reused within one `ColumnFunction` tree.
         bool is_shared_lazy_executed = false;
 
-        /// Lazily executed, used several times, and can return another value for the same row when it is executed again.
+        /// Lazily executed and used several times, and it can return another value for the same row when it is executed again, or is expensive.
         bool is_executed_once_per_row = false;
 
         [[nodiscard]] std::string toString() const;

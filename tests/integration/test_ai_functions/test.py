@@ -474,6 +474,16 @@ def test_ai_metrics_anthropic_cache_counts_towards_quota(metrics_collection):
             4,
             4,
         ),
+        (
+            "if(x != 'y', aiEmbed(x, 'test-model', map('credentials', 'ai_embed')), []), if(x != 'z', aiEmbed(x, 'test-model', map('credentials', 'ai_embed')), [])",
+            2,
+            3,
+        ),
+        (
+            "if(x != 'y', aiSimilarity(x, x, 'test-model', map('credentials', 'ai_embed')), 0), if(x != 'z', aiSimilarity(x, x, 'test-model', map('credentials', 'ai_embed')), 0)",
+            3,
+            3,
+        ),
     ],
 )
 def test_ai_metrics_rows_and_batches(started_cluster, expression, calls, processed):

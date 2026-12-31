@@ -271,6 +271,9 @@ public:
 
     virtual bool isStateful() const { return false; }
 
+    /// Does the result describe the block that the function is executed on, like `blockSize`, and not the values of the row?
+    virtual bool isBlockDependent() const { return isStateful(); }
+
     /** Returns true if evaluating the function is observable outside of the value it returns: it spends a
       * noticeable amount of time, performs an external request, or accounts profile events that a user can
       * read back. `sleep` and `sleepEachRow` are the in-tree examples.
@@ -889,6 +892,8 @@ public:
     /// See `IFunctionBase::getUsedArgumentNames`.
     [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
+    /// See `IFunctionBase::isBlockDependent`.
+    [[nodiscard]] virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
     /// See `IFunctionBase::isVolumeReducing`.
