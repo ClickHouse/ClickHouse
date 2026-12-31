@@ -70,6 +70,13 @@ void RuntimeDataflowStatisticsCache::forgetUndecided(UInt64 root_key)
     undecided_query_cache->remove(root_key);
 }
 
+void RuntimeDataflowStatisticsCache::clear()
+{
+    stats_cache->clear();
+    boundary_cache->clear();
+    undecided_query_cache->clear();
+}
+
 void RuntimeDataflowStatisticsCache::update(size_t key, RuntimeDataflowStatistics stats)
 {
     ProfileEvents::increment(ProfileEvents::RuntimeDataflowStatisticsInputBytes, stats.input_bytes);
