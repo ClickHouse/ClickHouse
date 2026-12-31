@@ -677,6 +677,11 @@ public:
         if (name.empty())
             return false;
 
+        /// A path this server doesn't serve is reported as not found, so its parameters are not applied as settings
+        /// and an invalid value can't turn the response into an error.
+        if (!isServedEndpoint(current_endpoint))
+            return false;
+
         /// Parameters of other Prometheus-compatible servers; `nocache` and `partial_response=false` are mapped in getSettingsFromParams.
         static const NameSet ignored_param_names{"nocache", "trace", "round_digits", "partial_response", "dedup"};
         if (ignored_param_names.contains(name) || unsupported_param_names.contains(name))
