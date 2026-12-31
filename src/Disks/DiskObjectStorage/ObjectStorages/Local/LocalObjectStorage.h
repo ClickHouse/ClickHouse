@@ -45,6 +45,8 @@ public:
 
     std::string getDescription() const override { return description; }
 
+    std::string getDataLocation() const override { return "/"; }
+
     bool isReadOnly() const override { return settings.read_only; }
 
     bool exists(const StoredObject & object) const override;
@@ -100,6 +102,9 @@ public:
     ObjectStorageKeyGeneratorPtr createKeyGenerator() const override;
 
     bool isRemote() const override { return false; }
+
+    /// Read with the permissions of the server.
+    std::optional<String> getCredentialsIdentityForCacheKey() const override { return String{}; }
 
     /// With `object_storage_write_atomically` the data is written to a temporary file which is then renamed.
     /// Not on Windows, where `writeObject` refuses atomic and conditional writes.

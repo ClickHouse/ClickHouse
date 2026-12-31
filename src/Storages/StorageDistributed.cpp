@@ -56,6 +56,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Parsers/parseQuery.h>
@@ -692,8 +693,8 @@ StorageDistributed::StorageDistributed(
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
         /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
-        /// instead of failing the one insert that is actually broken. The size mismatch in
-        /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
+        /// instead of failing the one insert that is actually broken. An insert into such a table throws,
+        /// because `arrayJoin` cannot be executed as a function, and `ALTER TABLE ... MODIFY QUERY`
         /// is not available for an engine argument, so the way out is `DETACH` plus a fresh `ATTACH`
         /// with a corrected key.
         ///
@@ -997,6 +998,10 @@ bool StorageDistributed::isShardingKeySuitsQueryTreeNodeExpression(
     const auto & expr_key_required_columns = expression_dag.getRequiredColumnsNames();
 
     const auto & sharding_key_dag = sharding_key_expr->getActionsDAG();
+
+    /// a table loaded from old metadata can still have such a key
+    if (sharding_key_dag.hasArrayJoin())
+        return false;
 
     for (const auto & col : sharding_key_dag.getRequiredColumnsNames())
     {
@@ -1857,6 +1862,10 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     }
 
     if (!src_storage)
+        return {};
+
+    const auto * src_table_expression = getTableExpression(select.list_of_selects->children.at(0)->as<ASTSelectQuery &>(), 0);
+    if (src_table_expression && src_table_expression->stream_settings)
         return {};
 
     /// The shards insert into the underlying table, which does not push to the views of this table.
