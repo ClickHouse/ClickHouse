@@ -33,17 +33,24 @@ void StorageSystemAggregateFunctionCombinators::fillData(MutableColumns & res_co
         const auto & documentation = pair.documentation;
 
         size_t i = 0;
-        res_columns[i++]->insert(pair.name);
-        res_columns[i++]->insert(pair.combinator_ptr->isForInternalUsageOnly());
-        res_columns[i++]->insert(documentation.description);
-        res_columns[i++]->insert(documentation.syntaxAsString());
-        res_columns[i++]->insert(documentation.examplesAsString());
-        res_columns[i++]->insert(documentation.introducedInAsString());
+        res_columns[i]->insert(pair.name);
+        ++i;
+        res_columns[i]->insert(pair.combinator_ptr->isForInternalUsageOnly());
+        ++i;
+        res_columns[i]->insert(documentation.description);
+        ++i;
+        res_columns[i]->insert(documentation.syntaxAsString());
+        ++i;
+        res_columns[i]->insert(documentation.examplesAsString());
+        ++i;
+        res_columns[i]->insert(documentation.introducedInAsString());
+        ++i;
 
         Array related;
         for (const auto & related_name : documentation.related)
             related.push_back(related_name);
-        res_columns[i++]->insert(related);
+        res_columns[i]->insert(related);
+        ++i;
     }
 }
 

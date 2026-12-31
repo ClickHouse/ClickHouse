@@ -26,6 +26,9 @@ private:
     SerializationPtr nested_serialization;
     MergeTreeMapSerializationVersion serialization_version;
 
+    /// Like `key_type`, determined by the nested serialization, so not part of the pool key.
+    const bool json_key_is_text;
+
     /// Version of the on-disk format for the Map buckets info stream.
     /// This stream stores the number of buckets and optional per-column
     /// statistics (average map size, row count) used to choose the bucket count.
@@ -155,8 +158,8 @@ private:
     template <typename KeyWriter, typename ValueWriter>
     void serializeTextImpl(const IColumn & column, size_t row_num, WriteBuffer & ostr, KeyWriter && key_writer, ValueWriter && value_writer) const;
 
-    template <typename ReturnType = void, typename Reader>
-    ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reader && reader) const;
+    template <typename ReturnType = void, typename KeyReader, typename ValueReader>
+    ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, KeyReader && key_reader, ValueReader && value_reader) const;
 
     template <typename ReturnType>
     ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const;

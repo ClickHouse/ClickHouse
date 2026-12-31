@@ -1,0 +1,29 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: they do not support `ALTER` with several commands. -->
+    <!-- The columns are added after the insert, so every block of the part computes them by their default expressions. -->
+    <create_query>
+        CREATE TABLE t_missing_defaults (id UInt64, a UInt64) ENGINE = MergeTree ORDER BY id
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1
+    </create_query>
+
+    <fill_query>INSERT INTO t_missing_defaults SELECT number, number % 1000 FROM numbers(20000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE t_missing_defaults FINAL</fill_query>
+    <fill_query>
+        ALTER TABLE t_missing_defaults
+            ADD COLUMN c0 UInt64 DEFAULT 42,
+            ADD COLUMN c1 UInt64 DEFAULT a * 2 + 1,
+            ADD COLUMN c2 String DEFAULT concat('v', toString(a)),
+            ADD COLUMN c3 UInt64 DEFAULT if(a > 10, a * 3, a + id) + length(toString(a))
+    </fill_query>
+
+    <query>SELECT sum(cityHash64(c0)) FROM t_missing_defaults FORMAT Null SETTINGS max_block_size = 8192</query>
+    <query>SELECT sum(cityHash64(c1)) FROM t_missing_defaults FORMAT Null</query>
+    <query>SELECT sum(cityHash64(c1)) FROM t_missing_defaults FORMAT Null SETTINGS max_block_size = 8192</query>
+    <query>SELECT sum(cityHash64(_part, c1)) FROM t_missing_defaults FORMAT Null SETTINGS max_block_size = 8192</query>
+    <query>SELECT sum(cityHash64(c1, c2, c3)) FROM t_missing_defaults FORMAT Null SETTINGS max_block_size = 8192</query>
+
+    <!-- The column is stored. -->
+    <query>SELECT sum(cityHash64(a)) FROM t_missing_defaults FORMAT Null SETTINGS max_block_size = 8192</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_missing_defaults</drop_query>
+</test>

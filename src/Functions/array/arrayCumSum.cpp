@@ -207,6 +207,7 @@ REGISTER_FUNCTION(ArrayCumSum)
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionArrayCumSum>(documentation);
+    factory.registerAlias("arrayCumulativeSum", "arrayCumSum");
 }
 
 }

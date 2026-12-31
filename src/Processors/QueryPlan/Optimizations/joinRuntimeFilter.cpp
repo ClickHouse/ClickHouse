@@ -262,6 +262,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     {
         SharedRuntimeFilterDescriptor descriptor;
         descriptor.filter_key = id.key;
+        descriptor.probe_key_name = join_key_probe_side.name;
         descriptor.build_key_name = join_key_build_side.name;
         descriptor.common_type = common_type;
         descriptor.filter_type = common_type;
@@ -348,7 +349,7 @@ static std::optional<UInt64> getBuildSideDistinctKeys(const JoinStepLogical & jo
 }
 
 /// Number of key columns of the join hash table, whose distinct count `getBuildSideDistinctKeys` returns.
-/// Mirrors `addJoinPredicatesToTableJoin`: every `Equals` and `NullSafeEquals` pair between the two sides is a hash table key,
+/// Mirrors `addJoinPredicatesToClause`: every `Equals` and `NullSafeEquals` pair between the two sides is a hash table key,
 /// while runtime filters are built only from the `Equals` pairs (see `JoinStepLogical::preCalculateKeys`).
 static size_t countHashTableKeys(const JoinStepLogical & join_step)
 {
@@ -505,8 +506,12 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
             size_t count = 0;
             for (const auto & column : build_header)
             {
-                if (column.name == key_name && ++count > 1)
-                    return false;
+                if (column.name == key_name)
+                {
+                    ++count;
+                    if (count > 1)
+                        return false;
+                }
             }
         }
     }
@@ -624,14 +629,14 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 ///
                 /// The types compared here are always the ORIGINAL key types: the subtype fallback rewrites the
                 /// keys to `accurateCastOrNull` in `JoinStepLogical::predicateOperandsToCommonType`, which runs
-                /// from `addJoinPredicatesToTableJoin` while the logical step is converted to a physical one —
+                /// from `addJoinPredicatesToClause` while the logical step is converted to a physical one —
                 /// that is, after every query plan optimization pass, including this one. So the rewrite can
                 /// never hide the mismatch from this check, and a fallback JOIN never keeps a runtime filter
                 /// (`04669_join_key_no_supertype` asserts this for `LEFT ANTI`, where it would change results).
                 return false;
             }
         }
-        common_types.push_back(JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), join_key_build_side.type, join_key_probe_side.type));
+        common_types.push_back(promoteBoolForComparison(std::move(common_type), {join_key_build_side.type, join_key_probe_side.type}));
     }
 
     const auto distinct_keys_hint = getBuildSideDistinctKeys(*join_step, optimization_settings);
