@@ -259,7 +259,7 @@ private:
     adaptiveAggregatorRejectionReason(const Aggregator::Params & params, const QueryPipelineBuilder & pipeline) const;
 
     /// Replaces the aggregation by the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`), if `canUseRadixUniqExact`.
-    static void buildRadixUniqExact(
+    void buildRadixUniqExact(
         QueryPipelineBuilder & pipeline,
         const AggregatingTransformParamsPtr & transform_params,
         size_t max_threads,
