@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-shared-merge-tree
+# Tags: no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tag no-fasttest: custom disks are not configured in fasttest, and an `encrypted` disk needs OpenSSL
 # Tag no-replicated-database, no-shared-merge-tree: custom disk
 
 # Two separate disks cannot store data in the same place. Layers over one disk can.

@@ -34,7 +34,7 @@ CallsData::CallsData(std::optional<Duration> tickets_lifetime_, std::optional<Du
 {
 }
 
-std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table, const HandleOwner & owner)
+std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const ArrowIPC::EncodedStream> table)
 {
     String ticket = generateTicketName();
     LOG_DEBUG(log, "Creating ticket {}", ticket);
@@ -43,7 +43,6 @@ std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const 
     info->ticket = ticket;
     info->expiration_time = expiration_time;
     info->table = std::move(table);
-    info->owner = owner;
     std::lock_guard lock{mutex};
     bool inserted = tickets.try_emplace(ticket, info).second;  /// NOLINT(clang-analyzer-deadcode.DeadStores)
     chassert(inserted); /// Flight tickets are unique.
@@ -56,11 +55,11 @@ std::shared_ptr<const TicketInfo> CallsData::createTicket(std::shared_ptr<const 
     return info;
 }
 
-Result<std::shared_ptr<const TicketInfo>> CallsData::getTicketInfo(const String & ticket, const HandleOwner & owner) const
+Result<std::shared_ptr<const TicketInfo>> CallsData::getTicketInfo(const String & ticket) const
 {
     std::lock_guard lock{mutex};
     auto it = tickets.find(ticket);
-    if (it == tickets.end() || it->second->owner != owner)
+    if (it == tickets.end())
         return Status::KeyError("Ticket ", quoteString(ticket), " not found");
     return it->second;
 }
@@ -152,7 +151,7 @@ void CallsData::eraseFlightDescriptorMapEntry(const String & flight_descriptor)
 }
 
 std::shared_ptr<const PollDescriptorInfo>
-CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, const HandleOwner & owner, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor, std::optional<String> query_id)
+CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info, std::optional<arrow::flight::protocol::FlightDescriptor> flight_descriptor, std::optional<String> query_id)
 {
     String poll_descriptor;
     std::lock_guard lock{mutex};
@@ -182,7 +181,6 @@ CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, s
     info->schema = poll_session->getSchema();
     info->previous_info = previous_info;
     info->query_id = *query_id;
-    info->owner = owner;
     if (previous_info)
         info->original_flight_descriptor = previous_info->original_flight_descriptor;
     else
@@ -205,20 +203,20 @@ CallsData::createPollDescriptorImpl(std::unique_ptr<PollSession> poll_session, s
 std::shared_ptr<const PollDescriptorInfo>
 CallsData::createPollDescriptor(std::unique_ptr<PollSession> poll_session, std::shared_ptr<const PollDescriptorInfo> previous_info)
 {
-    return createPollDescriptorImpl(std::move(poll_session), previous_info, previous_info->owner);
+    return createPollDescriptorImpl(std::move(poll_session), previous_info);
 }
 
 std::shared_ptr<const PollDescriptorInfo>
-CallsData::createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id, const HandleOwner & owner)
+CallsData::createPollDescriptor(std::unique_ptr<PollSession> poll_session, const arrow::flight::protocol::FlightDescriptor & flight_descriptor, const String & query_id)
 {
-    return createPollDescriptorImpl(std::move(poll_session), nullptr, owner, flight_descriptor, query_id);
+    return createPollDescriptorImpl(std::move(poll_session), nullptr, flight_descriptor, query_id);
 }
 
-Result<std::shared_ptr<const PollDescriptorInfo>> CallsData::getPollDescriptorInfo(const String & poll_descriptor, const HandleOwner & owner) const
+Result<std::shared_ptr<const PollDescriptorInfo>> CallsData::getPollDescriptorInfo(const String & poll_descriptor) const
 {
     std::lock_guard lock{mutex};
     auto it = poll_descriptors.find(poll_descriptor);
-    if (it == poll_descriptors.end() || it->second->owner != owner)
+    if (it == poll_descriptors.end())
         return Status::KeyError("Poll descriptor ", quoteString(poll_descriptor), " not found");
     return it->second;
 }
@@ -248,14 +246,14 @@ PollDescriptorWithExpirationTime CallsData::getPollDescriptorWithExpirationTime(
     return *it->second;
 }
 
-Status CallsData::extendPollDescriptorExpirationTime(const String & poll_descriptor, const HandleOwner & owner)
+Status CallsData::extendPollDescriptorExpirationTime(const String & poll_descriptor)
 {
     if (!poll_descriptors_lifetime)
         return Status::OK();
     auto current_time = now();
     std::lock_guard lock{mutex};
     auto it = poll_descriptors.find(poll_descriptor);
-    if (it == poll_descriptors.end() || it->second->owner != owner)
+    if (it == poll_descriptors.end())
         return Status::KeyError("Poll descriptor ", quoteString(poll_descriptor), " not found");
     auto info = it->second;
     auto old_expiration_time = info->expiration_time;
@@ -269,14 +267,14 @@ Status CallsData::extendPollDescriptorExpirationTime(const String & poll_descrip
     return Status::OK();
 }
 
-Result<std::unique_ptr<PollSession>> CallsData::startEvaluation(const String & poll_descriptor, const HandleOwner & owner)
+Result<std::unique_ptr<PollSession>> CallsData::startEvaluation(const String & poll_descriptor)
 {
     Result<std::unique_ptr<PollSession>> res;
     std::unique_lock lock{mutex};
     evaluation_ended.wait(lock, [&]() TSA_REQUIRES(mutex)
     {
         auto it = poll_descriptors.find(poll_descriptor);
-        if (it == poll_descriptors.end() || it->second->owner != owner)
+        if (it == poll_descriptors.end())
         {
             res = Status::KeyError("Poll descriptor ", quoteString(poll_descriptor), " not found");
             return true;
@@ -552,10 +550,10 @@ String CallsData::generatePreparedStatementHandle()
     return PREPARED_STATEMENT_HANDLE_PREFIX + toString(UUIDHelpers::generateV4());
 }
 
-Result<String> CallsData::createPreparedStatement(PreparedStatementInfo info, const UUID & user_id, const String & session_id, std::optional<Duration> session_timeout)
+Result<String> CallsData::createPreparedStatement(PreparedStatementInfo info, const String & session_id, std::optional<Duration> session_timeout)
 {
     String handle = generatePreparedStatementHandle();
-    LOG_DEBUG(log, "Creating prepared statement {} for user {} ({})", handle, info.username, user_id);
+    LOG_DEBUG(log, "Creating prepared statement {} for user {}", handle, info.username);
     auto shared_info = std::make_shared<PreparedStatementInfo>(std::move(info));
     std::optional<Timestamp> expiration_time;
     if (use_session_timeout_for_ps_lifetime && session_timeout)
@@ -567,38 +565,38 @@ Result<String> CallsData::createPreparedStatement(PreparedStatementInfo info, co
     std::lock_guard lock{mutex};
     if (max_prepared_statements_per_user > 0)
     {
-        auto & by_user = prep_statements.get<ByUserID>();
-        if (by_user.count(user_id) >= max_prepared_statements_per_user)
+        auto & by_user = prep_statements.get<ByUsername>();
+        if (by_user.count(shared_info->username) >= max_prepared_statements_per_user)
             return Status::CapacityError(
                 "Too many prepared statements for user ", shared_info->username,
                 " (limit: ", std::to_string(max_prepared_statements_per_user), ")");
     }
-    prep_statements.emplace(PreparedStatementEntry{handle, session_id, user_id, entry_expiration, std::move(shared_info)});
+    prep_statements.emplace(PreparedStatementEntry{handle, session_id, shared_info->username, entry_expiration, std::move(shared_info)});
     if (expiration_time)
         updateNextExpirationTime();
     return handle;
 }
 
-Result<PreparedStatementInfo> CallsData::getPreparedStatement(const String & handle, const UUID & user_id) const
+Result<PreparedStatementInfo> CallsData::getPreparedStatement(const String & handle, const String & username) const
 {
     std::lock_guard lock{mutex};
     const auto & by_handle = prep_statements.get<ByHandle>();
     auto it = by_handle.find(handle);
     if (it == by_handle.end())
         return Status::KeyError("Prepared statement handle not found");
-    if (it->user_id != user_id)
+    if (it->username != username)
         return Status::KeyError("Prepared statement handle not found");
     return *it->info;
 }
 
-Status CallsData::bindParameters(const String & handle, const UUID & user_id, std::optional<Strings> params)
+Status CallsData::bindParameters(const String & handle, const String & username, std::optional<Strings> params)
 {
     std::lock_guard lock{mutex};
     auto & by_handle = prep_statements.get<ByHandle>();
     auto it = by_handle.find(handle);
     if (it == by_handle.end())
         return Status::KeyError("Prepared statement handle not found");
-    if (it->user_id != user_id)
+    if (it->username != username)
         return Status::KeyError("Prepared statement handle not found");
 
     const auto & ps_info = it->info;
@@ -613,23 +611,23 @@ Status CallsData::bindParameters(const String & handle, const UUID & user_id, st
     return Status::OK();
 }
 
-void CallsData::closePreparedStatement(const String & handle, const UUID & user_id)
+void CallsData::closePreparedStatement(const String & handle, const String & username)
 {
     std::lock_guard lock{mutex};
     auto & by_handle = prep_statements.get<ByHandle>();
     auto it = by_handle.find(handle);
     if (it == by_handle.end())
         return;
-    if (it->user_id != user_id)
+    if (it->username != username)
         return;
     bool had_expiration = (it->expiration_time != Timestamp::max());
-    LOG_DEBUG(log, "Closing prepared statement {} for user {} ({})", handle, it->info->username, user_id);
+    LOG_DEBUG(log, "Closing prepared statement {} for user {}", handle, username);
     by_handle.erase(it);
     if (had_expiration)
         updateNextExpirationTime();
 }
 
-void CallsData::closeAllPreparedStatements(const UUID & user_id, const String & session_id)
+void CallsData::closeAllPreparedStatements(const String & username, const String & session_id)
 {
     std::lock_guard lock{mutex};
     bool any_erased = false;
@@ -641,9 +639,9 @@ void CallsData::closeAllPreparedStatements(const UUID & user_id, const String & 
         auto [first, last] = by_session.equal_range(session_id);
         for (auto it = first; it != last;)
         {
-            if (it->user_id == user_id)
+            if (it->username == username)
             {
-                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={} ({}), session={})", it->handle, it->info->username, user_id, session_id);
+                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={}, session={})", it->handle, username, session_id);
                 it = by_session.erase(it);
                 any_erased = true;
             }
@@ -654,13 +652,13 @@ void CallsData::closeAllPreparedStatements(const UUID & user_id, const String & 
     else
     {
         /// Session-less: close only statements for this user that have no session association.
-        auto & by_user = prep_statements.get<ByUserID>();
-        auto [first, last] = by_user.equal_range(user_id);
+        auto & by_user = prep_statements.get<ByUsername>();
+        auto [first, last] = by_user.equal_range(username);
         for (auto it = first; it != last;)
         {
             if (it->session_id.empty())
             {
-                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={} ({}), session={})", it->handle, it->info->username, user_id, session_id);
+                LOG_DEBUG(log, "Closing prepared statement {} (close-all for user={}, session={})", it->handle, username, session_id);
                 it = by_user.erase(it);
                 any_erased = true;
             }
@@ -673,14 +671,14 @@ void CallsData::closeAllPreparedStatements(const UUID & user_id, const String & 
         updateNextExpirationTime();
 }
 
-void CallsData::closeSessionPreparedStatements(const String & session_id, const UUID & user_id)
+void CallsData::closeSessionPreparedStatements(const String & session_id, const String & username)
 {
     std::lock_guard lock{mutex};
     auto & by_session = prep_statements.get<BySessionId>();
     auto [first, last] = by_session.equal_range(session_id);
     for (auto it = first; it != last;)
     {
-        if (it->user_id == user_id)
+        if (it->username == username)
         {
             LOG_DEBUG(log, "Closing prepared statement {} (session {} closed)", it->handle, session_id);
             it = by_session.erase(it);
@@ -691,7 +689,7 @@ void CallsData::closeSessionPreparedStatements(const String & session_id, const 
     updateNextExpirationTime();
 }
 
-void CallsData::refreshSessionPreparedStatements(const String & session_id, const UUID & user_id, Duration session_timeout)
+void CallsData::refreshSessionPreparedStatements(const String & session_id, const String & username, Duration session_timeout)
 {
     std::lock_guard lock{mutex};
     auto & by_session = prep_statements.get<BySessionId>();
@@ -700,7 +698,7 @@ void CallsData::refreshSessionPreparedStatements(const String & session_id, cons
     bool any_modified = false;
     for (auto it = first; it != last; ++it)
     {
-        if (it->user_id == user_id)
+        if (it->username == username)
         {
             by_session.modify(it, [&](PreparedStatementEntry & entry)
             {

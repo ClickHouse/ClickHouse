@@ -24,7 +24,6 @@
 #include <Common/assert_cast.h>
 
 #include <Interpreters/Context.h>
-#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 namespace DB
@@ -149,14 +148,6 @@ bool ColumnMapper::isReservedIcebergFieldId(Int64 field_id)
     return field_id > 2147483447; /// Integer.MAX_VALUE - 200
 }
 
-bool ColumnMapper::isIcebergColumnName(const String & name) const
-{
-    /// The struct paths have one field for a name: the column, unless a field of a struct has this dot-joined name as well.
-    if (const String * struct_path = getIcebergStructPath(name); struct_path && struct_path->empty())
-        return true;
-    return iceberg_ambiguous_names.contains(name);
-}
-
 String ColumnMapper::getIcebergParentPath(const String & path) const
 {
     if (const String * struct_path = getIcebergStructPath(path))
@@ -192,76 +183,20 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    /// The fields with one name are ordered by their ids.
-    VectorWithMemoryTracking<std::tuple<std::string_view, Int64, const IcebergInitialDefault *, bool>> sorted;
+    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
-    for (const auto & [path, initial_defaults] : iceberg_initial_defaults)
-    {
-        const bool is_ambiguous_name = iceberg_ambiguous_names.contains(path);
-        for (const auto & initial_default : initial_defaults)
-            sorted.emplace_back(path, initial_default.field_id, &initial_default, is_ambiguous_name);
-    }
+    for (const auto & [path, initial_default] : iceberg_initial_defaults)
+        sorted.emplace_back(path, &initial_default.value);
     std::sort(sorted.begin(), sorted.end());
     SipHash hash;
     hash.update(sorted.size());
-    for (const auto & [path, field_id, initial_default, is_ambiguous_name] : sorted)
+    for (const auto & [path, field] : sorted)
     {
         hash.update(path.size());
         hash.update(path);
-        /// Which path gets the default: see `findIcebergInitialDefault`.
-        hash.update(initial_default->is_column);
-        hash.update(is_ambiguous_name);
-        applyVisitor(FieldVisitorHash(hash), initial_default->value);
-    }
-    /// Which default a field of an absent struct needs the struct to have: see `getIcebergParentKind`.
-    VectorWithMemoryTracking<std::string_view> fields_of_ambiguous_columns(
-        iceberg_fields_of_ambiguous_columns.begin(), iceberg_fields_of_ambiguous_columns.end());
-    std::sort(fields_of_ambiguous_columns.begin(), fields_of_ambiguous_columns.end());
-    hash.update(fields_of_ambiguous_columns.size());
-    for (const auto & path : fields_of_ambiguous_columns)
-    {
-        hash.update(path.size());
-        hash.update(path);
+        applyVisitor(FieldVisitorHash(hash), *field);
     }
     return hash.get64();
-}
-
-const ColumnMapper::IcebergInitialDefault * ColumnMapper::findIcebergInitialDefault(const String & path, IcebergPathKind kind) const
-{
-    auto it = iceberg_initial_defaults.find(path);
-    if (it == iceberg_initial_defaults.end())
-        return nullptr;
-
-    /// Only one field has the name: it is this field, whatever the kind.
-    if (!iceberg_ambiguous_names.contains(path))
-        return &it->second.front();
-
-    /// The one of the two that has no default does not get the default of the other.
-    const bool is_column = kind == IcebergPathKind::Column;
-    for (const auto & initial_default : it->second)
-        if (initial_default.is_column == is_column)
-            return &initial_default;
-    return nullptr;
-}
-
-void ColumnMapper::setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default)
-{
-    auto & initial_defaults = iceberg_initial_defaults[path];
-    auto it = std::ranges::find(initial_defaults, initial_default.field_id, &IcebergInitialDefault::field_id);
-    if (it == initial_defaults.end())
-        initial_defaults.push_back(std::move(initial_default));
-    else
-        *it = std::move(initial_default);
-}
-
-void ColumnMapper::removeIcebergInitialDefault(const String & path, Int64 field_id)
-{
-    auto it = iceberg_initial_defaults.find(path);
-    if (it == iceberg_initial_defaults.end())
-        return;
-    std::erase_if(it->second, [&](const auto & initial_default) { return initial_default.field_id == field_id; });
-    if (it->second.empty())
-        iceberg_initial_defaults.erase(it);
 }
 
 /// `value` of the type `from` as a value of the type `to`, whose structs can have only some of the elements of the structs of
@@ -326,14 +261,12 @@ static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr
     return convertFieldToTypeOrThrow(value, *to);
 }
 
-std::optional<Field> ColumnMapper::getIcebergInitialDefault(
-    const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const
+std::optional<Field> ColumnMapper::getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const
 {
-    const auto * initial_default = findIcebergInitialDefault(field, kind);
-    if (!initial_default)
+    auto it = iceberg_initial_defaults.find(field);
+    if (it == iceberg_initial_defaults.end())
         return {};
-    const auto & value = initial_default->value;
-    const auto & field_type = initial_default->type;
+    const auto & [value, field_type] = it->second;
     if (path == field)
         return projectIcebergInitialDefault(value, field_type, type);
     const String subcolumn_name = path.substr(field.size() + 1);
@@ -539,6 +472,13 @@ void FormatFilterInfo::initKeyConditionOnce(const Block & keys)
 
             try
             {
+                if (!filter_actions_dag)
+                    return;
+
+                auto ctx = context.lock();
+                if (!ctx)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
+
                 Block all_inputs = buildKeyConditionInputs(keys, prewhere_info, row_level_filter);
                 /// `row_level_filter`/`prewhere_info` are usually derived from `filter_actions_dag`
                 /// (the WHERE clause) and so normally reference a superset of its columns, but that's
@@ -546,20 +486,12 @@ void FormatFilterInfo::initKeyConditionOnce(const Block & keys)
                 /// `filter_actions_dag` alone still drives spatial/row-group pruning. Make sure its
                 /// required columns (e.g. the geometry column) end up in `additional_columns` too, or
                 /// pruning code that looks the column up in the sample block silently no-ops.
-                if (filter_actions_dag)
-                    for (const auto & col : filter_actions_dag->getRequiredColumns())
-                        if (!isColumnCovered(all_inputs, col.name))
-                            all_inputs.insert({col.type->createColumn(), col.type, col.name});
+                for (const auto & col : filter_actions_dag->getRequiredColumns())
+                    if (!isColumnCovered(all_inputs, col.name))
+                        all_inputs.insert({col.type->createColumn(), col.type, col.name});
                 for (const auto & col : all_inputs)
                     if (!keys.has(col.name))
                         additional_columns.insert(col);
-
-                if (!filter_actions_dag)
-                    return;
-
-                auto ctx = context.lock();
-                if (!ctx)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
 
                 ColumnsWithTypeAndName columns = all_inputs.getColumnsWithTypeAndName();
                 Names names;
@@ -670,26 +602,6 @@ std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(c
     prewhere_pass_condition = std::move(condition);
     prewhere_pass_condition_built = true;
     return prewhere_pass_condition;
-}
-
-std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrder()
-{
-    std::lock_guard lock(prewhere_step_order_mutex);
-    if (prewhere_step_order_built)
-        return prewhere_step_order;
-
-    if (auto ctx = context.lock())
-        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef());
-    prewhere_step_order_built = true;
-    return prewhere_step_order;
-}
-
-void FormatFilterInfo::sharePrewhereStepOrder(FormatFilterInfo & other)
-{
-    auto step_order = other.getPrewhereStepOrder();
-    std::lock_guard lock(prewhere_step_order_mutex);
-    prewhere_step_order = std::move(step_order);
-    prewhere_step_order_built = true;
 }
 
 }

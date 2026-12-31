@@ -21,7 +21,7 @@ struct IntExp10Impl
     static constexpr const bool allow_string_or_fixed_string = false;
     static constexpr auto signature = "(NativeNumber) -> UInt64";
 
-    static ResultType apply(A a)
+    static ResultType apply([[maybe_unused]] A a)
     {
         if constexpr (is_big_int_v<A>)
         {

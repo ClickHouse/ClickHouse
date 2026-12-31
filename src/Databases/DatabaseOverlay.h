@@ -31,10 +31,6 @@ public:
 
     void dropTable(ContextPtr context, const String & table_name, bool sync) override;
 
-    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & name) const override;
-    void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync) override;
-    void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently) override;
-
     void attachTable(ContextPtr context, const String & table_name, const StoragePtr & table, const String & relative_table_path) override;
 
     StoragePtr detachTable(ContextPtr context, const String & table_name) override;

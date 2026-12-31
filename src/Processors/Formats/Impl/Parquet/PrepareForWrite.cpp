@@ -1102,8 +1102,6 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
                 transforms[i] = std::make_shared<WKBMultiLineStringTransform>();
             else if (variant_name == WKBMultiPolygonTransform::name)
                 transforms[i] = std::make_shared<WKBMultiPolygonTransform>();
-            else if (variant_name == WKBGeometryCollectionTransform::name)
-                transforms[i] = std::make_shared<WKBGeometryCollectionTransform>();
         }
 
         auto result = ColumnString::create();
@@ -1126,7 +1124,9 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
                     "Cannot encode Geometry sub-type '{}' as WKB",
                     variants[global_discriminator]->getName());
             const auto & sub_column = col_variant.getVariantByLocalDiscriminator(local_discriminator);
-            result->insert(transforms[global_discriminator]->dumpObject(sub_column, col_variant.offsetAt(i)));
+            Field field;
+            sub_column.get(col_variant.offsetAt(i), field);
+            result->insert(transforms[global_discriminator]->dumpObject(field));
             null_map->insertValue(0);
         }
         column = ColumnNullable::create(std::move(result), std::move(null_map));
@@ -1147,8 +1147,6 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
         transform = std::make_shared<WKBMultiLineStringTransform>();
     if (type->getCustomName()->getName() == WKBMultiPolygonTransform::name)
         transform = std::make_shared<WKBMultiPolygonTransform>();
-    if (type->getCustomName()->getName() == WKBGeometryCollectionTransform::name)
-        transform = std::make_shared<WKBGeometryCollectionTransform>();
 
     if (!transform)
         return false;
@@ -1156,7 +1154,9 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
     auto transformed_column = ColumnString::create();
     for (size_t i = 0; i < column->size(); ++i)
     {
-        auto transformed_field = transform->dumpObject(*column, i);
+        Field current_field;
+        column->get(i, current_field);
+        auto transformed_field = transform->dumpObject(current_field);
         transformed_column->insert(transformed_field);
     }
     column = std::move(transformed_column);

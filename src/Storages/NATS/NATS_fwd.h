@@ -2,7 +2,6 @@
 #include <Core/Types.h>
 #include <Core/Field.h>
 #include <Common/HiddenSecret.h>
-#include <Common/quoteString.h>
 #include <optional>
 
 namespace NATS
@@ -36,7 +35,7 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
             /// value (`NATSClient::ServerAddress::parse`), so no URI authority bounds it.
             if (masked_value.contains('@'))
                 masked_value = DB::HIDDEN_SECRET;
-            return DB::quoteString(masked_value);
+            return fmt::format("'{}'", masked_value);
         }}
     };
 }

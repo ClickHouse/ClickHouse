@@ -374,66 +374,31 @@ void StorageSystemObjectStorageQueueMetadata<type>::fillData(
         size_t src_index = 0;
         size_t res_index = 0;
 
-        if (columns_mask[src_index])
-        {
-            res_columns[res_index]->insert(zookeeper_path);
-            ++res_index;
-        }
-        ++src_index;
+        if (columns_mask[src_index++])
+            res_columns[res_index++]->insert(zookeeper_path);
 
         /// processed_nodes_count is only meaningful in unordered mode.
-        if (columns_mask[src_index])
+        if (columns_mask[src_index++])
         {
             if (unordered)
-            {
-                res_columns[res_index]->insert(processed_count);
-                ++res_index;
-            }
+                res_columns[res_index++]->insert(processed_count);
             else
-            {
-                res_columns[res_index]->insertDefault();
-                ++res_index;
-            }
+                res_columns[res_index++]->insertDefault();
         }
-        ++src_index;
-        if (columns_mask[src_index])
-        {
-            res_columns[res_index]->insert(processing_count);
-            ++res_index;
-        }
-        ++src_index;
-        if (columns_mask[src_index])
-        {
-            res_columns[res_index]->insert(failed_count);
-            ++res_index;
-        }
-        ++src_index;
+        if (columns_mask[src_index++])
+            res_columns[res_index++]->insert(processing_count);
+        if (columns_mask[src_index++])
+            res_columns[res_index++]->insert(failed_count);
 
-        if (columns_mask[src_index])
-        {
-            insertMap(*res_columns[res_index], processed_contents);
-            ++res_index;
-        }
-        ++src_index;
-        if (columns_mask[src_index])
-        {
-            insertMap(*res_columns[res_index], processing_contents);
-            ++res_index;
-        }
-        ++src_index;
-        if (columns_mask[src_index])
-        {
-            insertMap(*res_columns[res_index], failed_contents);
-            ++res_index;
-        }
-        ++src_index;
+        if (columns_mask[src_index++])
+            insertMap(*res_columns[res_index++], processed_contents);
+        if (columns_mask[src_index++])
+            insertMap(*res_columns[res_index++], processing_contents);
+        if (columns_mask[src_index++])
+            insertMap(*res_columns[res_index++], failed_contents);
 
-        if (columns_mask[src_index])
-        {
-            insertMap(*res_columns[res_index], processed_path);
-            ++res_index;
-        }
-        ++src_index;
+        if (columns_mask[src_index++])
+            insertMap(*res_columns[res_index++], processed_path);
     }
 }
 

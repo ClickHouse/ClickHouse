@@ -385,13 +385,9 @@ public:
     ///        c * d       e
     ///            \      /
     ///            c * d - e
-    ///
-    /// A node found in `substitutions` is computed as the node it maps to, which has the same value and can belong to
-    /// another DAG. The substitute is folded by the same rules, so every input it depends on must be in `new_inputs`.
     static ActionsDAG foldActionsByProjection(
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
-        const NodeRawConstPtrs & required_outputs,
-        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions = {});
+        const NodeRawConstPtrs & required_outputs);
 
     [[nodiscard]] bool hasCorrelatedColumns() const noexcept;
     [[nodiscard]] bool hasArrayJoin() const noexcept;
@@ -402,9 +398,6 @@ public:
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
-    /// Whether a node with a known constant result still has children. Evaluating such a node can give a full column,
-    /// while constant folding turns it into a constant.
-    [[nodiscard]] bool hasNodesToFold() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
@@ -550,11 +543,6 @@ public:
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
     void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);
 
-    using NodeNameToNode = std::unordered_map<std::string_view, const Node *>;
-    /// `node_name_to_node` indexes this DAG's nodes by name: built if empty, extended with the merged nodes,
-    /// so it can be reused for the next merge into this DAG as long as nothing else changes the DAG in between.
-    void mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs = nullptr);
-
     /// Union current nodes with second dag without any matching of inputs and outputs.
     void unite(ActionsDAG && second);
 
@@ -568,7 +556,7 @@ public:
     ///   initial DAG    : (a, b, c, d, e) -> (w, x, y, z)  | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 3 4 5 6 w x y z
     ///   split (first)  : (a, c, d) -> (i, j, k, w, y)     | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 b 3 4 5 e 6 i j k w y
     ///   split (second) : (i, j, k, y, b, e) -> (x, y, z)  | 1 2 b 3 4 5 e 6 i j k w y  ->  1 2 3 4 5 6 w x y z
-    [[nodiscard]] SplitResult split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
+    [[nodiscard]] SplitResult split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
 
     /// Splits actions into two parts. Returned first half may be swapped with ARRAY JOIN.
     [[nodiscard]] SplitResult splitActionsBeforeArrayJoin(const Names & array_joined_columns) const;

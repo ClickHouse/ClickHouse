@@ -17,7 +17,6 @@
 #if USE_ROCKSDB
 
 #include <rocksdb/env.h>
-#include <rocksdb/iterator.h>
 #include <rocksdb/sst_file_reader.h>
 
 #include <Storages/MergeTree/IDataPartStorage.h>
@@ -27,7 +26,6 @@ namespace DB
 
 class IMergeTreeDataPart;
 class DeleteBitmap;
-struct ReadSettings;
 
 /// Probe window size, matching RocksDB's per-call `MultiGet` cap.
 constexpr size_t PROBE_BATCH_SIZE = 32;
@@ -44,7 +42,7 @@ struct SSTKeyRange
 /// when it is set (the server's UNIQUE KEY index cache), and a lookup then allocates as the server; index and filter
 /// blocks stay in the reader.
 /// Load-time validation passes no cache: it would only pollute it.
-/// Each call that reads (the open, `multiGet`, `SSTProbeTargetPart::findRowIndexBatch`) opens at most
+/// Each call that reads (the open, `multiGet`, `verifyChecksum`, `SSTProbeTargetPart::findRowIndexBatch`) opens at most
 /// one buffer, with the calling query's read settings, and frees it before it returns, so any query can use the reader.
 class SSTFileReader
 {
@@ -66,16 +64,15 @@ public:
 
     [[nodiscard]] std::shared_ptr<const rocksdb::TableProperties> getProperties() const;
 
-    /// Every entry in key order, for a sequential scan that leaves no blocks in a cache.
-    /// Each of its moves that reads opens one buffer with `read_settings`, as a call of the reader does.
-    [[nodiscard]] std::unique_ptr<rocksdb::Iterator> newIterator(const ReadSettings & read_settings) const;
-
     /// Read at open; `std::nullopt` for an empty SST or a read error.
     [[nodiscard]] const std::optional<SSTKeyRange> & getKeyRange() const { return key_range; }
 
     /// Bytes the reader keeps, measured at its open by `openCachedSSTReaderFromStorage`; 0 for other readers.
     /// The reader cache's weight.
     [[nodiscard]] size_t memoryUsage() const { return memory_usage; }
+
+    /// Delegates to `SstFileReader::VerifyChecksum` - re-reads every block.
+    [[nodiscard]] rocksdb::Status verifyChecksum() const;
 
 private:
     /// Declared before `index_reader` so the Env outlives the reader.
@@ -93,9 +90,6 @@ private:
 };
 
 using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
-
-/// The part row an SST value holds, as written by `SSTIndexWriter`; any other size throws `CORRUPTED_DATA`.
-UInt64 decodeRowNumberBE(const char * data, size_t size);
 
 /// Never returns null. Open failure throws `CORRUPTED_DATA` (corruption - caller may rebuild)
 /// or `CANNOT_OPEN_FILE` (possibly transient - keep file).

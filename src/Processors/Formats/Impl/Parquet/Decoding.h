@@ -166,9 +166,6 @@ struct FixedSizeConverter
     /// convertColumn.
     [[nodiscard]] virtual bool isTrivial() const { return false; }
 
-    /// Whether `convertColumn` may throw on a value.
-    [[nodiscard]] virtual bool canThrow() const { return !isTrivial(); }
-
     virtual void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
     {
         chassert(isTrivial());
@@ -192,9 +189,6 @@ struct FixedSizeConverter
     /// True if convertField can return a Null Field, so a chunk is bounded only if both its min and max are known.
     [[nodiscard]] virtual bool statsNeedBothBounds() const { return false; }
 
-    /// True if the stored min is greater than the stored max in the column's sort order.
-    [[nodiscard]] virtual bool statsInverted(std::span<const char> /*min*/, std::span<const char> /*max*/) const { return false; }
-
     virtual ~FixedSizeConverter() = default;
 };
 
@@ -205,9 +199,7 @@ struct StringConverter
 
     /// i-th string is range [offsets[static_cast<ssize_t>(i) - 1], offsets[i]-separator_bytes) in `chars`.
     /// `offsets[-1]` must be valid and is not necessarily 0.
-    /// Does no range checks, the caller must ensure that `offsets` are valid and `chars` are long enough:
-    /// they contain all the strings, but not necessarily the separator after the last one.
-    /// The memory after `chars` is not necessarily readable.
+    /// Does no range checks, the caller must ensure that `offsets` are valid and `chars` are long enough.
     virtual void convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn &) const = 0;
     [[nodiscard]] virtual std::optional<Field> convertField(std::span<const char> /*data*/, bool /*is_max*/) const
     {
@@ -274,9 +266,6 @@ struct PageDecoderInfo
     /// `final_output_type` (see cast_stats_to_output_type), leaves `out` unchanged.
     /// Returns false if none of the chunk's statistics may be used (see FixedSizeConverter::convertField).
     bool decodeField(std::span<const char> data, bool is_max, const IDataType & decoded_type, const IDataType & final_output_type, Field & out) const;
-
-    /// Checked before decodeField, which can leave an out-of-range bound at infinity and so hide the inversion.
-    [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const;
 };
 
 
@@ -326,20 +315,14 @@ struct IntConverter : public FixedSizeConverter
     {
         return !output_size.has_value() && date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Ignore;
     }
-    [[nodiscard]] bool canThrow() const override { return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw; }
 
     void convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const override;
     [[nodiscard]] std::optional<Field> convertField(std::span<const char> data, bool /*is_max*/) const override;
-    [[nodiscard]] bool statsInverted(std::span<const char> min, std::span<const char> max) const override;
 
     [[nodiscard]] bool statsNeedBothBounds() const override
     {
         return date_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw;
     }
-
-private:
-    /// The stored value, sign-extended to 64 bits if `input_signed`.
-    [[nodiscard]] UInt64 loadValue(std::span<const char> data) const;
 };
 
 /// Input physical type: FLOAT or DOUBLE.
@@ -405,7 +388,6 @@ struct BigEndianHelper
     /// Mask off extra bytes, reverse bytes, sign-extend.
     void fixupValue(T & x) const;
 
-    /// Reads `sizeof(T)` bytes from `data`, which is more than the value. The caller checks that they are readable.
     T convertPaddedValue(const char * data) const;
     [[nodiscard]] T convertUnpaddedValue(std::span<const char> data) const;
 };

@@ -32,7 +32,7 @@ namespace ErrorCodes
 /// of that value.
 /// Cache starts to evict entries when their total weight exceeds max_size_in_bytes.
 /// Value weight should not change after insertion.
-template <typename TKey, typename TMapped, typename HashFunction = std::hash<TKey>, typename WeightFunction = EqualWeightFunction<TMapped>>
+template <typename TKey, typename TMapped, typename HashFunction = std::hash<TKey>, typename WeightFunction = EqualWeightFunction<TMapped>, typename TLocker = std::mutex>
 class CacheBase
 {
 private:
@@ -180,18 +180,6 @@ public:
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
         cache_policy->set(key, mapped);
-    }
-
-    /// `set`, but only if nothing is cached under `key`, in one lock, so that it never replaces what a concurrent `set` stored.
-    /// Unlike `getOrSet`, it waits for no loader: `mapped` is made by the caller. Returns whether it was set.
-    bool setIfAbsent(const Key & key, const MappedPtr & mapped)
-    {
-        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
-        std::lock_guard lock(mutex);
-        if (cache_policy->contains(key))
-            return false;
-        cache_policy->set(key, mapped);
-        return true;
     }
 
     /// `set`, and whether `mapped` is in the cache right after it: the policy can refuse it or evict it at once.
@@ -416,7 +404,7 @@ public:
     virtual ~CacheBase() = default;
 
 protected:
-    mutable std::mutex mutex;
+    mutable TLocker mutex;
 
 private:
     std::unique_ptr<CachePolicy> cache_policy TSA_GUARDED_BY(mutex);
@@ -445,7 +433,7 @@ private:
     {
         explicit InsertToken(CacheBase & cache_) : cache(cache_) {}
 
-        std::mutex mutex;
+        TLocker mutex;
         bool cleaned_up TSA_GUARDED_BY(mutex) = false;
         MappedPtr value TSA_GUARDED_BY(mutex);
 
@@ -466,7 +454,7 @@ private:
 
         InsertTokenHolder() = default;
 
-        void acquire(const Key * key_, const std::shared_ptr<InsertToken> & token_, std::lock_guard<std::mutex> & /* cache_lock */)
+        void acquire(const Key * key_, const std::shared_ptr<InsertToken> & token_, std::lock_guard<TLocker> & /* cache_lock */)
             TSA_NO_THREAD_SAFETY_ANALYSIS // disabled only because we can't reference the parent-level cache mutex from here
         {
             key = key_;
@@ -474,7 +462,7 @@ private:
             ++token->refcount;
         }
 
-        void cleanup(std::lock_guard<std::mutex> & /* token_lock */, std::lock_guard<std::mutex> & /* cache_lock */)
+        void cleanup(std::lock_guard<TLocker> & /* token_lock */, std::lock_guard<TLocker> & /* cache_lock */)
             TSA_NO_THREAD_SAFETY_ANALYSIS // disabled only because we can't reference the parent-level cache mutex from here
         {
             token->cache.insert_tokens.erase(*key);

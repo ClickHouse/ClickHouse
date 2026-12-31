@@ -14,12 +14,10 @@ inline ALWAYS_INLINE size_t putVarint(uint8_t * p, uint64_t v) noexcept
     size_t n = 0;
     while (v >= 0x80)
     {
-        p[n] = static_cast<uint8_t>(v | 0x80u);
-        ++n;
+        p[n++] = static_cast<uint8_t>(v | 0x80u);
         v >>= 7;
     }
-    p[n] = static_cast<uint8_t>(v);
-    ++n;
+    p[n++] = static_cast<uint8_t>(v);
     return n;
 }
 
@@ -31,8 +29,7 @@ inline ALWAYS_INLINE size_t getVarint(const uint8_t * p, uint64_t & v) noexcept
     uint8_t b = 0;
     do
     {
-        b = p[n];
-        ++n;
+        b = p[n++];
         v |= static_cast<uint64_t>(b & 0x7Fu) << shift;
         shift += 7;
     } while (b & 0x80u);
@@ -49,8 +46,7 @@ inline ALWAYS_INLINE const uint8_t * getVarintChecked(const uint8_t * p, const u
     {
         if (p >= end || shift >= 64)
             return nullptr;
-        const uint8_t b = *p;
-        ++p;
+        const uint8_t b = *p++;
         // 10th byte (shift == 63) holds only bit 63: payload must be 0 or 1 with no continuation, else the value exceeds 64 bits.
         if (shift == 63 && b > 1)
             return nullptr;
@@ -138,28 +134,6 @@ inline size_t bulkDecode(const uint8_t * in, size_t count, T * out, const uint8_
 
         p += bytes;
     }
-    return static_cast<size_t>(p - in);
-}
-
-// Size of the blocks holding `count` values, from their headers alone. Returns 0 on a corrupt block, as bulkDecode does.
-template <typename T>
-inline size_t bulkSkip(const uint8_t * in, size_t count, const uint8_t * end = nullptr) noexcept
-{
-    if (count == 0)
-        return 0;
-
-    const uint8_t * p = in;
-    for (size_t s = 0; s < count; s += BLOCK)
-    {
-        const unsigned cnt = static_cast<unsigned>((count - s < BLOCK) ? (count - s) : BLOCK);
-        const size_t bytes = blockSkip<T>(p, cnt, end);
-
-        if (bytes == 0)
-            return 0;
-
-        p += bytes;
-    }
-
     return static_cast<size_t>(p - in);
 }
 

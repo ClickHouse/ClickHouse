@@ -1,5 +1,0 @@
--- the definer runs the schema query
-1	a
--- without a definer the consumer has no user
-0
-1	1

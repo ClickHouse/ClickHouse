@@ -230,8 +230,7 @@ void FairAllocation::updateKey(ISpaceSharedNode & from_child, IncreaseRequest * 
         if (reclaimable_member)
             reclaimable_children.erase(reclaimable_children.iterator_to(from_child));
 
-        ++tie_breaker;
-        from_child.setUsageKey(new_key, tie_breaker);
+        from_child.setUsageKey(new_key, ++tie_breaker);
 
         // Reinsert into intrusive sets
         if (new_increase)

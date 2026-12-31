@@ -32,10 +32,9 @@
 #include <Core/UUID.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
-#include <Common/transformEndianness.h>
 #include <base/arithmeticOverflow.h>
-#include <base/unaligned.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
@@ -106,21 +105,6 @@ void RecordBatchEncoder::appendBuffer(const void * data, size_t length)
     }
 }
 
-template <typename T>
-void RecordBatchEncoder::appendValues(const T * values, size_t count)
-{
-    appendBuffer(values, count * sizeof(T));
-    if constexpr (std::endian::native == std::endian::big)
-    {
-        if (byte_order == std::endian::little)
-        {
-            auto * appended = reinterpret_cast<T *>(body.data() + buffers.back().offset());
-            for (size_t i = 0; i < count; ++i)
-                transformEndianness<std::endian::little>(appended[i]);
-        }
-    }
-}
-
 void RecordBatchEncoder::appendEmptyBuffer()
 {
     while (body.size() % 8 != 0)
@@ -164,7 +148,7 @@ void RecordBatchEncoder::appendOffsets(IColumn::OffsetsView ch_offsets, size_t b
                 offset, MAX_ARROW_BUFFER_SIZE);
         arrow_offsets[i + 1] = static_cast<Int32>(offset);
     }
-    appendValues(arrow_offsets.data(), num_rows + 1);
+    appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
 }
 
 namespace
@@ -174,8 +158,9 @@ namespace
 template <typename Col>
 void appendFixedWidth(RecordBatchEncoder & self, const IColumn & column, size_t begin, size_t end)
 {
+    using V = typename Col::ValueType;
     const auto & data = assert_cast<const Col &>(column).getData();
-    self.appendValues(data.data() + begin, end - begin);
+    self.appendBuffer(data.data() + begin, (end - begin) * sizeof(V));
 }
 
 int arrowTimeUnitForScale(UInt32 scale)
@@ -254,7 +239,7 @@ void RecordBatchEncoder::encodeValues(
             PODArray<Int64> timestamps(end - begin);
             for (size_t i = begin; i < end; ++i)
                 timestamps[i - begin] = data[i];
-            appendValues(timestamps.data(), timestamps.size());
+            appendBuffer(timestamps.data(), timestamps.size() * sizeof(Int64));
             return;
         }
         case TypeIndex::Date:
@@ -270,7 +255,7 @@ void RecordBatchEncoder::encodeValues(
             PODArray<Int32> widened(num_rows);
             for (size_t i = 0; i < num_rows; ++i)
                 widened[i] = static_cast<Int32>(data[begin + i]);
-            appendValues(widened.data(), num_rows);
+            appendBuffer(widened.data(), num_rows * sizeof(Int32));
             return;
         }
         case TypeIndex::DateTime64:
@@ -301,7 +286,7 @@ void RecordBatchEncoder::encodeValues(
                     throw Exception(
                         ErrorCodes::DECIMAL_OVERFLOW, "Decimal value is too large to convert to the Arrow timestamp scale");
             }
-            appendValues(values.data(), num_rows);
+            appendBuffer(values.data(), num_rows * sizeof(Int64));
             return;
         }
         case TypeIndex::Time:
@@ -363,7 +348,7 @@ void RecordBatchEncoder::encodeValues(
                         throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
                     values[i] = static_cast<Int32>(value);
                 }
-                appendValues(values.data(), num_rows);
+                appendBuffer(values.data(), num_rows * sizeof(Int32));
             }
             else
             {
@@ -380,27 +365,40 @@ void RecordBatchEncoder::encodeValues(
                     if (common::mulOverflow(data[begin + i].value, factor, values[i]))
                         throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
                 }
-                appendValues(values.data(), num_rows);
+                appendBuffer(values.data(), num_rows * sizeof(Int64));
             }
             return;
         }
-        case TypeIndex::Decimal32: case TypeIndex::Decimal64:
+        case TypeIndex::Decimal32: case TypeIndex::Decimal64: case TypeIndex::Decimal128: case TypeIndex::Decimal256:
         {
-            PODArray<Int128> widened(num_rows);
-            auto widen = [&](const auto & data)
+            const size_t arrow_width = which.idx == TypeIndex::Decimal256 ? 32 : 16;
+            /// Every byte of every slot is written below (value bytes + sign extension), so no zero-init.
+            PODArray<char> out(num_rows * arrow_width);
+            auto emit = [&](const auto & col)
             {
+                using ValueType = typename std::decay_t<decltype(col)>::ValueType;
+                const size_t ch_width = sizeof(ValueType);
+                const auto & data = col.getData();
                 for (size_t i = 0; i < num_rows; ++i)
-                    widened[i] = static_cast<Int128>(data[begin + i].value);
+                {
+                    const char * src = reinterpret_cast<const char *>(&data[begin + i]);
+                    char * dst = out.data() + i * arrow_width;
+                    memcpy(dst, src, ch_width);
+                    /// Sign-extend to the wider Arrow representation (little-endian two's complement).
+                    const char sign = (src[ch_width - 1] & static_cast<char>(0x80)) ? static_cast<char>(0xFF) : 0;
+                    memset(dst + ch_width, sign, arrow_width - ch_width);
+                }
             };
-            if (which.idx == TypeIndex::Decimal32)
-                widen(assert_cast<const ColumnDecimal<Decimal32> &>(column).getData());
-            else
-                widen(assert_cast<const ColumnDecimal<Decimal64> &>(column).getData());
-            appendValues(widened.data(), num_rows);
+            switch (which.idx)
+            {
+                case TypeIndex::Decimal32: emit(assert_cast<const ColumnDecimal<Decimal32> &>(column)); break;
+                case TypeIndex::Decimal64: emit(assert_cast<const ColumnDecimal<Decimal64> &>(column)); break;
+                case TypeIndex::Decimal128: emit(assert_cast<const ColumnDecimal<Decimal128> &>(column)); break;
+                default: emit(assert_cast<const ColumnDecimal<Decimal256> &>(column)); break;
+            }
+            appendBuffer(out.data(), out.size());
             return;
         }
-        case TypeIndex::Decimal128: appendFixedWidth<ColumnDecimal<Decimal128>>(*this, column, begin, end); return;
-        case TypeIndex::Decimal256: appendFixedWidth<ColumnDecimal<Decimal256>>(*this, column, begin, end); return;
         case TypeIndex::String:
         {
             const auto & cs = assert_cast<const ColumnString &>(column);
@@ -423,7 +421,7 @@ void RecordBatchEncoder::encodeValues(
                     throwValueDoesNotFitArrowBuffer(static_cast<Int64>(total_bytes));
                 for (size_t i = 0; i < num_rows; ++i)
                     arrow_offsets[i + 1] = static_cast<Int32>(offs[begin + i] - base);
-                appendValues(arrow_offsets.data(), num_rows + 1);
+                appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
                 appendBuffer(chars.data() + base, total_bytes);
                 return;
             }
@@ -450,7 +448,7 @@ void RecordBatchEncoder::encodeValues(
                 }
                 arrow_offsets[i + 1] = static_cast<Int32>(cur);
             }
-            appendValues(arrow_offsets.data(), num_rows + 1);
+            appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
             appendBuffer(data.data(), data.size());
             return;
         }
@@ -483,7 +481,7 @@ void RecordBatchEncoder::encodeValues(
                         throwValueDoesNotFitArrowBuffer(static_cast<Int64>(slot_end));
                     arrow_offsets[i + 1] = static_cast<Int32>(slot_end);
                 }
-                appendValues(arrow_offsets.data(), num_rows + 1);
+                appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
                 appendBuffer(chars.data() + begin * n, num_rows * n);
                 return;
             }
@@ -506,7 +504,7 @@ void RecordBatchEncoder::encodeValues(
                 }
                 arrow_offsets[i + 1] = static_cast<Int32>(cur);
             }
-            appendValues(arrow_offsets.data(), num_rows + 1);
+            appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
             appendBuffer(data.data(), data.size());
             return;
         }
@@ -517,25 +515,20 @@ void RecordBatchEncoder::encodeValues(
         case TypeIndex::UInt256: appendFixedWidth<ColumnVector<UInt256>>(*this, column, begin, end); return;
         case TypeIndex::Int512: appendFixedWidth<ColumnVector<Int512>>(*this, column, begin, end); return;
         case TypeIndex::UInt512: appendFixedWidth<ColumnVector<UInt512>>(*this, column, begin, end); return;
-        case TypeIndex::IPv6:
-        {
-            /// The 16 bytes are in network order on every host.
-            const auto & data = assert_cast<const ColumnVector<IPv6> &>(column).getData();
-            appendBuffer(data.data() + begin, num_rows * sizeof(IPv6));
-            return;
-        }
+        case TypeIndex::IPv6: appendFixedWidth<ColumnVector<IPv6>>(*this, column, begin, end); return;
         case TypeIndex::Interval: appendFixedWidth<ColumnVector<Int64>>(*this, column, begin, end); return;
         case TypeIndex::UUID:
         {
-            /// fixed_size_binary(16) in the order of the text form, matching the library writer.
+            /// fixed_size_binary(16) with the two 64-bit halves byte-reversed, matching the library writer.
             const auto & data = assert_cast<const ColumnVector<UUID> &>(column).getData();
             PODArray<char> out(num_rows * 16);
             for (size_t i = 0; i < num_rows; ++i)
             {
-                const UUID & value = data[begin + i];
-                char * dst = out.data() + i * 16;
-                unalignedStoreBigEndian<UInt64>(dst, UUIDHelpers::getHighBytes(value));
-                unalignedStoreBigEndian<UInt64>(dst + 8, UUIDHelpers::getLowBytes(value));
+                UUID value = data[begin + i];
+                auto * bytes = reinterpret_cast<uint8_t *>(&value);
+                std::reverse(bytes, bytes + 8);
+                std::reverse(bytes + 8, bytes + 16);
+                memcpy(out.data() + i * 16, bytes, 16);
             }
             appendBuffer(out.data(), out.size());
             return;
@@ -650,7 +643,7 @@ void RecordBatchEncoder::encodeAsOpaque(
         encode_rows.template operator()<true>();
     else
         encode_rows.template operator()<false>();
-    appendValues(arrow_offsets.data(), num_rows + 1);
+    appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
     appendBuffer(data.data(), data.size());
 }
 
@@ -768,7 +761,7 @@ void RecordBatchEncoder::encodeVariantAsJSONText(
         }
         buffer.finalize();
     }
-    appendValues(arrow_offsets.data(), num_rows + 1);
+    appendBuffer(arrow_offsets.data(), (num_rows + 1) * sizeof(Int32));
     appendBuffer(data.data(), data.size());
 }
 
@@ -824,7 +817,7 @@ void RecordBatchEncoder::encodeVariant(const IColumn & column, const DataTypePtr
         value_offsets[i] = static_cast<Int32>(off);
     }
     appendBuffer(type_ids.data(), num_rows * sizeof(Int8));
-    appendValues(value_offsets.data(), num_rows);
+    appendBuffer(value_offsets.data(), num_rows * sizeof(Int32));
 
     /// Children in global discriminator order, then a trailing single-element null child for NULL rows.
     for (size_t global_discr = 0; global_discr < num_variants; ++global_discr)

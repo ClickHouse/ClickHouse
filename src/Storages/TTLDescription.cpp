@@ -21,7 +21,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
@@ -53,7 +53,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
-#include <Common/DateLUTImpl.h>
 
 #include <optional>
 #include <unordered_set>
@@ -274,11 +273,8 @@ std::vector<ColumnPtr> collectSuspectMaterializations(const DataTypePtr & type, 
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size())
+            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
             {
-                ++selection[i];
-                if (selection[i] != element_payloads[i].size())
-                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -445,11 +441,8 @@ std::vector<ColumnPtr> makeRepresentativeColumns(const DataTypePtr & type, std::
             result.push_back(ColumnTuple::create(std::move(elements)));
 
             size_t i = 0;
-            while (i < selection.size())
+            while (i < selection.size() && ++selection[i] == element_payloads[i].size())
             {
-                ++selection[i];
-                if (selection[i] != element_payloads[i].size())
-                    break;
                 selection[i] = 0;
                 ++i;
             }
@@ -823,11 +816,8 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
                                 }
 
                                 size_t r = 0;
-                                while (r < selection.size())
+                                while (r < selection.size() && ++selection[r] == representative_columns[r].size())
                                 {
-                                    ++selection[r];
-                                    if (selection[r] != representative_columns[r].size())
-                                        break;
                                     selection[r] = 0;
                                     ++r;
                                 }
@@ -902,11 +892,8 @@ std::vector<ColumnPtr> checkActionsDAGForAggregateFunctions(
 
                     /// Advance the mixed-radix counter over the candidates of each suspect argument.
                     size_t s = 0;
-                    while (s < selection.size())
+                    while (s < selection.size() && ++selection[s] == suspect_columns[s]->size())
                     {
-                        ++selection[s];
-                        if (selection[s] != suspect_columns[s]->size())
-                            break;
                         selection[s] = 0;
                         ++s;
                     }
@@ -1253,8 +1240,6 @@ ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
     const auto & query_settings = context->getSettingsRef();
     for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
         aggregation_context->setSetting(name, query_settings.get(name));
-    /// A `CAST` to a state version 0 is allowed by the query, as the type of a column is.
-    aggregation_context->setSetting("allow_suspicious_aggregate_function_version_0", query_settings.get("allow_suspicious_aggregate_function_version_0"));
     return aggregation_context;
 }
 

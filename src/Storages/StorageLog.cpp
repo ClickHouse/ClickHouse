@@ -57,7 +57,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include <ranges>
+#include <boost/range/adaptor/map.hpp>
 
 
 #define DBMS_STORAGE_LOG_DATA_FILE_EXTENSION ".bin"
@@ -137,7 +137,7 @@ private:
     /// from the underlying file stream.
     String getCacheKey(const NameAndTypePair & name_and_type_on_disk) const;
     void fillPhysicalColumns(Columns & result_columns, size_t max_rows_to_read);
-    void fillVirtualColumns() const;
+    void fillVirtualColumns(Columns & result_columns, UInt64 num_rows) const;
 
     const NamesAndTypesList physical_columns;
     const NamesAndTypesList virtual_columns;
@@ -153,7 +153,7 @@ private:
 
     struct Stream
     {
-        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, const ReadSettings & read_settings_)
+        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, ReadSettings read_settings_)
         {
             plain = disk->readFile(data_path, read_settings_.adjustBufferSize(file_size));
 
@@ -230,7 +230,7 @@ Chunk LogSource::generate()
 
     UInt64 num_rows = result_columns.empty() ? 0 : result_columns.front()->size();
     if (!result_columns.empty())
-        fillVirtualColumns();
+        fillVirtualColumns(result_columns, num_rows);
 
     if (num_rows)
         rows_read += num_rows;
@@ -282,7 +282,7 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     }
 }
 
-void LogSource::fillVirtualColumns() const
+void LogSource::fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
 {
     if (!virtual_columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());
@@ -531,7 +531,7 @@ void LogSink::consume(Chunk & chunk)
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.written = false;
 
     for (size_t i = 0; i < block.columns(); ++i)
@@ -548,7 +548,7 @@ void LogSink::onFinish()
     if (done)
         return;
 
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.written = false;
 
     ISerialization::SerializeBinaryBulkSettings settings;
@@ -564,7 +564,7 @@ void LogSink::onFinish()
     }
 
     /// Finish write.
-    for (auto & stream : streams | std::views::values)
+    for (auto & stream : streams | boost::adaptors::map_values)
         stream.finalize();
     streams.clear();
 
@@ -834,8 +834,7 @@ void StorageLog::addDataFiles(const NameAndTypePair & column)
             DataFile & data_file = data_files.emplace_back();
             data_file.name = data_file_name;
             data_file.path = table_path + data_file_name + DBMS_STORAGE_LOG_DATA_FILE_EXTENSION;
-            data_file.index = num_data_files;
-            ++num_data_files;
+            data_file.index = num_data_files++;
             data_files_by_names.emplace(data_file_name, nullptr);
         }
     };
@@ -1461,7 +1460,6 @@ void registerStorageLog(StorageFactory & factory)
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
         .stores_data_on_disk = true,
-        .applies_column_codecs = true,
         .supports_temporary = true,
     };
 

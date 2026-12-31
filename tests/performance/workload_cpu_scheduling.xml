@@ -44,8 +44,7 @@
     <!-- The `read` method throttles page cache reads too; the query parks on every throttler sleep -->
     <query>SELECT count() FROM perf_cpu_scheduling_set WHERE NOT ignore(s) SETTINGS workload = 'perf_cpu_scheduling_mixed_io', max_threads = 1, max_local_read_bandwidth = 1000000, max_read_buffer_size_local_fs = 4096, local_filesystem_read_method = 'read'</query>
     <!-- A CPU query next to a query of a sibling workload that has parked on every read of its set and now runs on
-         CPU. The neighbour is killed when the CPU query ends, so the time follows the CPU query's latency. A query may
-         use a quantum before its slot is granted, so either of the two can do most of the waiting: check the sum. -->
+         CPU. The neighbour is killed when the CPU query ends, so the time follows the CPU query's latency. -->
     <query type="shell"><![CDATA[
         W_ID="perf_cpu_scheduling_neighbour_$$_${RANDOM}"
         W_ERR="$(mktemp)"
@@ -65,11 +64,10 @@
             kill -0 "$W_PID"
         done
         $CLICKHOUSE_CLIENT --print-profile-events --profile-events-delay-ms=-1 --query "SELECT count() FROM numbers(400000000) WHERE cityHash64(number) % 3 = 0 SETTINGS workload = 'perf_cpu_scheduling_mixed_cpu', max_threads = 1" > /dev/null 2> "$C_ERR" || { cat "$C_ERR" >&2; exit 1; }
-        W_STATS="$($CLICKHOUSE_CLIENT --query "SELECT ProfileEvents['ConcurrencyControlWaitMicroseconds'] FROM system.processes WHERE query_id = '$W_ID'; KILL QUERY WHERE query_id = '$W_ID' SYNC FORMAT TSV")"
-        [ "$(wc -l <<< "$W_STATS")" = 2 ]
+        [ "$($CLICKHOUSE_CLIENT --query "KILL QUERY WHERE query_id = '$W_ID' SYNC FORMAT TSV" | wc -l)" = 1 ]
         if ! wait "$W_PID"; then grep -q QUERY_WAS_CANCELLED "$W_ERR"; fi
         W_PID=""
-        awk -v waited="${W_STATS%%$'\n'*}" '/ ConcurrencyControlWaitMicroseconds: / { waited += $(NF - 1) } END { exit !(waited >= 100000) }' "$C_ERR" || { echo 'workload_cpu_scheduling: the CPU query and the neighbour did not share one slot' >&2; exit 1; }
+        awk '/ ConcurrencyControlWaitMicroseconds: / { s += $(NF - 1) } END { exit !(s >= 20000) }' "$C_ERR" || { echo 'workload_cpu_scheduling: the CPU query did not wait for the slot it shares with the neighbour' >&2; exit 1; }
     ]]></query>
 
     <drop_query>SYSTEM START MERGES</drop_query>

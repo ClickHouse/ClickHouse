@@ -135,7 +135,10 @@ std::string ObjectStorageQueueIFileMetadata::NodeMetadata::toString() const
     json.set("retries", retries);
     json.set("processor_id", ""); /// Remains for compatibility
 
-    return Poco::JSON::Stringifier::stringify(json);
+    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(json, oss);
+    return oss.str();
 }
 
 ObjectStorageQueueIFileMetadata::NodeMetadata ObjectStorageQueueIFileMetadata::NodeMetadata::fromString(const std::string & metadata_str)
@@ -302,7 +305,10 @@ std::string ObjectStorageQueueIFileMetadata::getProcessorInfo(const std::string 
     json.set("hostname", DNSResolver::instance().getHostName());
     json.set("processor_id", processor_id);
 
-    return Poco::JSON::Stringifier::stringify(json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(json, oss);
+    return oss.str();
 }
 
 std::string ObjectStorageQueueIFileMetadata::generateProcessingID()
@@ -572,8 +578,26 @@ void ObjectStorageQueueIFileMetadata::finalizeProcessed()
     });
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    debugCheckProcessingNodeReleased();
+    debugFinalizeProcessed();
 #endif
+}
+
+void ObjectStorageQueueIFileMetadata::debugFinalizeProcessed()
+{
+    ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+    {
+        auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
+        chassert(
+            !zk_client->exists(processing_node_path),
+            fmt::format("Expected path {} not to exist while finalizing {}", processing_node_path, path));
+
+        chassert(
+            !zk_client->exists(failed_node_path),
+            fmt::format("Expected path {} not to exist while finalizing {}", failed_node_path, path));
+
+        /// NOTE: we don't check that processed_node_path exists here because the cleanup thread
+        /// may have already removed it (e.g. when `s3queue_tracked_files_limit` is reached).
+    });
 }
 
 void ObjectStorageQueueIFileMetadata::finalizeResetProcessing()
@@ -586,8 +610,19 @@ void ObjectStorageQueueIFileMetadata::finalizeResetProcessing()
     LOG_TRACE(log, "File {} processing was reset for retry (rows: {})", path, file_status->processed_rows.load());
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    debugCheckProcessingNodeReleased();
+    debugFinalizeResetProcessing();
 #endif
+}
+
+void ObjectStorageQueueIFileMetadata::debugFinalizeResetProcessing()
+{
+    ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+    {
+        auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
+        chassert(
+            !zk_client->exists(processing_node_path),
+            fmt::format("Expected path {} not to exist after reset for {}", processing_node_path, path));
+    });
 }
 
 void ObjectStorageQueueIFileMetadata::finalizeFailed(const std::string & exception_message)
@@ -602,24 +637,23 @@ void ObjectStorageQueueIFileMetadata::finalizeFailed(const std::string & excepti
     });
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    debugCheckProcessingNodeReleased();
+    debugFinalizeFailed();
 #endif
 }
 
-void ObjectStorageQueueIFileMetadata::debugCheckProcessingNodeReleased()
+void ObjectStorageQueueIFileMetadata::debugFinalizeFailed()
 {
-    /// Empty in exclusive mode only, where no state is stored in Keeper.
-    if (processing_node_path.empty())
-        return;
-
     ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
     {
         auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-        /// After the commit another server can claim the file again, and the cleanup thread can remove
-        /// its `processed` and `failed` nodes, so only our own claim can be checked here.
         chassert(
-            !checkProcessingOwnership(zk_client),
-            fmt::format("Expected path {} not to belong to this processor after the commit of {}", processing_node_path, path));
+            !zk_client->exists(processing_node_path),
+            fmt::format("Expected path {} not to exist while finalizing {}", processing_node_path, path));
+
+        chassert(
+            zk_client->exists(failed_node_path) || zk_client->exists(failed_node_path + ".retriable"),
+            fmt::format("Expected path {} to exist while finalizing {}", failed_node_path, path));
+
     });
 }
 

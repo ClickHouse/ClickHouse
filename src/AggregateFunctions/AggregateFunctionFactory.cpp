@@ -8,7 +8,6 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -125,7 +124,7 @@ static DataTypePtr convertVariantArgument(const DataTypePtr & type, const String
             "Illegal type {} of argument for aggregate function {}: "
             "the alternatives of the Variant don't have a common supertype that can be inside Nullable{}",
             type->getName(), name, getNumericVariantSupertypeHint(type));
-    return makeNullable(removeSimpleAggregateFunction(supertype));
+    return makeNullable(supertype);
 }
 
 /// Whether the function is `nothing`, `nothingNull` or `nothingUInt64`, possibly with combinators, e.g. `nothingNullArray`.

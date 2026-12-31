@@ -2,7 +2,6 @@
 #include <Core/MySQL/IMySQLReadPacket.h>
 #include <IO/MySQLPacketPayloadReadBuffer.h>
 #include <IO/LimitReadBuffer.h>
-#include <IO/ReadHelpers.h>
 
 #include <span>
 
@@ -58,6 +57,7 @@ void LimitedReadPacket::readPayloadWithUnpacked(ReadBuffer & in)
 uint64_t readLengthEncodedNumber(ReadBuffer & buffer, UInt16 & bytes_read)
 {
     char c{};
+    uint64_t buf = 0;
     buffer.readStrict(c);
     bytes_read = 1;
     auto cc = static_cast<uint8_t>(c);
@@ -65,30 +65,23 @@ uint64_t readLengthEncodedNumber(ReadBuffer & buffer, UInt16 & bytes_read)
     {
         /// NULL
         case 0xfb:
-            return 0;
+            break;
         case 0xfc:
-        case 0xfd:
-        {
-            UInt16 low = 0;
-            readBinaryLittleEndian(low, buffer);
+            buffer.readStrict(reinterpret_cast<char *>(&buf), 2);
             bytes_read += 2;
-            if (cc == 0xfc)
-                return low;
-            UInt8 high = 0;
-            readBinary(high, buffer);
-            ++bytes_read;
-            return low | (static_cast<UInt32>(high) << 16);
-        }
+            break;
+        case 0xfd:
+            buffer.readStrict(reinterpret_cast<char *>(&buf), 3);
+            bytes_read += 3;
+            break;
         case 0xfe:
-        {
-            UInt64 value = 0;
-            readBinaryLittleEndian(value, buffer);
+            buffer.readStrict(reinterpret_cast<char *>(&buf), 8);
             bytes_read += 8;
-            return value;
-        }
+            break;
         default:
             return cc;
     }
+    return buf;
 }
 
 uint64_t readLengthEncodedNumber(ReadBuffer & buffer)

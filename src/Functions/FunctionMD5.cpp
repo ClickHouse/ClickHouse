@@ -14,7 +14,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <base/IPv4andIPv6.h>
-#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <Common/TargetSpecific.h>
@@ -31,7 +30,7 @@
 #include <immintrin.h>
 #endif
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
 
@@ -41,7 +40,7 @@
 #include <memory>
 #include <base/sanitizer_defs.h>
 
-#if CH_SIMD_ARM
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #define USE_MD5_AARCH64_ASIMD 1
 #else
 #define USE_MD5_AARCH64_ASIMD 0

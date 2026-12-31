@@ -51,8 +51,7 @@ namespace
         size_t counter = 0;
         while (config.getString(key) != disk_name)
         {
-            ++counter;
-            key = "backups.allowed_disk[" + std::to_string(counter) + "]";
+            key = "backups.allowed_disk[" + std::to_string(++counter) + "]";
             if (!config.has(key))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Disk '{}' is not allowed for backups, see the 'backups.allowed_disk' configuration parameter", quoteString(disk_name));
@@ -102,7 +101,7 @@ namespace
         /// boundary does not depend on the order of the entries in the config.
         std::optional<fs::path> deepest_allowed_path;
         size_t deepest_depth = 0;
-        for (size_t counter = 0; config.has(key); ++counter, key = "backups.allowed_path[" + std::to_string(counter) + "]")
+        for (size_t counter = 0; config.has(key); key = "backups.allowed_path[" + std::to_string(++counter) + "]")
         {
             auto allowed_path = pathFromString(config.getString(key));
             if (allowed_path.is_relative())
@@ -146,7 +145,7 @@ namespace
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Backup engine 'File' requires 1 argument (path)");
 
             location.path = pathFromString(args[0].safeGet<String>());
-            location.allowed_path = checkPath(location.path, context->getConfigRefSlow(), fs::absolute(pathFromString(context->getPath())));
+            location.allowed_path = checkPath(location.path, context->getConfigRef(), fs::absolute(pathFromString(context->getPath())));
         }
         else if (engine_name == "Disk")
         {
@@ -156,7 +155,7 @@ namespace
                     "Backup engine 'Disk' requires 2 arguments (disk_name, path)");
 
             location.disk_name = args[0].safeGet<String>();
-            checkDiskName(location.disk_name, context->getConfigRefSlow());
+            checkDiskName(location.disk_name, context->getConfigRef());
             location.path = pathFromString(args[1].safeGet<String>());
             location.disk = context->getDisk(location.disk_name);
             checkPath(location.disk_name, location.disk, location.path);

@@ -107,12 +107,12 @@ struct AggregateFunctionSequenceMatchData final
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
-        writeBinaryLittleEndian(events_list.size(), buf);
+        writeBinary(events_list.size(), buf);
 
         for (const auto & events : events_list)
         {
-            writeBinaryLittleEndian(events.first, buf);
-            writeBinaryLittleEndian(events.second.to_ulong(), buf);
+            writeBinary(events.first, buf);
+            writeBinary(events.second.to_ulong(), buf);
         }
     }
 
@@ -121,7 +121,7 @@ struct AggregateFunctionSequenceMatchData final
         readBinary(sorted, buf);
 
         size_t size = 0;
-        readBinaryLittleEndian(size, buf);
+        readBinary(size, buf);
 
         /// The constant is arbitrary (mirrors `windowFunnel`).
         if (size > 100'000'000)
@@ -140,10 +140,10 @@ struct AggregateFunctionSequenceMatchData final
         for (size_t i = 0; i < size; ++i)
         {
             Timestamp timestamp;
-            readBinaryLittleEndian(timestamp, buf);
+            readBinary(timestamp, buf);
 
             UInt64 events = 0;
-            readBinaryLittleEndian(events, buf);
+            readBinary(events, buf);
 
             events_list.emplace_back(timestamp, Events{events});
         }
@@ -265,7 +265,7 @@ private:
         auto match = [&pos, end](const char * str) mutable
         {
             size_t length = strlen(str);
-            if (static_cast<size_t>(end - pos) >= length && 0 == memcmp(pos, str, length))
+            if (pos + length <= end && 0 == memcmp(pos, str, length))
             {
                 pos += length;
                 return true;
@@ -592,12 +592,8 @@ protected:
                     base_it = events_it;
                     ++action_it;
                 }
-                else
-                {
-                    ++events_it;
-                    if (events_it == events_end && !do_backtrack())
-                        break;
-                }
+                else if (++events_it == events_end && !do_backtrack())
+                    break;
             }
             else if (action_it->type == PatternActionType::TimeGreater)
             {
@@ -607,12 +603,8 @@ protected:
                     base_it = events_it;
                     ++action_it;
                 }
-                else
-                {
-                    ++events_it;
-                    if (events_it == events_end && !do_backtrack())
-                        break;
-                }
+                else if (++events_it == events_end && !do_backtrack())
+                    break;
             }
             else if (action_it->type == PatternActionType::TimeEqual)
             {
@@ -622,18 +614,13 @@ protected:
                     base_it = events_it;
                     ++action_it;
                 }
-                else
-                {
-                    ++events_it;
-                    if (events_it == events_end && !do_backtrack())
-                        break;
-                }
+                else if (++events_it == events_end && !do_backtrack())
+                    break;
             }
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown PatternActionType");
 
-            ++i;
-            if (i > sequence_match_max_iterations)
+            if (++i > sequence_match_max_iterations)
                 throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
                     sequence_match_max_iterations);
         }
@@ -706,19 +693,14 @@ protected:
                     /// abandon current matching, try to match the deterministic fragment further in the list
                     else
                     {
-                        ++events_it_init;
-                        events_it = events_it_init;
+                        events_it = ++events_it_init;
                         det_part_it = det_part_begin;
                     }
                 }
 
-                if (limit_iterations)
-                {
-                    ++events_processed;
-                    if (events_processed > sequence_match_max_iterations)
-                        throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
-                            sequence_match_max_iterations);
-                }
+                if (limit_iterations && ++events_processed > sequence_match_max_iterations)
+                    throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
+                        sequence_match_max_iterations);
             }
 
             return det_part_it == actions_it;

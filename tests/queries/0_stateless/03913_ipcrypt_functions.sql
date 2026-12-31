@@ -1,3 +1,4 @@
+-- Tags: no-fasttest
 SET enable_ipcrypt = 1;
 
 -- Deterministic encrypt/decrypt round-trip with IPv4

@@ -586,7 +586,7 @@ bool joinEquals(
     MutableColumns & left_columns,
     MutableColumns & right_columns,
     MergeJoinEqualRange & range,
-    size_t max_rows)
+    size_t max_rows [[maybe_unused]])
 {
     bool one_more = true;
 
@@ -799,7 +799,6 @@ void MergeJoin::mergeInMemoryRightBlocks()
         /*remerge_lowered_memory_bytes_ratio_*/0,
         /*max_bytes_in_block_before_external_sort_*/0,
         /*max_bytes_in_query_before_external_sort_*/0,
-        /*min_bytes_in_block_before_external_sort_*/0,
         /*tmp_data_*/nullptr,
         /*min_free_disk_space_*/0,
         /*max_external_merge_fan_in_=*/0));
@@ -1786,8 +1785,8 @@ void MergeJoin::addRightColumns(Block & block, MutableColumns && right_columns)
 /// Split block into processed (result) and not processed. Not processed block would be joined next time.
 template <bool is_all>
 std::optional<MergeJoin::NotProcessed> MergeJoin::extraBlock(Block & processed, MutableColumns && left_columns, MutableColumns && right_columns,
-                                    size_t left_position, size_t left_key_tail,
-                                    size_t right_position, size_t right_block_number)
+                                    size_t left_position [[maybe_unused]], size_t left_key_tail [[maybe_unused]],
+                                    size_t right_position [[maybe_unused]], size_t right_block_number [[maybe_unused]])
 {
     std::optional<NotProcessed> not_processed;
 

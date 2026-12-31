@@ -216,7 +216,6 @@ Chunk KafkaSource::generateImpl()
             }
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
-            consumer->addNumMessagesSkipped(executor.getLastNumSkippedRowsWithErrors());
         }
 
         if (new_rows || is_dead_letter)

@@ -302,10 +302,7 @@ private:
             if (*pos == '\\')
                 parseEscape(res);
             else if (isNameChar(*pos))
-            {
-                res += *pos;
-                ++pos;
-            }
+                res += *pos++;
             else
                 break;
         }
@@ -339,8 +336,7 @@ private:
                 parseEscape(res);
                 continue;
             }
-            res += *pos;
-            ++pos;
+            res += *pos++;
         }
         return res;
     }
@@ -373,7 +369,7 @@ private:
         }
         else
         {
-            if (end - pos <= 1 || pos[1] != '=')
+            if (pos + 1 >= end || pos[1] != '=')
                 throwError("expected an attribute selector operator: =, ~=, |=, ^=, $=, *=");
             switch (*pos)
             {
@@ -954,10 +950,11 @@ const char * findRawTextEnd(const char * pos, const char * end, std::string_view
         if (pos >= end)
             return end;
 
-        if (static_cast<size_t>(end - pos) >= 2 + name.size()
+        const char * name_begin = pos + 2;
+        if (name_begin + name.size() <= end
             && pos[1] == '/'
-            && equalsCaseInsensitive(std::string_view(pos + 2, name.size()), name)
-            && (pos + 2 + name.size() == end || isTagNameEnd(pos[2 + name.size()])))
+            && equalsCaseInsensitive(std::string_view(name_begin, name.size()), name)
+            && (name_begin + name.size() == end || isTagNameEnd(name_begin[name.size()])))
             return pos;
 
         ++pos;
@@ -1099,7 +1096,7 @@ const VectorWithMemoryTracking<Match> & Matcher::find(std::string_view document,
     while (true)
     {
         pos = find_first_symbols<'<'>(pos, end);
-        if (end - pos <= 1)
+        if (pos + 1 >= end)
             break;
 
         const char * tag_begin = pos;

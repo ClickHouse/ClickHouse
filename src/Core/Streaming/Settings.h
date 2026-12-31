@@ -7,24 +7,22 @@
 #include <Common/IntervalKind.h>
 
 #include <chrono>
-#include <optional>
 
 namespace DB
 {
 
 ///////////////////////////////////////////////////////////////////////////////////
-struct TimeSettings
+struct WatermarkSettings
 {
-    bool proctime = false;
-    String event_time_column{};
-    ASTPtr watermark_expression{};
-    std::optional<std::chrono::milliseconds> idle_timeout{};
+    String time_attribute_column;
+    ASTPtr expression;
+    std::chrono::milliseconds idle_timeout{0};
 
 public:
-    [[nodiscard]] std::shared_ptr<TimeSettings> clone() const;
-    bool operator==(const TimeSettings & rhs) const;
+    [[nodiscard]] std::shared_ptr<WatermarkSettings> clone() const;
+    bool operator==(const WatermarkSettings & rhs) const;
 };
-using TimeSettingsPtr = std::shared_ptr<TimeSettings>;
+using WatermarkSettingsPtr = std::shared_ptr<WatermarkSettings>;
 
 ///////////////////////////////////////////////////////////////////////////////////
 struct WindowSettings
@@ -46,9 +44,8 @@ struct StreamSettings
 {
     bool subscribe_for_updates = true;
     bool unordered = false;
-    bool tail = false;
     CursorTreeNodePtr cursor;
-    TimeSettingsPtr time;
+    WatermarkSettingsPtr watermark;
     WindowSettingsPtr window;
 
 public:
@@ -56,9 +53,5 @@ public:
     bool operator==(const StreamSettings & rhs) const;
 };
 using StreamSettingsPtr = std::shared_ptr<StreamSettings>;
-
-///////////////////////////////////////////////////////////////////////////////////
-bool isEventTimeStream(const StreamSettings & stream_settings);
-bool isProcessingTimeStream(const StreamSettings & stream_settings);
 
 }

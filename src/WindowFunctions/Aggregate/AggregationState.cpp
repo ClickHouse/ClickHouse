@@ -1,7 +1,11 @@
 #include <WindowFunctions/Aggregate/AggregationState.h>
+#include <WindowFunctions/Common/WindowArguments.h>
 
-#include <DataTypes/DataTypeAggregateFunction.h>
+#include <AggregateFunctions/IAggregateFunction.h>
 
+#include <Columns/IColumn.h>
+
+#include <Common/Arena.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -15,15 +19,17 @@ namespace ErrorCodes
 namespace
 {
 
-/// `IColumn::byteSize` does not count all the memory that an aggregate function state owns.
-bool isResultSizeKnown(const IAggregateFunction & function)
-{
-    /// Such a state owns no memory, e.g. `sumState`.
-    if (function.isState() && function.hasTrivialDestructor() && !function.allocatesMemoryInArena())
-        return true;
+constexpr size_t arena_replace_bytes = 16 << 20;
 
-    const DataTypePtr & type = function.getResultType();
-    return !hasAggregateFunctionType(type) && !type->hasDynamicStructure();
+[[noreturn]] NO_INLINE void throwNotCreated()
+{
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Aggregate state of window function is used after a failed creation");
+}
+
+ALWAYS_INLINE void throwIfNot(bool condition)
+{
+    if (unlikely(!condition))
+        throwNotCreated();
 }
 
 }
@@ -31,8 +37,6 @@ bool isResultSizeKnown(const IAggregateFunction & function)
 AggregationState::AggregationState(AggregateFunctionPtr function_)
     : function(std::move(function_))
     , is_state(function->isState())
-    , has_trivial_destructor(function->hasTrivialDestructor())
-    , is_result_size_known(isResultSizeKnown(*function))
     , place(function->sizeOfData(), function->alignOfData())
     , check_cancellation(makeCancellationCheck(function->getName()))
     , budget(check_cancellation)
@@ -50,14 +54,52 @@ AggregationState::~AggregationState()
         function->destroy(place.data());
 }
 
-void AggregationState::throwNotCreated()
+void AggregationState::recreate()
 {
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Aggregate state of window function is used after a failed creation");
+    if (created)
+    {
+        function->destroy(place.data());
+        created = false;
+    }
+
+    if (arena && arena->allocatedBytes() > arena_replace_bytes)
+        arena = std::make_unique<Arena>();
+
+    function->create(place.data());
+    created = true;
 }
 
-void AggregationState::replaceArena()
+ALWAYS_INLINE void AggregationState::add(const WindowArguments & arguments, Int64 begin, Int64 end)
 {
-    arena = std::make_unique<Arena>();
+    throwIfNot(created);
+    while (begin < end)
+    {
+        const ArgumentsSegment segment = arguments.segment(begin, end);
+        budget.chargeUnits(segment.row_end - segment.row_begin);
+        function->addBatchSinglePlace(segment.row_begin, segment.row_end, place.data(), const_cast<const IColumn **>(segment.columns.data()), arena.get());
+        begin += segment.row_end - segment.row_begin;
+    }
+}
+
+void AggregationState::merge(ConstAggregateDataPtr rhs)
+{
+    throwIfNot(created);
+    function->merge(place.data(), rhs, arena.get());
+}
+
+void AggregationState::insertResultInto(IColumn & result)
+{
+    throwIfNot(created);
+    if (is_state)
+        function->insertMergeResultInto(place.data(), result, arena.get());
+    else
+        function->insertResultInto(place.data(), result, arena.get());
+}
+
+ConstAggregateDataPtr AggregationState::getData() const
+{
+    throwIfNot(created);
+    return place.data();
 }
 
 }

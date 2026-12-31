@@ -171,7 +171,7 @@ elasticsearch(named_collection[, query('...')][, key = value, ...][, structure =
 ```
 
 <Note>
-The Elasticsearch integration is in beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
+The Elasticsearch integration is in Beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
 
 ```sql
 SET enable_elasticsearch = 1;

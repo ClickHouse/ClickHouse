@@ -343,8 +343,7 @@ void UpdateAffectedColumnsWithCounters::remove(const UpdateAffectedColumns & oth
                 std::terminate();
             }
 
-            --it->second;
-            if (it->second == 0)
+            if (--it->second == 0)
                 map.erase(it);
         }
     };

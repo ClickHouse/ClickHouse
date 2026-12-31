@@ -1,7 +1,6 @@
 #include <Storages/RabbitMQ/RabbitMQSource.h>
 
 #include <IO/WriteHelpers.h>
-#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatFactory.h>
@@ -10,7 +9,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DeadLetterQueue.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
-#include <Storages/RabbitMQ/AMQPClient.h>
 #include <Common/logger_useful.h>
 
 
@@ -110,7 +108,6 @@ RabbitMQSource::RabbitMQSource(
     , wait_on_worker(wait_on_worker_)
     , non_virtual_header(std::move(headers.first))
     , virtual_header(std::move(headers.second))
-    , headers_position(virtual_header.findPositionByName("_headers"))
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
     , log(log_)
     , max_execution_time_ms(max_execution_time_)
@@ -236,7 +233,7 @@ Chunk RabbitMQSource::generateImpl()
             non_virtual_header,
             context,
             max_block_size,
-            parsing_format_settings,
+            std::nullopt,
             parser_shared_resources);
     };
 
@@ -352,15 +349,6 @@ Chunk RabbitMQSource::generateImpl()
                 commit_info.delivery_tag = std::max(commit_info.delivery_tag, message.delivery_tag);
             }
 
-            Field headers;
-            if (new_rows && headers_position)
-            {
-                Map map;
-                for (const auto & [name, value] : AMQP::decodeFieldTable(message.headers))
-                    map.push_back(Field(Tuple{Field(name), Field(value)}));
-                headers = std::move(map);
-            }
-
             for (size_t i = 0; i < new_rows; ++i)
             {
                 virtual_columns[0]->insert(exchange_name);
@@ -383,8 +371,6 @@ Chunk RabbitMQSource::generateImpl()
                         virtual_columns[8]->insertDefault();
                     }
                 }
-                if (headers_position)
-                    virtual_columns[*headers_position]->insert(headers);
             }
 
             if (is_dead_letter)

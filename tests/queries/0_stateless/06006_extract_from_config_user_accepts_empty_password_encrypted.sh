@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-openssl-fips
+# Tags: no-fasttest, no-openssl-fips
+# Tag no-fasttest: the encryption of the configuration needs SSL
 # Tag no-openssl-fips: the fixed ciphertexts use GCM-SIV, which the FIPS build replaces with GCM
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

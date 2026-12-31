@@ -228,9 +228,9 @@ Parser::~Parser() = default;
 
 void Parser::parse()
 {
-    while (parseNextTag())
-    {
-    }
+    parseProlog();
+    parseContent();
+    parseEpilog();
 }
 
 Position Parser::getPosition()
@@ -974,15 +974,9 @@ void Parser::parseDocumentType(bool is_allowed)
     handler.endDocumentType();
 }
 
-bool Parser::parseNextTag()
+/// The content of the root element, up to its end tag.
+void Parser::parseContent()
 {
-    if (!started)
-    {
-        parseProlog();
-        started = true;
-        return true;
-    }
-
     while (!open_elements.empty())
     {
         beginToken();
@@ -1008,7 +1002,6 @@ bool Parser::parseNextTag()
             if (next == '/')
             {
                 parseEndTag();
-                return true;
             }
             else if (next == '?')
             {
@@ -1026,15 +1019,9 @@ bool Parser::parseNextTag()
                     fail(ErrorCode::InvalidToken, pos + 2);
             }
             else
-            {
                 parseStartTag();
-                return true;
-            }
         }
     }
-
-    parseEpilog();
-    return false;
 }
 
 /// `<name attribute="value" ...>` or `<name attribute="value" .../>`. `pos` is at "<".

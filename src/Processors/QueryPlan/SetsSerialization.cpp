@@ -258,10 +258,6 @@ QueryPlanAndSets QueryPlan::deserializeSets(
         }
         else if (kind == UInt8(SetSerializationKind::SubqueryPlan))
         {
-            if (flags.sets_must_be_ready)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Serialized set {}_{} must be ready, but it is a subquery plan",
-                    hash.low64, hash.high64);
-
             auto nested_flags = flags;
             ++nested_flags.subquery_nesting_depth;
             if (nested_flags.subquery_nesting_depth > MAX_SUBQUERY_PLAN_NESTING_DEPTH)
@@ -290,7 +286,7 @@ static void makeSetsFromStorage(ListWithMemoryTracking<QueryPlanAndSets::SetFrom
     {
         Identifier identifier = parseTableIdentifier(set.storage_name, context);
         auto table_node = resolveTable(identifier, context);
-        auto storage_set = getSetStorageFromTable(table_node->getStorage(), context);
+        const auto * storage_set = castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load).get();
         if (!storage_set)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Table {} is not a StorageSet", set.storage_name);
 
@@ -361,9 +357,7 @@ void QueryPlan::serializeReadySets(SerializedSetsRegistry & registry, WriteBuffe
 
 void QueryPlan::deserializeAndMakeSets(DeserializedSetsRegistry & registry, ReadBuffer & in, const ContextPtr & context)
 {
-    SerializationFlags flags;
-    flags.sets_must_be_ready = true;
-    makeSets(deserializeSets(QueryPlan{}, registry, in, flags, context, 0), context);
+    makeSets(deserializeSets(QueryPlan{}, registry, in, SerializationFlags{}, context, 0), context);
 }
 
 QueryPlan QueryPlan::makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context)

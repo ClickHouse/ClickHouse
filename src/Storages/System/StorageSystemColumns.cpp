@@ -73,9 +73,7 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
         { "datetime_precision",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Decimal precision of DateTime64 data type. For other data types, the NULL value is returned."},
         { "serialization_hint",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
-        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."},
-        { "is_nullable",                make_intrusive<DataTypeUInt8>(),
-            "Flag that indicates whether the column can contain NULL, i.e. whether its type is Nullable(...) or LowCardinality(Nullable(...))."}
+        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."}
     });
 
     description.setAliases({
@@ -113,7 +111,7 @@ public:
         ColumnPtr tables_,
         Storages storages_,
         ContextPtr context_)
-        : ISource(std::move(header_))
+        : ISource(header_)
         , columns_mask(std::move(columns_mask_))
         , max_block_size(max_block_size_)
         , databases(std::move(databases_))
@@ -235,120 +233,56 @@ protected:
                 size_t src_index = 0;
                 size_t res_index = 0;
 
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(database_name);
-                    ++res_index;
-                }
-                ++src_index;
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(table_name);
-                    ++res_index;
-                }
-                ++src_index;
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(column.name);
-                    ++res_index;
-                }
-                ++src_index;
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(column.type->getName());
-                    ++res_index;
-                }
-                ++src_index;
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(position);
-                    ++res_index;
-                }
-                ++src_index;
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(database_name);
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(table_name);
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(column.name);
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(column.type->getName());
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(position);
 
                 if (column.default_desc.expression)
                 {
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(toString(column.default_desc.kind));
-                        ++res_index;
-                    }
-                    ++src_index;
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(column.default_desc.expression->formatForLogging());
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insert(toString(column.default_desc.kind));
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insert(column.default_desc.expression->formatForLogging());
                 }
                 else
                 {
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
-                    ++src_index;
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insertDefault();
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insertDefault();
                 }
 
                 {
                     const auto it = column_sizes.find(column.name);
                     if (it == std::end(column_sizes))
                     {
-                        if (columns_mask[src_index])
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
-                        ++src_index;
-                        if (columns_mask[src_index])
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
-                        ++src_index;
-                        if (columns_mask[src_index])
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
-                        ++src_index;
+                        if (columns_mask[src_index++])
+                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index++])
+                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index++])
+                            res_columns[res_index++]->insertDefault();
                     }
                     else
                     {
-                        if (columns_mask[src_index])
-                        {
-                            res_columns[res_index]->insert(it->second.data_compressed);
-                            ++res_index;
-                        }
-                        ++src_index;
-                        if (columns_mask[src_index])
-                        {
-                            res_columns[res_index]->insert(it->second.data_uncompressed);
-                            ++res_index;
-                        }
-                        ++src_index;
-                        if (columns_mask[src_index])
-                        {
-                            res_columns[res_index]->insert(it->second.marks);
-                            ++res_index;
-                        }
-                        ++src_index;
+                        if (columns_mask[src_index++])
+                            res_columns[res_index++]->insert(it->second.data_compressed);
+                        if (columns_mask[src_index++])
+                            res_columns[res_index++]->insert(it->second.data_uncompressed);
+                        if (columns_mask[src_index++])
+                            res_columns[res_index++]->insert(it->second.marks);
                     }
                 }
 
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(column.comment);
-                    ++res_index;
-                }
-                ++src_index;
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(column.comment);
 
                 {
                     auto find_in_vector = [&key = column.name](const Names& names)
@@ -356,190 +290,101 @@ protected:
                         return std::find(names.cbegin(), names.cend(), key) != names.end();
                     };
 
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(find_in_vector(cols_required_for_partition_key));
-                        ++res_index;
-                    }
-                    ++src_index;
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(find_in_vector(cols_required_for_sorting_key));
-                        ++res_index;
-                    }
-                    ++src_index;
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(find_in_vector(cols_required_for_primary_key));
-                        ++res_index;
-                    }
-                    ++src_index;
-                    if (columns_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(find_in_vector(cols_required_for_sampling));
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insert(find_in_vector(cols_required_for_partition_key));
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insert(find_in_vector(cols_required_for_sorting_key));
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insert(find_in_vector(cols_required_for_primary_key));
+                    if (columns_mask[src_index++])
+                        res_columns[res_index++]->insert(find_in_vector(cols_required_for_sampling));
                 }
 
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (column.codec)
-                    {
-                        res_columns[res_index]->insert(column.codec->formatForLogging());
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(column.codec->formatForLogging());
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     Map subcolumn_codecs;
                     for (const auto & [subcolumn_name, codec] : column.subcolumn_codecs)
                         subcolumn_codecs.push_back(Tuple{subcolumn_name, codec->formatForLogging()});
-                    res_columns[res_index]->insert(subcolumn_codecs);
-                    ++res_index;
+                    res_columns[res_index++]->insert(subcolumn_codecs);
                 }
-                ++src_index;
 
                 /// character_octet_length makes sense for FixedString only
                 DataTypePtr not_nullable_type = removeNullable(column.type);
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (isFixedString(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(not_nullable_type->getSizeOfValueInMemory());
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(not_nullable_type->getSizeOfValueInMemory());
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
                 /// numeric_precision
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (isInteger(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(not_nullable_type->getSizeOfValueInMemory() * 8);  /// radix is 2
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(not_nullable_type->getSizeOfValueInMemory() * 8);  /// radix is 2
                     else if (isDecimal(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(getDecimalPrecision(*not_nullable_type));  /// radix is 10
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(getDecimalPrecision(*not_nullable_type));  /// radix is 10
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
                 /// numeric_precision_radix
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (isInteger(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(2);
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(2);
                     else if (isDecimal(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(10);
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(10);
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
                 /// numeric_scale
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (isInteger(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(0);
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(0);
                     else if (isDecimal(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(getDecimalScale(*not_nullable_type));
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(getDecimalScale(*not_nullable_type));
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
                 /// datetime_precision
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (isDateTime64(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(assert_cast<const DataTypeDateTime64 &>(*not_nullable_type).getScale());
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(assert_cast<const DataTypeDateTime64 &>(*not_nullable_type).getScale());
                     else if (isDateOrDate32(not_nullable_type) || isDateTime(not_nullable_type) || isDateTime64(not_nullable_type))
-                    {
-                        res_columns[res_index]->insert(0);
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(0);
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
                 /// serialization_hint
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     if (auto it = serialization_hints.find(column.name); it != serialization_hints.end())
-                    {
-                        res_columns[res_index]->insert(ISerialization::kindStackToString(it->second->getKindStack()));
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(ISerialization::kindStackToString(it->second->getKindStack()));
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
 
                 /// statistics
-                if (columns_mask[src_index])
+                if (columns_mask[src_index++])
                 {
                     const ColumnStatisticsDescription & stats = column.statistics;
-                    res_columns[res_index]->insert(stats.getNameForLogs());
-                    ++res_index;
+                    res_columns[res_index++]->insert(stats.getNameForLogs());
                 }
-                ++src_index;
-
-                /// is_nullable
-                if (columns_mask[src_index])
-                {
-                    res_columns[res_index]->insert(isNullableOrLowCardinalityNullable(column.type));
-                    ++res_index;
-                }
-                ++src_index;
 
                 ++rows_count;
             }

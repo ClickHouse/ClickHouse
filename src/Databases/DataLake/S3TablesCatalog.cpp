@@ -31,6 +31,7 @@
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 
 #include <mutex>
+#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -295,7 +296,7 @@ DB::HTTPHeaderEntries extractSigV4AuthHeaders(DB::HTTPHeaderEntries && all_signe
 
 }
 
-std::unique_ptr<DB::ReadBuffer> S3TablesCatalog::createReadBuffer(
+DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
@@ -341,7 +342,10 @@ String S3TablesCatalog::sendRequest(
     bool ignore_result,
     bool allow_retries) const
 {
-    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
+    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    if (request_body)
+        request_body->stringify(oss);
+    const std::string body_str = DB::removeEscapedSlashes(oss.str());
 
     const auto & context = getContext();
 

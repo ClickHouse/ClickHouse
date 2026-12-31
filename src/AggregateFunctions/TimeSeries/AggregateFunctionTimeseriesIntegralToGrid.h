@@ -3,7 +3,6 @@
 #include <cmath>
 #include <cstddef>
 #include <optional>
-#include <span>
 #include <utility>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
@@ -25,10 +24,6 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
     using TimestampType = TimestampType_;
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
-
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
-    using Bucket = typename Samples::Bucket;
-    using Sample = typename Samples::Sample;
 
     using ResultType = Float64;
 
@@ -206,14 +201,13 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         {
         }
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary bucket_summary{column_ticks_per_second};
 
-            bucket.forEachChunk([&bucket_summary](std::span<const Sample> samples)
+            samples.forEachSample([&](TimestampType timestamp, ValueType value)
             {
-                for (const auto & [timestamp, value] : samples)
-                    bucket_summary.addSample({timestamp, static_cast<Float64>(value)});
+                bucket_summary.addSample({timestamp, static_cast<Float64>(value)});
             });
 
             if (bucket_summary.sample_count == 0)
@@ -260,7 +254,9 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    using Bucket = Samples;
+
+    static constexpr UInt16 FORMAT_VERSION = 1;
 
     /// When the window is kept in a two-stacks queue instead of being added up again at every grid point.
     /// The queue starts to win at 6 buckets per window on average, and from 16 buckets per window it is twice

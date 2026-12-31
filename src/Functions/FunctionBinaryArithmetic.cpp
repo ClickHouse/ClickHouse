@@ -129,13 +129,7 @@ template <typename... DataTypes>
 ssize_t findDataType(TypeList<DataTypes...>, const IDataType & type)
 {
     ssize_t index = 0;
-    auto is_found = [&index](bool matches)
-    {
-        if (!matches)
-            ++index;
-        return matches;
-    };
-    const bool found = (is_found(typeid_cast<const DataTypes *>(&type) != nullptr) || ...);
+    const bool found = ((typeid_cast<const DataTypes *>(&type) ? true : (static_cast<void>(++index), false)) || ...);
     return found ? index : -1;
 }
 
@@ -298,9 +292,6 @@ ColumnPtr executeNumericKernels(
 
     if (!left_data || !right_data)
         return nullptr;
-
-    if (kernels.shouldSwap(left_const, right_const))
-        std::swap(left_data, right_data);
 
     const size_t size = left.size();
     char * result_data = nullptr;

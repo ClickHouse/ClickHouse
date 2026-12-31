@@ -133,9 +133,21 @@ namespace Net
         /// Sets the proxy authentication scheme and information for
         /// this request.
 
+        void write(std::ostream & ostr) const;
+        /// Writes the HTTP request to the given
+        /// output stream.
+
         void write(std::string & out) const;
-        /// Appends the HTTP request line, the headers and the empty line
-        /// that ends them to the given string.
+        /// Appends the HTTP request line and headers to the given string,
+        /// in the same format as the `std::ostream` overload writes them.
+
+#    pragma clang diagnostic push
+#    pragma clang diagnostic ignored "-Woverloaded-virtual"
+        void read(std::istream & istr);
+#    pragma clang diagnostic pop
+
+        /// Reads the HTTP request from the
+        /// given input stream.
 
         static const std::string HTTP_GET;
         static const std::string HTTP_HEAD;
@@ -156,7 +168,7 @@ namespace Net
 
         void setSuppressKeepAliveHeader(bool suppress);
         /// Suppresses the hop-by-hop `Keep-Alive: timeout=..., max=...` request header that
-        /// HTTPClientSession::sendRequestHeaders would otherwise add. The header is deprecated by RFC 7230
+        /// HTTPClientSession::sendRequest would otherwise add. The header is deprecated by RFC 7230
         /// and some peers reject it outright: Amazon S3 Tables answers `S3TablesUnsupportedHeader`
         /// to any PUT carrying it. Keep-alive itself and connection reuse are unaffected -- they are
         /// driven by the `Connection` header and by ClickHouse's own connection pool.

@@ -1,13 +1,13 @@
 #include <Storages/Kafka/Clients/Protocol/CRC32C.h>
 
-#include <IO/Deflate/Checksums.h>
+#include <crc32c/crc32c.h>
 
 namespace DB::Kafka::Protocol
 {
 
 UInt32 crc32c(std::string_view data)
 {
-    return Deflate::crc32c(0, data.data(), data.size());
+    return ::crc32c::Crc32c(data.data(), data.size());
 }
 
 }

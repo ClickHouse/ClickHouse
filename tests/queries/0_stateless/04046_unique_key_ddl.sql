@@ -101,13 +101,13 @@ ORDER BY (b); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE uk_t (id UInt64, a UInt64 ALIAS id + 1)
 ENGINE = MergeTree
 UNIQUE KEY (a)
-ORDER BY (id); -- { serverError UNKNOWN_IDENTIFIER }
+ORDER BY (id); -- { serverError BAD_ARGUMENTS }
 
 -- 7f. UNIQUE KEY on an EPHEMERAL column is rejected for the same reason.
 CREATE TABLE uk_t (id UInt64, e UInt64 EPHEMERAL)
 ENGINE = MergeTree
 UNIQUE KEY (e)
-ORDER BY (id); -- { serverError UNKNOWN_IDENTIFIER }
+ORDER BY (id); -- { serverError BAD_ARGUMENTS }
 
 -- 7g. UNIQUE KEY on a virtual column (e.g. `_part`) is rejected. Virtual columns
 -- are not in the stored block; `getKeyFromAST` resolves against physical + virtual,
@@ -340,9 +340,9 @@ DROP TABLE IF EXISTS uk_ttl_inline_pk;
 DROP TABLE IF EXISTS uk_ttl_storage_pk;
 DROP TABLE IF EXISTS uk_ttl_full;
 
--- 22a. Constant TTL: the BAD_TTL_EXPRESSION check fires before the UNIQUE KEY + TTL reject.
+-- 22a. Constant TTL: the BAD_ARGUMENTS check fires before the UNIQUE KEY + TTL reject.
 CREATE TABLE uk_ttl_inline_pk (c0 Int PRIMARY KEY)
-ENGINE = MergeTree() UNIQUE KEY (c0) TTL 1; -- { serverError BAD_TTL_EXPRESSION }
+ENGINE = MergeTree() UNIQUE KEY (c0) TTL 1; -- { serverError BAD_ARGUMENTS }
 
 -- 22b. Inline PRIMARY KEY.
 CREATE TABLE uk_ttl_inline_pk (c0 Int PRIMARY KEY, ts DateTime)
@@ -399,15 +399,6 @@ ATTACH TABLE uk_attach_gate UUID '00000000-0000-0000-0000-000000204046'
 ENGINE = MergeTree ORDER BY id UNIQUE KEY (id); -- { serverError SUPPORT_IS_DISABLED }
 SET enable_unique_key = 1;
 SELECT 'unique_key_attach_needs_experimental_setting';
-
--- 25. A column named `_part_index` -> error: merges read it as a virtual column, and a stored one would shadow it.
-CREATE TABLE uk_part_index (id UInt64, _part_index UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id); -- { serverError ILLEGAL_COLUMN }
-CREATE TABLE uk_part_index (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id);
-ALTER TABLE uk_part_index ADD COLUMN _part_index UInt64; -- { serverError ILLEGAL_COLUMN }
-DROP TABLE uk_part_index;
-ATTACH TABLE uk_part_index_attach UUID '00000000-0000-0000-0000-000000123013'
-(id UInt64, _part_index UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id); -- { serverError ILLEGAL_COLUMN }
-SELECT 'part_index_column_rejected';
 
 DROP TABLE uk_t;
 DROP TABLE uk_t_src;

@@ -83,8 +83,7 @@ protected:
             return {};
 
         auto chunk = makeChunk(next_epoch, /*rows=*/ 8, next_chunk);
-        ++next_chunk;
-        if (next_chunk == chunks_per_epoch)
+        if (++next_chunk == chunks_per_epoch)
         {
             next_chunk = 0;
             /// Odd epochs have no build rows at all: they must still be sealed by the

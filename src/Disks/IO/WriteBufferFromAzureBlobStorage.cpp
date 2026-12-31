@@ -72,8 +72,7 @@ WriteBufferFromAzureBlobStorage::WriteBufferFromAzureBlobStorage(
     std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
     const String & container_for_logging_,
     BlobStorageLogWriterPtr blob_log_,
-    ThreadPoolCallbackRunnerUnsafe<void> schedule_,
-    Azure::Storage::Metadata metadata_)
+    ThreadPoolCallbackRunnerUnsafe<void> schedule_)
     : WriteBufferFromFileBase(std::min(buf_size_, static_cast<size_t>(DBMS_DEFAULT_BUFFER_SIZE)), nullptr, 0)
     , log(getLogger("WriteBufferFromAzureBlobStorage"))
     , buffer_allocation_policy(createBufferAllocationPolicy(*settings_))
@@ -94,7 +93,6 @@ WriteBufferFromAzureBlobStorage::WriteBufferFromAzureBlobStorage(
     , check_objects_after_upload(settings_->check_objects_after_upload)
     , container_for_logging(container_for_logging_)
     , blob_log(std::move(blob_log_))
-    , metadata(std::move(metadata_))
 {
     allocateBuffer();
 }
@@ -212,7 +210,6 @@ void WriteBufferFromAzureBlobStorage::preFinalize()
                     [&](size_t retry_attempt)
                     {
                         Azure::Storage::Blobs::UploadBlockBlobOptions options;
-                        options.Metadata = metadata;
 
                         if (!write_settings.object_storage_write_if_none_match.empty())
                             options.AccessConditions.IfNoneMatch = Azure::ETag(write_settings.object_storage_write_if_none_match);
@@ -280,7 +277,6 @@ void WriteBufferFromAzureBlobStorage::preFinalize()
                     [&](size_t retry_attempt)
                     {
                         Azure::Storage::Blobs::UploadBlockBlobOptions options;
-                        options.Metadata = metadata;
 
                         if (!write_settings.object_storage_write_if_none_match.empty())
                             options.AccessConditions.IfNoneMatch = Azure::ETag(write_settings.object_storage_write_if_none_match);
@@ -367,7 +363,6 @@ void WriteBufferFromAzureBlobStorage::finalizeImpl()
                 [&](size_t retry_attetmpt)
                 {
                     Azure::Storage::Blobs::CommitBlockListOptions options;
-                    options.Metadata = metadata;
 
                     if (!write_settings.object_storage_write_if_none_match.empty())
                         options.AccessConditions.IfNoneMatch = Azure::ETag(write_settings.object_storage_write_if_none_match);

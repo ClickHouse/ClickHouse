@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST.h>
+#include <Storages/ColumnDefault.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -20,6 +21,8 @@ enum class ColumnDefaultSpecifier : UInt8
 
 const char * toString(ColumnDefaultSpecifier kind);
 ColumnDefaultSpecifier columnDefaultSpecifierFromString(std::string_view str);
+ColumnDefaultSpecifier toColumnDefaultSpecifier(ColumnDefaultKind kind);
+ColumnDefaultKind toColumnDefaultKind(ColumnDefaultSpecifier specifier);
 
 /** Name, type, default-specifier, default-expression, comment-expression.
  *  The type is optional if default-expression is specified.
@@ -109,9 +112,6 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// The display width of the column name as `formatImpl` writes it (with quotes, if any).
-    /// Used to align the types of the columns of `CREATE TABLE` (`FormatSettings::align_column_types`).
-    size_t getFormattedNameWidth(const FormatSettings & format_settings) const;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & format_settings, FormatState & state, FormatStateStacked frame) const override;

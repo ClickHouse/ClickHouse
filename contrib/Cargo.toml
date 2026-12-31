@@ -10,6 +10,7 @@
 [workspace]
 members = [
     "rust-contrib-workspace",
+    "prql-cmake",
     "polyglot-cmake",
     "vortex-cmake",
     "pcodec-cmake",

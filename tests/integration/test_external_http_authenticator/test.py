@@ -3,7 +3,6 @@ import os
 import typing
 import uuid
 
-import pymysql
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -13,8 +12,6 @@ from .http_auth_server import (
     BAD_VALUE_USER_RESPONSES,
     EARLY_HINTS_USER,
     GOOD_PASSWORD,
-    JSON_VALUES,
-    JSON_VALUES_USER,
     PREFIX_USER,
     PREFIX_USER_PASSWORD,
     PROFILE_USER_RESPONSES,
@@ -25,7 +22,7 @@ from .http_auth_server import (
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "node",
-    main_configs=["configs/config.xml", "configs/mysql.xml"],
+    main_configs=["configs/config.xml"],
     user_configs=["configs/users.xml"],
 )
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -103,20 +100,6 @@ def test_user_create_basic_auth_pass(started_cluster: ClickHouseCluster):
     instance.query("DROP USER basic_user")
 
 
-def test_mysql_protocol_basic_auth(started_cluster: ClickHouseCluster):
-    conn = pymysql.connections.Connection(host=instance.ip_address, user="good_user", password=GOOD_PASSWORD, port=9004)
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT currentUser()")
-        assert cursor.fetchall() == (("good_user",),)
-    finally:
-        conn.close()
-
-    with pytest.raises(pymysql.err.MySQLError) as exc_info:
-        pymysql.connections.Connection(host=instance.ip_address, user="good_user", password="bad_password", port=9004)
-    assert exc_info.value.args[0] == 516  # AUTHENTICATION_FAILED
-
-
 def test_basic_auth_failed(started_cluster: ClickHouseCluster):
     assert "good_user: Authentication failed" in instance.query_and_get_error(
         "SELECT currentUser()", user="good_user", password="bad_password"
@@ -166,33 +149,6 @@ def test_session_settings_from_auth_response(started_cluster: ClickHouseCluster)
         if isinstance(response, dict):
             for key, value in response.get("settings", {}).items():
                 assert query_settings.get(key) == value
-
-
-def test_json_values_from_auth_response(started_cluster: ClickHouseCluster):
-    instance.query(
-        f"CREATE USER OR REPLACE {JSON_VALUES_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
-    )
-    query_id = f"test_query_{uuid.uuid4().hex}"
-    try:
-        assert (
-            instance.query(
-                "SELECT getSetting('max_threads'), getSetting('optimize_move_to_prewhere'), getSetting('auth_str')",
-                user=JSON_VALUES_USER,
-                password=GOOD_PASSWORD,
-                query_id=query_id,
-            )
-            == "4\tfalse\ttext\n"
-        )
-        instance.query("SYSTEM FLUSH LOGS")
-        query_settings = json.loads(
-            instance.query(
-                f"SELECT Settings FROM system.query_log WHERE type = 'QueryFinish' AND query_id = '{query_id}' FORMAT JSON"
-            )
-        )["data"][0]["Settings"]
-        for key, (_, dump) in JSON_VALUES.items():
-            assert query_settings.get(key) == dump, key
-    finally:
-        instance.query(f"DROP USER IF EXISTS {JSON_VALUES_USER}")
 
 
 def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluster):
@@ -324,7 +280,7 @@ def test_bad_setting_value_from_auth_response(started_cluster: ClickHouseCluster
                 assert f"{user}: Authentication failed" in error
         for user, value in [
             ("bad_value_and_readonly_user", "'max_threads' to value 'abc'"),
-            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'UInt64_x'"),
+            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'x'"),
         ]:
             assert instance.contains_in_log(
                 f"user: {user}: Authentication failed: .*while setting {value}"

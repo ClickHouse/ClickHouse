@@ -3,7 +3,6 @@
 #include <base/TypeList.h>
 #include <base/arithmeticOverflow.h>
 #include <base/memcmpSmall.h>
-#include <base/simd.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/TargetSpecific.h>
 #include <Common/assert_cast.h>
@@ -43,9 +42,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/ComparisonNames.h>
-#include <algorithm>
 #include <array>
-#include <cstring>
 #include <type_traits>
 
 #if USE_EMBEDDED_COMPILER
@@ -887,37 +884,17 @@ struct StringEqualsImpl
                 b_data.data() + i * 16);
     }
 
-    /// For `a_n` up to the size of `Vector`: a row is compared with one load, without a loop over its bytes or a branch.
-    /// The load reads past the row, up to `sizeof(Vector) - 1` bytes, which fits in the padding of the chars.
-    template <typename Vector>
-    static void NO_INLINE fixed_string_vector_constant_up_to_vector_size( /// NOLINT
-        ColumnString::CharsView a_data, ColumnString::Offset a_n,
-        ColumnString::CharsView b_data, ColumnString::Offset b_size,
+    static void NO_INLINE fixed_string_vector_constant_16( /// NOLINT
+        ColumnString::CharsView a_data,
+        ColumnString::CharsView b_data,
         PaddedPODArray<UInt8> & c)
     {
-        static_assert(ColumnString::CharsView::pad_right >= sizeof(Vector) - 1);
-        chassert(a_n <= sizeof(Vector));
-
-        const size_t size = a_data.size() / a_n;
-
-        /// The shorter side is zero-padded, so a constant with a non-zero byte past `a_n` is equal to no row.
-        if (b_size > a_n && !memoryIsZeroSmallAllowOverflow15(b_data.data() + a_n, b_size - a_n))
-        {
-            memset(c.data(), !positive, size);
-            return;
-        }
-
-        Vector constant{};
-        memcpy(&constant, b_data.data(), std::min(a_n, b_size));
-        Vector significant_bytes{};
-        memset(&significant_bytes, 0xFF, a_n);
+        size_t size = a_data.size() / 16;
 
         for (size_t i = 0; i < size; ++i)
-        {
-            Vector row;
-            SIMD::load(row, a_data.data() + i * a_n);
-            c[i] = positive != SIMD::anyNonZero((row ^ constant) & significant_bytes);
-        }
+            c[i] = positive == memequal16(
+                a_data.data() + i * 16,
+                b_data.data());
     }
 
     static void NO_INLINE fixed_string_vector_fixed_string_vector( /// NOLINT
@@ -951,13 +928,9 @@ struct StringEqualsImpl
         ColumnString::CharsView b_data, ColumnString::Offset b_size,
         PaddedPODArray<UInt8> & c)
     {
-        if (a_n <= 16)
+        if (a_n == 16 && b_size == 16)
         {
-            fixed_string_vector_constant_up_to_vector_size<UInt8x16>(a_data, a_n, b_data, b_size, c);
-        }
-        else if (a_n <= 32)
-        {
-            fixed_string_vector_constant_up_to_vector_size<UInt8x32>(a_data, a_n, b_data, b_size, c);
+            fixed_string_vector_constant_16(a_data, b_data, c);
         }
         else
         {

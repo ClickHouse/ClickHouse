@@ -19,8 +19,8 @@
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
-#include <fmt/ranges.h>
-#include <ranges>
+#include <boost/algorithm/string/join.hpp>
+#include <boost/range/adaptor/map.hpp>
 
 #include <IO/ReadHelpers.h>
 
@@ -229,9 +229,9 @@ void BackupMetadataFinder::findRootPathsInBackup()
     LOG_TRACE(
         log,
         "Will use paths in backup: {}",
-        fmt::join(
+        boost::algorithm::join(
             root_paths_in_backup
-                | std::views::transform([](const String & path) -> String { return doubleQuoteString(path); }),
+                | boost::adaptors::transformed([](const String & path) -> String { return doubleQuoteString(path); }),
             ", "));
 }
 

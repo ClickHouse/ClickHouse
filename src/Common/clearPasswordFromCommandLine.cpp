@@ -89,8 +89,7 @@ void forEachRawArgument(Char * text, F && on_argument)
         {
             while (*pos == Char('"'))
             {
-                ++quotes;
-                if (quotes == 3)
+                if (++quotes == 3)
                 {
                     decoded += Char('"');
                     quotes = 0;

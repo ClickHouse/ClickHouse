@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Core/Range.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -77,9 +76,6 @@ struct StatisticsUtils
     /// accumulator, and anything replaces a `NaN` accumulator. A `NULL` `value` is ignored.
     static void updateMin(Field & accumulator, const Field & value);
     static void updateMax(Field & accumulator, const Field & value);
-
-    /// Bounds accumulated by `updateMin` and `updateMax` are both `NaN` (every value is `NaN`) or neither.
-    static bool hasNaNInOneBoundOnly(const Field & min, const Field & max);
 
     /// Write the `min` and `max` bounds of a column with the binary serialization of its type `data_type`,
     /// as a byte telling which bounds are known (a bound is unknown, a `NULL` `Field`, until a non-`NULL`
@@ -264,7 +260,7 @@ public:
     using Base = std::map<String, ColumnStatisticsPtr>;
     using Base::Base;
 
-    explicit ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns = {});
+    explicit ColumnsStatistics(const ColumnsDescription & columns);
     [[nodiscard]] ColumnsStatistics cloneEmpty() const;
 
     void build(const Block & block);

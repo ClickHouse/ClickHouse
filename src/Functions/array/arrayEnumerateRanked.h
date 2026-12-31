@@ -378,8 +378,7 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
 
             if constexpr (std::is_same_v<Derived, FunctionArrayEnumerateUniqRanked>)
             {
-                auto & idx = indices[hash];
-                ++idx;
+                auto idx = ++indices[hash];
                 res_values[j] = idx;
             }
             else // FunctionArrayEnumerateDenseRanked
@@ -387,8 +386,7 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
                 auto idx = indices[hash];
                 if (!idx)
                 {
-                    ++rank;
-                    idx = rank;
+                    idx = ++rank;
                     indices[hash] = idx;
                 }
                 res_values[j] = idx;

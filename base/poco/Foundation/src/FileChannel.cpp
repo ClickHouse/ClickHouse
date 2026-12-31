@@ -25,8 +25,6 @@
 #include "Poco/Exception.h"
 #include "Poco/Ascii.h"
 #include "Poco/CombinedRotateStrategy.h"
-#include "Poco/FileDescriptor.h"
-#include <cstring>
 #include <utility>
 
 
@@ -118,7 +116,7 @@ void FileChannel::log(const Message& msg)
 	{
 		unsafeOpen();
 
-		if (_pFile->isRegular() && _pRotateStrategy && _pArchiveStrategy && _pRotateStrategy->mustRotate(_pFile))
+		if (_pRotateStrategy && _pArchiveStrategy && _pRotateStrategy->mustRotate(_pFile))
 		{
 			unsafeRotate();
 			// we must call mustRotate() again to give the
@@ -347,7 +345,7 @@ void FileChannel::unsafeOpen()
 	if (!_pFile)
 	{
 		_pFile = newLogFile();
-		if (_rotateOnOpen && _pFile->isRegular() && _pFile->size() > 0)
+		if (_rotateOnOpen && _pFile->size() > 0)
 			unsafeRotate();
 	}
 }
@@ -438,12 +436,15 @@ void FileChannel::archiveCorrupted(const std::string& path)
 			}
 			else
 			{
-				char buffer[4];
-				FileDescriptor descriptor(path + ".lz4", FileDescriptor::MODE_READ);
+				Poco::Buffer<char> buffer(4);
+				Poco::FileInputStream istr(path + ".lz4");
+				istr.seekg(-4, std::ios_base::end);
+				istr.read(buffer.begin(), 4);
 
-				if (descriptor.seek(-4, FileDescriptor::SEEK_FROM_END) == -1 || descriptor.read(buffer, 4) != 4)
+				if (istr.gcount() != 4)
 					err = true;
-				else if (std::memcmp(buffer, "\0\0\0\0", 4) != 0)
+
+				if (std::memcmp(buffer.begin(), "\0\0\0\0", 4) != 0)
 					err = true;
 			}
 

@@ -47,8 +47,7 @@ bool Progress::empty() const
         && written_bytes == 0
         && total_rows_to_read == 0
         && result_rows == 0
-        && result_bytes == 0
-        && !has_rows_before_limit_at_least;
+        && result_bytes == 0;
     /// We deliberately don't include "elapsed_ns" and "memory_usage" as a volatile value.
 }
 
@@ -100,7 +99,7 @@ void ProgressValues::write(WriteBuffer & out, UInt64 client_revision) const
     }
 }
 
-void ProgressValues::writeJSON(WriteBuffer & out, bool verbose) const
+void ProgressValues::writeJSON(WriteBuffer & out, bool write_zero_values) const
 {
     /// Numbers are written in double quotes (as strings) to avoid loss of precision
     ///  of 64-bit integers after interpretation by JavaScript.
@@ -109,7 +108,7 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool verbose) const
 
     auto write = [&](const char * name, UInt64 value)
     {
-        if (!value && !verbose)
+        if (!value && !write_zero_values)
             return;
         if (has_value)
             writeChar(',', out);
@@ -125,17 +124,11 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool verbose) const
     write("\"read_bytes\"", read_bytes);
     write("\"written_rows\"", written_rows);
     write("\"written_bytes\"", written_bytes);
-    if (verbose && async_accepted_rows)
-        write("\"async_accepted_rows\"", async_accepted_rows);
-    if (verbose && async_accepted_bytes)
-        write("\"async_accepted_bytes\"", async_accepted_bytes);
     write("\"total_rows_to_read\"", total_rows_to_read);
     write("\"result_rows\"", result_rows);
     write("\"result_bytes\"", result_bytes);
     write("\"elapsed_ns\"", elapsed_ns);
     write("\"memory_usage\"", memory_usage);
-    if (verbose && has_rows_before_limit_at_least)
-        write("\"rows_before_limit_at_least\"", rows_before_limit_at_least);
     writeCString("}", out);
 }
 
@@ -150,21 +143,12 @@ bool Progress::incrementPiecewiseAtomically(const Progress & rhs)
     written_rows += rhs.written_rows;
     written_bytes += rhs.written_bytes;
 
-    async_accepted_rows += rhs.async_accepted_rows;
-    async_accepted_bytes += rhs.async_accepted_bytes;
-
     result_rows += rhs.result_rows;
     result_bytes += rhs.result_bytes;
 
     elapsed_ns += rhs.elapsed_ns;
 
     memory_usage += rhs.memory_usage;
-
-    if (rhs.has_rows_before_limit_at_least)
-    {
-        rows_before_limit_at_least = rhs.rows_before_limit_at_least.load(std::memory_order_relaxed);
-        has_rows_before_limit_at_least = true;
-    }
 
     return rhs.read_rows || rhs.written_rows;
 }
@@ -180,18 +164,12 @@ void Progress::reset()
     written_rows = 0;
     written_bytes = 0;
 
-    async_accepted_rows = 0;
-    async_accepted_bytes = 0;
-
     result_rows = 0;
     result_bytes = 0;
 
     elapsed_ns = 0;
 
     memory_usage = 0;
-
-    rows_before_limit_at_least = 0;
-    has_rows_before_limit_at_least = false;
 }
 
 ProgressValues Progress::getValues() const
@@ -207,18 +185,12 @@ ProgressValues Progress::getValues() const
     res.written_rows = written_rows.load(std::memory_order_relaxed);
     res.written_bytes = written_bytes.load(std::memory_order_relaxed);
 
-    res.async_accepted_rows = async_accepted_rows.load(std::memory_order_relaxed);
-    res.async_accepted_bytes = async_accepted_bytes.load(std::memory_order_relaxed);
-
     res.result_rows = result_rows.load(std::memory_order_relaxed);
     res.result_bytes = result_bytes.load(std::memory_order_relaxed);
 
     res.elapsed_ns = elapsed_ns.load(std::memory_order_relaxed);
 
     res.memory_usage = memory_usage.load(std::memory_order_relaxed);
-
-    res.rows_before_limit_at_least = rows_before_limit_at_least.load(std::memory_order_relaxed);
-    res.has_rows_before_limit_at_least = has_rows_before_limit_at_least.load(std::memory_order_relaxed);
 
     return res;
 }
@@ -236,18 +208,12 @@ ProgressValues Progress::fetchValuesAndResetPiecewiseAtomically()
     res.written_rows = written_rows.fetch_and(0);
     res.written_bytes = written_bytes.fetch_and(0);
 
-    res.async_accepted_rows = async_accepted_rows.fetch_and(0);
-    res.async_accepted_bytes = async_accepted_bytes.fetch_and(0);
-
     res.result_rows = result_rows.fetch_and(0);
     res.result_bytes = result_bytes.fetch_and(0);
 
     res.elapsed_ns = elapsed_ns.fetch_and(0);
 
     res.memory_usage = memory_usage.fetch_and(0);
-
-    res.rows_before_limit_at_least = rows_before_limit_at_least.fetch_and(0);
-    res.has_rows_before_limit_at_least = has_rows_before_limit_at_least.exchange(false);
 
     return res;
 }
@@ -265,18 +231,12 @@ Progress Progress::fetchAndResetPiecewiseAtomically()
     res.written_rows = written_rows.fetch_and(0);
     res.written_bytes = written_bytes.fetch_and(0);
 
-    res.async_accepted_rows = async_accepted_rows.fetch_and(0);
-    res.async_accepted_bytes = async_accepted_bytes.fetch_and(0);
-
     res.result_rows = result_rows.fetch_and(0);
     res.result_bytes = result_bytes.fetch_and(0);
 
     res.elapsed_ns = elapsed_ns.fetch_and(0);
 
     res.memory_usage = memory_usage.fetch_and(0);
-
-    res.rows_before_limit_at_least = rows_before_limit_at_least.fetch_and(0);
-    res.has_rows_before_limit_at_least = has_rows_before_limit_at_least.exchange(false);
 
     return res;
 }
@@ -292,18 +252,12 @@ Progress & Progress::operator=(Progress && other) noexcept
     written_rows = other.written_rows.load(std::memory_order_relaxed);
     written_bytes = other.written_bytes.load(std::memory_order_relaxed);
 
-    async_accepted_rows = other.async_accepted_rows.load(std::memory_order_relaxed);
-    async_accepted_bytes = other.async_accepted_bytes.load(std::memory_order_relaxed);
-
     result_rows = other.result_rows.load(std::memory_order_relaxed);
     result_bytes = other.result_bytes.load(std::memory_order_relaxed);
 
     elapsed_ns = other.elapsed_ns.load(std::memory_order_relaxed);
 
     memory_usage = other.memory_usage.load(std::memory_order_relaxed);
-
-    rows_before_limit_at_least = other.rows_before_limit_at_least.load(std::memory_order_relaxed);
-    has_rows_before_limit_at_least = other.has_rows_before_limit_at_least.load(std::memory_order_relaxed);
 
     return *this;
 }

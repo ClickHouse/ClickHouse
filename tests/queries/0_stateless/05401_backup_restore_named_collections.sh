@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-replicated-database
+# no-fasttest: the encrypted storage for named collections requires SSL, so
+#              tests/config/config.d/named_collections_storage.xml is not installed there.
 # no-parallel: `BACKUP TABLE system.named_collections` captures every SQL-created collection on the
 #              server and RESTORE re-creates them, which would interfere with concurrent tests.
 # no-replicated-database: named collections are server-global, not database-scoped.

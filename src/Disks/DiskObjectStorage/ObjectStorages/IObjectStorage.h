@@ -1,7 +1,6 @@
 #pragma once
 
 #include <string>
-#include <functional>
 #include <base/pathToString.h>
 #include <map>
 #include <mutex>
@@ -35,7 +34,6 @@
 #include <Interpreters/Context_fwd.h>
 #include "config.h"
 
-
 #if USE_AZURE_BLOB_STORAGE
 
 #include <azure/core/credentials/credentials.hpp>
@@ -44,17 +42,11 @@
 #include <azure/identity/workload_identity_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
 
-namespace DB
-{
-class ReadBuffer;
-}
-
 namespace DB::AzureBlobStorage
 {
 
 class ContainerClientWrapper;
 using ContainerClient = ContainerClientWrapper;
-struct ConnectionParams;
 
 class StaticCredential : public Azure::Core::Credentials::TokenCredential
 {
@@ -149,10 +141,6 @@ struct ObjectMetadata
 {
     uint64_t size_bytes = 0;
     bool is_size_known = true;
-    /// The server removed the `Content-Encoding: gzip` of the object while serving it (GCS decompressive
-    /// transcoding), so the `gzip` implied by the file extension is already undone when reading. Detected only from
-    /// `HeadObject` responses; metadata coming from bucket listings cannot carry this information.
-    bool is_server_side_decompressed = false;
     /// True if this metadata was obtained from a real object-storage request (HEAD/listing).
     /// False for the skip_object_metadata placeholder and for metadata made by `fromTableRecords`.
     bool is_fetched = true;
@@ -169,9 +157,10 @@ struct ObjectMetadata
     std::string etag;
     /// Whether `etag` is a strong content/version identifier, i.e. different content is
     /// guaranteed to produce a different `etag`. Real S3/Azure ETags and the sub-second
-    /// mtime token used for local files are strong. The generic content-cache token uses
-    /// `etag` only when this is true. HDFS can only derive a second-precision `(mtime, size)`
-    /// token, which is fine to expose via the `_etag` virtual column but is not strong: a same-second,
+    /// mtime token used for local files are strong. It is only safe to use `etag` as a
+    /// content-cache key (filesystem cache, page cache, Parquet metadata cache) when this
+    /// is true. HDFS can only derive a second-precision `(mtime, size)` token, which is
+    /// fine to expose via the `_etag` virtual column but is not strong: a same-second,
     /// same-size rewrite would collide and could serve stale cached data.
     bool etag_is_strong = true;
     /// Where `etag` is unique, when it is unique only within a namespace narrower than the object path: the native GCS
@@ -181,15 +170,10 @@ struct ObjectMetadata
     ObjectAttributes tags;
     ObjectAttributes attributes;
 
-    void deserialize(ReadBuffer & in);
-    void serialize(WriteBuffer & out);
-
     /// `etag` may be used as a content-cache key (filesystem cache, page cache, Parquet
     /// metadata cache) only when it is present and a strong content identifier. A weak
-    /// etag (e.g. the second-precision HDFS token) would collide on a same-second,
-    /// same-size rewrite. The opt-in HDFS filesystem cache uses a separate token, provided
-    /// files are immutable and namespace resolution stays stable. That exception does not
-    /// make `etag` strong or enable it for the page, `Parquet` metadata or distributed caches.
+    /// etag (e.g. the second-precision HDFS token) must never key a cache, otherwise a
+    /// same-second, same-size rewrite could serve stale data.
     [[nodiscard]] bool isEtagUsableAsCacheKey() const { return !etag.empty() && etag_is_strong; }
 
     [[nodiscard]] std::optional<String> getContentCacheToken() const
@@ -213,19 +197,12 @@ struct RelativePathWithMetadata
     std::optional<String> path_for_glob_matching;
     std::optional<String> path_for_deduplication;
     bool derive_file_name_from_url_path = false;
-    /// The path that identifies the object among all storages, see `StorageObjectStorageSource::getUniqueStoragePathIdentifier`
-    /// and `getWebObjectIdentity`. The columns cache and the Vortex metadata cache are not used for an object without it.
+    /// For the caches of the decoded content of the object, such as the columns cache: the path that
+    /// identifies the object among all storages (with its namespace and connection, see
+    /// `StorageObjectStorageSource::getUniqueStoragePathIdentifier`), and the type of the storage,
+    /// which decides the source grant required to see the cached entries. Such caches are not used
+    /// for an object without them.
     std::optional<String> path_for_content_cache;
-    /// The identity of the credentials of the read, empty if the server reads with its own permissions or if a request
-    /// with the credentials has authorized the read. A hit of the Vortex metadata cache sends no request, and a reader
-    /// can be allowed to list objects but not to read them, so the cache is not used for an object without it.
-    std::optional<String> credentials_identity_for_content_cache;
-    /// Whether the read fails instead of getting the bytes of another version than `metadata->etag`, because each request
-    /// checks the ETag (`createReadBuffer`) or the opened local file is checked. The Vortex metadata cache needs it.
-    bool read_pinned_to_etag = false;
-    /// The type of the storage, which decides the source grant required to see the entries of the
-    /// columns cache. `None` for an object that the columns cache does not take, see
-    /// `getColumnsCacheTableUUIDOfExternalFile`.
     ObjectStorageType storage_type_for_content_cache = ObjectStorageType::None;
     /// The table the object is read by, which decides who may see the cached entries, or the nil
     /// UUID for a table function. See `getColumnsCacheTableUUIDOfExternalFile`.
@@ -357,19 +334,6 @@ public:
         bool with_tags,
         const std::optional<std::string> & start_after) const;
 
-    /// Whether `iterateWithDirectoryFilter` is implemented for this storage. It is for the storages that have
-    /// real directories, where a recursive listing is a walk of the directory tree and every directory costs a request.
-    [[nodiscard]] virtual bool supportsIterationWithDirectoryFilter() const { return false; }
-
-    /// The same as `iterate`, but the directories for which `should_descend` returns false are not listed
-    /// (the argument is the path of a directory with a trailing slash).
-    /// The listing of a glob uses it to skip the directories where nothing can match the glob.
-    /// `should_descend` must refuse every directory below some depth, as the filter of a glob without `**` does:
-    /// unlike `iterate`, this listing goes through the symbolic links to directories, which can form a loop.
-    [[nodiscard]] virtual ObjectStorageIteratorPtr iterateWithDirectoryFilter(
-        const std::string & path_prefix,
-        std::function<bool(const std::string & directory)> should_descend) const;
-
     /// Whether `listObjectsSingleLevel` is implemented for this storage.
     /// When true, the listing of a glob can be parallelized by walking the "directory" tree
     /// (common prefixes) concurrently instead of listing the whole prefix in a single serial stream.
@@ -460,24 +424,7 @@ public:
         return tryGetObjectMetadata(object.getPath(), with_tags);
     }
 
-    /// Read single object.
-    ///
-    /// `use_external_buffer`: when true, the caller will supply the buffer's
-    /// working memory via `BufferBase::set(begin, size)` after construction.
-    /// The returned buffer must not allocate its own memory, and the caller
-    /// must keep that memory alive until the buffer is destroyed. When false,
-    /// the buffer allocates and owns its working memory.
-    ///
-    /// `restrict_seek`: a one-way promise from the caller — "I will not call
-    /// `seek()` after the first read." When true, the implementation may
-    /// exploit that promise (e.g. `ReadBufferFromS3` / `ReadBufferFromAzureBlobStorage`
-    /// drop rewind state and throw on any later seek). Storages that can always
-    /// seek cheaply (local, web, HDFS) ignore the flag. When false, every
-    /// implementation supports seek after reads.
-    ///
-    /// Currently set true only by callers that own seeks at a higher level and
-    /// recreate the inner reader instead of seeking it — `ReadBufferFromRemoteFSGather`
-    /// and the distributed-cache S3/Azure connection-info wrappers.
+    /// Read single object
     virtual std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
         const ReadSettings & read_settings,
@@ -580,10 +527,6 @@ public:
         /// server-internal table whose client was built restricted at metadata load) without detaching the table,
         /// and by the config reload of server disks, which rebuilds the client unconditionally.
         bool force_client_rebuild = false;
-
-        /// The config reload of a server disk: the authentication settings are built from the current config only, and the
-        /// merged request settings are validated, keeping the current ones if they are invalid (no query settings are applied on top).
-        bool server_disk_reload = false;
 
         /// Request settings given as explicit arguments of the storage definition, by name. They take priority over the
         /// server config and the endpoint settings, which are re-applied on every call.

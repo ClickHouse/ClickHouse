@@ -1,6 +1,7 @@
 #include <Access/Credentials.h>
 #include <Core/MySQL/Authentication.h>
 #include <Core/MySQL/PacketsConnection.h>
+#include <Interpreters/Session.h>
 
 #include <Common/OpenSSLHelpers.h>
 #include <Common/logger_useful.h>
@@ -76,9 +77,9 @@ Native41::Native41(const String & password_, const String & scramble_)
         scramble[i] = static_cast<unsigned char>(password_sha1[i] ^ digest[i]);
 }
 
-std::unique_ptr<Credentials> Native41::readCredentials(
-    const String & user_name, std::optional<String> auth_response,
-    std::shared_ptr<PacketEndpoint> packet_endpoint, bool)
+void Native41::authenticate(
+    const String & user_name, Session & session, std::optional<String> auth_response,
+    std::shared_ptr<PacketEndpoint> packet_endpoint, bool, const Poco::Net::SocketAddress & address)
 {
     if (!auth_response)
     {
@@ -89,13 +90,16 @@ std::unique_ptr<Credentials> Native41::readCredentials(
     }
 
     if (auth_response->empty())
-        return std::make_unique<BasicCredentials>(user_name, "");
+    {
+        session.authenticate(user_name, "", address);
+        return;
+    }
 
     if (auth_response->size() != SHA_DIGEST_LENGTH)
         throw Exception(ErrorCodes::UNKNOWN_EXCEPTION, "Wrong size of auth response. Expected: {} bytes, received: {} bytes.",
             std::to_string(SHA_DIGEST_LENGTH), std::to_string(auth_response->size()));
 
-    return std::make_unique<MySQLNative41Credentials>(user_name, scramble, *auth_response);
+    session.authenticate(MySQLNative41Credentials{user_name, scramble, *auth_response}, address);
 }
 
 #if USE_SSL
@@ -110,9 +114,9 @@ Sha256Password::Sha256Password(KeyPair & private_key_, LoggerPtr log_)
     scramble = generateScramble();
 }
 
-std::unique_ptr<Credentials> Sha256Password::readCredentials(
-    const String & user_name, std::optional<String> auth_response,
-    std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection)
+void Sha256Password::authenticate(
+    const String & user_name, Session & session, std::optional<String> auth_response,
+    std::shared_ptr<PacketEndpoint> packet_endpoint, bool is_secure_connection, const Poco::Net::SocketAddress & address)
 {
     if (!auth_response)
     {
@@ -212,7 +216,7 @@ std::unique_ptr<Credentials> Sha256Password::readCredentials(
         password.pop_back();
     }
 
-    return std::make_unique<BasicCredentials>(user_name, password);
+    session.authenticate(user_name, password, address);
 }
 
 #endif

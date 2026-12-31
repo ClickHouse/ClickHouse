@@ -114,11 +114,7 @@ public:
         if (likely(heap_items.empty()))
         {
             if (likely(inline_count < inline_capacity))
-            {
-                Section & res = *new (inlineItems() + inline_count) Section;
-                ++inline_count;
-                return res;
-            }
+                return *new (inlineItems() + inline_count++) Section;
 
             heap_items.reserve(inline_capacity * 8);
             heap_items.assign(inlineItems(), inlineItems() + inline_count);

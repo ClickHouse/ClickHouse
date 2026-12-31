@@ -42,7 +42,6 @@ export const GlobalSearch = ({ placeholder = 'Search ClickHouse docs...' }) => {
     const config = {
       baseSettings: {
         apiKey,
-        onEvent: (event) => window.__shadowDocsSearch?.(event),
         organizationDisplayName: 'ClickHouse',
         primaryBrandColor: '#fdff75',
         transformSource,

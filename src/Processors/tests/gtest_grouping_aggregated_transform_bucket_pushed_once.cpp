@@ -299,14 +299,12 @@ std::vector<std::pair<Int32, VectorWithMemoryTracking<Int32>>> generateStream(pc
         }
         else if (rng() % 4 == 0)
         {
-            postponed.push_back(next);
-            ++next;
+            postponed.push_back(next++);
             std::ranges::sort(postponed);
         }
         else
         {
-            emit(next);
-            ++next;
+            emit(next++);
         }
     }
     return stream;
@@ -355,15 +353,13 @@ TEST(GroupingAggregatedOOO, EveryBucketIsPushedOnceAndTheTransformFinishesFuzz)
             {
                 /// Every port is busy, let the transform read them.
                 d.step();
-                ++idle;
-                ASSERT_LT(idle, 100) << "seed " << seed << ": the transform stopped reading the inputs";
+                ASSERT_LT(++idle, 100) << "seed " << seed << ": the transform stopped reading the inputs";
                 continue;
             }
 
             idle = 0;
             const size_t input = ready[rng() % ready.size()];
-            const auto & [bucket, reported] = streams[input][positions[input]];
-            ++positions[input];
+            const auto & [bucket, reported] = streams[input][positions[input]++];
             d.send(input, bucket, reported);
             /// Sometimes let the transform breathe, this is when it pushes.
             if (rng() % 3 == 0)

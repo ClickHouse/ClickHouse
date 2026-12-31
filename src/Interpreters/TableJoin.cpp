@@ -79,7 +79,6 @@ namespace Setting
     extern const SettingsBool allow_dynamic_type_in_join_keys;
     extern const SettingsBool enable_lazy_columns_replication;
     extern const SettingsBool enable_software_prefetch_in_join;
-    extern const SettingsHashJoinAmacMode enable_amac_in_hash_join;
     extern const SettingsBool legacy_join_size_limits_trigger_spilling;
     extern const SettingsUInt64 max_bytes_before_external_join;
     extern const SettingsDouble max_bytes_ratio_before_external_join;
@@ -232,7 +231,6 @@ TableJoin::TableJoin(
     , allow_dynamic_type_in_join_keys(settings[Setting::allow_dynamic_type_in_join_keys])
     , enable_lazy_columns_replication(settings[Setting::enable_lazy_columns_replication])
     , enable_software_prefetch_in_join(settings[Setting::enable_software_prefetch_in_join])
-    , enable_amac_in_hash_join(settings[Setting::enable_amac_in_hash_join])
     , legacy_join_size_limits_trigger_spilling(settings[Setting::legacy_join_size_limits_trigger_spilling])
     , max_bytes_before_external_join(JoinSettings::getMaxBytesBeforeExternalJoin(
           settings[Setting::max_bytes_before_external_join],
@@ -273,7 +271,6 @@ TableJoin::TableJoin(const JoinSettings & settings, bool join_use_nulls_, Volume
     , allow_dynamic_type_in_join_keys(settings.allow_dynamic_type_in_join_keys)
     , enable_lazy_columns_replication(settings.enable_lazy_columns_replication)
     , enable_software_prefetch_in_join(settings.enable_software_prefetch_in_join)
-    , enable_amac_in_hash_join(settings.enable_amac_in_hash_join)
     , legacy_join_size_limits_trigger_spilling(settings.legacy_join_size_limits_trigger_spilling)
     , max_bytes_before_external_join(settings.getEffectiveMaxBytesBeforeExternalJoin())
     , hash_join_layout(settings.hash_join_layout)
@@ -600,16 +597,12 @@ void TableJoin::setUsedColumns(const Names & column_names)
     {
         if (auto lit = left_columns_idx.find(column_name); lit != left_columns_idx.end())
         {
-            size_t & seen_count = left_seen_count[column_name];
-            ++seen_count;
-            if (seen_count <= left_columns_max_count[column_name])
+            if (++left_seen_count[column_name] <= left_columns_max_count[column_name])
                 setUsedColumn(*lit->second, JoinTableSide::Left);
         }
         else if (auto rit = right_columns_idx.find(column_name); rit != right_columns_idx.end())
         {
-            size_t & seen_count = right_seen_count[column_name];
-            ++seen_count;
-            if (seen_count <= right_columns_max_count[column_name])
+            if (++right_seen_count[column_name] <= right_columns_max_count[column_name])
                 setUsedColumn(*rit->second, JoinTableSide::Right);
         }
         else
