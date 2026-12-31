@@ -10,7 +10,6 @@
 #include <Interpreters/JoinParameters.h>
 #include <Interpreters/JoinUtils.h>
 
-#include <optional>
 #include <span>
 
 namespace DB
@@ -36,14 +35,14 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
-    /// The positions are positions in `block`.
-    /// With `min_rows_per_dictionary_value`, the first key column stays `LowCardinality` if `canSearchKeyByDictionary` holds for it.
+    /// The positions are positions in `chunk`. `prepared` is empty, or caches the prepared key of each column of `chunk` by
+    /// position. Filtering `chunk` invalidates it.
     JoinOnKeyColumns(
-        const ScatteredBlock & block,
+        const Chunk & chunk,
         const VectorWithMemoryTracking<size_t> & key_positions,
         std::optional<size_t> condition_position,
         bool keep_lowcardinality = false,
-        std::optional<size_t> min_rows_per_dictionary_value = {});
+        std::span<ColumnPtr> prepared = {});
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -55,20 +54,15 @@ struct JoinOnKeyColumns
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
 };
 
-/// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
-
 constexpr bool isDictionarySearchMapType(HashJoin::Type type)
 {
     return type == HashJoin::Type::key_string || type == HashJoin::Type::key_packed_string
         || type == HashJoin::Type::two_level_key_string || type == HashJoin::Type::two_level_key_packed_string;
 }
 
-/// From how many rows per dictionary value of a block `JoinProbe::DictionaryLookup` is not slower than the search per row.
-size_t minRowsPerDictionaryValue(bool rows_use_amac);
-
-/// Whether `JoinProbe::DictionaryLookup` can search `key_column` by its dictionary in a map of a dictionary search type.
-bool canSearchKeyByDictionary(const IColumn & key_column, size_t min_rows_per_value);
+/// `JoinCommon::prepareJoinKey` for the equality key of a probe of a dictionary search map. The key stays `LowCardinality` if
+/// `JoinProbe::DictionaryLookup` can search it and is not slower than the search per row.
+ColumnPtr prepareDictionarySearchKey(const ColumnPtr & column, bool rows_use_amac);
 
 struct LazyOutput
 {
@@ -90,7 +84,8 @@ struct LazyOutput
     /// as it is a property of the join rather than of an output chunk. Empty for joinGet.
     std::vector<GatherColumn> emit_gather;
 
-    NamesAndTypes type_name;
+    /// The types of the output columns.
+    DataTypes types;
 
     bool join_data_sorted = false;
     bool output_by_row_list = false;
@@ -104,7 +99,6 @@ struct LazyOutput
     size_t emit_dictionary_bytes_per_row = 0;
 
     [[nodiscard]] const PaddedPODArray<UInt64> & getRowRefs() const { return row_refs; }
-    [[nodiscard]] size_t getRowCount() const { return row_count; }
 
     void reserve(size_t size) { row_refs.reserve(size); }
 
@@ -120,7 +114,7 @@ struct LazyOutput
 
     [[nodiscard]] size_t buildOutput(
         size_t size_to_reserve,
-        const Block & left_block,
+        const Columns & left_columns,
         IColumn::OffsetsView left_offsets,
         MutableColumns & columns,
         const UInt64 * row_refs_begin,
@@ -155,10 +149,10 @@ struct EmitPlan
     size_t emit_dictionary_bytes_per_row = 0;
 };
 
-/// `type_name` is parallel to `positions`. `with_gather` is false for joinGet, whose output type may
+/// `types` is parallel to `positions`. `with_gather` is false for joinGet, whose output type may
 /// wrap the stored one in `Nullable` and which emits row by row through `buildJoinGetOutput`.
 EmitPlan
-planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> positions, const NamesAndTypes & type_name, bool with_gather);
+planJoinEmit(const HashJoin::RightTableData & data, std::span<const size_t> positions, const DataTypes & types, bool with_gather);
 
 /// Records the probe's matches as encoded ref words. Every strictness records rather than emits:
 /// the output columns are built later, by the emit kernels, from the words this collects.
@@ -168,15 +162,14 @@ public:
 
     AddedColumns(
         const ScatteredBlock & left_block_,
-        const Block & block_with_columns_to_add,
+        const NamesAndTypes & columns_to_add,
         const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
-        const Block & saved_block_sample,
         const HashJoin & join,
         const IColumn * left_asof_key_,
         const HashJoinMixedCondition * mixed_condition_,
         bool is_join_get_,
         bool record_refs_for_stats)
-        : left_block(left_block_.getSourceBlock())
+        : left_columns(left_block_.getSourceChunk().getColumns())
         , mixed_condition(mixed_condition_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
@@ -184,7 +177,7 @@ public:
         , allow_reordering(!join.preservesLeftBlockOrder())
         , is_join_get(is_join_get_)
     {
-        size_t num_columns_to_add = block_with_columns_to_add.columns();
+        size_t num_columns_to_add = columns_to_add.size();
         if (left_asof_key_)
             ++num_columns_to_add;
 
@@ -192,37 +185,37 @@ public:
         lazy_output.reserve(rows_to_add);
 
         columns.reserve(num_columns_to_add);
-        lazy_output.type_name.reserve(num_columns_to_add);
+        lazy_output.types.reserve(num_columns_to_add);
 
-        /// The position in `saved_block_sample` of each added column.
+        /// The position in the saved sample of each added column.
         std::vector<size_t> right_indexes(columns_to_add_saved_positions.begin(), columns_to_add_saved_positions.end());
         right_indexes.reserve(num_columns_to_add);
 
         lazy_output.join_data_sorted = join.getJoinedData()->sorted;
         lazy_output.stored_columns = join.getJoinedData()->stored_columns_index->blocksData();
 
-        for (const auto & src_column : block_with_columns_to_add)
-            addColumn(src_column);
+        for (const auto & column : columns_to_add)
+            addColumn(column.type);
 
         if (left_asof_key_)
         {
-            addColumn(join.rightAsofKeyColumn());
+            addColumn(join.rightAsofKeyType());
             right_indexes.push_back(join.rightAsofKeySavedPosition());
             left_asof_key = left_asof_key_;
         }
 
+        const Block & saved_sample = join.savedBlockSample();
         nullable_column_ptrs.resize(right_indexes.size(), nullptr);
         for (size_t j = 0; j < right_indexes.size(); ++j)
         {
             /** If it's joinGetOrNull, we will have nullable columns in result block
-              * even if right column is not nullable in storage (saved_block_sample).
+              * even if right column is not nullable in storage.
               */
-            const auto & saved_column = saved_block_sample.getByPosition(right_indexes[j]).column;
-            if (columns[j]->isNullable() && !saved_column->isNullable())
+            if (columns[j]->isNullable() && !saved_sample.getByPosition(right_indexes[j]).type->isNullable())
                 nullable_column_ptrs[j] = typeid_cast<ColumnNullable *>(columns[j].get());
         }
 
-        EmitPlan plan = planJoinEmit(*join.getJoinedData(), right_indexes, lazy_output.type_name, !is_join_get);
+        EmitPlan plan = planJoinEmit(*join.getJoinedData(), right_indexes, lazy_output.types, !is_join_get);
         lazy_output.output_access_indexes = std::move(plan.access_indexes);
         lazy_output.emit_gather = std::move(plan.gather);
         lazy_output.row_store_row_length = plan.row_store_row_length;
@@ -230,13 +223,6 @@ public:
         lazy_output.emit_bytes_per_row = plan.emit_bytes_per_row;
         lazy_output.emit_dictionary_bytes = plan.emit_dictionary_bytes;
         lazy_output.emit_dictionary_bytes_per_row = plan.emit_dictionary_bytes_per_row;
-    }
-
-    [[nodiscard]] size_t size() const { return columns.size(); }
-
-    ColumnWithTypeAndName moveColumn(size_t i)
-    {
-        return ColumnWithTypeAndName(std::move(columns[i]), lazy_output.type_name[i].type, lazy_output.type_name[i].name);
     }
 
     /// Encoded RowRef word (inline single ref, including an ASOF match) or a RowRefList
@@ -268,7 +254,7 @@ public:
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
 
-    Block left_block;
+    const Columns & left_columns;
     const HashJoinMixedCondition * mixed_condition;
 
     size_t max_joined_block_rows = 0;
@@ -351,11 +337,11 @@ private:
     /// for ASOF
     const IColumn * left_asof_key = nullptr;
 
-    void addColumn(const ColumnWithTypeAndName & src_column)
+    void addColumn(const DataTypePtr & type)
     {
         /// Not reserved here: the emit kernels reserve when they know the exact row count.
-        columns.push_back(src_column.column->cloneEmpty());
-        lazy_output.type_name.emplace_back(src_column.name, src_column.type);
+        columns.push_back(type->createColumn());
+        lazy_output.types.push_back(type);
     }
 };
 

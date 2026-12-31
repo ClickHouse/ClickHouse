@@ -19,7 +19,7 @@ template <JoinKind KIND, JoinStrictness STRICTNESS, typename MapsTemplate>
 std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     const HashJoin & join,
     ScatteredBlock block,
-    const Block & block_with_columns_to_add,
+    const NamesAndTypes & columns_to_add,
     const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
     JoinProbe::LeftBlockState & left_block_state,
     bool is_join_get)
@@ -32,18 +32,20 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
         disjuncts.reserve(join.clauses.size());
         for (const auto & clause : join.clauses)
         {
+            VectorWithMemoryTracking<ColumnPtr> prepared;
             /// `DictionaryLookup` needs one disjunct, no mixed condition and one equality key (an ASOF key is the last key column).
-            std::optional<size_t> min_rows_per_dictionary_value;
             if (!is_join_get && join.clauses.size() == 1 && !join.mixed_condition
                 && clause.left_keys.size() == (join_features.is_asof_join ? 2 : 1) && isDictionarySearchMapType(join.keyType()))
-                min_rows_per_dictionary_value = minRowsPerDictionaryValue(
+            {
+                const Columns & left_columns = block.getSourceChunk().getColumns();
+                const size_t key_position = clause.left_keys.front();
+                prepared.resize(left_columns.size());
+                prepared[key_position] = prepareDictionarySearchKey(
+                    left_columns[key_position],
                     join.data->tables.front()->shouldUseAmacLookup(join.getParameters().settings.enable_amac_in_hash_join));
+            }
             disjuncts.emplace_back(JoinOnKeyColumns(
-                block,
-                clause.left_keys,
-                clause.left_condition,
-                HashJoin::isLowCardinalityType(join.keyType()),
-                min_rows_per_dictionary_value));
+                block.getSourceChunk(), clause.left_keys, clause.left_condition, HashJoin::isLowCardinalityType(join.keyType()), prepared));
         }
         left_block_state.key_type = join.keyType();
     }
@@ -64,9 +66,8 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
       */
     AddedColumns added_columns(
         block,
-        block_with_columns_to_add,
+        columns_to_add,
         columns_to_add_saved_positions,
-        join.savedBlockSample(),
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
         join.mixed_condition ? &*join.mixed_condition : nullptr,
@@ -87,7 +88,7 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
         join.keyType(), join.data->tables, *join.used_flags, added_columns, left_block_state, block.getSelector());
     const auto & offsets = added_columns.offsets_to_replicate;
     if (!left_block_state.avg_left_bytes_per_row && join.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
-        left_block_state.avg_left_bytes_per_row = HashJoinResult::getAvgBytesPerRow(block.getSourceBlock());
+        left_block_state.avg_left_bytes_per_row = HashJoinResult::getAvgBytesPerRow(block.getSourceChunk());
     const size_t avg_left_bytes_per_row = left_block_state.avg_left_bytes_per_row.value_or(0);
     if (processed_rows == block.rows())
         left_block_state = {};
@@ -104,10 +105,10 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
     std::optional<ScatteredBlock> next_scattered_block;
     if (processed_rows < block.rows())
     {
-        auto [raw_block, raw_selector] = std::move(block).detachData();
+        auto [raw_chunk, raw_selector] = std::move(block).detachData();
         auto split_selector = raw_selector.split(processed_rows);
-        block = ScatteredBlock(raw_block, std::move(split_selector.first));
-        next_scattered_block = ScatteredBlock(std::move(raw_block), std::move(split_selector.second));
+        block = ScatteredBlock(raw_chunk.clone(), std::move(split_selector.first));
+        next_scattered_block = ScatteredBlock(std::move(raw_chunk), std::move(split_selector.second));
     }
 
     /// The counter only advances where the probe records row refs, so without them its zero counts

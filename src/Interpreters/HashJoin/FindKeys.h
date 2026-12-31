@@ -4,6 +4,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+#include <Interpreters/joinDispatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <type_traits>
@@ -123,7 +124,7 @@ struct PrefetchingLookup
 };
 
 /// Looks a `LowCardinality` key up at most once per dictionary position and block, with the map's key getter on the dictionary.
-/// The key stays `LowCardinality` only if `canSearchKeyByDictionary` holds, which guarantees the column type the getter reads.
+/// `prepareDictionarySearchKey` keeps a key `LowCardinality` only if its dictionary has the column type that the getter reads.
 struct DictionaryLookup
 {
     static constexpr bool retires_rows_in_order = true;
@@ -225,7 +226,7 @@ private:
                 for (size_t row = 0; row < column.size(); ++row)
                     reached[indexes[row]] |= !skip[row];
         };
-        /// `canSearchKeyByDictionary` admits indexes of one or two bytes.
+        /// `prepareDictionarySearchKey` admits indexes of one or two bytes.
         if (column.getSizeOfIndexType() == sizeof(UInt8))
             mark.template operator()<UInt8>();
         else
