@@ -165,6 +165,9 @@ def test_iceberg_reads_existing_table(started_cluster):
 
 
 def test_delta_lake_host_does_not_write(started_cluster):
+    if node_on.is_built_with_memory_sanitizer():
+        pytest.skip("MSan builds do not have delta-kernel-rs")
+
     node_on.query("DROP TABLE IF EXISTS default.t_delta ON CLUSTER c SYNC")
     node_on.query("DROP TABLE IF EXISTS default.delta_src SYNC")
     for node in nodes:
