@@ -4,13 +4,19 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 
 #include <fmt/ranges.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/tests/gtest_global_context.h>
+#include <Common/tests/gtest_global_register.h>
 
 using namespace DB;
 
@@ -18,9 +24,9 @@ namespace
 {
 
 /// The sorted positions in `[0, count)` that are not in the sorted `positions`.
-std::vector<size_t> complementPositions(size_t count, const std::vector<size_t> & positions)
+VectorWithMemoryTracking<size_t> complementPositions(size_t count, const VectorWithMemoryTracking<size_t> & positions)
 {
-    std::vector<size_t> complement;
+    VectorWithMemoryTracking<size_t> complement;
     for (size_t position = 0; position < count; ++position)
         if (!std::ranges::binary_search(positions, position))
             complement.push_back(position);
@@ -29,7 +35,7 @@ std::vector<size_t> complementPositions(size_t count, const std::vector<size_t> 
 
 ColumnWithTypeAndName column(const String & name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     return {type->createColumn(), type, name};
 }
 
@@ -76,7 +82,7 @@ std::unique_ptr<FilterStep> makeFilterStep(bool remove_filter_column)
 }
 
 /// A child that kept `positions` of `header`, and appended `appended` after them.
-IQueryPlanStep::PrunedInput prunedChild(const Block & header, const std::vector<size_t> & positions, const ColumnsWithTypeAndName & appended = {})
+IQueryPlanStep::PrunedInput prunedChild(const Block & header, const VectorWithMemoryTracking<size_t> & positions, const ColumnsWithTypeAndName & appended = {})
 {
     Block pruned_header;
     for (size_t position : positions)
@@ -87,7 +93,7 @@ IQueryPlanStep::PrunedInput prunedChild(const Block & header, const std::vector<
 }
 
 /// The columns at `positions` of `header`, by name.
-String namesAt(const Block & header, const std::vector<size_t> & positions)
+String namesAt(const Block & header, const VectorWithMemoryTracking<size_t> & positions)
 {
     Names names;
     for (size_t position : positions)
@@ -115,7 +121,7 @@ std::vector<UInt64> runOnOneRow(const ActionsDAG & dag, const Block & header, co
 /// need, prunes it with a child that drops exactly that, and checks that the step outputs exactly the
 /// required columns and reads exactly what it did not give up.
 template <typename Step>
-void checkPruning(const std::function<std::unique_ptr<Step>()> & make_step, const std::vector<size_t> & required_output_positions)
+void checkPruning(const std::function<std::unique_ptr<Step>()> & make_step, const VectorWithMemoryTracking<size_t> & required_output_positions)
 {
     const auto step = make_step();
     const auto before = step->getOutputHeader()->dumpStructure();
@@ -183,7 +189,7 @@ TEST(FilterStepRequiredColumns, KeepsTheFilterInputAndDropsTheRest)
     /// Output header is (x, c). Without x, b is not needed, but a is, because the filter reads it.
     const auto unneeded = step->getUnneededColumns({0});
     ASSERT_EQ(unneeded.size(), 1u);
-    EXPECT_EQ(unneeded.front(), std::vector<size_t>({1}));
+    EXPECT_EQ(unneeded.front(), VectorWithMemoryTracking<size_t>({1}));
 
     step->removeUnusedColumns({0}, {prunedChild(input_header, {0, 2})});
     EXPECT_EQ(step->getOutputHeader()->dumpNames(), "c");
@@ -198,7 +204,7 @@ TEST(ExpressionStepRequiredColumns, ReportsThePositionEachInputReads)
     /// other outputs a and c are not needed.
     const auto unneeded = step->getUnneededColumns({0, 2});
     ASSERT_EQ(unneeded.size(), 1u);
-    EXPECT_EQ(unneeded.front(), std::vector<size_t>({0, 2}));
+    EXPECT_EQ(unneeded.front(), VectorWithMemoryTracking<size_t>({0, 2}));
 }
 
 TEST(ExpressionStepRequiredColumns, DuplicateNamesKeepTheirOwnPosition)
@@ -210,7 +216,7 @@ TEST(ExpressionStepRequiredColumns, DuplicateNamesKeepTheirOwnPosition)
     /// expression the wrong column.
     const auto unneeded = step->getUnneededColumns({0});
     ASSERT_EQ(unneeded.size(), 1u);
-    EXPECT_EQ(unneeded.front(), std::vector<size_t>({0}));
+    EXPECT_EQ(unneeded.front(), VectorWithMemoryTracking<size_t>({0}));
 }
 
 /// Asked for every output, the step needs every input, and pruning it with a child that did not change
@@ -238,7 +244,7 @@ TEST(ExpressionStepRequiredColumns, ConsumesWhatTheChildKeepsBeyondTheAsk)
 
     /// Without y and c, the step needs only a; the child keeps a, b and c, and appends z.
     const auto unneeded = step->getUnneededColumns({1, 2});
-    EXPECT_EQ(unneeded.front(), std::vector<size_t>({1, 2}));
+    EXPECT_EQ(unneeded.front(), VectorWithMemoryTracking<size_t>({1, 2}));
 
     const auto applied = step->removeUnusedColumns({1, 2}, {prunedChild(input_header, {0, 1, 2}, {column("z")})});
     EXPECT_TRUE(applied.step_changed);
@@ -253,7 +259,7 @@ TEST(FilterStepRequiredColumns, ConsumesWhatTheChildKeepsBeyondTheAsk)
 
     /// Output header is (x, c). Without c, the step needs a and b; the child keeps c as well.
     const auto unneeded = step->getUnneededColumns({1});
-    EXPECT_EQ(unneeded.front(), std::vector<size_t>({2}));
+    EXPECT_EQ(unneeded.front(), VectorWithMemoryTracking<size_t>({2}));
 
     step->removeUnusedColumns({1}, {prunedChild(input_header, {0, 1, 2})});
     EXPECT_EQ(step->getInputHeaders().front()->dumpNames(), "a, b, c");
@@ -297,4 +303,49 @@ TEST(FilterStepRequiredColumns, KeepsAPassThroughColumnAfterANeededOneOfTheSameN
     EXPECT_TRUE(applied.dropped_output_positions.empty());
     /// The DAG still outputs the filter column `f` first.
     EXPECT_EQ(runOnOneRow(step.getExpression(), *step.getInputHeaders().front(), {7, 1, 2}), std::vector<UInt64>({7, 1, 2}));
+}
+
+/// Input header (a, b, c). The DAG outputs the filter column `f`, computed from a, an alias of a, and b as it is, so c
+/// passes through. The output header is (x, b, c) once `f` is removed: `x` is computed, b is input 1, c is input 2.
+TEST(FilterStepRequiredColumns, MapsOutputsToTheInputsTheyAre)
+{
+    const Block input_header{column("a"), column("b"), column("c")};
+    ActionsDAG dag;
+    const auto & a = dag.addInput(column("a"));
+    const auto & b = dag.addInput(column("b"));
+    dag.getOutputs() = {&dag.addAlias(a, "f"), &dag.addAlias(a, "x"), &b};
+
+    const auto mapped = FilterStep::mapOutputsToInputs(dag, "f", /*remove_filter_column=*/true, input_header);
+    EXPECT_EQ(mapped, (VectorWithMemoryTracking<std::optional<size_t>>{std::nullopt, 1, 2}));
+
+    /// With the filter column kept, it is the first column of the output header, computed as well.
+    const auto mapped_with_filter = FilterStep::mapOutputsToInputs(dag, "f", /*remove_filter_column=*/false, input_header);
+    EXPECT_EQ(mapped_with_filter, (VectorWithMemoryTracking<std::optional<size_t>>{std::nullopt, std::nullopt, 1, 2}));
+}
+
+/// The child returned (u, t, t.a) and replaces `t` with `t.a`, a column that it returned already and that passed
+/// through the expression. The expression reads `t.a` now. It replaces no output, so nobody tells the step above
+/// about a change: the output header must stay (x, u, t.a).
+TEST(ExpressionStepSubcolumns, KeepsTheOutputOrderWhenItReadsAPassThroughColumn)
+{
+    tryRegisterFunctions();
+
+    const auto tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeUInt64>()}, Names{"a"});
+    const ColumnWithTypeAndName tuple{tuple_type->createColumn(), tuple_type, "t"};
+    auto input_header = std::make_shared<const Block>(Block{column("u"), tuple, column("t.a")});
+
+    ActionsDAG dag;
+    const auto & subcolumn_name = dag.addColumn(DataTypeString().createColumnConst(1, "a"), DB::make_intrusive<DataTypeString>(), "'a'");
+    const auto & subcolumn = dag.addFunction(
+        FunctionFactory::instance().get("getSubcolumn", getContext().context), {&dag.addInput(tuple), &subcolumn_name}, {});
+    dag.getOutputs() = {&dag.addAlias(subcolumn, "x")};
+    ExpressionStep step(input_header, std::move(dag));
+    ASSERT_EQ(step.getOutputHeader()->getNames(), Names({"x", "u", "t.a"}));
+
+    auto new_input_header = std::make_shared<const Block>(Block{column("u"), column("t.a")});
+    const auto replaced = step.replaceColumnsWithSubcolumns({}, {{{1, {{"a", "t.a"}}}}}, {new_input_header});
+
+    EXPECT_TRUE(replaced.empty());
+    EXPECT_EQ(step.getOutputHeader()->getNames(), Names({"x", "u", "t.a"}));
+    EXPECT_EQ(runOnOneRow(step.getExpression(), *new_input_header, {5, 7}), std::vector<UInt64>({7, 5, 7}));
 }

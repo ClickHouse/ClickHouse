@@ -13,7 +13,7 @@
 #include <Common/logger_useful.h>
 #include <Core/Joins.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <base/defines.h>
 
 namespace DB
@@ -28,18 +28,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// An explicit cartesian join or a join without any `ON`/`USING` clause matches unconditionally.
-/// The old analyzer encodes constant-false `JOIN ON` as a keyless join that still has its `ON` expression,
-/// so everything else defaults to false. The analyzer passes the value explicitly.
-bool computeConstantPredicateValue(const TableJoin & table_join)
-{
-    if (auto join_expression_value = table_join.getJoinExpressionValue())
-        return *join_expression_value;
-
-    bool is_no_clause_join = table_join.getClauses().empty() && !table_join.hasOn() && !table_join.hasUsing();
-    return isCrossOrComma(table_join.kind()) || is_no_clause_join;
-}
-
 /// The captured selected right row must not stay replicated: a one-row replicated copy would pin the source
 /// block's nested columns, and `ConstantJoinSelectedRowResult` repeats the row into full output columns
 /// with one bulk `insertManyFrom` per column.
@@ -50,20 +38,38 @@ Columns materializeSelectedRowColumns(Columns columns)
     return columns;
 }
 
+Columns cutRow(Columns columns, size_t row)
+{
+    for (auto & column : columns)
+        column = column->cut(row, 1);
+    return columns;
 }
 
-ConstantJoin::ConstantJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool any_take_last_row_)
-    : table_join(std::move(table_join_))
-    , tmp_data(table_join->getTempDataOnDisk())
-    , constant_predicate_value(computeConstantPredicateValue(*table_join))
-    , plan(makeOutputPlan(table_join->kind(), table_join->strictness(), constant_predicate_value, any_take_last_row_))
+Columns shrinkColumnsToFit(Columns columns)
+{
+    for (auto & column : columns)
+        column = column->cloneResized(column->size());
+    return columns;
+}
+
+}
+
+ConstantJoin::ConstantJoin(
+    JoinParametersPtr parameters_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_)
+    : parameters(std::move(parameters_))
+    , tmp_data(parameters->getTempDataOnDisk())
+    , constant_predicate_value(predicate_value_)
+    , plan(makeOutputPlan(parameters->spec->kind, parameters->spec->strictness, constant_predicate_value, any_take_last_row_))
     , any_take_last_row(any_take_last_row_)
-    , max_joined_block_rows(table_join->maxJoinedBlockRows())
-    , max_joined_block_bytes(table_join->maxJoinedBlockBytes())
+    , max_joined_block_rows(parameters->settings.max_joined_block_size_rows)
+    , max_joined_block_bytes(parameters->settings.max_joined_block_size_bytes)
     , log(getLogger("ConstantJoin"))
 {
-    if (!isCrossOrComma(table_join->kind()) && !table_join->isJoinWithConstant() && !table_join->getClauses().empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin expects CROSS, comma or JOIN ON constant, got {}", table_join->kind());
+    if (!parameters->spec->clauses.empty() || isPaste(parameters->spec->kind))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin expects CROSS, comma or JOIN ON constant, got {}", parameters->spec->kind);
+
+    if (isCrossOrComma(parameters->spec->kind) && !constant_predicate_value)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin cannot execute {} JOIN with a false predicate", parameters->spec->kind);
 
     Block right_header = *right_sample_block_;
     JoinCommon::createMissedColumns(right_header);
@@ -185,25 +191,20 @@ ConstantJoin::OutputPlan ConstantJoin::makeOutputPlan(JoinKind kind, JoinStrictn
 
 void ConstantJoin::updatePeakAllocatedSizeIfNeeded()
 {
-    if (!table_join->collectAnalyzeStats())
+    if (!parameters->collectAnalyzeStats())
         return;
 
     size_t selected_right_row_size = selected_right_row ? selected_right_row->allocatedBytes() : 0;
     peak_allocated_size = std::max(peak_allocated_size, allocated_size + selected_right_row_size);
 }
 
-bool ConstantJoin::addBlockToJoin(const Block & source_block, bool check_limits)
-{
-    return addBlockToJoin(source_block, source_block.rows(), check_limits);
-}
-
-bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, bool check_limits)
+bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
 {
     const bool select_right_row_mode = plan.right_rows_to_join == OutputPlan::RightRowsToJoin::SelectedRowOnly;
 
-    size_t rows = source_block.rows();
-    if (rows == 0 && num_rows != 0 && !source_block.columns())
-        rows = num_rows;
+    const size_t rows = chunk.getNumRows();
+    const Block & right_header = *getJoinSpec().right_header;
+    const size_t selected_row = plan.select_last_right_row && rows ? rows - 1 : 0;
 
     total_rows_to_join += rows;
 
@@ -212,7 +213,7 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, b
 
     if (!need_selected_right_row && !need_stored_right_rows)
     {
-        /// The block can never be emitted; only the right-side row count is needed - `joinBlock` and
+        /// The chunk can never be emitted; only the right-side row count is needed - `joinChunk` and
         /// `alwaysReturnsEmptySet` check whether the right side turned out empty.
         return true;
     }
@@ -224,62 +225,56 @@ bool ConstantJoin::addBlockToJoin(const Block & source_block, size_t num_rows, b
     {
         chassert(need_selected_right_row);
 
-        auto selected_block = source_block.cloneWithCutColumns(plan.select_last_right_row ? rows - 1 : 0, 1);
-        selected_block = JoinCommon::materializeColumnsFromRightBlock(std::move(selected_block), right_sample_block);
-        assertBlocksHaveEqualStructureAllowReplicated(right_sample_block, selected_block, "joined block");
-
+        Columns columns = JoinCommon::materializeRightColumns(cutRow(chunk.detachColumns(), selected_row), right_header, right_sample_block);
         if (shrink_blocks)
-            selected_block = selected_block.shrinkToFit();
+            columns = shrinkColumnsToFit(std::move(columns));
 
-        selected_right_row.emplace(materializeSelectedRowColumns(selected_block.getColumns()), ScatteredBlock::Selector(1));
+        selected_right_row.emplace(materializeSelectedRowColumns(std::move(columns)), ScatteredBlock::Selector(1));
 
         updatePeakAllocatedSizeIfNeeded();
 
         return true;
     }
 
-    auto block_to_save = JoinCommon::materializeColumnsFromRightBlock(source_block, right_sample_block);
-    assertBlocksHaveEqualStructureAllowReplicated(right_sample_block, block_to_save, "joined block");
-
+    Columns columns = JoinCommon::materializeRightColumns(chunk.detachColumns(), right_header, right_sample_block);
     if (shrink_blocks)
-        block_to_save = block_to_save.shrinkToFit();
+        columns = shrinkColumnsToFit(std::move(columns));
 
     if (need_selected_right_row)
     {
         /// The selected right row lives outside the stored blocks: the first row is captured once, while
         /// `select_last_right_row` keeps replacing it with the freshest one.
-        selected_right_row.emplace(
-            materializeSelectedRowColumns(
-                block_to_save.cloneWithCutColumns(plan.select_last_right_row ? rows - 1 : 0, 1).getColumns()),
-            ScatteredBlock::Selector(1));
+        selected_right_row.emplace(materializeSelectedRowColumns(cutRow(columns, selected_row)), ScatteredBlock::Selector(1));
 
         updatePeakAllocatedSizeIfNeeded();
     }
 
-    /// A spilled block does not count against the in-memory size limits, so it also skips the check below.
-    if (trySpillRightBlock(block_to_save))
+    chunk.setColumns(std::move(columns), rows);
+
+    /// A spilled chunk does not count against the in-memory size limits, so it also skips the check below.
+    if (trySpillRightChunk(chunk))
         return true;
 
-    storeRightBlock(std::move(block_to_save), rows);
+    storeRightChunk(std::move(chunk));
 
-    if (!check_limits)
+    if (!context.joinChecksLimits())
         return true;
 
-    return table_join->sizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+    return parameters->getSizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
-/// Streams the block to disk when the in-memory size limits would be exceeded, and keeps streaming from then on.
-/// Blocks without columns never spill: the Native format cannot persist a bare row count, so they stay
+/// Streams the chunk to disk when the in-memory size limits would be exceeded, and keeps streaming from then on.
+/// Chunks without columns never spill: the Native format cannot persist a bare row count, so they stay
 /// in memory as row-count metadata.
-bool ConstantJoin::trySpillRightBlock(const Block & block_to_save)
+bool ConstantJoin::trySpillRightChunk(const Chunk & chunk)
 {
-    if (block_to_save.columns() == 0 || !tmp_data)
+    if (!chunk.hasColumns() || !tmp_data)
         return false;
 
-    size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
-    size_t max_rows_in_join = table_join->sizeLimits().max_rows;
-    bool limits_reached = (max_bytes_in_join && getTotalByteCount() + block_to_save.allocatedBytes() >= max_bytes_in_join)
-        || (max_rows_in_join && getTotalRowCount() + block_to_save.rows() >= max_rows_in_join);
+    size_t max_bytes_in_join = parameters->getSizeLimits().max_bytes;
+    size_t max_rows_in_join = parameters->getSizeLimits().max_rows;
+    bool limits_reached = (max_bytes_in_join && getTotalByteCount() + chunk.allocatedBytes() >= max_bytes_in_join)
+        || (max_rows_in_join && getTotalRowCount() + chunk.getNumRows() >= max_rows_in_join);
 
     if (!tmp_stream && !limits_reached)
         return false;
@@ -287,26 +282,28 @@ bool ConstantJoin::trySpillRightBlock(const Block & block_to_save)
     if (!tmp_stream)
         tmp_stream.emplace(std::make_shared<const Block>(right_sample_block), tmp_data);
 
-    tmp_stream.value()->write(block_to_save);
+    tmp_stream.value()->write(right_sample_block.cloneWithColumns(chunk.getColumns()));
     return true;
 }
 
-void ConstantJoin::storeRightBlock(Block block_to_save, size_t rows)
+void ConstantJoin::storeRightChunk(Chunk chunk)
 {
-    assertBlocksHaveEqualStructureAllowReplicated(right_sample_block, block_to_save, "joined block");
+    const size_t rows = chunk.getNumRows();
+    Columns columns = chunk.detachColumns();
 
-    size_t min_bytes_to_compress = table_join->crossJoinMinBytesToCompress();
-    size_t min_rows_to_compress = table_join->crossJoinMinRowsToCompress();
+    size_t min_bytes_to_compress = parameters->settings.cross_join_min_bytes_to_compress;
+    size_t min_rows_to_compress = parameters->settings.cross_join_min_rows_to_compress;
 
     if ((min_bytes_to_compress && getTotalByteCount() >= min_bytes_to_compress)
         || (min_rows_to_compress && getTotalRowCount() >= min_rows_to_compress))
     {
-        block_to_save = block_to_save.compress();
+        for (auto & column : columns)
+            column = column->compress(/*force_compression=*/ false);
         have_compressed = true;
     }
 
     doDebugAsserts();
-    right_blocks.emplace_back(block_to_save.getColumns(), ScatteredBlock::Selector(rows));
+    right_blocks.emplace_back(std::move(columns), ScatteredBlock::Selector(rows));
     allocated_size += right_blocks.back().allocatedBytes();
 
     updatePeakAllocatedSizeIfNeeded();
@@ -367,22 +364,19 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
 
     Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before_adding_blocks;
-    Int64 max_total_bytes_for_query = memory_usage_before_adding_blocks ? table_join->getMaxMemoryUsage() : 0;
 
-    auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
+    auto max_total_bytes_in_join = parameters->getSizeLimits().max_bytes;
 
-    shrink_blocks = (max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2)
-        || (max_total_bytes_for_query && query_memory_usage_delta > max_total_bytes_for_query / 2);
+    shrink_blocks = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
     if (!shrink_blocks)
         return;
 
     LOG_DEBUG(
         log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} {} by memory tracker",
+        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
         ReadableSize(total_bytes_in_join),
         max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta),
-        max_total_bytes_for_query ? fmt::format("/ {}", ReadableSize(max_total_bytes_for_query)) : "");
+        ReadableSize(query_memory_usage_delta));
 
     for (auto & stored_block : right_blocks)
     {
@@ -498,30 +492,68 @@ bool ConstantJoin::alwaysReturnsEmptySet() const
 
 /** Base of the `ConstantJoin` results: builds the output header, replicates the probe (left) rows, and chunks
   * the output by `max_joined_block_size_rows` / `max_joined_block_size_bytes`.
-  * Each subclass emits one specific output shape; `ConstantJoin::joinBlock` decides which one to construct.
-  * The probe-row cursor `left_row` makes `next` resumable: a result finishes only when the cursor reaches
+  * Each subclass emits one specific output shape; `ConstantJoin::joinChunk` decides which one to construct.
+  * The probe-row cursor `left_row` makes `nextChunk` resumable: a result finishes only when the cursor reaches
   * the end of the probe block.
   */
 class ConstantJoinResultBase : public IJoinResult
 {
 public:
-    ConstantJoinResultBase(const ConstantJoin & join_, Block block_)
-        : join(join_)
-        , block(std::move(block_))
+    std::optional<Chunk> next() final
     {
-        src_left_columns.reserve(block.columns());
-        for (size_t i = 0; i != block.columns(); ++i)
-        {
-            const auto & left_column = block.getByPosition(i);
-            result_sample.insert(left_column);
-            src_left_columns.push_back(left_column.column.get());
-        }
+        if (finished)
+            return {};
 
-        for (const auto & right_column : join.right_sample_block)
-            result_sample.insert(right_column);
+        Chunk output = nextChunk();
+        finished = left_row >= left_rows;
+        /// The last part can have the columns of the probe chunk. Release them, so that only the part owns them.
+        if (finished)
+            left_columns.clear();
+        return output;
+    }
+
+    ConstantJoinResultBase(const ConstantJoin & join_, Chunk chunk)
+        : join(join_)
+        , left_rows(chunk.getNumRows())
+        , left_columns(chunk.detachColumns())
+    {
     }
 
 protected:
+    /// The next part of the output. It advances `left_row`, and the part that moves it to the end is the last one.
+    virtual Chunk nextChunk() = 0;
+
+    /// Empty columns of the output: the left columns, and after them the right columns.
+    [[nodiscard]] MutableColumns createOutputColumns() const
+    {
+        MutableColumns columns;
+        columns.reserve(left_columns.size() + join.right_sample_block.columns());
+        for (const auto & column : left_columns)
+            columns.push_back(column->cloneEmpty());
+        for (const auto & right_column : join.right_sample_block)
+            columns.push_back(right_column.column->cloneEmpty());
+        return columns;
+    }
+
+    /// The average size of a row of the probe chunk, which must have rows.
+    [[nodiscard]] size_t leftBytesPerRow() const
+    {
+        size_t bytes = 0;
+        for (const auto & column : left_columns)
+            bytes += column->byteSize();
+        return bytes / left_rows;
+    }
+
+    /// The left columns of the next `rows` probe rows, with place for the right columns. All the rows are taken without a copy.
+    [[nodiscard]] Columns takeLeftColumns(size_t rows) const
+    {
+        Columns columns;
+        columns.reserve(left_columns.size() + join.right_sample_block.columns());
+        for (const auto & column : left_columns)
+            columns.push_back(rows == left_rows ? column : column->cut(left_row, rows));
+        return columns;
+    }
+
     /// Starts the next output block, reserving for the expected number of rows (`outputBlockIsFull` may still
     /// cut the block short). Without a row cap nothing is reserved: the cartesian estimate is not bounded by
     /// the probe block, while `max_joined_block_bytes` may still chunk the output into much smaller blocks,
@@ -529,7 +561,7 @@ protected:
     /// `HashJoin` skips reservation for `max_joined_block_rows = 0` the same way.
     void startOutputBlock(size_t expected_rows)
     {
-        dst_columns = result_sample.cloneEmptyColumns();
+        dst_columns = createOutputColumns();
         size_t to_reserve = join.max_joined_block_rows ? std::min(join.max_joined_block_rows, expected_rows) : 0;
         for (auto & dst : dst_columns)
             dst->reserve(to_reserve);
@@ -537,40 +569,42 @@ protected:
         bytes_added = 0;
     }
 
-    bool outputBlockIsFull() const
+    [[nodiscard]] bool outputBlockIsFull() const
     {
         return (join.max_joined_block_rows && rows_added > join.max_joined_block_rows)
             || (join.max_joined_block_bytes && bytes_added > join.max_joined_block_bytes);
     }
 
+    /// A non-empty output block takes no more rows than fit under the row cap, like `HashJoin`.
+    [[nodiscard]] bool rowsDoNotFit(size_t rows) const
+    {
+        return join.max_joined_block_rows && rows_added != 0 && rows_added + rows > join.max_joined_block_rows;
+    }
+
     /// Joins the probe row at `left_row` with the given right rows.
-    void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
+    ALWAYS_INLINE void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
     {
         replicateCurrentLeftRow(rows_right);
-        insertRangeFromStoredBlock(dst_columns, src_left_columns.size(), right_rows, 0, rows_right);
+        insertRangeFromStoredBlock(dst_columns, left_columns.size(), right_rows, 0, rows_right);
         accountAddedRows(rows_right);
     }
 
-    JoinResultBlock finishOutputBlock()
-    {
-        bool is_last = left_row >= block.rows();
-        auto res = result_sample.cloneWithColumns(std::move(dst_columns));
-        return {res, nullptr, is_last};
-    }
+    Chunk finishOutputBlock() { return Chunk(std::move(dst_columns), rows_added); }
 
     const ConstantJoin & join;
-    Block block;
-    /// The result header and raw pointers to the left data columns; invariant across `next` calls.
-    Block result_sample;
-    ColumnRawPtrs src_left_columns;
-    /// The probe-row cursor: `next` resumes from it when the previous output block was cut short.
+    /// The probe chunk. It can have rows without columns, so its number of rows is separate.
+    const size_t left_rows;
+    Columns left_columns;
+    /// The probe-row cursor: `nextChunk` resumes from it when the previous output block was cut short.
     size_t left_row = 0;
 
 private:
+    bool finished = false;
+
     void replicateCurrentLeftRow(size_t count)
     {
-        for (size_t col_num = 0; col_num < src_left_columns.size(); ++col_num)
-            dst_columns[col_num]->insertManyFrom(*src_left_columns[col_num], left_row, count);
+        for (size_t col_num = 0; col_num < left_columns.size(); ++col_num)
+            dst_columns[col_num]->insertManyFrom(*left_columns[col_num], left_row, count);
     }
 
     void accountAddedRows(size_t count)
@@ -592,17 +626,10 @@ private:
 
 /// Nothing to emit for this probe block: the rows match but `ANTI` suppresses them, or nothing matches
 /// and the kind has no left-side padding.
-class ConstantJoinEmptyResult final : public ConstantJoinResultBase
+class ConstantJoinEmptyResult final : public IJoinResult
 {
 public:
-    /// The probe block is needed only for its structure - the output header must still contain its columns -
-    /// so its data is dropped right away.
-    ConstantJoinEmptyResult(const ConstantJoin & join_, const Block & block_)
-        : ConstantJoinResultBase(join_, block_.cloneEmpty())
-    {
-    }
-
-    JoinResultBlock next() override { return {result_sample.cloneEmpty(), nullptr, true}; }
+    std::optional<Chunk> next() override { return {}; }
 };
 
 /// Unmatched probe rows padded with right-side defaults (`LEFT`/`FULL`/`ANTI` kinds when nothing matches).
@@ -613,30 +640,21 @@ class ConstantJoinUnmatchedLeftRowsResult final : public ConstantJoinResultBase
 public:
     using ConstantJoinResultBase::ConstantJoinResultBase;
 
-    JoinResultBlock next() override
+    Chunk nextChunk() override
     {
-        const size_t rows_total = block.rows();
-
-        size_t chunk_rows = rows_total - left_row;
+        size_t chunk_rows = left_rows - left_row;
         if (join.max_joined_block_rows)
             chunk_rows = std::min(chunk_rows, join.max_joined_block_rows);
-        if (join.max_joined_block_bytes && rows_total)
+        if (join.max_joined_block_bytes && left_rows)
         {
             /// The output size is probably dominated by the left columns: the appended right columns hold only
             /// default values. We could do more precise measurements, but the main idea behind max_joined_block_{rows,bytes}
             /// is to prevent cross-join explosions, so a rough estimate is enough to keep the output blocks small.
-            size_t left_bytes_per_row = std::max<size_t>(1, block.bytes() / rows_total);
+            size_t left_bytes_per_row = std::max<size_t>(1, leftBytesPerRow());
             chunk_rows = std::min(chunk_rows, std::max<size_t>(1, join.max_joined_block_bytes / left_bytes_per_row));
         }
 
-        Columns res_columns;
-        res_columns.reserve(result_sample.columns());
-
-        for (size_t i = 0; i < src_left_columns.size(); ++i)
-        {
-            const auto & left_column = block.getByPosition(i).column;
-            res_columns.push_back(chunk_rows == rows_total ? left_column : left_column->cut(left_row, chunk_rows));
-        }
+        Columns res_columns = takeLeftColumns(chunk_rows);
 
         for (const auto & right_column : join.right_sample_block)
         {
@@ -646,8 +664,7 @@ public:
         }
 
         left_row += chunk_rows;
-        bool is_last = left_row >= rows_total;
-        return {result_sample.cloneWithColumns(res_columns), nullptr, is_last};
+        return Chunk(std::move(res_columns), chunk_rows);
     }
 };
 
@@ -660,35 +677,26 @@ class ConstantJoinSelectedRowResult final : public ConstantJoinResultBase
 public:
     using ConstantJoinResultBase::ConstantJoinResultBase;
 
-    JoinResultBlock next() override
+    Chunk nextChunk() override
     {
-        const size_t rows_total = block.rows();
-
         chassert(join.selected_right_row);
 
         const Columns & selected_row = join.selected_right_row->columns;
 
-        size_t chunk_rows = rows_total - left_row;
+        size_t chunk_rows = left_rows - left_row;
         if (join.max_joined_block_rows)
             chunk_rows = std::min(chunk_rows, join.max_joined_block_rows);
-        if (join.max_joined_block_bytes && rows_total)
+        if (join.max_joined_block_bytes && left_rows)
         {
             size_t selected_row_bytes = 0;
             for (const auto & column : selected_row)
                 selected_row_bytes += column->byteSize();
 
-            size_t bytes_per_row = std::max<size_t>(1, block.bytes() / rows_total + selected_row_bytes);
+            size_t bytes_per_row = std::max<size_t>(1, leftBytesPerRow() + selected_row_bytes);
             chunk_rows = std::min(chunk_rows, std::max<size_t>(1, join.max_joined_block_bytes / bytes_per_row));
         }
 
-        Columns res_columns;
-        res_columns.reserve(result_sample.columns());
-
-        for (size_t i = 0; i < src_left_columns.size(); ++i)
-        {
-            const auto & left_column = block.getByPosition(i).column;
-            res_columns.push_back(chunk_rows == rows_total ? left_column : left_column->cut(left_row, chunk_rows));
-        }
+        Columns res_columns = takeLeftColumns(chunk_rows);
 
         for (const auto & selected_column : selected_row)
         {
@@ -699,8 +707,7 @@ public:
         }
 
         left_row += chunk_rows;
-        bool is_last = left_row >= rows_total;
-        return {result_sample.cloneWithColumns(res_columns), nullptr, is_last};
+        return Chunk(std::move(res_columns), chunk_rows);
     }
 };
 
@@ -712,16 +719,14 @@ class ConstantJoinCartesianResult final : public ConstantJoinResultBase
 public:
     using ConstantJoinResultBase::ConstantJoinResultBase;
 
-    JoinResultBlock next() override
+    Chunk nextChunk() override
     {
-        const size_t rows_total = block.rows();
-
         size_t expected_rows = 0;
-        if (common::mulOverflow(rows_total, join.total_rows_to_join, expected_rows))
+        if (common::mulOverflow(left_rows, join.total_rows_to_join, expected_rows))
             expected_rows = join.max_joined_block_rows;
         startOutputBlock(expected_rows);
 
-        for (; left_row < rows_total; ++left_row)
+        for (; left_row < left_rows; ++left_row)
         {
             if (outputBlockIsFull())
                 break;
@@ -731,10 +736,10 @@ public:
 
             for (; *right_block_it != join.right_blocks.end(); ++*right_block_it)
             {
-                if (outputBlockIsFull())
+                const auto & stored_block = **right_block_it;
+                if (outputBlockIsFull() || rowsDoNotFit(storedBlockRows(stored_block)))
                     break;
 
-                const auto & stored_block = **right_block_it;
                 if (!join.have_compressed)
                     appendRightRowsForCurrentLeftRow(stored_block, storedBlockRows(stored_block));
                 else
@@ -754,14 +759,22 @@ public:
                     if (outputBlockIsFull())
                         break;
 
-                    auto block_right = reader.value()->read();
-                    if (block_right.empty())
+                    if (!pending_spilled_block)
                     {
-                        reader.reset();
-                        break;
+                        auto block_right = reader.value()->read();
+                        if (block_right.empty())
+                        {
+                            reader.reset();
+                            break;
+                        }
+                        pending_spilled_block = std::move(block_right);
                     }
 
-                    appendRightRowsForCurrentLeftRow(StoredBlock(block_right.getColumns()), block_right.rows());
+                    if (rowsDoNotFit(pending_spilled_block->rows()))
+                        break;
+
+                    appendRightRowsForCurrentLeftRow(StoredBlock(pending_spilled_block->getColumns()), pending_spilled_block->rows());
+                    pending_spilled_block.reset();
                 }
             }
 
@@ -778,12 +791,14 @@ public:
 private:
     std::optional<ConstantJoin::StoredBlocks::const_iterator> right_block_it;
     std::optional<TemporaryBlockStreamReaderHolder> reader;
+    /// A block read from `reader` that did not fit into the previous output block.
+    std::optional<Block> pending_spilled_block;
 };
 
 /// The counterpart of `ConstantJoinUnmatchedLeftRowsResult` for the right side (`emit_unmatched_right_rows`):
-/// when no probe row ever matched, `getNonJoinedBlocks` streams every stored right row — matching is
+/// when no probe row ever matched, `getNonJoinedChunks` streams every stored right row — matching is
 /// all-or-nothing under a constant predicate, so either all of them were claimed by the probe side or none were.
-/// Unlike the results constructed by `joinBlock`, this is a `RightColumnsFiller`: it produces only the right
+/// Unlike the results constructed by `joinChunk`, this is a `RightColumnsFiller`: it produces only the right
 /// columns, and the wrapping `NotJoinedBlocks` pads them with left-side defaults.
 /// The store is emitted in chunks of `max_block_size` rows: `right_block_it`/`reader` walk the in-memory and
 /// spilled blocks, and `right_block_offset` resumes mid-block when a block is wider than one chunk
@@ -902,9 +917,14 @@ private:
     bool spilled_blocks_exhausted = false;
 };
 
-JoinResultPtr ConstantJoin::joinBlock(Block block)
+JoinResultPtr ConstantJoin::joinChunk(Chunk chunk)
 {
-    total_rows_left.fetch_add(block.rows(), std::memory_order_relaxed);
+    const size_t left_columns = getJoinSpec().left_header->columns();
+    if (chunk.getNumColumns() != left_columns)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The left chunk of a constant join has {} columns, expected {}", chunk.getNumColumns(), left_columns);
+
+    total_rows_left.fetch_add(chunk.getNumRows(), std::memory_order_relaxed);
 
     /// A constant predicate cannot match rows of an empty right side; `alwaysReturnsEmptySet` applies the same rule.
     const bool has_match = constant_predicate_value && total_rows_to_join != 0;
@@ -912,21 +932,26 @@ JoinResultPtr ConstantJoin::joinBlock(Block block)
     if (!has_match)
     {
         if (plan.emit_unmatched_left_rows)
-            return std::make_unique<ConstantJoinUnmatchedLeftRowsResult>(*this, std::move(block));
+            return std::make_unique<ConstantJoinUnmatchedLeftRowsResult>(*this, std::move(chunk));
 
-        return std::make_unique<ConstantJoinEmptyResult>(*this, block);
+        return std::make_unique<ConstantJoinEmptyResult>();
     }
 
-    if (block.rows())
+    if (chunk.hasRows())
     {
         if (plan.left_rows_to_join == OutputPlan::LeftRowsToJoin::FirstRowOnly)
         {
             /// Probe streams race here: exactly one matching block keeps its first row, the losers emit nothing.
             bool expected = false;
             if (has_seen_matching_rows.compare_exchange_strong(expected, true))
-                block = block.cloneWithCutColumns(0, 1);
+            {
+                Columns first_row = chunk.detachColumns();
+                for (auto & column : first_row)
+                    column = column->cut(0, 1);
+                chunk.setColumns(std::move(first_row), 1);
+            }
             else
-                return std::make_unique<ConstantJoinEmptyResult>(*this, block);
+                return std::make_unique<ConstantJoinEmptyResult>();
         }
         else
             has_seen_matching_rows = true;
@@ -934,22 +959,26 @@ JoinResultPtr ConstantJoin::joinBlock(Block block)
 
     /// The left rows match, but `ANTI` kinds suppress matched rows.
     if (plan.left_rows_to_join == OutputPlan::LeftRowsToJoin::None)
-        return std::make_unique<ConstantJoinEmptyResult>(*this, block);
+        return std::make_unique<ConstantJoinEmptyResult>();
 
     if (plan.right_rows_to_join == OutputPlan::RightRowsToJoin::SelectedRowOnly)
-        return std::make_unique<ConstantJoinSelectedRowResult>(*this, std::move(block));
+        return std::make_unique<ConstantJoinSelectedRowResult>(*this, std::move(chunk));
 
-    return std::make_unique<ConstantJoinCartesianResult>(*this, std::move(block));
+    return std::make_unique<ConstantJoinCartesianResult>(*this, std::move(chunk));
 }
 
-IBlocksStreamPtr ConstantJoin::getNonJoinedBlocks(const Block &, const Block & result_sample_block, UInt64 max_block_size) const
+ChunksStreamPtr ConstantJoin::getNonJoinedChunks(UInt64 max_block_size) const
 {
     if (total_rows_to_join == 0 || !plan.emit_unmatched_right_rows || has_seen_matching_rows.load())
         return {};
 
+    const Block result_sample_block = getResultHeader();
     auto filler = std::make_unique<ConstantJoinUnmatchedRightRowsFiller>(*this, max_block_size);
     size_t left_columns_count = result_sample_block.columns() - right_sample_block.columns();
-    return std::make_shared<NotJoinedBlocks>(std::move(filler), result_sample_block, left_columns_count, *table_join);
+    /// The result has the columns of the right header in their order, after the left columns.
+    VectorWithMemoryTracking<size_t> right_positions(right_sample_block.columns());
+    iota(right_positions.data(), right_positions.size(), size_t(0));
+    return std::make_shared<NotJoinedBlocks>(std::move(filler), result_sample_block, left_columns_count, right_positions);
 }
 
 }

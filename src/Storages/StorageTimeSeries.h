@@ -11,6 +11,7 @@
 
 namespace DB
 {
+class IBackup;
 class TimeSeriesDeduplicationCache;
 using TimeSeriesDeduplicationCachePtr = std::shared_ptr<TimeSeriesDeduplicationCache>;
 struct TimeSeriesSettings;
@@ -21,9 +22,9 @@ using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
 ///
 /// CREATE TABLE ts ENGINE = TimeSeries()
 /// -OR-
-/// CREATE TABLE ts ENGINE = TimeSeries() SAMPLES [db].table1 TAGS [db].table2 METRIC FAMILIES [db].table3
+/// CREATE TABLE ts ENGINE = TimeSeries() SAMPLES [db].table1 TAGS [db].table2 TIME RANGES [db].table3 METRIC FAMILIES [db].table4
 /// -OR-
-/// CREATE TABLE ts ENGINE = TimeSeries() SAMPLES ENGINE = MergeTree TAGS ENGINE = ReplacingMergeTree METRIC FAMILIES ENGINE = ReplacingMergeTree
+/// CREATE TABLE ts ENGINE = TimeSeries() SAMPLES ENGINE = MergeTree TAGS ENGINE = ReplacingMergeTree TIME RANGES ENGINE = AggregatingMergeTree METRIC FAMILIES ENGINE = ReplacingMergeTree
 /// -OR-
 /// CREATE TABLE ts ENGINE = TimeSeries()
 ///    SETTINGS tags_to_columns = {'instance': 'instance', 'job': 'job'}
@@ -59,14 +60,14 @@ public:
     bool isInnerTable(ViewTarget::Kind target_kind) const;
     bool hasInnerTables() const { return has_inner_tables; }
 
-    /// Whether this table has a target of the given kind (the RecentSamples target is optional).
+    /// Whether this table has a target of the given kind (the recent samples and time ranges targets are optional).
     bool hasTarget(ViewTarget::Kind target_kind) const;
 
-    /// Returns all possible target kinds: Samples, RecentSamples, Tags, and MetricFamilies.
-    /// A concrete table can have no RecentSamples target (see hasTarget).
-    static constexpr std::array<ViewTarget::Kind, 4> getTargetKinds()
+    /// Returns all possible target kinds: Samples, RecentSamples, Tags, TimeRanges, and MetricFamilies.
+    /// A concrete table can have no recent samples or time ranges target (see hasTarget).
+    static constexpr std::array<ViewTarget::Kind, 5> getTargetKinds()
     {
-        return {ViewTarget::Samples, ViewTarget::RecentSamples, ViewTarget::Tags, ViewTarget::MetricFamilies};
+        return {ViewTarget::Samples, ViewTarget::RecentSamples, ViewTarget::Tags, ViewTarget::TimeRanges, ViewTarget::MetricFamilies};
     }
 
     /// Return the caches used to skip the rows already written to the "tags" and "metric families" tables,
@@ -78,6 +79,13 @@ public:
     /// Clears the caches used by inserts, so that the next insert writes all its rows to the target tables.
     /// It's called by `TRUNCATE TABLE` and by `SYSTEM DROP TIME SERIES CACHES`.
     void clearCaches();
+
+    /// Clears the caches (see `clearCaches`) of the `TimeSeries` tables of this server which write to the table `table_id`:
+    /// of the table owning it as an inner target, and of the tables having it as an external target, also through
+    /// other tables (for example, through an `Alias` of it).
+    /// It's called when `TRUNCATE TABLE` removes the rows of `table_id`, whichever table the statement names:
+    /// a `TimeSeries` table, its target, or a table behind that target.
+    static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
 
     void readImpl(
         QueryPlan & query_plan,
@@ -116,6 +124,11 @@ public:
 
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
 
+    /// A table whose samples, tags and metric families targets are all external refuses `TRUNCATE` (see `truncate`),
+    /// so `TRUNCATE ALL TABLES` skips it instead of failing. Its targets, external and inner, are tables on their own,
+    /// and that statement truncates the ones it selects.
+    bool supportsTruncate() const override;
+
     void renameInMemory(const StorageID & new_table_id) override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
@@ -123,6 +136,9 @@ public:
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+
+    /// Returns the folder in a backup from which the data of an inner table is restored. It has no files if the inner table was empty.
+    static String getTargetDataPathInBackup(const IBackup & backup, const String & data_path_in_backup, ViewTarget::Kind target_kind);
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
@@ -148,10 +164,18 @@ private:
     static std::vector<Target> buildTargets(
         const ASTCreateQuery & create_query,
         const StorageID & table_id,
-        const ContextPtr & local_context, LoadingStrictnessLevel mode);
+        const ContextPtr & local_context, LoadingStrictnessLevel mode, bool is_restore_from_backup);
 
     /// Returns the target of the given kind or null if this table has no such target.
     const Target * tryGetTarget(ViewTarget::Kind target_kind) const;
+
+    /// Add this table to and remove it from the tables found by the UUIDs of their inner targets,
+    /// see `clearCachesOfTablesWritingTo`.
+    void registerInnerTargets();
+    void unregisterInnerTargets();
+
+    /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
+    bool hasInnerRequiredTables() const;
 
     /// Implementation for getTargetTable() and tryGetTargetTable().
     StoragePtr getTargetTableImpl(ViewTarget::Kind target_kind, const ContextPtr & local_context, bool throw_if_not_found) const;

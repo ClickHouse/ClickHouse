@@ -1,15 +1,20 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/QueryExecutionCounters.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Interpreters/PasteJoin.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
@@ -17,9 +22,9 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
-#include <Core/BlockNameMap.h>
 #include <Processors/Transforms/ColumnPermuteTransform.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <fmt/format.h>
 #include <unordered_set>
@@ -30,6 +35,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -48,10 +54,10 @@ std::string getExecutedJoinAlgorithm(const IJoin & join, bool use_sharding)
     return join.getAlgorithm();
 }
 
-std::vector<std::pair<String, String>> describeJoinActions(const JoinPtr & join, const ExplainFormatSettings & settings)
+VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const JoinPtr & join, const ExplainFormatSettings & settings)
 {
-    std::vector<std::pair<String, String>> description;
-    const auto & table_join = join->getTableJoin();
+    VectorWithMemoryTracking<std::pair<String, String>> description;
+    const auto & join_spec = join->getJoinSpec();
 
     auto to_lower = [](String & s)
     {
@@ -59,8 +65,8 @@ std::vector<std::pair<String, String>> describeJoinActions(const JoinPtr & join,
             [](unsigned char c) { return std::tolower(c); });
     };
 
-    String kind = toString(table_join.kind());
-    String strictness = toString(table_join.strictness());
+    String kind = toString(join_spec.kind);
+    String strictness = toString(join_spec.strictness);
 
     if (settings.pretty)
     {
@@ -72,52 +78,56 @@ std::vector<std::pair<String, String>> describeJoinActions(const JoinPtr & join,
     description.emplace_back("Strictness", strictness);
     description.emplace_back("Algorithm", join->getName());
 
-    if (const auto join_expression_value = table_join.getJoinExpressionValue())
-        description.emplace_back("Constant expression value", *join_expression_value ? "true" : "false");
+    /// A cartesian join has no `ON`, so only a folded `ON` has a value to show.
+    if (const auto * constant_join = typeid_cast<const ConstantJoin *>(join.get()); constant_join && !isCrossOrComma(join_spec.kind))
+        description.emplace_back("Constant expression value", constant_join->getPredicateValue() ? "true" : "false");
 
-    if (table_join.strictness() == JoinStrictness::Asof)
-        description.emplace_back("ASOF inequality", toString(table_join.getAsofInequality()));
+    if (join_spec.strictness == JoinStrictness::Asof)
+        description.emplace_back("ASOF inequality", toString(join_spec.asof));
 
-    if (!table_join.getClauses().empty())
+    if (!join_spec.clauses.empty())
     {
         if (settings.pretty)
-            description.emplace_back("Join conditions", TableJoin::formatClausesPretty(table_join.getClauses(), settings));
+            description.emplace_back("Join conditions", join_spec.formatClausesPretty(settings));
         else
-            description.emplace_back("Clauses", TableJoin::formatClauses(table_join.getClauses(), true /*short_format*/));
+            description.emplace_back("Clauses", join_spec.formatClauses());
     }
 
-    if (const auto & mixed_expression = table_join.getMixedJoinExpression())
-        description.emplace_back("Residual filter", mixed_expression->getSampleBlock().dumpNames());
+    if (join_spec.mixed)
+        description.emplace_back("Residual filter", join_spec.mixed->actions->getSampleBlock().dumpNames());
 
     return description;
 }
 
-std::vector<size_t> getPermutationForBlock(
-    const Block & block,
-    const Block & lhs_block,
-    const Block & rhs_block,
-    const NameSet & name_filter)
+/// The position of each column that the join returns in the result of the algorithm, whose columns are `sources`.
+VectorWithMemoryTracking<size_t> getPermutationForOutputs(const VectorWithMemoryTracking<JoinColumnSource> & sources, const JoinSpec & spec)
 {
-    std::vector<size_t> permutation;
-    permutation.reserve(block.columns());
-    BlockNameMap name_map = getNamesToIndexesMap(block);
-
-    bool is_trivial = true;
-    for (const auto & other_block : {lhs_block, rhs_block})
+    std::array<VectorWithMemoryTracking<std::optional<size_t>>, 2> result_positions;
+    result_positions[0].resize(spec.left_header->columns());
+    result_positions[1].resize(spec.right_header->columns());
+    for (size_t i = 0; i < sources.size(); ++i)
     {
-        for (const auto & col : other_block)
-        {
-            if (!name_filter.contains(col.name))
-                continue;
-            if (auto it = name_map.find(col.name); it != name_map.end())
-            {
-                is_trivial = is_trivial && it->second == permutation.size();
-                permutation.push_back(it->second);
-            }
-        }
+        auto & result_position = result_positions[sources[i].inputIndex()].at(sources[i].position);
+        if (!result_position)
+            result_position = i;
     }
 
-    if (is_trivial && permutation.size() == block.columns())
+    VectorWithMemoryTracking<size_t> permutation;
+    permutation.reserve(spec.outputs.size());
+    for (const auto & output : spec.outputs)
+    {
+        const auto result_position = result_positions[output.inputIndex()][output.position];
+        if (!result_position)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The join algorithm does not return column {} of the {} input, which the join returns",
+                output.position, output.side == JoinTableSide::Left ? "left" : "right");
+        permutation.push_back(*result_position);
+    }
+
+    bool is_trivial = permutation.size() == sources.size();
+    for (size_t position = 0; is_trivial && position < permutation.size(); ++position)
+        is_trivial = permutation[position] == position;
+    if (is_trivial)
         return {};
 
     return permutation;
@@ -133,23 +143,15 @@ JoinStep::JoinStep(
     size_t min_block_size_rows_,
     size_t min_block_size_bytes_,
     size_t max_streams_,
-    NameSet required_output_,
-    bool keep_left_read_in_order_,
-    bool use_new_analyzer_,
     bool use_join_disjunctions_push_down_)
     : join(std::move(join_))
     , max_block_size(max_block_size_)
     , min_block_size_rows(min_block_size_rows_)
     , min_block_size_bytes(min_block_size_bytes_)
     , max_streams(max_streams_)
-    , required_output(std::move(required_output_))
-    , keep_left_read_in_order(keep_left_read_in_order_)
-    , use_new_analyzer(use_new_analyzer_)
     , use_join_disjunctions_push_down(use_join_disjunctions_push_down_)
     , disjunctions_optimization_applied(false)
 {
-    if (keep_left_read_in_order)
-        join->keepLeftPipelineInOrder();
     updateInputHeaders({left_header_, right_header_});
 }
 
@@ -158,18 +160,24 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
     if (pipelines.size() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStep expect two input steps");
 
-    Block lhs_header = pipelines[0]->getHeader();
-    Block rhs_header = pipelines[1]->getHeader();
-
-    if (swap_streams)
-        std::swap(pipelines[0], pipelines[1]);
-
     std::unique_ptr<QueryPipelineBuilder> joined_pipeline;
     /// Sharding requires both pipelines to have the same number of streams, because the shards of the two
     /// sides are paired positionally. Every step that can feed a sharded join keeps one output port per
     /// shard, so the counts diverge only if the plan is inconsistent: for a `YShaped` join the regular
     /// pipeline below is not a usable fallback, it accepts a single port per side and throws otherwise.
     bool use_sharding = !primary_key_sharding.empty() && pipelines[0]->getNumStreams() == pipelines[1]->getNumStreams();
+
+    /// The shards of several streams are groups of consecutive ports, the same in both pipelines.
+    if (use_sharding && !primary_key_sharding.shard_streams.empty())
+    {
+        size_t num_streams = 0;
+        for (size_t shard_streams : primary_key_sharding.shard_streams)
+            num_streams += shard_streams;
+        use_sharding = num_streams == pipelines[0]->getNumStreams();
+    }
+
+    if (left_pipeline_order != LeftPipelineOrder::KeepOrder)
+        join->allowLeftRowsReordering();
 
     QueryExecutionCounters::addExecutedJoin(*join, getExecutedJoinAlgorithm(*join, use_sharding));
 
@@ -193,8 +201,10 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 min_block_size_bytes,
                 max_streams,
                 this,
-                keep_left_read_in_order,
+                left_pipeline_order != LeftPipelineOrder::None,
+                seal_gate,
                 &processors);
+            join->takeOverJoinBloomFilters();
         }
     }
     else
@@ -212,13 +222,14 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 join,
                 join_algorithm_header,
                 max_block_size,
+                min_block_size_rows,
+                min_block_size_bytes,
+                primary_key_sharding.shard_streams,
+                /*wait_for_all_shards=*/ has_runtime_filters,
                 this,
                 &processors);
         }
     }
-
-    if (!use_new_analyzer)
-        return joined_pipeline;
 
     const auto tail_stage = join->pipelineType() == JoinPipelineType::YShaped ? JoinStage::Default : JoinStage::Probe;
     auto tag_tail = [this, tail_stage](ProcessorPtr processor)
@@ -227,7 +238,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
         return processor;
     };
 
-    auto column_permutation = getPermutationForBlock(joined_pipeline->getHeader(), lhs_header, rhs_header, required_output);
+    auto column_permutation = getOutputPermutation();
     if (!column_permutation.empty())
     {
         joined_pipeline->addSimpleTransform([&](const SharedHeader & header)
@@ -238,14 +249,24 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 
     if (join->supportParallelJoin() && (min_block_size_rows > 0 || min_block_size_bytes > 0))
     {
-        const auto & table_join = join->getTableJoin();
-        const size_t max_rows = table_join.maxJoinedBlockRows();
-        const size_t max_bytes = table_join.maxJoinedBlockBytes();
+        const auto & parameters = join->getParameters();
+        const size_t max_rows = parameters.settings.max_joined_block_size_rows;
+        const size_t max_bytes = parameters.settings.max_joined_block_size_bytes;
         joined_pipeline->addSimpleTransform(
             [&](const SharedHeader & header)
             {
                 return tag_tail(std::make_shared<SimpleSquashingChunksTransform>(
                     header, min_block_size_rows, min_block_size_bytes, max_rows, max_bytes));
+            });
+    }
+    else if (use_sharding && join->pipelineType() == JoinPipelineType::YShaped && (min_block_size_rows > 0 || min_block_size_bytes > 0))
+    {
+        /// A merge join emits a chunk each time one of its input chunks ends, and nothing re-chunks the shard
+        /// streams before the next join, so in a chain the chunks would get smaller with every join.
+        joined_pipeline->addSimpleTransform(
+            [&](const SharedHeader & header)
+            {
+                return tag_tail(std::make_shared<ProgressiveSquashingChunksTransform>(header, min_block_size_rows, min_block_size_bytes));
             });
     }
 
@@ -269,56 +290,65 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 namespace
 {
 
-std::unordered_set<const IJoin *> collectExecutedJoins(StepProcessors step_processors)
+UnorderedSetWithMemoryTracking<const IJoin *> collectExecutedJoins(StepProcessors step_processors)
 {
-    std::unordered_set<const IJoin *> joins;
+    UnorderedSetWithMemoryTracking<const IJoin *> joins;
     for (const auto * processor : step_processors)
         if (const auto * joining = typeid_cast<const JoiningTransform *>(processor))
             joins.insert(joining->getJoin().get());
     return joins;
 }
 
-StepAnalysisReport buildShardedHashJoinReport(const std::unordered_set<const IJoin *> & shard_joins)
+/// The report of a join executed by shards, from the reports of the joins of its shards.
+///
+/// A quantity is the sum over the shards which report it: what only some shards report, such as the
+/// buckets of the shards which spilled to disk, is none for the others. A quantity which a shard could
+/// not measure is not known for the join either: a sum without it would understate it. A name is kept
+/// if the shards which report it agree on it.
+StepAnalysisReport buildShardedJoinReport(const UnorderedSetWithMemoryTracking<const IJoin *> & shard_joins)
 {
-    JoinAnalysisCounters counters;
-    MatchedRowsAccumulator matched_left;
-    MatchedRowsAccumulator matched_right;
-    UInt64 unique_keys = 0;
-    UInt64 memory = 0;
+    StepAnalysisReport report;
 
     for (const auto * shard_join : shard_joins)
     {
-        const auto * hash_join = typeid_cast<const HashJoin *>(shard_join);
-        if (!hash_join)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected join type {} in a pipeline sharded by primary key ranges", shard_join->getName());
+        for (auto & shard_group : shard_join->getAnalysisReport())
+        {
+            auto * group = findGroup(report, shard_group.key);
+            if (!group)
+            {
+                report.push_back(std::move(shard_group));
+                continue;
+            }
 
-        const auto * stats = hash_join->getMatchStats();
-        const UInt64 right_rows = hash_join->getRightTableRowCount();
-        counters.left_rows += stats->getInputLeft();
-        counters.right_rows += right_rows;
-        matched_left.add(stats->getMatchedLeft());
-        matched_right.add(stats->getMatchedRight(right_rows));
+            for (auto & shard_metric : shard_group.metrics)
+            {
+                auto metric = std::ranges::find(group->metrics, shard_metric.key, &StepMetric::key);
+                if (metric == group->metrics.end())
+                {
+                    group->metrics.push_back(std::move(shard_metric));
+                    continue;
+                }
 
-        unique_keys += hash_join->getTotalRowCount();
-        memory += hash_join->getPeakBuildBytes();
+                const auto * sum = std::get_if<UInt64>(&metric->value);
+                const auto * quantity = std::get_if<UInt64>(&shard_metric.value);
+                const auto * name = std::get_if<std::string>(&metric->value);
+                const auto * shard_name = std::get_if<std::string>(&shard_metric.value);
+
+                if (sum && quantity)
+                    metric->value = *sum + *quantity;
+                else if (!(name && shard_name && *name == *shard_name))
+                    metric->value = std::monostate{};
+            }
+        }
     }
-
-    counters.matched_left = matched_left.get();
-    counters.matched_right = matched_right.get();
-
-    StepAnalysisReport report = buildMatchedRowsReport(counters);
-
-    MetricList hash_table_metrics;
-    hash_table_metrics.emplace_back(MetricKey::UniqueKeys, unique_keys);
-    hash_table_metrics.emplace_back(MetricKey::Memory, memory);
-    report.push_back({MetricGroupKey::HashTable, std::move(hash_table_metrics)});
 
     return report;
 }
 
 }
 
-JoinAnalysisCounters JoinStep::collectMergeJoinCounters(StepProcessors step_processors) const
+/// Reads only the processors, so the reporter can call it without holding the step.
+static JoinAnalysisCounters collectMergeJoinCounters(StepProcessors step_processors)
 {
     JoinAnalysisCounters counters;
     MatchedRowsAccumulator matched_left;
@@ -341,29 +371,59 @@ JoinAnalysisCounters JoinStep::collectMergeJoinCounters(StepProcessors step_proc
     return counters;
 }
 
-StepAnalysisReport JoinStep::getAnalysisReport(StepProcessors step_processors) const
+StepAnalyzer JoinStep::makeAnalyzer() const
 {
-    /// Only EXPLAIN ANALYZE asks for a report, and it turns the analyze mode on for the whole query,
-    /// so every join it reaches must have been told to collect statistics
-    chassert(join->getTableJoin().collectAnalyzeStats(), "JoinStep analyzed without the analyze mode");
+    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
 
-    /// Case of Y-shaped join
-    if (typeid_cast<const FullSortingMergeJoin *>(join.get()))
-        return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
+    analyzer.cluster_id = getClusterId();
 
-    if (typeid_cast<const PasteJoin *>(join.get()))
-        return join->getAnalysisReport();
+    JoinAnalysisInputs join_inputs;
+    join_inputs.join = join;
+    join_inputs.has_estimation = true;
+    join_inputs.estimation = getEstimation();
+    join_inputs.input_columns = QueryPlanFormat::collectJoinInputColumns(*this);
 
-    /// Case for sharded join
-    auto executed_joins = collectExecutedJoins(step_processors);
-    const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join.get());
-    if (executed_by_shard_clones)
-        return buildShardedHashJoinReport(executed_joins);
+    analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
+    {
+        return analyzeJoinStep(context, std::move(report), inputs);
+    };
 
-    chassert(executed_joins.size() == 1);
+    analyzer.join_cardinality = [join_ptr = join](const StepAnalysisReport & report, UInt64 output_rows)
+    {
+        const auto & spec = join_ptr->getJoinSpec();
+        return joinMatchedOutputRows(report, output_rows, spec.kind, spec.strictness);
+    };
 
-    /// Case for one join, stored in the JoinStep directly
-    return join->getAnalysisReport();
+    /// A join counts nothing unless the query runs with the analyze mode on, so with it off there
+    /// is no report to build -- zeros here would be indistinguishable from measured ones. The
+    /// estimation and input columns that `finish` adds do not depend on the mode.
+    if (!join->getParameters().collectAnalyzeStats())
+        return analyzer;
+
+    /// The `IJoin` is shared with the processors that run it, so holding it keeps the report
+    /// available after the step is gone. Nothing else of the step is captured.
+    analyzer.reporter = [join_ptr = join](StepProcessors step_processors) -> StepAnalysisReport
+    {
+        /// Case of Y-shaped join
+        if (typeid_cast<const FullSortingMergeJoin *>(join_ptr.get()))
+            return buildMatchedRowsReport(collectMergeJoinCounters(step_processors));
+
+        if (typeid_cast<const PasteJoin *>(join_ptr.get()))
+            return join_ptr->getAnalysisReport();
+
+        /// Case for sharded join
+        auto executed_joins = collectExecutedJoins(step_processors);
+        const bool executed_by_shard_clones = !executed_joins.empty() && !executed_joins.contains(join_ptr.get());
+        if (executed_by_shard_clones)
+            return buildShardedJoinReport(executed_joins);
+
+        chassert(executed_joins.size() == 1);
+
+        /// Case for one join, stored in the JoinStep directly
+        return join_ptr->getAnalysisReport();
+    };
+
+    return analyzer;
 }
 
 bool JoinStep::allowPushDownToRight() const
@@ -373,16 +433,33 @@ bool JoinStep::allowPushDownToRight() const
 
 void JoinStep::keepLeftPipelineInOrder(bool disable_squashing)
 {
+    /// The order requirement must not be ignored silently: a join that cannot honor it would
+    /// produce a misordered stream the plan believes is sorted. The read-in-order-through-join
+    /// optimization checks `canPreserveLeftBlockOrder` before it commits, so reaching this throw
+    /// means a bug in the caller.
+    if (!join->canPreserveLeftBlockOrder())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "The query plan requires the left block order from a join that cannot preserve it ({})",
+            join->getName());
+
+    join->keepLeftPipelineInOrder();
+
     if (disable_squashing)
     {
         min_block_size_rows = 0;
         min_block_size_bytes = 0;
     }
-    keep_left_read_in_order = true;
-    join->keepLeftPipelineInOrder();
+    left_pipeline_order = LeftPipelineOrder::KeepOrder;
 }
 
-std::vector<size_t> JoinStep::getStepGroups() const
+void JoinStep::keepLeftPipelineLayout()
+{
+    if (left_pipeline_order == LeftPipelineOrder::None)
+        left_pipeline_order = LeftPipelineOrder::KeepLayout;
+}
+
+VectorWithMemoryTracking<size_t> JoinStep::getStepGroups() const
 {
     return {
         static_cast<size_t>(JoinStage::Default),
@@ -441,8 +518,6 @@ void JoinStep::describeActions(FormatSettings & settings) const
         const auto & [name, value] = description[i];
         settings.out << prefix << name << ": " << value << '\n';
     }
-    if (swap_streams)
-        settings.out << prefix << "Swapped: true\n";
     if (!primary_key_sharding.empty())
     {
         settings.out << prefix << "Sharding: [";
@@ -457,6 +532,22 @@ void JoinStep::describeActions(FormatSettings & settings) const
         }
 
         settings.out << "]\n";
+
+        if (!primary_key_sharding.shard_streams.empty())
+        {
+            settings.out << prefix << "Streams of shards: [";
+            first = true;
+            for (size_t shard_streams : primary_key_sharding.shard_streams)
+            {
+                if (!first)
+                    settings.out << ", ";
+                first = false;
+
+                settings.out << shard_streams;
+            }
+
+            settings.out << "]\n";
+        }
     }
 
     if (settings.pretty && !settings.inside_explain_analyze)
@@ -470,8 +561,6 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
 
     for (const auto & [name, value] : describeJoinActions(join, dummy_settings))
         map.add(name, value);
-    if (swap_streams)
-        map.add("Swapped", true);
     if (!primary_key_sharding.empty())
     {
         auto array = std::make_unique<JSONBuilder::JSONArray>();
@@ -483,17 +572,81 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
             array->add(std::move(item));
         }
         map.add("Sharding", std::move(array));
+
+        if (!primary_key_sharding.shard_streams.empty())
+        {
+            auto streams = std::make_unique<JSONBuilder::JSONArray>();
+            for (size_t shard_streams : primary_key_sharding.shard_streams)
+                streams->add(shard_streams);
+            map.add("Streams of shards", std::move(streams));
+        }
     }
 }
 
-void JoinStep::setJoin(JoinPtr join_, bool swap_streams_)
+void JoinStep::setJoin(JoinPtr join_)
 {
+    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
+    {
+        if (!join_->canPreserveLeftBlockOrder())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "The query plan requires the left block order from a join that cannot preserve it ({})",
+                join_->getName());
+
+        join_->keepLeftPipelineInOrder();
+    }
+
     join_algorithm_header.reset();
-    swap_streams = swap_streams_;
     join = std::move(join_);
-    if (keep_left_read_in_order)
-        join->keepLeftPipelineInOrder();
     updateOutputHeader();
+}
+
+QueryPlanStepPtr JoinStep::clone() const
+{
+    /// Deep-clone the underlying `IJoin`. A shallow copy of `JoinPtr` would let the
+    /// cloned plan and the original share one `IJoin` instance, so executing both
+    /// (e.g. an in-place build followed by a deferred build on silent failure)
+    /// would accumulate join state across runs. For join algorithms that do not
+    /// support clone, throw `NOT_IMPLEMENTED` so callers like
+    /// `FutureSetFromSubquery::buildOrderedSetInplace` take their non-clonable
+    /// fallback (consume `source` directly) instead of running on shared state.
+    ///
+    /// The contract is deliberately limited to the algorithms that already implement
+    /// `IJoin::clone`: `HashJoin`, `ConstantJoin` and `FullSortingMergeJoin`.
+    /// `JoinSwitcher` (`join_algorithm = 'auto'`), `SpillingHashJoin`, `MergeJoin` /
+    /// `PartialMergeJoin` and `GraceHashJoin` inherit `IJoin::isCloneSupported() == false`, so a
+    /// subquery source that uses them keeps the pre-existing destructive behavior — which is exactly
+    /// the behavior of every join shape before this change, not a regression introduced here.
+    /// Widening `isCloneSupported` for those algorithms is out of scope on purpose: the same flag
+    /// also gates `convertOuterJoinToInnerJoin`, so flipping it would silently enable the outer-to-inner
+    /// conversion for algorithms that were never validated for it. Those algorithms are also the
+    /// stateful, spilling ones, for which a "fresh instance from the same `JoinParameters`" clone is not
+    /// obviously equivalent (`GraceHashJoin` owns temporary buckets, `SpillingHashJoin` owns spilled
+    /// files, `JoinSwitcher` owns whichever algorithm it already switched to).
+    if (!join->isCloneSupported())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for {}", join->getName());
+
+    /// A physical plan is already optimized, so its runtime filters already have their identities: the
+    /// `BuildRuntimeFilterStep` under this join, the `__applyFilter` conditions on the probe side, the
+    /// shared runtime filter descriptors and the seal gate all name the same random lookup key, and
+    /// cloning copies that key into the clone. Two executions of the original and the clone would then
+    /// register the same filter twice in the query-wide lookup, and the second run would insert into a
+    /// filter the first one already finished. Such a plan stays non-clonable until the identities can be
+    /// isolated per execution. A logical plan is not affected: it gets fresh keys when it is optimized.
+    if (has_runtime_filters)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Clone is not supported for a JOIN with runtime filters");
+
+    auto cloned = std::make_unique<JoinStep>(*this);
+
+    cloned->join = join->clone(
+        std::make_shared<const JoinParameters>(join->getParameters()),
+        input_headers[0],
+        input_headers[1]);
+    if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
+        cloned->join->keepLeftPipelineInOrder();
+    cloned->join_algorithm_header.reset();
+    cloned->updateOutputHeader();
+    return cloned;
 }
 
 void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
@@ -502,30 +655,35 @@ void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
     estimation = logical_join_info.estimation;
     locality = logical_join_info.locality;
     cluster_id = logical_join_info.cluster_id;
+    has_runtime_filters = logical_join_info.has_runtime_filters;
 }
 
 void JoinStep::updateOutputHeader()
 {
+    /// The positions of the specification are positions in the input headers of the step.
+    const auto & join_spec = join->getJoinSpec();
+    checkHeaderLayout(*input_headers[0], *join_spec.left_header, "the left input of JoinStep");
+    checkHeaderLayout(*input_headers[1], *join_spec.right_header, "the right input of JoinStep");
+
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
 
-    const auto & header = swap_streams ? input_headers[1] : input_headers[0];
+    join_algorithm_header = std::make_shared<const Block>(join->getResultHeader());
 
-    join_algorithm_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*header, join));
-
-    if (!use_new_analyzer)
-    {
-        if (swap_streams)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot swap streams without the analyzer");
-        output_header = join_algorithm_header;
-        return;
-    }
-
-    auto column_permutation = getPermutationForBlock(*join_algorithm_header, *input_headers[0], *input_headers[1], required_output);
+    auto column_permutation = getOutputPermutation();
     if (!column_permutation.empty())
         output_header = std::make_shared<const Block>(ColumnPermuteTransform::permute(*join_algorithm_header, column_permutation));
     else
         output_header = join_algorithm_header;
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    checkHeaderLayout(*output_header, *join_spec.result_header, "JoinStep");
+#endif
+}
+
+VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation() const
+{
+    return getPermutationForOutputs(join->getResultSources(), join->getJoinSpec());
 }
 
 static ITransformingStep::Traits getStorageJoinTraits()
@@ -546,13 +704,41 @@ static ITransformingStep::Traits getStorageJoinTraits()
 FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_)
     : ITransformingStep(
         input_header_,
-        std::make_shared<const Block>(JoiningTransform::transformHeader(*input_header_, join_)),
+        std::make_shared<const Block>(join_->getResultHeader()),
         getStorageJoinTraits())
     , join(std::move(join_))
     , max_block_size(max_block_size_)
 {
     if (!join->isFilled())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep expects Join to be filled");
+    checkOutputHeader();
+}
+
+void FilledJoinStep::checkOutputHeader() const
+{
+    const auto & join_spec = join->getJoinSpec();
+    checkHeaderLayout(*input_headers.front(), *join_spec.left_header, "the input of FilledJoinStep");
+
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    /// Each column of `outputs` is in the result once, with the type of the specification.
+    for (const auto & expected : *join_spec.result_header)
+    {
+        const ColumnWithTypeAndName * found = nullptr;
+        for (const auto & column : *output_header)
+        {
+            if (column.name != expected.name)
+                continue;
+            if (found)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The result [{}] of a filled join has several columns {}", output_header->dumpNames(), expected.name);
+            found = &column;
+        }
+        if (!found || !found->type->equals(*expected.type))
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The result [{}] of a filled join does not have column {} of type {}",
+                output_header->dumpStructure(), expected.name, expected.type->getName());
+    }
+#endif
 }
 
 void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
@@ -560,7 +746,7 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     QueryExecutionCounters::addExecutedJoin(*join);
 
     bool default_totals = false;
-    if (!pipeline.hasTotals() && !join->getTotals().empty())
+    if (!pipeline.hasTotals() && join->getTotals())
     {
         pipeline.addDefaultTotals();
         default_totals = true;
@@ -579,14 +765,29 @@ void FilledJoinStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 
 void FilledJoinStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(JoiningTransform::transformHeader(*input_headers.front(), join));
+    output_header = std::make_shared<const Block>(join->getResultHeader());
+    checkOutputHeader();
 }
 
-StepAnalysisReport FilledJoinStep::getAnalysisReport(StepProcessors /*step_processors*/) const
+StepAnalyzer FilledJoinStep::makeAnalyzer() const
 {
-    chassert(join->getTableJoin().collectAnalyzeStats(), "FilledJoinStep analyzed without the analyze mode");
+    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
 
-    return join->getAnalysisReport();
+    /// A filled join always keeps the storage on the right and never carries an estimation.
+    JoinAnalysisInputs join_inputs;
+    join_inputs.join = join;
+
+    analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
+    {
+        return analyzeJoinStep(context, std::move(report), inputs);
+    };
+
+    if (!join->getParameters().collectAnalyzeStats())
+        return analyzer;
+
+    analyzer.reporter = [join_ptr = join](StepProcessors) { return join_ptr->getAnalysisReport(); };
+
+    return analyzer;
 }
 
 void FilledJoinStep::describeActions(FormatSettings & settings) const

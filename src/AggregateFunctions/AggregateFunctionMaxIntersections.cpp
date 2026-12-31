@@ -76,7 +76,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{}: arguments must have the same type", getName());
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return kind == AggregateFunctionIntersectionsKind::Count
             ? "maxIntersections"
@@ -86,12 +86,12 @@ public:
     static DataTypePtr createResultType(AggregateFunctionIntersectionsKind kind_)
     {
         if (kind_ == AggregateFunctionIntersectionsKind::Count)
-            return std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeNumber<PointType>>();
+            return make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeNumber<PointType>>();
     }
 
     /// MaxIntersectionsData::Allocator uses the arena
-    bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -129,12 +129,10 @@ public:
 
         for (size_t i = 0; i < size; ++i)
         {
-            writePODBinary(value[i].first, buf);
+            /// The numbers are little-endian in the state.
+            writeBinaryLittleEndian(value[i].first, buf);
             writePODBinary(zero_padding, buf);
-            if constexpr (std::endian::native == std::endian::little)
-                writePODBinary(value[i].second, buf);
-            else
-                writePODBinary(std::byteswap(value[i].second), buf);
+            writeBinaryLittleEndian(value[i].second, buf);
         }
     }
 
@@ -151,6 +149,15 @@ public:
 
         value.resize(size, arena);
         buf.readStrict(reinterpret_cast<char *>(value.data()), size * sizeof(value[0]));
+
+        if constexpr (std::endian::native != std::endian::little)
+        {
+            for (auto & point : value)
+            {
+                transformEndianness<std::endian::native, std::endian::little>(point.first);
+                transformEndianness<std::endian::native, std::endian::little>(point.second);
+            }
+        }
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -254,7 +261,7 @@ SELECT maxIntersections(start, end) FROM my_events;
         {[](const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
         {
             return createAggregateFunctionMaxIntersections(AggregateFunctionIntersectionsKind::Count, name, argument_types, parameters);
-        }, documentation});
+        }, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 
     FunctionDocumentation::Description position_description = R"(
 Aggregate function that calculates the positions of the occurrences of the [`maxIntersections`](/reference/functions/aggregate-functions/maxIntersections) function.
@@ -301,7 +308,7 @@ SELECT maxIntersectionsPosition(start, end) FROM my_events;
         {[](const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
         {
             return createAggregateFunctionMaxIntersections(AggregateFunctionIntersectionsKind::Position, name, argument_types, parameters);
-        }, position_documentation});
+        }, position_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }

@@ -15,7 +15,7 @@ namespace DB
 
 CustomSeparatedRowOutputFormat::CustomSeparatedRowOutputFormat(
     SharedHeader header_, WriteBuffer & out_, const FormatSettings & format_settings_, bool with_names_, bool with_types_)
-    : IRowOutputFormat(header_, out_)
+    : IRowOutputFormat(std::move(header_), out_)
     , with_names(with_names_)
     , with_types(with_types_)
     , format_settings(format_settings_)
@@ -23,7 +23,7 @@ CustomSeparatedRowOutputFormat::CustomSeparatedRowOutputFormat(
 {
 }
 
-void CustomSeparatedRowOutputFormat::writeLine(const std::vector<String> & values)
+void CustomSeparatedRowOutputFormat::writeLine(std::span<const String> values)
 {
     writeRowStartDelimiter();
     for (size_t i = 0; i != values.size(); ++i)
@@ -117,7 +117,7 @@ void registerOutputFormatCustomSeparated(FormatFactory & factory)
 
         factory.registerAppendSupportChecker(format_name, [](const FormatSettings & settings)
         {
-            return settings.custom.result_after_delimiter.empty();
+            return settings.custom.result_after_delimiter.empty() && settings.custom.row_between_delimiter.empty();
         });
 
         /// With the `Raw` escaping rule the fields are written verbatim (like `TSVRaw`), so the output

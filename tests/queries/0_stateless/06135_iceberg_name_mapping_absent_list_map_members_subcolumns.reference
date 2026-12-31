@@ -1,0 +1,88 @@
+The field ids of the schema
+1	{'a':'x','b':'y'}	['x','y']	[['x','y'],[],['z']]	[(1,'p'),(2,NULL)]	{'k':(3)}	{'a':'x','b':'y'}	['x','y']	[(4,'q'),(5,NULL)]
+2	{}	[]	[]	[]	{}	{}	[]	[]
+m.keys	['a','b']
+m.keys	[]
+m.values	['x','y']
+m.values	[]
+oa.x	[1,2]
+oa.x	[]
+oa.y	['p',NULL]
+oa.y	[]
+om.values.x	[3]
+om.values.x	[]
+a.x	[4,5]
+a.x	[]
+a.y	['q',NULL]
+a.y	[]
+An optional value or element with another field id
+1	{'a':NULL,'b':NULL}	[NULL,NULL]	[[NULL,NULL],[],[NULL]]	[(0,NULL),(0,NULL)]	{'k':(0)}
+2	{}	[]	[]	[]	{}
+1	{'a':'x','b':'y'}	['x','y']	[(4,'q'),(5,NULL)]
+2	{}	[]	[]
+1
+1
+2
+Requested tuple element values of column m was not found in parquet schema (THERE_IS_NO_COLUMN)
+Requested element of list e was not found in parquet schema (THERE_IS_NO_COLUMN)
+m.keys	['a','b']
+m.keys	[]
+m.values	[NULL,NULL]
+m.values	[]
+oa.x	[0,0]
+oa.x	[]
+oa.y	[NULL,NULL]
+oa.y	[]
+om.values.x	[0]
+om.values.x	[]
+An optional value or element without a field id in the mapping
+1	{'a':NULL,'b':NULL}	[NULL,NULL]	[[NULL,NULL],[],[NULL]]	[(0,NULL),(0,NULL)]	{'k':(0)}
+2	{}	[]	[]	[]	{}
+1	{'a':'x','b':'y'}	['x','y']	[(4,'q'),(5,NULL)]
+2	{}	[]	[]
+1
+1
+2
+m.keys	['a','b']
+m.keys	[]
+m.values	[NULL,NULL]
+m.values	[]
+oa.x	[0,0]
+oa.x	[]
+oa.y	[NULL,NULL]
+oa.y	[]
+om.values.x	[0]
+om.values.x	[]
+A key with another field id
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has field id 999 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has field id 999 (ICEBERG_SPECIFICATION_VIOLATION)
+1	['x','y']	[['x','y'],[],['z']]	[(1,'p'),(2,NULL)]	{'k':(3)}	{'a':'x','b':'y'}	['x','y']	[(4,'q'),(5,NULL)]
+2	[]	[]	[]	{}	{}	[]	[]
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has field id 999 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has field id 999 (ICEBERG_SPECIFICATION_VIOLATION)
+A key without a field id in the mapping
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+1	['x','y']	[['x','y'],[],['z']]	[(1,'p'),(2,NULL)]	{'k':(3)}	{'a':'x','b':'y'}	['x','y']	[(4,'q'),(5,NULL)]
+2	[]	[]	[]	{}	{}	[]	[]
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `m.key` (field id 10) is missing from the Parquet file: `key` in its place in column m has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+A required value or element with another field id
+Required Iceberg field `rm.value` (field id 22) is missing from the Parquet file: `value` in its place in column rm has field id 999 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `re.element` (field id 23) is missing from the Parquet file: `element` in its place in column re has field id 998 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `a.element` (field id 24) is missing from the Parquet file: `element` in its place in column a has field id 997 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `ee.element` (field id 13) is missing from the Parquet file: `element` in its place in column ee has field id 994 (ICEBERG_SPECIFICATION_VIOLATION)
+1	{'a':'x','b':'y'}	['x','y']	[(1,'p'),(2,NULL)]	{'k':(3)}
+2	{}	[]	[]	{}
+Required Iceberg field `rm.value` (field id 22) is missing from the Parquet file: `value` in its place in column rm has field id 999 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `a.element` (field id 24) is missing from the Parquet file: `element` in its place in column a has field id 997 (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `a.element` (field id 24) is missing from the Parquet file: `element` in its place in column a has field id 997 (ICEBERG_SPECIFICATION_VIOLATION)
+A required value or element without a field id in the mapping
+Required Iceberg field `rm.value` (field id 22) is missing from the Parquet file: `value` in its place in column rm has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `re.element` (field id 23) is missing from the Parquet file: `element` in its place in column re has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `a.element` (field id 24) is missing from the Parquet file: `element` in its place in column a has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `ee.element` (field id 13) is missing from the Parquet file: `element` in its place in column ee has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+1	{'a':'x','b':'y'}	['x','y']	[(1,'p'),(2,NULL)]	{'k':(3)}
+2	{}	[]	[]	{}
+Required Iceberg field `rm.value` (field id 22) is missing from the Parquet file: `value` in its place in column rm has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `a.element` (field id 24) is missing from the Parquet file: `element` in its place in column a has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)
+Required Iceberg field `a.element` (field id 24) is missing from the Parquet file: `element` in its place in column a has no field id in the name mapping (ICEBERG_SPECIFICATION_VIOLATION)

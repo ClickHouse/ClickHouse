@@ -142,18 +142,11 @@ PreparedSubquery prepareSubquery(
 }
 
 std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
-    const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth, const Names & required_source_columns)
+    const ASTPtr & table_expression, ContextPtr context, size_t subquery_depth)
 {
     auto subquery_options = SelectQueryOptions(QueryProcessingStage::Complete, subquery_depth);
-    return interpretSubquery(table_expression, context, required_source_columns, subquery_options);
-}
-
-std::shared_ptr<InterpreterSelectWithUnionQuery> interpretSubquery(
-    const ASTPtr & table_expression, ContextPtr context, const Names & required_source_columns, const SelectQueryOptions & options)
-{
-    auto prepared = prepareSubquery(table_expression, context, options);
-    return std::make_shared<InterpreterSelectWithUnionQuery>(
-        prepared.query, prepared.context, prepared.options, required_source_columns);
+    auto prepared = prepareSubquery(table_expression, context, subquery_options);
+    return std::make_shared<InterpreterSelectWithUnionQuery>(prepared.query, prepared.context, prepared.options);
 }
 
 std::shared_ptr<InterpreterSelectQueryAnalyzer> interpretSubqueryWithAnalyzer(
@@ -191,7 +184,8 @@ std::shared_ptr<InterpreterSelectQueryAnalyzer> interpretSubqueryWithAnalyzer(
     /// Under a materialized view the source table is read from the inserted block, as the interpreter did by
     /// resolving it through the context; the analyzer substitutes it only when given the storage explicitly.
     return std::make_shared<InterpreterSelectQueryAnalyzer>(
-        query, prepared.context, prepared.options, prepared.context->getViewSource(), required_source_columns);
+        query, prepared.context, prepared.options,
+        prepared.context->isViewInnerQuery() ? nullptr : prepared.context->getViewSource(), required_source_columns);
 }
 
 }

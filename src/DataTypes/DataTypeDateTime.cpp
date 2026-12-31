@@ -34,7 +34,7 @@ bool DataTypeDateTime::equals(const IDataType & rhs) const
 {
     /// DateTime with different timezones are equal, because:
     /// "all types with different time zones are equivalent and may be used interchangingly."
-    return typeid(rhs) == typeid(*this);
+    return typeidEquals(typeid(rhs), typeid(*this));
 }
 
 SerializationPtr DataTypeDateTime::doGetSerialization(const SerializationInfoSettings &) const

@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy"
-MY_CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_analyzer 1"
+MY_CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT}"
 
 function run_query()
 {
@@ -82,7 +82,7 @@ $MY_CLICKHOUSE_CLIENT --query "
     INSERT INTO tab VALUES (2, '{\"tags\": \"not_an_array\", \"name\": \"carol\"}');
 "
 
-run_query "SELECT id FROM tab WHERE data.tags = ['foo', 'bar'] ORDER BY id"
+run_query "SELECT id FROM tab WHERE data.tags.:\`Array(Nullable(String))\` = ['foo', 'bar'] ORDER BY id"
 run_query "SELECT id FROM tab WHERE data.tags = 'not_an_array' ORDER BY id"
 run_query "SELECT id FROM tab WHERE hasAllTokens(data.tags::String, 'foo') ORDER BY id"
 run_query "SELECT id FROM tab WHERE hasAllTokens(data.tags::String, 'not array') ORDER BY id"

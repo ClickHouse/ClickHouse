@@ -9,7 +9,7 @@ namespace DB::JemallocMergeTreeArena
 /// Dedicated jemalloc arena(s) for long-lived table and MergeTree heap state:
 ///   - the storage object and its metadata for any engine, built in `StorageFactory::get`.
 ///   - per-part metadata: `SerializationInfoByName`, `MergeTreeDataPartChecksums` tree,
-///     the per-part `Poco::LRUCache<String, ColumnSize>(1024)` and its delegates, the
+///     the per-part subcolumn sizes cache, the
 ///     `ColumnSize`/`IndexSize` maps, `MinMaxIndex`, `VersionMetadataOnDisk`,
 ///     `index_granularity_info`, and the primary index / index-granularity arrays themselves.
 ///   - metadata shared across parts of a table (see `SharedPartColumns.h`): `NamesAndTypesList`,

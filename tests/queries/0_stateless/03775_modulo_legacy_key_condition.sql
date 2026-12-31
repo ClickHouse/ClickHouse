@@ -82,6 +82,9 @@ DROP TABLE IF EXISTS t_modulo_legacy_narrow_result;
 DROP TABLE IF EXISTS t_modulo_legacy_narrow_result_edge;
 DROP TABLE IF EXISTS t_modulo_legacy_pruned;
 
+-- The key is matched by the structure of the expression or, with the setting off, by its name.
+SET analyze_index_match_key_by_structure = 1;
+
 CREATE TABLE t_modulo_legacy_unsigned_divisor (c0 Int32) ENGINE = MergeTree PARTITION BY (c0 % 4000000000) ORDER BY c0;
 INSERT INTO t_modulo_legacy_unsigned_divisor SELECT number - 15 FROM numbers(30);
 
@@ -110,7 +113,23 @@ INSERT INTO t_modulo_legacy_narrow_result_edge VALUES (128), (-128), (257), (-1)
 SELECT count() FROM t_modulo_legacy_narrow_result_edge WHERE c0 % 129 = 128;
 SELECT count() FROM t_modulo_legacy_narrow_result_edge WHERE c0 % 129 != -128;
 
+SET analyze_index_match_key_by_structure = 0;
+
+SELECT count() FROM t_modulo_legacy_unsigned_divisor WHERE c0 % 4000000000 = -1;
+SELECT count() FROM t_modulo_legacy_unsigned_divisor WHERE c0 % 4000000000 IN (-1, -2);
+SELECT count() FROM t_modulo_legacy_unsigned_divisor WHERE c0 % 4000000000 != -1;
+SELECT count() FROM t_modulo_legacy_unsigned_divisor WHERE c0 % 4000000000 NOT IN (-1, -2);
+SELECT count() FROM t_modulo_legacy_unsigned_divisor WHERE c0 = -1;
+SELECT count() FROM t_modulo_legacy_wide_divisor WHERE c0 % 10000000000000000000 = -1;
+SELECT count() FROM t_modulo_legacy_wide_divisor WHERE c0 % 10000000000000000000 IN (-1, -2);
+SELECT count() FROM t_modulo_legacy_narrow_result WHERE c0 % 200 = -199;
+SELECT count() FROM t_modulo_legacy_narrow_result WHERE c0 % 200 = 57;
+SELECT count() FROM t_modulo_legacy_narrow_result WHERE c0 % 200 IN (-199, 57);
+SELECT count() FROM t_modulo_legacy_narrow_result_edge WHERE c0 % 129 = 128;
+SELECT count() FROM t_modulo_legacy_narrow_result_edge WHERE c0 % 129 != -128;
+
 -- Where the two agree the partition is still found: a signed dividend and a small constant unsigned divisor.
+-- Checked by name only: matching by structure does not prune a signed dividend (#145852).
 CREATE TABLE t_modulo_legacy_pruned (c0 Int32) ENGINE = MergeTree PARTITION BY (c0 % 16) ORDER BY c0 SETTINGS index_granularity = 1;
 INSERT INTO t_modulo_legacy_pruned SELECT number - 100 FROM numbers(200);
 SELECT count() FROM t_modulo_legacy_pruned WHERE c0 % 16 = -3;

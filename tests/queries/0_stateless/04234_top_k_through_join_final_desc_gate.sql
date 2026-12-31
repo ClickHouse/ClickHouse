@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
+
 -- Verify that `topKThroughJoin`'s deferral to `optimizeReadInOrder` does not
 -- silently disable itself for `FINAL` + descending order.
 --
@@ -12,7 +15,6 @@
 -- `ReplacingMergeTree` can read in reverse order with FINAL when it is enabled
 -- (see 05193_top_k_through_join_final_reverse_order).
 
-SET enable_analyzer = 1;
 SET query_plan_top_k_through_join = 1;
 
 DROP TABLE IF EXISTS t_l_final;

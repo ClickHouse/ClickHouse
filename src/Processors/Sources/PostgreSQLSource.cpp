@@ -2,6 +2,7 @@
 #include <Common/Exception.h>
 
 #if USE_LIBPQXX
+#include <Core/PostgreSQL/bytea.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnArray.h>
@@ -17,9 +18,13 @@
 #include <IO/ReadBufferFromString.h>
 #include <Common/assert_cast.h>
 #include <Common/ErrnoException.h>
+#include <Common/quoteString.h>
 #include <base/range.h>
 #include <Common/logger_useful.h>
 
+#include <libpq-fe.h>
+
+#include <array>
 #include <cerrno>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -31,7 +36,27 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_OPEN_FILE;
+    extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+    extern const int POSTGRESQL_CONNECTION_FAILURE;
     extern const int TOO_MANY_COLUMNS;
+}
+
+void PostgreSQLCancelDeleter::operator()(pg_cancel * cancel) const noexcept
+{
+    PQfreeCancel(cancel);
+}
+
+namespace
+{
+
+std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> makeCancelHandle(const pqxx::dbtransaction & tx)
+{
+    std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> handle(PQgetCancel(getLibpqConnection(tx)));
+    if (!handle)
+        throw Exception(ErrorCodes::POSTGRESQL_CONNECTION_FAILURE, "Cannot prepare the cancellation of the PostgreSQL query");
+    return handle;
+}
+
 }
 
 template<typename T>
@@ -39,9 +64,13 @@ PostgreSQLSource<T>::PostgreSQLSource(
     postgres::ConnectionHolderPtr connection_holder_,
     const std::string & query_str_,
     SharedHeader sample_block,
-    UInt64 max_block_size_)
+    UInt64 max_block_size_,
+    const String & structure_hint_,
+    PostgreSQLByteaOptions bytea_options_)
     : ISource(std::make_shared<const Block>(sample_block->cloneEmpty()))
     , max_block_size(max_block_size_)
+    , structure_hint(structure_hint_)
+    , bytea_options(std::move(bytea_options_))
     , connection_holder(std::move(connection_holder_))
     , query_str(query_str_)
 {
@@ -80,20 +109,63 @@ void PostgreSQLSource<T>::init(const Block & sample_block)
 }
 
 
+template<typename T>
+void PostgreSQLSource<T>::prepareBytea()
+{
+    const auto & sample_block = description.sample_block;
+    if (!bytea_options.decode
+        || std::ranges::none_of(sample_block, [](const auto & column) { return canHoldBytea(column.type); }))
+        return;
+
+    const auto & describe_query = bytea_options.describe_query.empty() ? query_str : bytea_options.describe_query;
+    auto columns = describeByteaColumns(*tx, describe_query);
+
+    /// A result with a wrong number of columns is reported when the first row is read.
+    columns.resize(sample_block.columns());
+
+    NameSet names;
+    VectorWithMemoryTracking<bool> decode(columns.size());
+    for (size_t i = 0; i < columns.size(); ++i)
+    {
+        /// A column whose shape differs from the remote one, e.g. `String` over `bytea[]`, is read in its text form.
+        const auto & column = sample_block.getByPosition(i);
+        if (!canHoldBytea(column.type, columns[i]))
+            continue;
+
+        decode[i] = true;
+        names.insert(column.name);
+        if (columns[i] == ByteaKind::Array)
+            preparePostgreSQLArrayInfo(array_info, i, column.type, /* decode_bytea = */ true);
+    }
+
+    if (names.empty())
+        return;
+
+    bytea_columns = std::move(decode);
+
+    if (bytea_options.rewrite_query)
+    {
+        query_str = bytea_options.rewrite_query(names);
+        if (query_str.ends_with(';'))
+            query_str.pop_back();
+        LOG_TRACE(getLogger("PostgreSQLSource"), "Query with the conditions on bytea columns adjusted: {}", query_str);
+    }
+}
+
+
 /// Finalizes the state of the source: cancels the query still running on the connection, closes the
 /// COPY stream and marks the connection broken. A null argument means there is nothing of that kind
 /// to finalize. Must be called with tx_mutex released, since the calls below block.
 template<typename T>
-void PostgreSQLSource<T>::finalize(const std::shared_ptr<T> & tx_to_cancel, pqxx::stream_from * stream_to_close) noexcept
+void PostgreSQLSource<T>::finalize(pg_cancel * cancel, pqxx::stream_from * stream_to_close) noexcept
 {
     try
     {
-        if (tx_to_cancel)
+        if (cancel)
         {
-            /// `cancel_query` reads the connection to build its `PGcancel`, so onCancel() and the
-            /// destructor must not reach it at once. It does not make the connection shareable.
-            std::lock_guard lock(cancel_mutex);
-            tx_to_cancel->conn().cancel_query();
+            std::array<char, 256> error{};
+            if (!PQcancel(cancel, error.data(), static_cast<int>(error.size())))
+                LOG_ERROR(getLogger("PostgreSQLSource"), "Cannot cancel the query on the PostgreSQL server: {}", error.data());
         }
 
         /// Closing it here keeps the exception out of the transaction's pending error, where it
@@ -138,6 +210,8 @@ void PostgreSQLSource<T>::onStart()
             throw;
         }
 
+        auto cancel = makeCancelHandle(*new_tx);
+
         /// Our own handle on the socket, taken on the owning thread before the read starts. Refuse to
         /// start rather than run a read that could not be interrupted.
         int fd = ::dup(new_tx->conn().sock());
@@ -148,12 +222,21 @@ void PostgreSQLSource<T>::onStart()
         std::lock_guard lock(tx_mutex);
         tx = std::move(new_tx);
         interrupt_fd = fd;
+        cancel_handle = std::move(cancel);
+    }
+    else
+    {
+        auto cancel = makeCancelHandle(*tx);
+        std::lock_guard lock(tx_mutex);
+        cancel_handle = std::move(cancel);
     }
 
     /// A cancel during the constructor found `tx` null and could only ask us to stop. Do not open
     /// the COPY then - the destructor tears the transaction down.
     if (stop_requested.load())
         return;
+
+    prepareBytea();
 
     LOG_TEST(getLogger("PostgreSQLSource"), "Stream data from database");
     stream = std::make_unique<pqxx::stream_from>(*tx, pqxx::from_query, std::string_view{query_str});
@@ -184,8 +267,8 @@ IProcessor::Status PostgreSQLSource<T>::prepare()
     if (status == Status::Finished && !stop_requested.load() && !teardown_started.exchange(true))
     {
         /// Only a finish that was not cancelled commits here and claims the teardown. After a
-        /// cancel it is left to the destructor: the cancelling thread may still be in
-        /// `cancel_query` on this connection, and a `COMMIT` racing it is what libpq forbids.
+        /// cancel it is left to the destructor: the cancelling thread may be taking the
+        /// connection down under it.
         if (stream)
             stream->close();
 
@@ -217,7 +300,7 @@ Chunk PostgreSQLSource<T>::generate()
 
     while (!isCancelled() && !stop_requested.load())
     {
-        const std::vector<pqxx::zview> * row{nullptr};
+        const std::vector<std::string_view> * row{nullptr}; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `pqxx::stream_from::read_row` returns a std::vector owned by the library
         try
         {
             row = stream->read_row();
@@ -234,34 +317,64 @@ Chunk PostgreSQLSource<T>::generate()
         if (!row)
             break;
 
-        if (row->size() > description.sample_block.columns())
-            throw Exception(ErrorCodes::TOO_MANY_COLUMNS,
-                            "Row has too many columns: {}, expected structure: {}",
-                            row->size(), description.sample_block.dumpStructure());
+        if (row->size() != description.sample_block.columns())
+            throw Exception(
+                row->size() > description.sample_block.columns() ? ErrorCodes::TOO_MANY_COLUMNS
+                                                                  : ErrorCodes::NUMBER_OF_COLUMNS_DOESNT_MATCH,
+                "Row has {} columns instead of {}, expected structure: {}{}",
+                row->size(),
+                description.sample_block.columns(),
+                description.sample_block.dumpStructure(),
+                structure_hint.empty() ? "" : ": " + structure_hint);
 
         for (const auto idx : collections::range(0, row->size()))
         {
             const auto & sample = description.sample_block.getByPosition(idx);
 
-            /// if got NULL type, then pqxx::zview will return nullptr in c_str()
-            if ((*row)[idx].c_str())
+            /// A SQL NULL is reported as a view with a null data pointer.
+            if ((*row)[idx].data())
             {
-                if (description.types[idx].second)
+                try
                 {
-                    ColumnNullable & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
-                    const auto & data_type = assert_cast<const DataTypeNullable &>(*sample.type);
+                    std::string_view value = (*row)[idx];
+                    if (!bytea_columns.empty() && bytea_columns[idx]
+                        && description.types[idx].first != ExternalResultDescription::ValueType::vtArray)
+                    {
+                        decodeBytea(value, decoded_bytea);
+                        value = decoded_bytea;
+                    }
 
-                    insertPostgreSQLValue(
-                            column_nullable.getNestedColumn(), (*row)[idx],
-                            description.types[idx].first, data_type.getNestedType(), array_info, idx);
+                    if (description.types[idx].second)
+                    {
+                        ColumnNullable & column_nullable = assert_cast<ColumnNullable &>(*columns[idx]);
+                        const auto & data_type = assert_cast<const DataTypeNullable &>(*sample.type);
 
-                    column_nullable.getNullMapData().emplace_back(false);
+                        insertPostgreSQLValue(
+                                column_nullable.getNestedColumn(), value,
+                                description.types[idx].first, data_type.getNestedType(), array_info, idx);
+
+                        column_nullable.getNullMapData().emplace_back(false);
+                    }
+                    else
+                    {
+                        insertPostgreSQLValue(
+                                *columns[idx], value, description.types[idx].first, sample.type, array_info, idx);
+                    }
                 }
-                else
+                catch (Exception & e)
                 {
-                    insertPostgreSQLValue(
-                            *columns[idx], (*row)[idx], description.types[idx].first, sample.type, array_info, idx);
+                    /// Name the destination column, so a result whose columns are in the wrong order
+                    /// does not read as bad data. Keeps the error code intact.
+                    e.addMessage("while reading column {} of the result into {}", idx + 1, backQuote(sample.name));
+                    if (!structure_hint.empty())
+                        e.addMessage(structure_hint);
+                    throw;
                 }
+            }
+            else if (description.types[idx].second)
+            {
+                /// The sample holds the default of a dictionary attribute, which is only for a missing key.
+                columns[idx]->insertDefault();
             }
             else
             {
@@ -270,7 +383,8 @@ Chunk PostgreSQLSource<T>::generate()
 
         }
 
-        if (++num_rows == max_block_size)
+        ++num_rows;
+        if (num_rows == max_block_size)
             break;
     }
 
@@ -288,28 +402,27 @@ void PostgreSQLSource<T>::onCancel() noexcept
     /// Outer try/catch: this function is noexcept, and locking tx_mutex may throw.
     try
     {
-        /// Snapshot under the lock, then use it with the lock released: the pqxx calls below block.
-        std::shared_ptr<T> tx_snapshot;
+        /// Snapshot under the lock, then use it with the lock released: the calls below block.
+        pg_cancel * cancel = nullptr;
         int fd = -1;
         {
             std::lock_guard lock(tx_mutex);
-            tx_snapshot = tx;
+            cancel = cancel_handle.get();
             fd = interrupt_fd;
         }
 
-        if (!tx_snapshot)
+        if (!cancel)
             return;
 
-        /// The connection is ours to discard. Ask the server to cancel first, while the connection can still
-        /// address it, then take the transport away, which wakes the read whether or not the server obliged.
+        /// The connection is ours to discard. Ask the server to cancel, then take the transport away, which wakes the
+        /// read whether or not the server obliged.
         if (connection_holder)
         {
             /// A finish already under way has nothing left to wake, and its COMMIT must not be broken.
             if (teardown_started.exchange(true))
                 return;
 
-            if (tx_snapshot->conn().is_open())
-                finalize(tx_snapshot, nullptr);
+            finalize(cancel, nullptr);
 
             /// `shutdown` and not `close` keeps the descriptor valid for the thread still reading it.
             ::shutdown(fd, SHUT_RDWR);
@@ -318,9 +431,9 @@ void PostgreSQLSource<T>::onCancel() noexcept
         }
         /// A connection handed in with the transaction stays in use by its owner, so it is not ours to take
         /// away. Ask the server instead, which only helps while the COPY is starting.
-        else if (!started.load() && tx_snapshot->conn().is_open())
+        else if (!started.load())
         {
-            finalize(tx_snapshot, nullptr);
+            finalize(cancel, nullptr);
         }
     }
     catch (...)
@@ -337,7 +450,7 @@ PostgreSQLSource<T>::~PostgreSQLSource()
     /// transaction nothing reached the connection, so it stays healthy and is left in the pool.
     /// A connection already cancelled and taken down has nothing left to cancel, and the attempt would block.
     if (!finalized.exchange(true) && tx)
-        finalize((stream && !teardown_started.load()) ? tx : nullptr, stream.get());
+        finalize((stream && !teardown_started.load()) ? cancel_handle.get() : nullptr, stream.get());
 
     stream.reset();
     tx.reset();

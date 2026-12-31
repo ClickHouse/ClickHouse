@@ -15,17 +15,17 @@ namespace ConnectionPhase
 class Handshake : public IMySQLWritePacket, public IMySQLReadPacket
 {
 public:
-    int protocol_version = 0xa;
+    uint8_t protocol_version = 0xa;
     String server_version;
     uint32_t connection_id;
     uint32_t capability_flags;
     uint8_t character_set;
-    uint32_t status_flags;
+    uint16_t status_flags;
     String auth_plugin_name;
     String auth_plugin_data;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void readPayloadImpl(ReadBuffer & payload) override;
 
@@ -51,7 +51,7 @@ public:
     String auth_plugin_name;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void readPayloadImpl(ReadBuffer & payload) override;
 
@@ -72,7 +72,7 @@ public:
     String auth_plugin_data;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void writePayloadImpl(WriteBuffer & buffer) const override;
 
@@ -95,7 +95,7 @@ public:
     String data;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void writePayloadImpl(WriteBuffer & buffer) const override;
 

@@ -1,11 +1,15 @@
+#include <Access/Common/AccessFlags.h>
+#include <Access/Common/AccessType.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Disks/IDisk.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
@@ -13,8 +17,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int UNKNOWN_DISK;
 }
 namespace
@@ -25,51 +27,56 @@ class FilesystemImpl final : public IFunction
 public:
     using GetFunc = UInt64 (*)(const DiskPtr &);
 
-    FilesystemImpl(ContextPtr context_, const char * name_, GetFunc get_func_)
-        : default_disk(context_->getDisk("default"))
+    FilesystemImpl(ContextPtr context_, const char * name_, const char * size_column_, GetFunc get_func_)
+        : access_check(context_)
+        , default_disk(context_->getDisk("default"))
         , disk_map(context_->getDisksMap())
         , function_name(name_)
+        , size_column(size_column_)
         , get_func(get_func_)
     {
     }
 
-    static FunctionPtr create(ContextPtr context_, const char * name, GetFunc get_func)
+    static FunctionPtr create(ContextPtr context_, const char * name, const char * size_column, GetFunc get_func)
     {
-        return std::make_shared<FilesystemImpl>(context_, name, get_func);
+        return std::make_shared<FilesystemImpl>(context_, name, size_column, get_func);
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    /// The function is `SELECT <size_column> FROM system.disks WHERE name = ...`, so it requires the grant that query
+    /// needs. It reads the disks directly and cannot apply row policies on `system.disks`, so it is rejected if one applies.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "disks", Strings{"name", size_column});
+        access_check.checkNoRowPolicy(function_name, DatabaseCatalog::SYSTEM_DATABASE, "disks");
+    }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+
+    /// Throws on an unknown disk name, such as the empty string.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return false;
     }
 
-    String getName() const override { return function_name; }
+    [[nodiscard]] String getName() const override { return function_name; }
 
-    bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
 
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isDeterministic() const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
 
     /// Read per executing node, so two nodes can disagree.
-    bool isServerConstant() const override { return true; }
+    [[nodiscard]] bool isServerConstant() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        if (arguments.size() > 1)
-        {
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Arguments size of function {} should be 0 or 1", getName());
-        }
-        if (arguments.size() == 1 && !isStringOrFixedString(arguments[0]))
-        {
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Arguments of function {} should be String or FixedString",
-                getName());
-        }
-        return std::make_shared<DataTypeUInt64>();
+        return "([StringOrFixedString]) -> UInt64";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (arguments.empty())
         {
@@ -96,9 +103,11 @@ public:
     }
 
 private:
+    FunctionAccessCheck access_check;
     DiskPtr default_disk;
     DisksMap disk_map;
     const char * function_name;
+    const char * size_column;
     GetFunc get_func;
 };
 
@@ -113,6 +122,9 @@ REGISTER_FUNCTION(Filesystem)
     FunctionDocumentation::Description description_filesystemAvailable = R"(
 Returns the amount of free space in the filesystem hosting the database persistence.
 The returned value is always smaller than the total free space ([`filesystemUnreserved`](/reference/functions/regular-functions/other-functions#filesystemUnreserved)) because some space is reserved for the operating system.
+
+Since version 27.1, requires the `SELECT` privilege on the columns `name` and `free_space` of [`system.disks`](/reference/system-tables/disks).
+Requires either no row policy on `system.disks` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     )";
     FunctionDocumentation::Syntax syntax_filesystemAvailable = "filesystemAvailable([disk_name])";
     FunctionDocumentation::Arguments arguments_filesystemAvailable = {
@@ -136,11 +148,14 @@ SELECT formatReadableSize(filesystemAvailable()) AS "Available space";
     FunctionDocumentation::Category category_filesystemAvailable = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation_filesystemAvailable = {description_filesystemAvailable, syntax_filesystemAvailable, arguments_filesystemAvailable, {}, returned_value_filesystemAvailable, examples_filesystemAvailable, introduced_in_filesystemAvailable, category_filesystemAvailable};
 
-    factory.registerFunction("filesystemAvailable", [](ContextPtr ctx){ return FilesystemImpl::create(ctx, "filesystemAvailable", filesystemAvailable); }, documentation_filesystemAvailable);
+    factory.registerFunction("filesystemAvailable", [](ContextPtr ctx){ return FilesystemImpl::create(ctx, "filesystemAvailable", "free_space", filesystemAvailable); }, documentation_filesystemAvailable);
 
     FunctionDocumentation::Description description_filesystemCapacity = R"(
 Returns the capacity of the filesystem in bytes.
 Needs the [path](/reference/settings/server-settings/settings/other#path) to the data directory to be configured.
+
+Since version 27.1, requires the `SELECT` privilege on the columns `name` and `total_space` of [`system.disks`](/reference/system-tables/disks).
+Requires either no row policy on `system.disks` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax_filesystemCapacity = "filesystemCapacity([disk_name])";
     FunctionDocumentation::Arguments arguments_filesystemCapacity = {
@@ -164,11 +179,14 @@ SELECT formatReadableSize(filesystemCapacity()) AS "Capacity";
     FunctionDocumentation::Category category_filesystemCapacity = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation_filesystemCapacity = {description_filesystemCapacity, syntax_filesystemCapacity, arguments_filesystemCapacity, {}, returned_value_filesystemCapacity, examples_filesystemCapacity, introduced_in_filesystemCapacity, category_filesystemCapacity};
 
-    factory.registerFunction("filesystemCapacity", [](ContextPtr ctx){ return FilesystemImpl::create(ctx, "filesystemCapacity", filesystemCapacity); }, documentation_filesystemCapacity);
+    factory.registerFunction("filesystemCapacity", [](ContextPtr ctx){ return FilesystemImpl::create(ctx, "filesystemCapacity", "total_space", filesystemCapacity); }, documentation_filesystemCapacity);
 
     FunctionDocumentation::Description description_filesystemUnreserved = R"(
 Returns the total amount of free space on the filesystem hosting the database persistence (previously `filesystemFree`).
 See also [`filesystemAvailable`](#filesystemAvailable).
+
+Since version 27.1, requires the `SELECT` privilege on the columns `name` and `unreserved_space` of [`system.disks`](/reference/system-tables/disks).
+Requires either no row policy on `system.disks` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 )";
     FunctionDocumentation::Syntax syntax_filesystemUnreserved = "filesystemUnreserved([disk_name])";
     FunctionDocumentation::Arguments arguments_filesystemUnreserved = {
@@ -192,7 +210,7 @@ SELECT formatReadableSize(filesystemUnreserved()) AS "Free space";
     FunctionDocumentation::Category category_filesystemUnreserved = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation_filesystemUnreserved = {description_filesystemUnreserved, syntax_filesystemUnreserved, arguments_filesystemUnreserved, {}, returned_value_filesystemUnreserved, examples_filesystemUnreserved, introduced_in_filesystemUnreserved, category_filesystemUnreserved};
 
-    factory.registerFunction("filesystemUnreserved", [](ContextPtr ctx){ return FilesystemImpl::create(ctx, "filesystemUnreserved", filesystemUnreserved); }, documentation_filesystemUnreserved);
+    factory.registerFunction("filesystemUnreserved", [](ContextPtr ctx){ return FilesystemImpl::create(ctx, "filesystemUnreserved", "unreserved_space", filesystemUnreserved); }, documentation_filesystemUnreserved);
 }
 
 }

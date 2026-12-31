@@ -49,8 +49,13 @@ void TableFunctionDictionary::parseArguments(const ASTPtr & ast_function, Contex
 ColumnsDescription TableFunctionDictionary::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
     const ExternalDictionariesLoader & external_loader = context->getExternalDictionariesLoader();
-    std::string resolved_name = external_loader.resolveDictionaryName(dictionary_name, context);
-    auto load_result = external_loader.load(resolved_name);
+
+    /// Check access before loading the dictionary, because loading contacts the dictionary source,
+    /// and read the dictionary that passed the check.
+    auto resolved_dictionary = external_loader.resolveDictionary(dictionary_name, context);
+    StorageDictionary::checkDictionaryAccess(resolved_dictionary.id, context);
+
+    auto load_result = external_loader.load(resolved_dictionary.getKey());
     if (load_result)
     {
         /// for regexp tree dictionary, the table structure will be different with dictionary structure. it is:
@@ -63,17 +68,17 @@ ColumnsDescription TableFunctionDictionary::getActualTableStructure(ContextPtr c
         if (dictionary->getTypeName() == "RegExpTree")
         {
             return ColumnsDescription(NamesAndTypesList({
-                {"id", std::make_shared<DataTypeUInt64>()},
-                {"parent_id", std::make_shared<DataTypeUInt64>()},
-                {"regexp", std::make_shared<DataTypeString>()},
-                {"keys", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())},
-                {"values", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())}
+                {"id", make_intrusive<DataTypeUInt64>()},
+                {"parent_id", make_intrusive<DataTypeUInt64>()},
+                {"regexp", make_intrusive<DataTypeString>()},
+                {"keys", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())},
+                {"values", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())}
             }));
         }
     }
 
     /// otherwise, we get table structure by dictionary structure.
-    auto dictionary_structure = external_loader.getDictionaryStructure(dictionary_name, context);
+    auto dictionary_structure = external_loader.getDictionaryStructure(resolved_dictionary);
     return ColumnsDescription(StorageDictionary::getNamesAndTypes(dictionary_structure, false));
 }
 
@@ -142,7 +147,7 @@ SELECT * FROM dictionary('new_dictionary');
 ## Related {#related}
 
 - [Dictionary engine](/reference/engines/table-engines/special/dictionary)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 }
 
 }

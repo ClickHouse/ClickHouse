@@ -35,24 +35,13 @@ opentelemetry-bootstrap -a install
 
 그런 다음 셸에서 다음 환경 변수를 설정하여 OpenTelemetry collector를 통해 텔레메트리를 ClickStack으로 수집합니다:
 
-<Tabs>
-  <Tab title="Managed ClickStack">
-    ```shell
-    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
-    ```
-  </Tab>
+```shell
+export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
+OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
+OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT>
+```
 
-  <Tab title="ClickStack Open Source">
-    ```shell
-    export HYPERDX_API_KEY='<YOUR_INGESTION_API_KEY>' \
-    OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>' \
-    OTEL_EXPORTER_OTLP_ENDPOINT=<YOUR_OTEL_COLLECTOR_HTTP_ENDPOINT> 
-    ```
-  </Tab>
-</Tabs>
-
-*`OTEL_SERVICE_NAME` 환경 변수는 HyperDX 앱에서 서비스를 식별하는 데 사용되며, 원하는 이름으로 지정할 수 있습니다.*
+*`OTEL_SERVICE_NAME` 환경 변수는 ClickStack UI에서 서비스를 식별하는 데 사용되며, 원하는 이름으로 지정할 수 있습니다.*
 
 ### OpenTelemetry Python agent로 애플리케이션 실행하기 {#run-the-application-with-otel-python-agent}
 
@@ -127,7 +116,7 @@ logger.setLevel(logging.DEBUG)
 
 OpenTelemetry Python SDK는 일반적으로 오류가 발생하면 해당 내용을 콘솔에
 표시합니다. 하지만 오류가 발생하지 않았는데도 데이터가 예상대로
-HyperDX에 나타나지 않는다면 디버그 모드를 활성화할 수 있습니다.
+ClickStack UI에 나타나지 않는다면 디버그 모드를 활성화할 수 있습니다.
 디버그 모드를 활성화하면 모든 텔레메트리 데이터가 콘솔에 출력되므로,
 애플리케이션이 예상한 데이터를 수집하도록 올바르게 계측되었는지
 확인할 수 있습니다.

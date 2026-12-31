@@ -1,13 +1,10 @@
 ---
-slug: /cloud/get-started/cloud/use-cases/data_lake_and_warehouse
 title: 'Data warehousing'
 description: 'Build modern data warehouse architectures by combining the flexibility of data lakes with ClickHouse Cloud''s performance'
 keywords: ['data warehouse', 'data lake', 'lakehouse', 'Iceberg', 'Delta Lake', 'Hudi', 'Parquet', 'open table formats', 'hybrid architecture', 'use cases']
 sidebarTitle: 'Data warehousing'
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 export const ExclusiveGroup = ({ name, children }) => {
   useEffect(() => {
@@ -38,7 +35,15 @@ Data flows from streaming platforms and existing warehouses through object stora
 
 <Columns cols={2}>
   <div>
-    <Image img="/images/cloud/onboard/discover/use_cases/data-warehousing.webp" alt="ClickHouse data warehousing architecture"/>
+    <div className="ch-image-lg">
+
+    <Frame>
+
+    ![ClickHouse data warehousing architecture](/images/cloud/onboard/discover/use_cases/data-warehousing.webp)
+
+    </Frame>
+
+    </div>
   </div>
   <ExclusiveGroup name="dw-arch">
     <AccordionGroup>

@@ -37,10 +37,10 @@ dictionary filtering remains safely ineligible
 [4]
 schema inference
 1
-precision 78 inference requires an explicit structure
-rejected
-precision 77 inference requires an explicit structure
-rejected
+precision 78 is inferred as a decimal of 512 bits
+Decimal(78, 0)	1
+precision 77 is inferred as a decimal of 512 bits
+Decimal(77, 0)
 negative decimal to UInt128
 rejected
 UInt128 overflow to Int128

@@ -8,22 +8,16 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse 支持与多个目录集成 (如 OneLake、Unity、Glue、Polaris 等) 。本指南将介绍如何使用 ClickHouse 和 [OneLake](https://learn.microsoft.com/en-us/fabric/onelake/onelake-overview) 查询存储在 Microsoft OneLake 中的数据。
 
 Microsoft OneLake 湖仓支持多种表格式。借助 ClickHouse，您可以查询 Iceberg 表。
 
 <Note>
-  由于该功能目前处于 Beta 阶段，您需要使用以下命令启用：
+  该目录自 26.12 版本起默认启用。如果使用的是更早的版本，或 `compatibility` 设置的值早于 26.12，请使用以下命令启用：
   `SET allow_database_iceberg = 1;`
 </Note>
 
-<div id="gathering-requirements">
-  ## 收集 OneLake 所需信息
-</div>
+## 收集 OneLake 所需信息 {#gathering-requirements}
 
 在 Microsoft Fabric 中查询您的表之前，您需要收集以下信息：
 
@@ -38,19 +32,11 @@ Microsoft OneLake 湖仓支持多种表格式。借助 ClickHouse，您可以查
 
 有关如何找到这些值，请参阅 [Microsoft OneLake 文档](http://learn.microsoft.com/en-us/fabric/onelake/table-apis/table-apis-overview#prerequisites)。
 
-<div id="creating-a-connection-between-unity-catalog-and-clickhouse">
-  ## 在 OneLake 与 ClickHouse 之间创建连接
-</div>
+## 在 OneLake 与 ClickHouse 之间创建连接 {#creating-a-connection-between-unity-catalog-and-clickhouse}
 
-有了上述所需信息后，您现在即可在 Microsoft OneLake 与 ClickHouse 之间创建连接；不过在此之前，您需要先启用目录：
+有了上述所需信息后，您现在即可在 Microsoft OneLake 与 ClickHouse 之间创建连接。
 
-```sql
-SET allow_database_iceberg=1
-```
-
-<div id="connect-onelake">
-  ### 连接 OneLake
-</div>
+### 连接 OneLake {#connect-onelake}
 
 ```sql
 CREATE DATABASE onelake_catalog
@@ -65,9 +51,7 @@ onelake_client_id = '<client_id>',
 onelake_client_secret = '<client_secret>'
 ```
 
-<div id="querying-onelake-using-clickhouse">
-  ## 使用 ClickHouse 查询 OneLake
-</div>
+## 使用 ClickHouse 查询 OneLake {#querying-onelake-using-clickhouse}
 
 连接建立后，您就可以开始查询 OneLake：
 
@@ -169,9 +153,7 @@ Query id: 8bd5bd8e-83be-453e-9a88-32de12ba7f24
    └─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-from-onelake-into-clickhouse">
-  ## 将数据从数据湖加载到 ClickHouse
-</div>
+## 将数据从数据湖加载到 ClickHouse {#loading-data-from-onelake-into-clickhouse}
 
 如果您需要将数据从 OneLake 加载到 ClickHouse：
 

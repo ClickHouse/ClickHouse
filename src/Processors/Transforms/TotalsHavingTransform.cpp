@@ -9,7 +9,11 @@
 #include <Common/typeid_cast.h>
 #include <Core/SettingsEnums.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -95,6 +99,7 @@ TotalsHavingTransform::TotalsHavingTransform(
     /// via a different code path in defaultImplementationForNulls at 0 rows.
     if (expression)
     {
+        set_spillables.add(expression->getActionsDAG());
         /// Use updateHeader (dry-run evaluation) instead of expression->execute(),
         /// because sets from subqueries may not be ready yet at this point.
         auto totals_header = expression->getActionsDAG().updateHeader(finalized_header);
@@ -155,6 +160,51 @@ IProcessor::Status TotalsHavingTransform::prepare()
     return Status::Finished;
 }
 
+IProcessor::Status TotalsHavingTransform::prepareOnOutputFinished()
+{
+    /// The totals cover every input row, so keep reading the input after the main output was closed early.
+    if (getTotalsPort().isFinished() || isCancelled())
+        return ISimpleTransform::prepareOnOutputFinished();
+
+    /// A consumer that discards the totals never requests the port: read on only once it is needed.
+    if (!getTotalsPort().isNeeded())
+    {
+        input.setNotNeeded();
+        return Status::PortFull;
+    }
+
+    draining = true;
+
+    /// The main output is finished: what `transform` produced is not needed, only its effect on the totals.
+    if (has_output)
+    {
+        if (output_data.exception)
+            return Status::Ready; /// `work` rethrows it
+        output_data = {};
+        has_output = false;
+    }
+
+    if (no_more_data_needed)
+    {
+        input.close();
+        return Status::Finished;
+    }
+
+    if (has_input)
+        return Status::Ready;
+
+    if (input.isFinished())
+        return Status::Finished;
+
+    input.setNeeded();
+    if (!input.hasData())
+        return Status::NeedData;
+
+    input_data = input.pullData(true);
+    has_input = true;
+    return Status::Ready;
+}
+
 void TotalsHavingTransform::work()
 {
     if (finished_transform)
@@ -164,7 +214,26 @@ void TotalsHavingTransform::work()
         prepareTotals();
     }
     else
+    {
+        if (draining && has_output && output_data.exception)
+            std::rethrow_exception(output_data.exception);
         ISimpleTransform::work();
+        if (draining && has_output && output_data.exception)
+            std::rethrow_exception(output_data.exception);
+    }
+}
+
+void TotalsHavingTransform::onCancel() noexcept
+{
+    ISimpleTransform::onCancel();
+    if (expression)
+    {
+        for (const auto & node : expression->getNodes())
+        {
+            if (node.type == ActionsDAG::ActionType::FUNCTION && node.function)
+                node.function->cancelExecution();
+        }
+    }
 }
 
 void TotalsHavingTransform::transform(Chunk & chunk)
@@ -195,13 +264,13 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
     auto finalized = chunk.clone();
     if (final)
-        finalizeChunk(finalized, aggregates_mask);
+        finalizeChunk(finalized, aggregates_mask, finalized_header);
 
     total_keys += finalized.getNumRows();
 
     if (filter_column_name.empty())
     {
-        addToTotals(chunk, nullptr);
+        addToTotals(chunk, std::nullopt);
         if (isCancelled())
         {
             FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -224,7 +293,22 @@ void TotalsHavingTransform::transform(Chunk & chunk)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Having clause cannot contain arrayJoin");
         }
 
-        expression->execute(finalized_block, num_rows);
+        if (isCancelled())
+        {
+            stopReading();
+            chunk.clear();
+            return;
+        }
+
+        expression->execute(finalized_block, num_rows, false, false, &getCancellationFlag());
+
+        if (isCancelled())
+        {
+            stopReading();
+            chunk.clear();
+            return;
+        }
+
         ColumnPtr filter_column_ptr = finalized_block.getByPosition(filter_column_pos).column;
         if (remove_filter)
             finalized_block.erase(filter_column_name);
@@ -234,7 +318,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
         if (const_filter_description.always_true)
         {
-            addToTotals(chunk, nullptr);
+            addToTotals(chunk, std::nullopt);
             if (isCancelled())
             {
                 FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -250,7 +334,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
         {
             if (totals_mode == TotalsMode::BEFORE_HAVING)
             {
-                addToTotals(chunk, nullptr);
+                addToTotals(chunk, std::nullopt);
                 if (isCancelled())
                 {
                     FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -269,7 +353,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
         /// Add values to `totals` (if it was not already done).
         if (totals_mode == TotalsMode::BEFORE_HAVING)
         {
-            addToTotals(chunk, nullptr);
+            addToTotals(chunk, std::nullopt);
             if (isCancelled())
             {
                 FailPointInjection::pauseFailPoint(FailPoints::totals_having_transform_drop_cancelled_chunk);
@@ -308,7 +392,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
     passed_keys += chunk.getNumRows();
 }
 
-void TotalsHavingTransform::addToTotals(const Chunk & chunk, const IColumn::Filter * filter)
+void TotalsHavingTransform::addToTotals(const Chunk & chunk, std::optional<IColumn::FilterView> filter)
 {
     auto num_columns = chunk.getNumColumns();
     for (size_t col = 0; col < num_columns; ++col)
@@ -322,7 +406,7 @@ void TotalsHavingTransform::addToTotals(const Chunk & chunk, const IColumn::Filt
 
             /// Accumulate all aggregate states from a column of a source chunk into
             /// the corresponding totals column.
-            const ColumnAggregateFunction::Container & vec = column->getData();
+            ColumnAggregateFunction::ContainerView vec = column->getData();
             size_t size = vec.size();
 
             if (filter && filter->size() != size)
@@ -364,7 +448,16 @@ void TotalsHavingTransform::addToTotals(const Chunk & chunk, const IColumn::Filt
 void TotalsHavingTransform::prepareTotals()
 {
     if (isCancelled())
+    {
+        /// The main stream was already cancelled and the result is discarded anyway, so none of the
+        /// totals work below has to be done: no merging of `overflow_aggregates`, no finalization of
+        /// aggregate states, and no evaluation of the `HAVING` expression for the totals row.
+        /// Install an empty chunk matching the totals port header and mark the totals as prepared,
+        /// so that this method is not scheduled again (`prepare` finishes the cancelled totals port).
+        totals = Chunk(getTotalsPort().getHeader().cloneEmptyColumns(), 0);
+        total_prepared = true;
         return;
+    }
 
     /// If totals_mode == AFTER_HAVING_AUTO, you need to decide whether to add aggregates to TOTALS for strings,
     /// not passed max_rows_to_group_by.
@@ -374,17 +467,42 @@ void TotalsHavingTransform::prepareTotals()
             || totals_mode == TotalsMode::AFTER_HAVING_INCLUSIVE
             || (totals_mode == TotalsMode::AFTER_HAVING_AUTO
                 && static_cast<double>(passed_keys) / static_cast<double>(total_keys) >= auto_include_threshold))
-            addToTotals(overflow_aggregates, nullptr);
+            addToTotals(overflow_aggregates, std::nullopt);
     }
 
     totals = Chunk(std::move(current_totals), 1);
-    finalizeChunk(totals, aggregates_mask);
+    finalizeChunk(totals, aggregates_mask, finalized_header);
+
+    if (isCancelled())
+    {
+        /// Cancellation could have arrived after the entry check, while the overflow aggregates were
+        /// being merged and the totals row finalized. The result is discarded anyway, so do not start
+        /// evaluating the `HAVING` expression for the totals row; replace the totals with an empty
+        /// chunk matching the totals port header (the finalized chunk still has the pre-expression
+        /// structure), and mark the totals as prepared.
+        totals = Chunk(getTotalsPort().getHeader().cloneEmptyColumns(), 0);
+        total_prepared = true;
+        return;
+    }
 
     if (expression)
     {
         size_t num_rows = totals.getNumRows();
         auto block = finalized_header.cloneWithColumns(totals.detachColumns());
-        expression->execute(block, num_rows);
+
+        expression->execute(block, num_rows, false, false, &getCancellationFlag());
+
+        if (isCancelled())
+        {
+            /// The query is being cancelled and the result is discarded anyway.
+            /// The columns of `totals` are already detached into `block`, so put an empty chunk
+            /// matching the totals port header in its place, and mark the totals as prepared,
+            /// so that `prepare` does not schedule this method again.
+            totals = Chunk(getTotalsPort().getHeader().cloneEmptyColumns(), 0);
+            total_prepared = true;
+            return;
+        }
+
         if (remove_filter)
             block.erase(filter_column_name);
         /// Note: after expression totals may have several rows if `arrayJoin` was used in expression.

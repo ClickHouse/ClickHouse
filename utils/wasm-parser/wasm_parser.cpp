@@ -50,6 +50,7 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/SecretArguments.h>
 #include <Parsers/parseQuery.h>
 
 #if !defined(CLICKHOUSE_PARSER_NO_FORMATTING)
@@ -79,6 +80,10 @@ std::string & result()
     static std::string value;
     return value;
 }
+
+/// No engine is registered here, so the secrets of their arguments are shown.
+[[maybe_unused]] const bool secret_arguments_finder_installed
+    = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
 
 constexpr size_t MAX_QUERY_SIZE = 1u << 20;
 constexpr size_t MAX_PARSER_DEPTH = 1000;
@@ -215,7 +220,10 @@ size_t jsonNestingDepth(const char * json, size_t size)
         else if (c == '"')
             in_string = true;
         else if (c == '{' || c == '[')
-            max_depth = std::max(max_depth, ++depth);
+        {
+            ++depth;
+            max_depth = std::max(max_depth, depth);
+        }
         else if ((c == '}' || c == ']') && depth > 0)
             --depth;
     }
