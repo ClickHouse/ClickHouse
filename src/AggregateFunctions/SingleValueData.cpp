@@ -1714,7 +1714,7 @@ bool SingleValueDataGenericWithColumn::setIfSmaller(const IColumn & column, size
         return true;
     }
 
-    if (column.compareAt(row_num, 0, *value, -1) < 0)
+    if (column.compareAt(row_num, 0, *value, NULL_NAN_LAST) < 0)
     {
         set(column, row_num, arena);
         return true;
@@ -1725,7 +1725,7 @@ bool SingleValueDataGenericWithColumn::setIfSmaller(const IColumn & column, size
 bool SingleValueDataGenericWithColumn::setIfSmaller(const SingleValueDataBase & other, Arena *)
 {
     auto const & to = assert_cast<const Self &>(other);
-    if (to.has() && (!has() || to.value->compareAt(0, 0, *value, -1) < 0))
+    if (to.has() && (!has() || to.value->compareAt(0, 0, *value, NULL_NAN_LAST) < 0))
     {
         value = to.value;
         return true;
@@ -1763,7 +1763,7 @@ bool SingleValueDataGenericWithColumn::setIfGreater(const SingleValueDataBase & 
 bool SingleValueDataGenericWithColumn::wouldSetIfSmaller(const SingleValueDataBase & other) const
 {
     auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value->compareAt(0, 0, *value, -1) < 0);
+    return to.has() && (!has() || to.value->compareAt(0, 0, *value, NULL_NAN_LAST) < 0);
 }
 
 bool SingleValueDataGenericWithColumn::wouldSetIfGreater(const SingleValueDataBase & other) const
