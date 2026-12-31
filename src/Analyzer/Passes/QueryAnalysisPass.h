@@ -72,8 +72,7 @@ public:
     /** Construct query analysis pass for query or union analysis.
       * Available columns are extracted from query node join tree.
       * `replaced_storage` is the view source that the interpreter swaps into the query tree after the passes.
-      * `record_filters_selected_by_alias`: see `TableExpressionModifiers::getFilterSelectedByAlias`. It changes the names of the sets of `IN`,
-      * so it is not for a query whose header is already known to the one who reads its result.
+      * `record_filters_selected_by_alias` changes the names of the sets of `IN`, so it is not for a query whose reader already expects a header.
       */
     explicit QueryAnalysisPass(
         bool only_analyze_ = false,

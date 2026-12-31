@@ -2371,7 +2371,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         auto & modifiers = table_expression_query_info.table_expression_modifiers;
         modifiers = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
-        /// The filter only tells tree nodes apart. For the storages, a table without other modifiers has none (see `SelectQueryInfo::isFinal`).
+        /// `SelectQueryInfo::isFinal` ignores the query-level `FINAL` if there are any modifiers.
         if (modifiers && !modifiers->getFilterSelectedByAlias().empty())
         {
             modifiers->setFilterSelectedByAlias({});

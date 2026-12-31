@@ -41,8 +41,7 @@ ContextPtr getQueryContext(const QueryTreeNodePtr & node, const ContextPtr & con
     return context;
 }
 
-/// Whether other servers can run a part of the query. They get its text, see only the unique aliases of the tables,
-/// and return one column for two expressions that differ only in a filter selected by alias.
+/// Other servers see only the unique table aliases, so expressions that differ only in a filter selected by alias are one column for them.
 bool canBeSentToOtherServers(const QueryTreeNodePtr & query_or_union_node)
 {
     if (const auto * query_node = query_or_union_node->as<QueryNode>())
@@ -81,7 +80,7 @@ public:
         if (!query_node && !node->as<UnionNode>())
             return;
 
-        /// Before `push_back`: only the queries around this one compare it or use its hash in names.
+        /// Only the enclosing queries compare this query or use its hash in names.
         if (query_node)
         {
             for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
@@ -110,7 +109,6 @@ private:
         if (!storage)
             return;
 
-        /// The same lookup as in the planner.
         auto filter = getAdditionalTableFilter(*storage, table_expression.getOriginalAlias(), getContext());
         if (!filter || filter == getAdditionalTableFilter(*storage, storage->getStorageID().getFullNameNotQuoted(), getContext()))
             return;
