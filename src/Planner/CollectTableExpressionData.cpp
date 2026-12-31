@@ -484,8 +484,7 @@ bool canFilterBeforeJoin(const ArrayJoinNode & array_join_node, const QueryTreeN
     return has_join;
 }
 
-/// An ordinary `ARRAY JOIN` of one array returns no rows for an empty array, so it implies the filter `arr.size0 != 0`.
-/// Returns this filter for a stored array above a join, or nullptr.
+/// The filter `arr.size0 != 0` implied by an ordinary `ARRAY JOIN` of one stored array above a join, or nullptr.
 QueryTreeNodePtr tryDeriveFilterFromArrayJoin(
     const ArrayJoinNode & array_join_node,
     const TableExpressionNodes & table_expressions_nodes,
@@ -524,12 +523,11 @@ QueryTreeNodePtr tryDeriveFilterFromArrayJoin(
         || std::ranges::find(table_expressions_nodes, array_source) == table_expressions_nodes.end())
         return nullptr;
 
-    /// Without a join below, the filter slows down short queries over arrays which are rarely empty.
     const bool only_direct_join = settings[Setting::join_algorithm].value == std::vector{JoinAlgorithm::DIRECT};
     if (!canFilterBeforeJoin(array_join_node, array_source, only_direct_join))
         return nullptr;
 
-    /// One more column to read must not exceed the limit. The columns of an explicit `PREWHERE` are not counted yet.
+    /// The columns of an explicit `PREWHERE` are not counted yet.
     if (const UInt64 max_columns_to_read = settings[Setting::max_columns_to_read])
         if (has_prewhere || planner_context->getTableExpressionDataOrThrow(array_source).getColumnNames().size() >= max_columns_to_read)
             return nullptr;

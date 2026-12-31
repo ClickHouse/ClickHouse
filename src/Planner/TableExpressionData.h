@@ -236,9 +236,7 @@ public:
         row_count_only_column_identifier = column_identifier;
     }
 
-    /** The filter `arr.size0 != 0` implied by an ordinary `ARRAY JOIN arr`, null if there is none.
-      * It is not a part of the query tree. Valid only for array join node.
-      */
+    /// The filter `arr.size0 != 0` implied by an ordinary `ARRAY JOIN arr`, null if there is none.
     [[nodiscard]] const QueryTreeNodePtr & getArrayJoinFilter() const
     {
         return array_join_filter;
@@ -249,7 +247,7 @@ public:
         array_join_filter = std::move(array_join_filter_value);
     }
 
-    /// Names of the size columns of this table that the filters of the array joins above it read.
+    /// The size columns of this table that the filters of the array joins above it read.
     [[nodiscard]] const NameSet & getArrayJoinFilterColumns() const
     {
         return array_join_filter_columns;

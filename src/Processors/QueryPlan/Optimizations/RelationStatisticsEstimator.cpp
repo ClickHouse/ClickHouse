@@ -288,8 +288,7 @@ bool isArrayJoinFilter(const ActionsDAG::Node * node, const NameSet & array_join
         && zero->column && zero->column->isDefaultAt(0);
 }
 
-/// The conditions which reduce the estimated rows of a MergeTree read: `filter` and `prewhere` without the filters of
-/// `ARRAY JOIN`s. The planner adds those even if no array is empty, so they are no reason to expect fewer rows.
+/// `filter` and `prewhere` without the filters of `ARRAY JOIN`s, which the planner adds even if no array is empty.
 std::vector<RPNBuilderTreeNode> getMergeTreeConditionsToEstimate( // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ConditionSelectivityEstimator::estimateRelationProfile` takes std::vector
     const ReadFromMergeTree & reading, const ActionsDAG::Node * filter, const ActionsDAG::Node * prewhere)
 {
