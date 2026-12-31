@@ -1,0 +1,46 @@
+<!-- Reads of Float64 columns with `ALP` and level 3 of `ZSTD`, on one thread: most of the time of a query is the decoder of the
+     codecs. The codecs are declared, so the default codec of the server does not matter.
+     `counter` and `seconds` have decimal digits that `ZSTD` hardly compresses, `memory` is a multiple of the page size.
+     The Iceberg configuration is off (`iceberg="0"`): a column codec is a `MergeTree` feature. -->
+<test iceberg="0">
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>counter</value>
+                <value>seconds</value>
+                <value>memory</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE alp_zstd_select
+        (
+            counter Float64 CODEC(ALP, ZSTD(3)),
+            seconds Float64 CODEC(ALP, ZSTD(3)),
+            memory Float64 CODEC(ALP, ZSTD(3))
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS min_bytes_for_wide_part = 0, auto_statistics_types = ''
+    </create_query>
+
+    <fill_query>
+        INSERT INTO alp_zstd_select SELECT
+            round(1e9 + number % 10000 * 1e6 + cityHash64(number, 1) % 100000000 / 100, 2),
+            round(1e4 + number % 10000 * 3.7 + cityHash64(number, 2) % 3700000000 / 1e9, 9),
+            4096 * (100000 + 10 * (number % 10000) + cityHash64(number, 3) % 1000)
+        FROM numbers(100000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE alp_zstd_select FINAL</fill_query>
+
+    <query>SELECT {column} FROM alp_zstd_select FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS alp_zstd_select</drop_query>
+</test>

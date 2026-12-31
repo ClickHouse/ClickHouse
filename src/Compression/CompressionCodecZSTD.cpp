@@ -2,9 +2,11 @@
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/registerCompressionCodecs.h>
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include <Common/CacheLine.h>
 #include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
@@ -22,6 +24,11 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+
+namespace CurrentMetrics
+{
+    extern const Metric Compressing;
+}
 
 namespace DB
 {
@@ -152,6 +159,22 @@ DecompressionContextSlots & decompressionContextSlots()
 
 UInt32 CompressionCodecZSTD::doCompressData(const char * source, UInt32 source_size, char * dest) const
 {
+    return compressBody(source, source_size, dest, /*min_literals_saving=*/0);
+}
+
+UInt32 CompressionCodecZSTD::compressOutputOfALP(const char * source, UInt32 source_size, char * dest) const
+{
+    CurrentMetrics::Increment metric_increment(CurrentMetrics::Compressing);
+
+    /// `ALP` packs values into bits, and level 3 finds few matches in random digits. Huffman coding then makes the literals
+    /// only 2-4% smaller, but decoding them takes most of the time of a read.
+    const int min_literals_saving = level == 3 ? 4 : 0;
+    const UInt32 body_size = compressBody(source, source_size, &dest[getHeaderSize()], min_literals_saving);
+    return writeHeader(dest, body_size, source_size);
+}
+
+UInt32 CompressionCodecZSTD::compressBody(const char * source, UInt32 source_size, char * dest, int min_literals_saving) const
+{
     static std::atomic<size_t> num_contexts = 0;
     /// Returning a context to its pool happens in a destructor, which must not throw `MEMORY_LIMIT_EXCEEDED`.
     LockMemoryExceptionInThread lock(VariableContext::Global);
@@ -172,6 +195,7 @@ UInt32 CompressionCodecZSTD::doCompressData(const char * source, UInt32 source_s
     /// The previous user may have set other parameters or failed mid-frame.
     ZSTD_CCtx_reset(cctx, ZSTD_reset_session_and_parameters);
     ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, level);
+    ZSTD_CCtx_setParameter(cctx, ZSTD_c_minLiteralsSaving, min_literals_saving);
     if (enable_long_range)
     {
         ZSTD_CCtx_setParameter(cctx, ZSTD_c_enableLongDistanceMatching, 1);
