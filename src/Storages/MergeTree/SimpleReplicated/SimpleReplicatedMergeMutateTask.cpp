@@ -245,7 +245,7 @@ void SimpleReplicatedMergeMutateTask::prepare()
                 backQuote(future_part->name), backQuote(task.part_name));
 
         /// The time when the merge was assigned is used as the current time for TTL, so all replicas produce the same result.
-        size_t estimated_space = CompactionStatistics::estimateNeededDiskSpace(task.source_parts, true, entry.create_time);
+        size_t estimated_space = CompactionStatistics::estimateNeededDiskSpaceForMerge(task.source_parts, true, entry.create_time);
 
         IMergeTreeDataPart::TTLInfos ttl_infos;
         size_t max_volume_index = 0;
@@ -326,7 +326,7 @@ void SimpleReplicatedMergeMutateTask::prepare()
         future_part->parts.push_back(source_part);
         future_part->part_format = source_part->getFormat();
 
-        size_t estimated_space = CompactionStatistics::estimateNeededDiskSpace({source_part}, false);
+        size_t estimated_space = CompactionStatistics::estimateNeededDiskSpaceForMutation(source_part);
 
         /// The space is reserved on the same disk, because a mutation can create hardlinks to the files of the source part.
         reserved_space = MergeTreeData::reserveSpace(estimated_space, source_part->getDataPartStorage());
