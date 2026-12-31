@@ -71,7 +71,7 @@ public:
         MergeTreeTransactionHolder & transaction;
         String partition_id;
         const DeleteRowsByPart & rows_by_part;
-        /// Out: on a kill conflict, the csn the retry's snapshot must include.
+        /// Out: on a conflict with a committed write, the csn the retry's snapshot must include.
         CSN * out_conflict_csn = nullptr;
     };
 
