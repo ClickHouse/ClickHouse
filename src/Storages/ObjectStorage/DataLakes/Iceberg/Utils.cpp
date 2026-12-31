@@ -34,6 +34,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
 #include <base/pathToString.h>
@@ -1398,7 +1399,8 @@ getIcebergType(DataTypePtr type, Int32 & iter, Int32 field_id, LowCardinalityFie
             auto type_array = boost::static_pointer_cast<const DataTypeArray>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
-            const Int32 element_id = ++iter;
+            ++iter;
+            const Int32 element_id = iter;
             field->set(Iceberg::f_type, "list");
             field->set(Iceberg::f_element_id, element_id);
             auto child_type = getIcebergType(type_array->getNestedType(), iter, element_id, low_cardinality_field_ids);
@@ -1411,8 +1413,10 @@ getIcebergType(DataTypePtr type, Int32 & iter, Int32 field_id, LowCardinalityFie
             auto type_map = boost::static_pointer_cast<const DataTypeMap>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
-            const Int32 key_id = ++iter;
-            const Int32 value_id = ++iter;
+            ++iter;
+            const Int32 key_id = iter;
+            ++iter;
+            const Int32 value_id = iter;
             field->set(Iceberg::f_type, "map");
             field->set(Iceberg::f_key_id, key_id);
             field->set(Iceberg::f_value_id, value_id);
@@ -1433,6 +1437,17 @@ getIcebergType(DataTypePtr type, Int32 & iter, Int32 field_id, LowCardinalityFie
             /// Iceberg has no such type: the field has the nested type, and its id is remembered.
             auto nested = getIcebergType(
                 assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType(), iter, field_id, low_cardinality_field_ids);
+            /// The type is reconstructed from the Iceberg type on read, and it can differ from the nested type: for example,
+            /// `timestamp` is read as `DateTime64(6)` which cannot be inside `LowCardinality`. Reject such a type instead of
+            /// silently losing `LowCardinality` on read.
+            if (!nested.first.isString()
+                || !IcebergSchemaProcessor::getSimpleType(nested.first.extract<String>())->canBeInsideLowCardinality())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Type {} is not supported in Iceberg: the Iceberg type {} of its nested type is read as a type "
+                    "that cannot be inside LowCardinality",
+                    type->getName(),
+                    nested.first.isString() ? nested.first.extract<String>() : nested.first.toString());
             low_cardinality_field_ids.insert(field_id);
             return nested;
         }
