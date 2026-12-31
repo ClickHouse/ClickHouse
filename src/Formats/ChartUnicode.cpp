@@ -345,7 +345,7 @@ public:
         }
 
         auto color = (band.negative ? DARK_BANDS.negative : DARK_BANDS.positive)[band.level];
-        auto shades = band.negative ? U"-=#" : (ascii ? U".+@" : U"░▒█");
+        const auto * shades = band.negative ? U"-=#" : (ascii ? U".+@" : U"░▒█");
         for (Int64 column = std::max(left, Int64(0)); column < std::min(right, width); ++column)
         {
             Float64 top = tops[column - left];
