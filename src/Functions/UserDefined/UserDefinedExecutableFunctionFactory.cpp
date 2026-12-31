@@ -169,8 +169,7 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    /// The dictionary of a `LowCardinality` argument also holds its default value and values of filtered, hidden and deleted
-    /// rows. Run only on the values that the rows use, the others must not be passed to the command.
+    /// A `LowCardinality` dictionary also holds the default value and values of filtered, hidden and deleted rows.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
     [[nodiscard]] bool isDeterministic() const override { return executable_function->getConfiguration().is_deterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return executable_function->getConfiguration().is_deterministic; }
