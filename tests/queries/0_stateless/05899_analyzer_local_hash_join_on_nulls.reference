@@ -1,0 +1,75 @@
+a = b OR (a IS NULL AND b IS NULL)
+1	1
+2	2
+\N	\N
+SELECT
+    __table1.a AS a,
+    __table3.a AS `r.a`
+FROM
+(
+    SELECT nullIf(__table2.number, 0) AS a
+    FROM numbers(3) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT nullIf(__table4.number, 0) AS a
+    FROM numbers(3) AS __table4
+) AS __table3 ON __table1.a <=> __table3.a
+the arguments of isNull are not the arguments of equals
+SELECT
+    __table1.a AS a,
+    __table3.a AS `r.a`
+FROM
+(
+    SELECT nullIf(__table2.number, 0) AS a
+    FROM numbers(3) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT nullIf(__table4.number, 0) AS a
+    FROM numbers(3) AS __table4
+) AS __table3 ON (__table1.a = __table3.a) OR ((__table1.a IS NULL) AND (__table1.a IS NULL))
+SELECT
+    __table1.a AS a,
+    __table3.a AS `r.a`
+FROM
+(
+    SELECT nullIf(__table2.number, 0) AS a
+    FROM numbers(3) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT
+        nullIf(__table4.number, 0) AS a,
+        nullIf(__table4.number, 1) AS b
+    FROM numbers(3) AS __table4
+) AS __table3 ON (__table1.a = __table3.a) OR ((__table1.a IS NULL) AND (__table3.b IS NULL))
+a = b AND a IS NOT NULL AND b IS NOT NULL
+SELECT
+    __table1.a AS a,
+    __table3.a AS `r.a`
+FROM
+(
+    SELECT nullIf(__table2.number, 0) AS a
+    FROM numbers(3) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT nullIf(__table4.number, 0) AS a
+    FROM numbers(3) AS __table4
+) AS __table3 ON __table1.a = __table3.a
+SELECT
+    __table1.a AS a,
+    __table3.a AS `r.a`
+FROM
+(
+    SELECT nullIf(__table2.number, 0) AS a
+    FROM numbers(3) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT
+        nullIf(__table4.number, 0) AS a,
+        nullIf(__table4.number, 1) AS b
+    FROM numbers(3) AS __table4
+) AS __table3 ON (__table1.a = __table3.a) AND (__table1.a IS NOT NULL) AND (__table3.b IS NOT NULL)

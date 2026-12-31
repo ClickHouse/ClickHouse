@@ -20,7 +20,7 @@ the schema of its data files is unknown
 ICEBERG_SPECIFICATION_VIOLATION
 55	0	54	55	2	2
 54
-no partition spec with id 0
+refers to the partition spec 0,
 ICEBERG_SPECIFICATION_VIOLATION
 cannot be matched to the partition spec with id 0
 ICEBERG_SPECIFICATION_VIOLATION

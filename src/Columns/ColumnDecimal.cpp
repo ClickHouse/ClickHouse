@@ -18,7 +18,9 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/CompressBlock.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 #include <Columns/IColumnImpl.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
@@ -130,15 +132,8 @@ llvm::Value * ColumnDecimal<T>::compileComparator(llvm::IRBuilderBase & builder,
 template <is_decimal T>
 size_t ColumnDecimal<T>::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int) const
 {
-    if (begin >= end)
-        return begin;
-
-    const T * d = data.data();
-    const auto ref = d[begin].value;
-
-    /// A native integer comparison is cheap, so use a longer linear probe (the default is 8).
-    static constexpr size_t linear_probe = 16;
-    return findEqualRangeEndAssumeSorted(begin, end, linear_probe, [&](size_t i) { return d[i].value == ref; });
+    static_assert(sizeof(T) == sizeof(NativeT));
+    return findEqualRangeEndOfValuesAssumeSorted<NativeT>(data.data(), begin, end);
 }
 
 template <is_decimal T>
@@ -156,7 +151,7 @@ void ColumnDecimal<T>::deserializeAndInsertFromArena(ReadBuffer & in, const ICol
 }
 
 template <is_decimal T>
-UInt64 ColumnDecimal<T>::get64([[maybe_unused]] size_t n) const
+UInt64 ColumnDecimal<T>::get64(size_t n) const
 {
     if constexpr (sizeof(T) > sizeof(UInt64))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method get64 is not supported for {}", getFamilyName());
@@ -173,7 +168,14 @@ void ColumnDecimal<T>::updateHashWithValue(size_t n, SipHash & hash) const
 template <is_decimal T>
 void ColumnDecimal<T>::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
-    hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
+    /// Value by value on big-endian platforms, so that the hash is the same as on little-endian ones.
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        for (size_t i = begin; i < end; ++i)
+            updateHashWithValue(i, hash);
+    }
+    else
+        hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
 }
 
 /// Finalized per-row CRC32C hash of a decimal value (seeded with `WEAK_HASH32_INITIAL_VALUE`).
@@ -468,11 +470,12 @@ template <is_decimal T>
 void ColumnDecimal<T>::insertFromEither(
     const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
+    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
     insertFromEitherFixedSize(
         data,
-        assert_cast<const Self &>(src_true).getData(),
+        assert_cast<const Self &>(src_true).data,
         src_true_is_const,
-        assert_cast<const Self &>(src_false).getData(),
+        assert_cast<const Self &>(src_false).data,
         src_false_is_const,
         condition);
 }
@@ -502,26 +505,33 @@ ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size
     static constexpr size_t SIMD_BYTES = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_BYTES * SIMD_BYTES;
 
-    while (filt_pos < filt_end_aligned)
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    if constexpr (sizeof(T) <= 8)
+        doFilterAlignedShuffle<T, Container, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+    else
+#endif
     {
-        UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
+        while (filt_pos < filt_end_aligned)
+        {
+            UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
 
-        if (0xffffffffffffffff == mask)
-        {
-            res_data.insert(data_pos, data_pos + SIMD_BYTES);
-        }
-        else
-        {
-            while (mask)
+            if (0xffffffffffffffff == mask)
             {
-                size_t index = std::countr_zero(mask);
-                res_data.push_back(data_pos[index]);
-                mask = mask & (mask - 1);
+                res_data.insert(data_pos, data_pos + SIMD_BYTES);
             }
-        }
+            else
+            {
+                while (mask)
+                {
+                    size_t index = std::countr_zero(mask);
+                    res_data.push_back(data_pos[index]);
+                    mask = mask & (mask - 1);
+                }
+            }
 
-        filt_pos += SIMD_BYTES;
-        data_pos += SIMD_BYTES;
+            filt_pos += SIMD_BYTES;
+            data_pos += SIMD_BYTES;
+        }
     }
 
     while (filt_pos < filt_end)
@@ -557,33 +567,44 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
     static constexpr size_t SIMD_BYTES = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_BYTES * SIMD_BYTES;
 
-    while (filt_pos < filt_end_aligned)
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    if constexpr (sizeof(T) <= 8)
+        res_size = doFilterAlignedShuffleInPlace<T, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+    else
+#endif
     {
-        UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
+        while (filt_pos < filt_end_aligned)
+        {
+            UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
 
-        if (0xffffffffffffffff == mask)
-        {
-            memmove(res_data + res_size, data_pos, SIMD_BYTES * sizeof(T));
-            res_size += SIMD_BYTES;
-        }
-        else
-        {
-            while (mask)
+            if (0xffffffffffffffff == mask)
             {
-                size_t index = std::countr_zero(mask);
-                res_data[res_size++] = data_pos[index];
-                mask = mask & (mask - 1);
+                memmove(res_data + res_size, data_pos, SIMD_BYTES * sizeof(T));
+                res_size += SIMD_BYTES;
             }
-        }
+            else
+            {
+                while (mask)
+                {
+                    size_t index = std::countr_zero(mask);
+                    res_data[res_size] = data_pos[index];
+                    ++res_size;
+                    mask = mask & (mask - 1);
+                }
+            }
 
-        filt_pos += SIMD_BYTES;
-        data_pos += SIMD_BYTES;
+            filt_pos += SIMD_BYTES;
+            data_pos += SIMD_BYTES;
+        }
     }
 
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-            res_data[res_size++] = *data_pos;
+        {
+            res_data[res_size] = *data_pos;
+            ++res_size;
+        }
 
         ++filt_pos;
         ++data_pos;
@@ -653,9 +674,12 @@ ColumnPtr ColumnDecimal<T>::compress(bool force_compression) const
     return ColumnCompressed::create(data_size, compressed_size,
         [my_compressed = std::move(compressed), column_size = data_size, my_scale = this->scale]
         {
-            auto res = ColumnDecimal<T>::create(column_size, my_scale);
+            auto res = ColumnDecimal<T>::create(0, my_scale);
+            auto & res_data = res->getData();
+            res_data.reserve_exact(column_size + (ColumnCompressed::decompress_padding_bytes + sizeof(T) - 1) / sizeof(T));
+            res_data.resize(column_size);
             ColumnCompressed::decompressBuffer(
-                my_compressed->data(), res->getData().data(), my_compressed->size(), column_size * sizeof(T));
+                my_compressed->data(), res_data.data(), my_compressed->size(), column_size * sizeof(T));
             return res;
         });
 }

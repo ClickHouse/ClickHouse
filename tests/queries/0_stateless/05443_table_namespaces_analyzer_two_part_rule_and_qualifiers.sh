@@ -11,7 +11,7 @@ nodb=${db}_nodb
 ON="$CLICKHOUSE_CLIENT --enable_table_namespaces=1"
 OFF="$CLICKHOUSE_CLIENT --enable_table_namespaces=0"
 
-code() { grep -oE 'Code: [0-9]+' | head -n1; }
+code() { grep -oE '^Code: [0-9]+' | head -n1; }
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${dba}"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE ${dba}"

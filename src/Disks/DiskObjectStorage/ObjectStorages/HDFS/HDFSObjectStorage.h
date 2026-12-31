@@ -39,10 +39,12 @@ public:
         SettingsPtr settings_,
         const Poco::Util::AbstractConfiguration & config_,
         bool lazy_initialize,
-        const String & disk_name_ = {})
+        const String & disk_name_ = {},
+        HDFSDatanodeCheck datanode_check_ = HDFSDatanodeCheck::Always)
         : config(config_)
         , settings(std::move(settings_))
         , disk_name(disk_name_)
+        , datanode_check(datanode_check_)
         , log(getLogger("HDFSObjectStorage(" + hdfs_root_path_ + ")"))
     {
         const size_t begin_of_path = hdfs_root_path_.find('/', hdfs_root_path_.find("//") + 2);
@@ -56,7 +58,7 @@ public:
         /// A disk reads its configuration now, while it is available, but does not run `kinit` or connect before the first use,
         /// so a server with an HDFS disk starts while the namenode or the KDC is down.
         if (!lazy_initialize)
-            client_parameters = loadHDFSClientParameters(url, config);
+            client_parameters = loadHDFSClientParameters(url, config, datanode_check);
     }
 
     std::string getName() const override { return "HDFS"; }
@@ -70,6 +72,9 @@ public:
     ObjectStorageType getType() const override { return ObjectStorageType::HDFS; }
 
     bool exists(const StoredObject & object) const override;
+
+    /// Check read permission at the NameNode without downloading file contents.
+    void checkReadAccess(const std::string & path) const;
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
@@ -99,8 +104,8 @@ public:
     /// Build the `ObjectMetadata` for an HDFS file from its modification time (in seconds)
     /// and its size. The synthesised etag is
     /// always marked non-strong (`ObjectMetadata::etag_is_strong = false`), so it powers
-    /// the `_etag` virtual column but is never used as a content-cache key. Exposed (and
-    /// `static`) so this contract can be unit-tested without a live NameNode.
+    /// the `_etag` virtual column. Filesystem caching additionally requires immutable files.
+    /// Exposed (and `static`) so this contract can be unit-tested without a live NameNode.
     static ObjectMetadata makeObjectMetadata(Int64 last_modified, Int64 size);
 
     void copyObject( /// NOLINT
@@ -150,6 +155,8 @@ private:
 
     SettingsPtr settings;
     std::string disk_name;
+    /// How the client checks the addresses of the datanodes with `remote_url_allow_hosts`: a disk says it, a table has the default.
+    const HDFSDatanodeCheck datanode_check;
     std::string url;
     std::string url_without_path;
     std::string data_directory;

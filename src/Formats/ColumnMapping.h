@@ -7,6 +7,7 @@
 #include <Core/Names.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <base/types.h>
 
 namespace DB
 {

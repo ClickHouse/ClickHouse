@@ -11,12 +11,18 @@
 # Two tables share one local object storage. The first one is dropped as it is: every one of its blobs is
 # removed and recorded with `error_code = 0`. One blob of the second one is replaced by an empty directory
 # before the drop; `unlink` can never remove a directory, so exactly that one blob is recorded with a
-# non-zero `error_code`. `wait_for_blob_removal` of the disk makes a drop wait for the removal of the blobs
-# it submitted, so the events are already written when the drop returns and nothing has to be polled for.
+# non-zero `error_code`. The blobs are removed in background, so `SYSTEM WAIT BLOBS CLEANUP` after a drop waits
+# for their removal, and the events are already written when it returns: nothing has to be polled for.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# Every blob under the root must belong to this test's tables, so the fuzzer must not copy them as `__fuzz_N` tables;
+# and a table that the stress test leaves behind must not be loaded after a restart, so they live in a Memory database.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE_1}; CREATE DATABASE ${CLICKHOUSE_DATABASE_1} ENGINE = Memory" || exit 1
+CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$CLICKHOUSE_DATABASE_1}
 
 disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 # The `path` of a custom local disk must be inside `custom_local_disks_base_directory`, which is
@@ -29,8 +35,7 @@ disk_root="${CLICKHOUSE_DISKS_FILES%/}/${disk_name}_blobs"
 disk_definition="disk(
         name = '${disk_name}',
         type = 'local_blob_storage',
-        path = '${disk_root}/',
-        wait_for_blob_removal = 1)"
+        path = '${disk_root}/')"
 
 # Part one: a drop that removes every blob of the table it drops.
 ${CLICKHOUSE_CLIENT} -q "
@@ -40,6 +45,7 @@ ${CLICKHOUSE_CLIENT} -q "
 "
 
 ${CLICKHOUSE_CLIENT} --enable_blob_storage_log 1 -q "DROP TABLE healthy SYNC"
+${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${disk_name}'"
 
 # `max_rows_to_read = 0`: every test of the run writes to this log, and the rows of this test cannot be found
 # without reading the rows of the other tests.
@@ -52,7 +58,7 @@ ${CLICKHOUSE_CLIENT} -q "
     SETTINGS max_rows_to_read = 0;
 "
 
-# `wait_for_blob_removal` makes the drop wait, and no removal failed, so every blob of the table is gone.
+# The cleanup was waited for, and no removal failed, so every blob of the table is gone.
 echo "blobs left under the root: $(find "${disk_root}" -type f | wc -l)"
 
 # Part two: the same drop, with one blob replaced by a directory that `unlink` cannot remove.
@@ -67,6 +73,7 @@ rm "${victim}"
 mkdir "${victim}"
 
 ${CLICKHOUSE_CLIENT} --enable_blob_storage_log 1 -q "DROP TABLE broken SYNC"
+${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${disk_name}'"
 
 ${CLICKHOUSE_CLIENT} -q "
     SYSTEM FLUSH LOGS blob_storage_log;
@@ -86,3 +93,4 @@ ${CLICKHOUSE_CLIENT} -q "
 # disk is left empty and the background removal has nothing left to retry.
 rmdir "${victim}"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${disk_name}'"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${CLICKHOUSE_DATABASE_1} SYNC"

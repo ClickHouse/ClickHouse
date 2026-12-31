@@ -16,6 +16,7 @@ namespace DB
 
 class StorageMergeTree;
 class MergedPartOffsets;
+class DeleteBitmapSnapshot;
 
 struct UniqueKeyInsertOutcome
 {
@@ -51,11 +52,11 @@ public:
     struct MergeRequest
     {
         MergeTreeTransactionHolder & transaction;
-        /// `snapshot_bitmaps` and `merged_part_offsets` are indexed like this.
+        /// `merged_part_offsets` numbers the sources in this order.
         const MergeTreeData::DataPartsVector & source_parts;
         MergeTreeMutableDataPartPtr merged_part;
-        /// The bitmaps the merge's input filter dropped rows by.
-        const std::vector<ConstDeleteBitmapPtr> & snapshot_bitmaps;
+        /// The snapshot the merge's input filter read the sources' bitmaps at.
+        const DeleteBitmapSnapshot & read_snapshot;
         /// Where each row the input filter let through landed in `merged_part`.
         const MergedPartOffsets & merged_part_offsets;
     };
@@ -70,7 +71,7 @@ public:
         MergeTreeTransactionHolder & transaction;
         String partition_id;
         const DeleteRowsByPart & rows_by_part;
-        /// Out: on a kill conflict, the csn the retry's snapshot must include.
+        /// Out: on a conflict with a committed write, the csn the retry's snapshot must include.
         CSN * out_conflict_csn = nullptr;
     };
 

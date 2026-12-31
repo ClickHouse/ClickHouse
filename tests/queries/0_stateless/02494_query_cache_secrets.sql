@@ -1,5 +1,4 @@
--- Tags: no-parallel, no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
+-- Tags: no-parallel
 -- Tag no-parallel: Messes with internal cache
 
 SYSTEM CLEAR QUERY CACHE;

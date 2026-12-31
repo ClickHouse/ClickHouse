@@ -1,0 +1,27 @@
+<test>
+
+<!-- Rows of one small field: the time is in the loop over the rows of a row input format, and not in the parsing of the values.
+     `RowBinary`, `JSONCompactEachRow` and `CustomSeparated` have no reader of batches of rows, `TabSeparated` and `CSV` have one. -->
+
+<substitutions>
+    <substitution>
+        <name>format</name>
+        <values>
+            <value>RowBinary</value>
+            <value>JSONCompactEachRow</value>
+            <value>CustomSeparated</value>
+            <value>TabSeparated</value>
+            <value>CSV</value>
+        </values>
+    </substitution>
+</substitutions>
+
+<create_query>CREATE TABLE IF NOT EXISTS table_narrow_rows_{format} (a UInt64) ENGINE = File({format})</create_query>
+
+<fill_query>INSERT INTO table_narrow_rows_{format} SELECT number FROM numbers(10000000)</fill_query>
+
+<query>SELECT sum(a) FROM table_narrow_rows_{format} SETTINGS max_threads = 1, input_format_parallel_parsing = 0</query>
+
+<drop_query>DROP TABLE IF EXISTS table_narrow_rows_{format}</drop_query>
+
+</test>

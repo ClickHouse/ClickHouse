@@ -35,6 +35,7 @@
 #include <NodeImpl.hh>
 #include <Schema.hh>
 #include <Common/re2.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -43,6 +44,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int CANNOT_WRITE_AFTER_BUFFER_CANCELED;
 }
 
 class AvroSerializerTraits
@@ -68,12 +70,29 @@ private:
 
 bool OutputStreamWriteBufferAdapter::next(uint8_t ** data, size_t * len)
 {
+    /// The encoder asks for more space only when the previous span is full.
+    out.position() += reserved;
+    reserved = 0;
+    if (out.isCanceled())
+        throw Exception(ErrorCodes::CANNOT_WRITE_AFTER_BUFFER_CANCELED, "Cannot write to canceled buffer");
     out.nextIfAtEnd();
     *data = reinterpret_cast<uint8_t *>(out.position());
     *len = out.available();
-    out.position() += out.available();
-
+    reserved = *len;
     return true;
+}
+
+void OutputStreamWriteBufferAdapter::backup(size_t len)
+{
+    chassert(len <= reserved);
+    out.position() += reserved - len;
+    reserved = 0;
+}
+
+void OutputStreamWriteBufferAdapter::flush()
+{
+    out.position() += reserved;
+    reserved = 0;
 }
 
 namespace
@@ -113,6 +132,8 @@ AvroSerializer::SchemaWithSerializeFn createBigIntegerSchemaWithSerializeFn(cons
 }
 AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path)
 {
+    checkStackSize();
+
     ++type_name_increment;
 
     switch (data_type->getTypeId())
@@ -350,7 +371,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
                 [nested_mapping](const IColumn & column, size_t row_num, avro::Encoder & encoder)
                 {
                     const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
-                    const ColumnArray::Offsets & offsets = column_array.getOffsets();
+                    ColumnArray::OffsetsView offsets = column_array.getOffsets();
                     size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
                     size_t next_offset = offsets[row_num];
                     size_t row_count = next_offset - offset;
@@ -495,7 +516,7 @@ AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeF
             {
                 const ColumnMap & column_map = assert_cast<const ColumnMap &>(column);
                 const ColumnArray & column_array = column_map.getNestedColumn();
-                const ColumnArray::Offsets & offsets = column_array.getOffsets();
+                ColumnArray::OffsetsView offsets = column_array.getOffsets();
                 size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
                 size_t next_offset = offsets[row_num];
                 size_t row_count = next_offset - offset;

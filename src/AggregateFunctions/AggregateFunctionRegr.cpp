@@ -403,7 +403,7 @@ public:
     using Base = IAggregateFunctionDataHelper<Data, AggregateFunctionRegr<TY, TX>>;
 
     explicit AggregateFunctionRegr(const DataTypes & argument_types_, RegrKind kind_)
-        : Base(argument_types_, {}, std::make_shared<DataTypeNumber<ResultType>>())
+        : Base(argument_types_, {}, make_intrusive<DataTypeNumber<ResultType>>())
         , kind(kind_)
     {
     }
@@ -519,7 +519,7 @@ class AggregateFunctionRegrCount final
 public:
     explicit AggregateFunctionRegrCount(const DataTypes & argument_types_)
         : IAggregateFunctionDataHelper<AggregateFunctionRegrCountData, AggregateFunctionRegrCount>(
-              argument_types_, {}, std::make_shared<DataTypeUInt64>())
+              argument_types_, {}, make_intrusive<DataTypeUInt64>())
     {
     }
 

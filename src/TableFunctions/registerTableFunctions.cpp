@@ -71,6 +71,8 @@ void registerTableFunctions()
     registerTableFunctionSQLite(factory);
 #endif
 
+    registerTableFunctionOracle(factory);
+
     registerTableFunctionDictionary(factory);
 
     registerTableFunctionFormat(factory);
@@ -83,10 +85,7 @@ void registerTableFunctions()
     registerDataLakeTableFunctions(factory);
     registerDataLakeClusterTableFunctions(factory);
 
-#if USE_YTSAURUS
     registerTableFunctionYTsaurus(factory);
-#endif
-
 }
 
 }

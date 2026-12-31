@@ -67,8 +67,12 @@ ASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp
     if (isDateTime64(timestamp_data_type) || isDecimal(timestamp_data_type))
     {
         auto scale = getDecimalScale(*timestamp_data_type);
+        /// Wrap with `toDecimal128` because parsing a string as `Decimal64` is limited to 18 digits,
+        /// which rejects durations of 10^9 seconds or more for `DateTime64(9)` even though they fit into `Int64`.
         String str = toString(duration, scale);
-        return timeSeriesDurationASTCast(make_intrusive<ASTLiteral>(std::move(str)), timestamp_data_type);
+        return timeSeriesDurationASTCast(
+            makeASTFunction("toDecimal128", make_intrusive<ASTLiteral>(std::move(str)), make_intrusive<ASTLiteral>(scale)),
+            timestamp_data_type);
     }
     else
     {

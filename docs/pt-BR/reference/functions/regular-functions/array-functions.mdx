@@ -3486,7 +3486,8 @@ Introduzido em: v20.4.0
 Aplica uma função de agregação aos elementos do array nos intervalos especificados e retorna um array contendo o resultado correspondente a cada intervalo.
 A função retornará o mesmo resultado que várias chamadas de `arrayReduce(agg_func, arraySlice(arr1, index, length), ...)`.
 A única diferença é que o comprimento é sem sinal: um comprimento maior que o valor máximo de `Int64` seleciona o restante do array,
-enquanto `arraySlice` interpreta esse valor como um comprimento negativo.
+enquanto `arraySlice` interpreta esse valor como um comprimento negativo. Da mesma forma, um índice `UInt64` maior que o valor máximo de `Int64`
+fica além do fim do array.
 
 **Sintaxe**
 
@@ -3758,7 +3759,7 @@ SELECT arrayReverseFill(x, y, z -> x > y AND x < z, [5, 3, 6, 2], [4, 7, 1, 3], 
 
 ## arrayReverseSort {#arrayReverseSort}
 
-Introduzido na versão: v1.1.0
+Introduzido em: v1.1.0
 
 Ordena os elementos de um array em ordem decrescente.
 Se uma função `f` for especificada, o array fornecido será ordenado de acordo com o resultado
@@ -3768,8 +3769,8 @@ os argumentos de `func` corresponderão.
 
 Se o array a ser ordenado contiver `-Inf`, `NULL`, `NaN` ou `Inf`, eles serão ordenados na seguinte ordem:
 
-1. `-Inf`
-2. `Inf`
+1. `Inf`
+2. `-Inf`
 3. `NaN`
 4. `NULL`
 
@@ -3783,12 +3784,12 @@ arrayReverseSort([f,] arr [, arr1, ... ,arrN])
 
 **Argumentos**
 
-* `f(y1[, y2 ... yN])` — A função lambda a ser aplicada aos elementos do array `x`. - `arr` — Um array a ser classificado. [`Array(T)`](/pt-BR/reference/data-types/array) - `arr1, ..., arrN` — Opcional. N arrays adicionais, caso `f` aceite vários argumentos.
+* `f(y1[, y2 ... yN])` — A função lambda a ser aplicada aos elementos do array `x`. - `arr` — Um array a ser ordenado. [`Array(T)`](/pt-BR/reference/data-types/array) - `arr1, ..., arrN` — Opcional. N arrays adicionais, caso `f` aceite vários argumentos.
 
 **Valor retornado**
 
-Retorna o array `x` classificado em ordem decrescente se nenhuma função lambda for fornecida; caso contrário,
-retorna um array classificado de acordo com a lógica da função lambda fornecida e, em seguida, invertido. [`Array(T)`](/pt-BR/reference/data-types/array).
+Retorna o array `x` ordenado em ordem decrescente se nenhuma função lambda for fornecida; caso contrário,
+retorna um array ordenado de acordo com a lógica da função lambda fornecida e, em seguida, invertido. [`Array(T)`](/pt-BR/reference/data-types/array).
 
 **Exemplos**
 

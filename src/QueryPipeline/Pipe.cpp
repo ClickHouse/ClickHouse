@@ -10,7 +10,7 @@
 #include <Processors/Transforms/ExtremesOnlyTransform.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Chain.h>
@@ -63,7 +63,10 @@ static OutputPort * uniteExtremes(const OutputPortRawPtrs & ports, SharedHeader 
 
     auto in = resize->getInputs().begin();
     for (const auto & port : ports)
-        connect(*port, *(in++));
+    {
+        connect(*port, *(in));
+        ++in;
+    }
 
     connect(resize->getOutputs().front(), extremes->getInputPort());
 
@@ -93,7 +96,10 @@ static OutputPort * uniteTotals(const OutputPortRawPtrs & ports, SharedHeader & 
 
     auto in = concat->getInputs().begin();
     for (const auto & port : ports)
-        connect(*port, *(in++));
+    {
+        connect(*port, *(in));
+        ++in;
+    }
 
     connect(concat->getOutputs().front(), limit->getInputPort());
 
@@ -859,7 +865,7 @@ void Pipe::calibrateWatermarks(size_t num_streams, const Field & initial_waterma
     if (output_ports.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot calibrate watermarks of an empty Pipe");
 
-    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark));
+    addTransform(std::make_shared<CalibrateWatermarksProcessor>(getSharedHeader(), numOutputPorts(), num_streams, initial_watermark, /*initial_idle=*/false, /*ended_input_is_idle_=*/true));
 }
 
 void Pipe::setSinks(const Pipe::ProcessorGetterSharedHeaderWithStreamKind & getter)

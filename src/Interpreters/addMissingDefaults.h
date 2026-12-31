@@ -8,7 +8,6 @@ namespace DB
 class Block;
 class NamesAndTypesList;
 class ColumnsDescription;
-struct NameAndTypePair;
 
 class ActionsDAG;
 
@@ -18,13 +17,11 @@ class ActionsDAG;
   * 3. Columns that are materialized from other columns (materialized columns)
   * Also can substitute NULL with DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
   * All three types of columns are materialized (not constants).
+  * With `nested_sizes_from_defaults`, the members of a `Nested` structure absent from `header` take the sizes of the arrays
+  * from a member with a default, see `getNestedSizesSources`. Only for an insert, where an absent column has no data.
   */
 ActionsDAG addMissingDefaults(
     const Block & header, const NamesAndTypesList & required_columns,
     const ColumnsDescription & columns, ContextPtr context, bool null_as_default = false,
-    bool share_nested_offsets = true);
-
-/// Whether a subcolumn of a column a child does not have is taken from the column's default. A subcolumn that only a
-/// custom serialization adds (the codes of the `Quantized` codec) is not part of the value and gets its own default.
-bool isSubcolumnOfDefaultValue(const NameAndTypePair & column);
+    bool share_nested_offsets = true, bool nested_sizes_from_defaults = false);
 }

@@ -10,8 +10,8 @@
 #include <functional>
 
 #include <Processors/IProcessor_fwd.h>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <memory>
+#include <optional>
 
 namespace DB
 {
@@ -120,6 +120,8 @@ public:
     void setProgressCallback(const ProgressCallback & callback);
     void setLimitsAndQuota(const StreamLocalLimits & limits, std::shared_ptr<const EnabledQuota> quota_);
     bool tryGetResultRowsAndBytes(UInt64 & result_rows, UInt64 & result_bytes) const;
+    /// The value of rows_before_limit_at_least of the output format, if the pipeline is completed with one and has a limit.
+    std::optional<UInt64> tryGetRowsBeforeLimitAtLeast() const;
 
     void writeResultIntoQueryResultCache(std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer);
     void finalizeWriteInQueryResultCache();
@@ -164,13 +166,6 @@ public:
 
     const Processors & getProcessors() const { return *processors; }
 
-    /// The profiles of the processors that the executor removed from the pipeline during execution, which
-    /// `getProcessors` no longer returns.
-    const RemovedProcessorProfiles & getRemovedProcessorProfiles() const { return *removed_processor_profiles; }
-
-    /// The profiles of every processor that the pipeline ran: the remaining ones and the removed ones.
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo() const;
-
     /// For pulling pipeline, convert structure to expected.
     /// Trash, need to remove later.
     void convertStructureTo(const ColumnsWithTypeAndName & columns, const ContextPtr & context);
@@ -189,8 +184,6 @@ private:
     StepProfilerPtr step_profiler;
 
     std::shared_ptr<Processors> processors;
-    /// Shared with the executor, which adds the profile of every processor that it removes from `processors`.
-    RemovedProcessorProfilesPtr removed_processor_profiles = std::make_shared<RemovedProcessorProfiles>();
 
     InputPort * input = nullptr;
 

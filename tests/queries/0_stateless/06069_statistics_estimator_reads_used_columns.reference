@@ -1,0 +1,46 @@
+--- q1_equals
+Condition group (Condition(exp:equals(a, 1_UInt8) -> 40
+Condition group (Condition(exp:greater(coalesce(b, c), 0_UInt8) -> 1320
+--- q2_in_from_size
+Condition group (Condition(exp:in(a, __set) -> 81
+Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
+--- q3_is_null
+Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
+Condition group (Condition(exp:isNull(n) -> 1000
+--- q4_null_map
+Condition group (Condition(exp:greater(a, 0_UInt8) -> 3960
+Condition group (Condition(exp:n.null -> 1000
+--- q5_nothing_to_read
+Condition group (Condition(exp:equals(concat(d, toString(c)), 'x'_String) -> 40
+Condition group (Condition(exp:like(toString(c), '%5%'_String) -> 400
+--- q6_in_exact
+Condition group (Condition(exp:in(a, __set) -> 120
+Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
+--- q7_no_reorder
+--- q12_function_of_column
+Condition group (Condition(exp:equals(toFloat64(a), 1_UInt8) -> 40
+Condition group (Condition(exp:notEquals(d, 'x'_String) -> 3913
+--- merged columns per loaded part, IN estimates per estimator
+q12_function_of_column	1	2	0	0
+q1_equals	1	1	0	0
+q2_in_from_size	1	2	1	0
+q3_is_null	1	2	0	0
+q4_null_map	1	2	0	0
+q5_nothing_to_read	1	5	0	0
+q6_in_exact	1	2	0	0
+q7_no_reorder	0	0	0	0
+--- q8: the column of the IN is merged only if its set is built
+1
+--- q9: statistics merged from memory, none loaded from disk
+1
+--- q10_expression_named_like_column
+Condition group (Condition(exp:equals(lower(d), 'x'_String) -> 10
+Condition group (Condition(exp:equals(z, 1_UInt8) -> 500
+--- q10: merged columns per loaded part
+2
+--- q11_statistics_not_materialized
+Condition group (Condition(exp:equals(modulo(b, 100_UInt8), 0_UInt8) -> 10
+Condition group (Condition(exp:notEquals(a, 1_UInt8) -> 990
+--- q13_statistics_not_declared
+Condition group (Condition(exp:equals(modulo(b, 100_UInt8), 0_UInt8) -> 10
+Condition group (Condition(exp:notEquals(a, 1_UInt8) -> 990

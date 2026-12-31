@@ -1,12 +1,14 @@
 lazy load
 v7
 1000
-200000
+2000
 eager load
 LOADED
 v7
 expired keys
 1000
+1000
+one update thread
 1000
 reload and drop
 v8

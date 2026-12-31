@@ -29,7 +29,7 @@ function run()
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 
 exp_internal -f $CLICKHOUSE_TMP/$(basename "${BASH_SOURCE[0]}").debuglog 0
 expect_after {

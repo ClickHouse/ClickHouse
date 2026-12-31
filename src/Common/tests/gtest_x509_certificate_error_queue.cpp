@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Common/Crypto/X509Certificate.h>
@@ -78,5 +74,3 @@ TEST(X509Certificate, FailedReadReportsOwnErrors)
     }
     EXPECT_EQ(countQueuedErrors(), 0u);
 }
-
-#endif

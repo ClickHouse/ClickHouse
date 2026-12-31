@@ -17,11 +17,9 @@ Estas configuraciones están disponibles en [system.merge&#95;tree&#95;settings]
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nueva configuración."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "La selección adaptativa de códec pasó a Beta."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Nueva configuración."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "La selección adaptativa de códec está lista para producción y habilitada de forma predeterminada."}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "La selección adaptativa de códec pasó a Beta."}]}]} />
 
 Cuando está habilitada, las operaciones de fusión y las mutaciones eligen un códec por bloque para las columnas que usan el códec predeterminado (sin cláusula `CODEC` o con `CODEC(Default)`).
 Los candidatos son el códec predeterminado de la tabla (consulte la configuración `default_compression_codec`), `NONE` y códecs especializados adecuados para el tipo de columna, cada uno por separado y, cuando el códec predeterminado es una compresión de propósito general como `LZ4` o `ZSTD`, también seguidos de este.
@@ -100,12 +98,25 @@ Valores posibles:
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Habilita de forma predeterminada la combinación de actualizaciones de máscara de filas"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "Habilita de forma predeterminada la combinación de actualizaciones de máscara de filas"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "El cambio se aplicó mediante backport a 26.8 y está registrado allí."}]}]} />
 
 Combina comandos `UPDATE _row_exists = 0` individuales y adyacentes al mutar una
 parte Wide con almacenamiento Full. Los comandos de mutación persistidos y sus
 versiones no se modifican.
 Establézcalo en false para ejecutar cada comando por separado.
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**Alias**: `allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "Nueva configuración"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "La búsqueda de frases pasa a Beta y se activa de forma predeterminada. Se añadió un alias para la configuración `allow_experimental_text_index_phrase_search`."}]}]} />
+
+Permite crear índices de texto con el argumento `support_phrase_search`,
+que almacena las posiciones de los tokens para admitir la coincidencia exacta de frases.
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 
