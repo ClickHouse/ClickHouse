@@ -41,7 +41,7 @@ join_settings="join_algorithm = 'hash', max_bytes_before_external_join = 0, max_
 # - with `enable_workload_memory_spilling = 0` the static threshold applies;
 # - the same two cases for an aggregation over parts with and without a projection;
 # - without a static threshold a hash join is still spillable by the workload: it reports reclaimable memory;
-# - with `enable_workload_memory_spilling = 0` a hash join that a static threshold makes spillable reports nothing.
+# - with `enable_workload_memory_spilling = 0` a `hash` or `grace_hash` join that a static threshold makes spillable reports nothing.
 $CLICKHOUSE_CLIENT -nm "${settings[@]}" -q "
 DROP RESOURCE IF EXISTS memory; -- A killed test may leave it
 CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '4Gi';
@@ -59,6 +59,7 @@ $projection SETTINGS enable_workload_memory_spilling = 1, $projection_settings;
 $projection SETTINGS enable_workload_memory_spilling = 0, $projection_settings;
 $join SETTINGS enable_workload_memory_spilling = 1, $join_settings;
 $join SETTINGS enable_workload_memory_spilling = 0, join_algorithm = 'hash', max_bytes_before_external_join = '1Gi', max_bytes_ratio_before_external_join = 0;
+$join SETTINGS enable_workload_memory_spilling = 0, join_algorithm = 'grace_hash', max_bytes_before_external_join = '1Gi', max_bytes_ratio_before_external_join = 0;
 "
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"

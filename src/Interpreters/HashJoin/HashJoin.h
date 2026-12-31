@@ -403,7 +403,7 @@ public:
     /// Before the first row: what the empty tables take, with the used flags of their cells that the last round charges.
     size_t getEmptyJoinBytes() const;
     static size_t getQueryRoom();
-    /// `MemoryReservation::syncAndSpillBeforeSeal` on the reservation of the current query, if it has one.
+    /// `MemoryReservation::syncAndSpillBeforeSeal` on the reservation of the current query, if the workload scheduler can ask it to spill.
     static void syncAndSpillBeforeSeal(ISpillable * spillable);
 
     /** Join data from the map (that was previously built by calls to addChunk) to the chunk with data from "left" table.

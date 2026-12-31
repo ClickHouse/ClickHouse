@@ -263,7 +263,7 @@ size_t HashJoin::getQueryRoom()
 void HashJoin::syncAndSpillBeforeSeal(ISpillable * spillable)
 {
     const auto query = currentQueryStatus();
-    if (MemoryReservation * reservation = query ? query->getMemoryReservation() : nullptr)
+    if (MemoryReservation * reservation = query ? query->getMemoryReservationForSpilling() : nullptr)
         reservation->syncAndSpillBeforeSeal(spillable, query->getMemoryTracker());
 }
 
