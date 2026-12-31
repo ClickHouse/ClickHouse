@@ -3,6 +3,7 @@
 #include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <Columns/IColumn_fwd.h>
 #include <Core/Names.h>
 
 #include <Storages/IStorage_fwd.h>
@@ -200,7 +201,9 @@ public:
         size_t column_index = 0;
         /// The name of the column in the chain: the constant is selected under it.
         String name;
-        Field value;
+        /// The constant, as a column of one row: it is compared with `isSameValue`, as the constants of `UNION` are
+        /// (`Field` equality does not tell `0.` from `-0.`).
+        ColumnPtr column;
         String type_name;
     };
 
@@ -231,8 +234,8 @@ public:
 
     /// The index of a column of the chain whose literals are all this constant, if the node stands for a chain
     /// and has such a column. If it has several of them, their literals are the same, and it is the one
-    /// with this name in the chain, or else the first of them.
-    [[nodiscard]] std::optional<size_t> tryGetUnionOfConstantsColumnIndex(const Field & value, const DataTypePtr & type, std::string_view name) const;
+    /// with this name in the chain, or else the first of them. `column` has the constant in its first row.
+    [[nodiscard]] std::optional<size_t> tryGetUnionOfConstantsColumnIndex(const IColumn & column, const DataTypePtr & type, std::string_view name) const;
 
     /// The literal that the first query of the chain selects for the column. The alias of it, if it has one,
     /// is the name of the column of the chain.

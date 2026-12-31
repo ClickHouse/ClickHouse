@@ -259,7 +259,10 @@ std::optional<ColumnWithTypeAndName> convertToCommonType(ValuesOfColumn && colum
 
     VectorWithMemoryTracking<size_t> positions(converted.size());
     for (auto type_index : column.type_of_row)
-        result->insertFrom(*converted[type_index], positions[type_index]++);
+    {
+        result->insertFrom(*converted[type_index], positions[type_index]);
+        ++positions[type_index];
+    }
 
     return ColumnWithTypeAndName(std::move(result), common_type, "");
 }
@@ -436,7 +439,7 @@ std::optional<ValuesFromUnionOfConstants> tryBuildValuesFromUnionOfConstants(con
             auto constant_node = std::make_shared<ConstantNode>(ColumnConst::create(columns[column].column->cut(0, 1), 1), columns[column].type);
             /// For the constant to be written as the literals of the column, see `tryConvertValuesToUnionOfConstants`.
             constant_columns.push_back(
-                {.column_index = column, .name = names[column], .value = constant_node->getValue(), .type_name = columns[column].type->getName()});
+                {.column_index = column, .name = names[column], .column = columns[column].column->cut(0, 1), .type_name = columns[column].type->getName()});
             projection_node = std::move(constant_node);
         }
         else
@@ -594,7 +597,8 @@ std::optional<UnionOfConstantsFromValues> tryConvertValuesToUnionOfConstants(con
         else if (const auto * constant_node = projection_node->as<ConstantNode>())
         {
             /// A column of the same literals in all the queries: the literals are written, as for the other columns.
-            column_index = table_function_node->tryGetUnionOfConstantsColumnIndex(constant_node->getValue(), constant_node->getResultType(), name);
+            column_index = table_function_node->tryGetUnionOfConstantsColumnIndex(
+                constant_node->getColumn()->getDataColumn(), constant_node->getResultType(), name);
         }
 
         if (!projection_columns.empty())

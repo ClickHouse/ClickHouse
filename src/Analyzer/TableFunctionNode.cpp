@@ -5,6 +5,7 @@
 #include <Common/SipHash.h>
 
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
@@ -217,7 +218,7 @@ std::optional<size_t> TableFunctionNode::tryGetUnionOfConstantsColumnIndex(std::
     return {};
 }
 
-std::optional<size_t> TableFunctionNode::tryGetUnionOfConstantsColumnIndex(const Field & value, const DataTypePtr & type, std::string_view name) const
+std::optional<size_t> TableFunctionNode::tryGetUnionOfConstantsColumnIndex(const IColumn & column, const DataTypePtr & type, std::string_view name) const
 {
     if (!union_of_constants)
         return {};
@@ -227,7 +228,7 @@ std::optional<size_t> TableFunctionNode::tryGetUnionOfConstantsColumnIndex(const
     const String type_name = type->getName();
     for (const auto & constant_column : union_of_constants->constant_columns)
     {
-        if (constant_column.type_name != type_name || constant_column.value != value)
+        if (constant_column.type_name != type_name || !isSameValue(*constant_column.column, *type, 0, column, *type, 0))
             continue;
 
         if (constant_column.name == name)

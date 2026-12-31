@@ -1,0 +1,8 @@
+inf	-inf
+inf	-inf
+inf	-inf
+-- default threshold, compound literals
+inf	-inf	inf	-inf	inf	-inf
+inf	-inf	inf	-inf	inf	-inf
+-- query text
+SELECT divide(1, __table1.a) AS `divide(1, a)`, divide(1, __table1.b) AS `divide(1, b)` FROM (SELECT 0. AS a, -0. AS b UNION ALL SELECT 0., -0. UNION ALL SELECT 0., -0.) AS __table1 SETTINGS optimize_min_union_of_constants_chain_length = 3
