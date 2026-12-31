@@ -1,11 +1,15 @@
 #include <memory>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/BloomFilter.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -27,6 +31,37 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+namespace
+{
+
+/// Converts the mask of a filter to the result type, which is `LowCardinality(UInt8)` for a `LowCardinality` key.
+ColumnPtr toResultType(const ColumnPtr & mask, const DataTypePtr & result_type)
+{
+    const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(result_type.get());
+    if (!low_cardinality_type)
+        return mask;
+
+    if (const auto * mask_const = typeid_cast<const ColumnConst *>(mask.get()))
+        return result_type->createColumnConst(mask->size(), mask_const->getField());
+
+    const auto * mask_column = typeid_cast<const ColumnUInt8 *>(mask.get());
+    if (!mask_column)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter returned a mask of unexpected column {}", mask->getName());
+
+    /// The dictionary is {0, 1}, so the mask is the column of indexes.
+    auto dictionary = DataTypeLowCardinality::createColumnUnique(*low_cardinality_type->getDictionaryType());
+    const size_t index_of_true = dictionary->uniqueInsert(Field(UInt64(1)));
+    chassert(index_of_true == 1);
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+    for (const auto value : mask_column->getData())
+        chassert(value <= index_of_true);
+#endif
+
+    return ColumnLowCardinality::create(ColumnPtr(std::move(dictionary)), mask, /*is_shared=*/false);
+}
+
+}
+
 /// Special function for JOIN runtime filtering
 /// Syntax: __applyFilter(filter_id, key)
 /// - filter_id: a String const whose VALUE is the per-plan-build rendezvous id under which the
@@ -43,7 +78,12 @@ class FunctionApplyFilter final : public IFunction
 {
 public:
     static constexpr auto name = "__applyFilter";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionApplyFilter>(); }
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionApplyFilter>(true); }
+
+    explicit FunctionApplyFilter(bool passes_key_as_is_)
+        : passes_key_as_is(passes_key_as_is_)
+    {
+    }
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -73,10 +113,38 @@ public:
         return make_intrusive<DataTypeUInt8>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    /// The filter gets the key column as it is, so that its statistics count rows.
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return !passes_key_as_is; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return !passes_key_as_is; }
+    [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return !passes_key_as_is; }
+    [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const override { return !passes_key_as_is; }
+
+    /// The result type stays `LowCardinality(UInt8)` for a `LowCardinality` key, because it is in serialized plans.
+    using IFunction::getReturnTypeImpl;
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (passes_key_as_is && hasLowCardinalityTypes(arguments))
+        {
+            FunctionToOverloadResolverAdaptor resolver(std::make_shared<FunctionApplyFilter>(false));
+            return resolver.getReturnType(arguments);
+        }
+
+        return IFunction::getReturnTypeImpl(arguments);
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        auto mask = applyFilter(arguments, input_rows_count);
+        return toResultType(mask, result_type);
+    }
+
+private:
+    /// False only in the instance that deduces the result type.
+    const bool passes_key_as_is;
+
+    [[nodiscard]] ColumnPtr applyFilter(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
     {
         /// The rendezvous id is the VALUE of the const first argument (set at plan build, the same id
         /// the build side registers under). An empty id means an inert/placeholder filter: all rows pass.

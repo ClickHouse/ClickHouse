@@ -93,6 +93,9 @@ public:
     /// The access check and the search for dependent views still use the name in the query.
     void setDestinationTable(StoragePtr table) { destination_table = std::move(table); }
 
+    /// See `InsertDependenciesBuilder::trySkipVirtualColumn`. For an insert with `no_destination`, after `execute`.
+    [[nodiscard]] bool trySkipVirtualColumn(const String & virtual_column) const;
+
     /// The pipeline is built only to be printed by `EXPLAIN PIPELINE` and is not executed.
     void setExplainOnly(bool value) { explain_only = value; }
 
@@ -167,6 +170,7 @@ private:
     /// so the combined pipeline with the RETURNING query must not widen it.
     bool returning_insert_views_serial = false;
     bool explain_only = false;
+    std::shared_ptr<const InsertDependenciesBuilder> streaming_insert_dependencies;
     void addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res);
 
     /// `destination_lock` is moved into the async insert queue transform when that route is taken, so the

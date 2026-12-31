@@ -134,6 +134,7 @@ public:
 
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return url.storage_name; }
+    [[nodiscard]] bool isURLUserInfoIgnored() const override { return url.user_info_ignored; }
     [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
     [[nodiscard]] std::string getNamespaceType() const override { return namespace_name; }
 
