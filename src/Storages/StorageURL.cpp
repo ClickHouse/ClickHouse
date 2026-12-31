@@ -274,7 +274,7 @@ IStorageURLBase::IStorageURLBase(
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
     bool check_redirect_access_,
-    bool is_replayed_definition_)
+    bool may_keep_format_unresolved_)
     : IStorage(table_id_)
     , uri(uri_)
     , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
@@ -315,8 +315,8 @@ IStorageURLBase::IStorageURLBase(
             }
             catch (...)
             {
-                /// A stored definition loads with the format unresolved; its reads and writes detect it again (see `checkFormatResolved`).
-                if (!is_replayed_definition_)
+                /// Reads and writes detect it again (`checkFormatResolved`). See `StorageObjectStorageConfiguration::may_keep_format_unresolved`.
+                if (!may_keep_format_unresolved_)
                     throw;
                 tryLogCurrentException(
                     getLogger("StorageURL"),
@@ -2720,7 +2720,8 @@ StorageURL::StorageURL(
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
     bool is_replayed_definition_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool may_keep_format_unresolved_)
     : IStorageURLBase(
         uri_,
         context_,
@@ -2737,7 +2738,7 @@ StorageURL::StorageURL(
         distributed_processing_,
         glob_caller_,
         check_redirect_access_,
-        is_replayed_definition_)
+        may_keep_format_unresolved_)
     , is_replayed_definition(is_replayed_definition_)
 {
     context_->getRemoteHostFilter().checkURL(parseURI(uri));
@@ -3852,6 +3853,7 @@ void registerStorageURL(StorageFactory & factory)
             auto format_settings = StorageURL::getFormatSettingsFromArgs(args);
             auto context = args.getLocalContext();
             const bool is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
+            const bool may_keep_format_unresolved = is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
 
             ASTPtr partition_by;
             if (args.storage_def->partition_by)
@@ -3879,7 +3881,9 @@ void registerStorageURL(StorageFactory & factory)
                     partition_by,
                     /* distributed_processing */ false,
                     tableEngineURLCaller(),
-                    is_replayed_definition);
+                    is_replayed_definition,
+                    /* check_redirect_access */ false,
+                    may_keep_format_unresolved);
             }
 
             if (isFreshDefinition(args.mode))
@@ -3907,7 +3911,7 @@ void registerStorageURL(StorageFactory & factory)
 
             auto configuration = std::make_shared<StorageWebConfiguration>(tableEngineURLCaller());
             configuration->is_replayed_definition = is_replayed_definition;
-            configuration->may_keep_format_unresolved = is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
+            configuration->may_keep_format_unresolved = may_keep_format_unresolved;
             StorageObjectStorageConfiguration::initialize(*configuration, object_storage_args, context, /* with_table_structure */ false);
 
             /// Same contract as `createStorageObjectStorage`: only a user-issued `CREATE` applies the
