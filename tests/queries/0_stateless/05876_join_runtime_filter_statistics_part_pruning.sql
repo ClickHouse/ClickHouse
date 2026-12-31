@@ -15,20 +15,7 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 SET min_marks_per_part_to_load_statistics = 0;
 
 DROP ROW POLICY IF EXISTS rf_stats_policy ON rf_stats_fact;
-DROP TABLE IF EXISTS rf_stats_fact;
-DROP TABLE IF EXISTS rf_stats_cold;
-DROP TABLE IF EXISTS rf_stats_dim;
-DROP TABLE IF EXISTS rf_stats_comp_pk;
-DROP TABLE IF EXISTS rf_stats_pk_before_stats;
-DROP TABLE IF EXISTS rf_stats_nullable;
-DROP TABLE IF EXISTS rf_stats_cast_float;
-DROP TABLE IF EXISTS rf_stats_deprecated_minmax;
-DROP TABLE IF EXISTS rf_stats_final;
-DROP TABLE IF EXISTS rf_stats_mut;
-DROP TABLE IF EXISTS rf_stats_patch;
-DROP TABLE IF EXISTS rf_stats_modify;
-DROP TABLE IF EXISTS rf_stats_drop_col;
-DROP TABLE IF EXISTS rf_stats_drop_done;
+DROP TABLE IF EXISTS rf_stats_fact, rf_stats_cold, rf_stats_dim, rf_stats_comp_pk, rf_stats_pk_before_stats, rf_stats_nullable, rf_stats_cast_float, rf_stats_deprecated_minmax, rf_stats_final, rf_stats_mut, rf_stats_patch, rf_stats_modify, rf_stats_drop_col, rf_stats_drop_done;
 
 -- 10 parts on non-PK `k`, no skip index.
 CREATE TABLE rf_stats_fact (p UInt8, id UInt64, k UInt64, v UInt64)
@@ -284,7 +271,6 @@ FROM system.query_log
 WHERE current_database = currentDatabase()
     AND type = 'QueryFinish'
     AND log_comment LIKE 'rf\_stats\_05876\_%'
-    AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
 ORDER BY log_comment;
 
 -- `exact_on` reads fewer rows than `exact_off`; disjoint drops every granule; refiner on/off match.
@@ -299,17 +285,4 @@ SELECT
 SELECT 'pk_before_stats_no_load',
     (SELECT argMax(ProfileEvents['StatisticsCacheMisses'] = 0, event_time_microseconds) FROM system.query_log WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'rf_stats_05876_pk_before_stats');
 
-DROP TABLE rf_stats_fact;
-DROP TABLE rf_stats_cold;
-DROP TABLE rf_stats_dim;
-DROP TABLE rf_stats_comp_pk;
-DROP TABLE rf_stats_pk_before_stats;
-DROP TABLE rf_stats_nullable;
-DROP TABLE rf_stats_cast_float;
-DROP TABLE rf_stats_deprecated_minmax;
-DROP TABLE rf_stats_final;
-DROP TABLE rf_stats_mut;
-DROP TABLE rf_stats_patch;
-DROP TABLE rf_stats_modify;
-DROP TABLE rf_stats_drop_col;
-DROP TABLE rf_stats_drop_done;
+DROP TABLE rf_stats_fact, rf_stats_cold, rf_stats_dim, rf_stats_comp_pk, rf_stats_pk_before_stats, rf_stats_nullable, rf_stats_cast_float, rf_stats_deprecated_minmax, rf_stats_final, rf_stats_mut, rf_stats_patch, rf_stats_modify, rf_stats_drop_col, rf_stats_drop_done;
