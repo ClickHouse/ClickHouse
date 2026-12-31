@@ -108,20 +108,11 @@ TEST(ProcessList, InsertDoesNotAbortOnMemoryLimit)
             code = e.code();
         }
 
-        bool probed = false;
-        int enforced_code = 0;
+        /// Only the registration in `processes` and in the per-user maps runs under the memory exception lock. The
+        /// `CancellationChecker` registration and the `ProcessListEntry` allocate after it, so a registration
+        /// that crossed the limit is reported there, and the rollback removes the query.
         if (code == 0 && thread_tracker.get() > limit)
-        {
-            probed = true;
-            try
-            {
-                CurrentMemoryTracker::check();
-            }
-            catch (const Exception & e)
-            {
-                enforced_code = e.code();
-            }
-        }
+            ++over_limit_successes;
         limit_scope.removeLimit();
         entry.reset();
 
@@ -130,15 +121,10 @@ TEST(ProcessList, InsertDoesNotAbortOnMemoryLimit)
             EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED) << limit;
             ++threw;
         }
-        if (probed)
-        {
-            EXPECT_EQ(enforced_code, ErrorCodes::MEMORY_LIMIT_EXCEEDED) << limit;
-            ++over_limit_successes;
-        }
         EXPECT_EQ(process_list.size(), baseline) << limit;
     }
     EXPECT_GT(threw, 0u);
-    EXPECT_GT(over_limit_successes, 0u);
+    EXPECT_EQ(over_limit_successes, 0u);
 }
 
 /// The first query of a user with `max_network_bandwidth_for_user` creates the user's throttler after it is registered:
