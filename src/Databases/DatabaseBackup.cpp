@@ -1116,6 +1116,28 @@ The backup destination can be any valid backup [destination](/concepts/features/
 - `database_name_inside_backup` — Name of the database inside the backup.
 - `backup_destination` — Backup destination.
 
+## Limitations {#limitations}
+
+A `Backup` database contains only the tables with an engine of the [`MergeTree` family](/reference/engines/table-engines/mergetree-family/index). Other objects in the backup are skipped:
+
+- Views, materialized views, and dictionaries.
+- Tables with any other engine, for example `Log`, `Memory`, or `Join`.
+- `MergeTree` family tables with the deprecated syntax, for example `ENGINE = MergeTree(date, id, 8192)`.
+
+`CREATE DATABASE` still succeeds, and the other tables can be used. The server writes one message for each skipped object to the server log, at the `Information` level.
+
+To get a skipped object, restore it from the same backup with [`RESTORE`](/concepts/features/backup-restore/overview#syntax):
+
+```sql
+RESTORE TABLE database_name_inside_backup.table_name AS default.table_name
+FROM Disk('disk_name', 'backup_name');
+```
+
+`RESTORE` cannot return the data of every skipped table:
+
+- `BACKUP` does not save the data of some engines, such as `Join`, `Set`, and `File`. Only the definition of such a table is restored.
+- The data of a table with the deprecated syntax cannot be restored. Convert the table to the current syntax before the backup.
+
 ## Settings {#settings}
 
 - `backup_metadata_sha256` — The SHA-256 of the metadata file (`.backup`) of the backup and of each of its base backups, in lowercase hex, the backup first, separated by commas. It is set by the server when the database is created, from the backups it opened with the rights of the user who creates the database, and is shown by `SHOW CREATE DATABASE`. The database later opens only these backups: if its destination holds other ones, for example because a named collection in the destination was changed, the backup was created again at the same path or its metadata file was written over, attaching the database fails with `BACKUP_METADATA_MISMATCH`, and at server startup the database is loaded without tables. Create the database again to read the new backups. If the setting is given in `CREATE DATABASE`, it must match the backups the destination holds. A database created by a server without this setting has none and opens whatever its destination holds.

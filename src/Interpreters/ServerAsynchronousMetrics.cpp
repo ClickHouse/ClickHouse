@@ -36,6 +36,11 @@
 #include <IO/S3/Client.h>
 #endif
 
+#if USE_GPU
+#include <Core/ServerSettings.h>
+#include <GPU/GPUDevice.h>
+#endif
+
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageMergeTree.h>
@@ -79,6 +84,13 @@ namespace ErrorCodes
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
 }
+
+#if USE_GPU
+namespace ServerSetting
+{
+    extern const ServerSettingsBool enable_gpu;
+}
+#endif
 
 namespace
 {
@@ -310,6 +322,36 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
 
 #if ENABLE_DISTRIBUTED_CACHE
     DistributedCache::updateDistributedCacheMetrics(new_values);
+#endif
+
+#if USE_GPU
+    /// The server takes the GPU at its start when `enable_gpu` is set, before the metrics start, and lets it go after they stop.
+    if (getContext()->getServerSettings()[ServerSetting::enable_gpu])
+    {
+        try
+        {
+            const GPU::GPUMemoryUsage usage = getContext()->getGPU().memoryUsage();
+            new_values["GPUMemoryPoolUsedBytes"] = { usage.pool_used,
+                "Device memory that the queries on the GPU hold, in bytes, of the device's memory pool, which all of their"
+                " device memory is from." };
+            new_values["GPUMemoryPoolReservedBytes"] = { usage.pool_reserved,
+                "Device memory that the device's memory pool took from the driver, in bytes: what the queries hold, and the"
+                " freed memory that the pool keeps for reuse, up to `gpu_memory_pool_release_threshold`." };
+            new_values["GPUMemoryFreeBytes"] = { usage.device_free,
+                "Free memory of the GPU, in bytes, as the driver tells it, after the memory of every process on the device." };
+            new_values["GPUMemoryTotalBytes"] = { usage.device_total,
+                "Total memory of the GPU, in bytes." };
+            new_values["GPUPinnedMemoryUsedBytes"] = { usage.pinned_used,
+                "Pinned host memory that the queries on the GPU hold, in bytes, which the device copies to and from." };
+            new_values["GPUPinnedMemoryReservedBytes"] = { usage.pinned_reserved,
+                "Pinned host memory that the pool of it took from the system, in bytes: what the queries hold, and the freed"
+                " memory that the pool keeps for reuse, up to `gpu_pinned_memory_pool_release_threshold`." };
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+    }
 #endif
 
     new_values["Uptime"] = { getContext()->getUptimeSeconds(),
