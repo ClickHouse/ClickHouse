@@ -397,7 +397,10 @@ void optimizeTreeSecondPass(
         stack.pop_back();
     }
 
-    if (!optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    /// Each common subplan is evaluated once and its result is shared, or each reference gets a copy of the subplan.
+    const bool share_common_subplan_results = optimization_settings.correlated_subqueries_use_in_memory_buffer
+        && (!optimization_settings.make_distributed_plan || optimization_settings.distributed_plan_can_share_subplan_results);
+    if (!share_common_subplan_results)
     {
         /// Sets taken out of the referenced subplans before they are cloned; re-attached below.
         PreparedSets::Subqueries materialized_sets;
@@ -460,7 +463,7 @@ void optimizeTreeSecondPass(
 
     /// Only a reference turns a `CommonSubplanStep` into a step that can be executed, so one whose references
     /// were all removed by an optimization, such as an unused join with a decorrelated subquery, is still here.
-    if (optimization_settings.correlated_subqueries_use_in_memory_buffer)
+    if (share_common_subplan_results)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUnusedCommonSubplans(frame_node); });
 
     /// `JoinStepLogical::preCalculateKeys` computes an expression key below the join, after which the join no longer
@@ -841,6 +844,8 @@ void optimizeTreeSecondPass(
             /// replicas reads for now, but takes the subquery's value so that this stays correct once it does
             /// not). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
+            /// It builds a plan of the whole query, while the local plan is only a part of it.
+            local_optimization_settings.query_plan_with_parallel_replicas_builder = nullptr;
             if (auto local_context = read_from_local->getContext())
             {
                 const QueryPlanOptimizationSettings subquery_optimization_settings(local_context);

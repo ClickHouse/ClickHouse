@@ -2,6 +2,8 @@
 
 #include <DataTypes/IDataType.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -40,6 +42,21 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
   */
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
 
+/** Returns the number type of the column that stores values of `type`,
+  * or nullptr if that column is not a column of integers or floats.
+  *
+  * Examples:
+  * For type Int32 returns Int32.
+  * For type Date returns UInt16.
+  * For type Date32 returns Int32.
+  * For type DateTime returns UInt32.
+  * For type Enum8 returns Int8.
+  * For type DateTime64(3) returns nullptr (it is stored as a decimal).
+  * For type Decimal(9, 2) returns nullptr.
+  * For type String returns nullptr.
+  */
+DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type);
+
 /** Returns true if row `n` of `lhs` (of type `lhs_type`) and row `m` of `rhs` (of type `rhs_type`) are the same value.
   *
   * Unlike `Field::operator==` and `IColumn::compareAt`, it is exact: a function of the same value gives the same result.
@@ -52,7 +69,16 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   *   other values, and so are `CAST(toDateTime(0), 'Dynamic')` with other values of `session_timezone`.
   * - The other types without floating point values (strings, dates, decimals, enums, ...) need equal types (`IDataType::equals`)
   *   and are compared with `compareAt`.
-  * In all other cases, e.g. for `JSON` or an aggregate function state, the result is false.
+  * - `JSON` needs the same type (`isSameTypeWithTimeZones`) and is compared by its paths, which can be stored in other ways: the
+  *   typed paths by their types, the other paths by their values and the types of their values, like `Dynamic`. A NULL is the
+  *   same as no path.
+  * - A value in the shared variant of `Dynamic` or in the shared data of `JSON` is decoded from its binary form. The binary form has
+  *   no time zone of a `DateTime` type without an explicit time zone, so the result is false if such a type is in a decoded value:
+  *   e.g. for `CAST(toDateTime(0), 'Dynamic(max_types=0)')`. Other values of such types are still known to be other values.
+  * - `QBit` needs equal types and is compared with `compareAt`, which compares the bits of its floating point values.
+  * - An aggregate function state needs the same type (`isSameTypeWithTimeZones`) and the same serialized state. The same state
+  *   can be serialized in other ways, e.g. a hash table in another order, so the result is false for other serialized states.
+  * In all other cases, e.g. for `Set` or `Function`, the result is false.
   *
   * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
   * and the caller checks the types if a function depends on them, e.g. with `isSameTypeWithTimeZones`.
@@ -61,6 +87,16 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   * only loses a match, e.g. the index analysis does not use the key. A true result for other values gives wrong results.
   */
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
+
+/** Like `isSameValue`, but empty if it is not known whether the values are the same, e.g. for `Set` or `Function`, for a
+  * decoded value with a `DateTime` type without an explicit time zone that is not known to be another value, or for other
+  * serialized aggregate function states.
+  * False only if the values are known to be other values, e.g. `0.` and `-0.`,
+  * or the values of other types in `Dynamic`. The result does not depend on how the columns store the values, e.g. on the other
+  * variants of `Dynamic`. A caller for which a false result is an error, e.g. the analyzer when it finds the `GROUP BY` keys,
+  * can decide by `compareAt` when the result is empty.
+  */
+std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
 
 /** Whether `lhs` and `rhs` are the same type (`isSameType`) with the same time zones of their `DateTime` and `DateTime64` types
   * without an explicit time zone. The name of such a type does not tell its time zone, which comes from `session_timezone` or
