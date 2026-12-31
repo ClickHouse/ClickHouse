@@ -133,6 +133,10 @@ CI_LOGS_CREDENTIALS_HOOK = (
 # for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
 PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
 
+# Post-hook that posts a Slack alert when the job is not OK. For scheduled jobs in workflows
+# with `enable_cidb=False`, whose failures are recorded nowhere else.
+CI_BUDDY_ALERT_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_buddy_alert_hook.py"
+
 # Pre-hook (runs on the host, which has AWS access) that runs the PR performance
 # test selection where the privileged CIDB connection is reachable, and hands the
 # result to the in-docker job, which has no AWS access. See perf_select_tests_hook.py.
@@ -176,6 +180,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
         "./ci/jobs/scripts/qemu_smoke.py",
+        "./ci/jobs/scripts/job_hooks/build_master_head_hook.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
         "./utils/prepare-time-trace/prepare-time-trace.sh",
@@ -454,7 +459,6 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
-        enable_gh_auth=True,
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
