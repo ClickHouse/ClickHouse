@@ -14,6 +14,7 @@
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 
@@ -58,6 +59,34 @@ static constexpr size_t MAX_LEASE_FILE_SIZE = 4096;
 /// A reader file lists the parts that the queries of a node still hold, so it is not bounded like the lease.
 /// A larger file is not read: its node keeps everything.
 static constexpr size_t MAX_READER_FILE_SIZE = 64 * 1024 * 1024;
+
+/// How many bytes of the beginning of a reader file larger than `MAX_READER_FILE_SIZE` are read to find the session
+/// timeout of its writer: the fields before `pinned_parts` are short.
+static constexpr size_t READER_FILE_HEADER_SIZE = 4096;
+
+/// Returns the value of the `session_timeout_ms` field in the beginning of the content of a reader file, or 0 if it is
+/// not there (a writer that does not write it).
+static UInt64 parseReaderFileSessionTimeoutFromHeader(std::string_view header)
+{
+    static constexpr std::string_view field = R"("session_timeout_ms":)";
+    const size_t pos = header.find(field);
+    if (pos == std::string_view::npos)
+        return 0;
+
+    UInt64 value = 0;
+    size_t i = pos + field.size();
+    bool has_digits = false;
+    while (i < header.size() && isNumericASCII(header[i]))
+    {
+        value = value * 10 + (header[i] - '0');
+        has_digits = true;
+        ++i;
+    }
+    /// The number may be cut by the end of the header.
+    if (!has_digits || i == header.size())
+        return 0;
+    return value;
+}
 
 /// How many writes of the lease a node remembers until it publishes a view of the parts that is newer than them.
 static constexpr size_t MAX_OBSERVED_LEASE_WRITES = 1024;
@@ -1226,6 +1255,13 @@ MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
                     key, file->metadata->size_bytes, MAX_READER_FILE_SIZE);
                 observed.reader.id = key;
                 observed.reader.keeps_everything = true;
+
+                /// The file expires only after the session timeout of its writer, as a file that is read does: a
+                /// writer with a longer timeout than ours is not considered gone while it is alive.
+                auto buf = object_storage->readObject(StoredObject(key), read_settings);
+                String header(READER_FILE_HEADER_SIZE, '\0');
+                header.resize(buf->read(header.data(), header.size()));
+                observed.session_timeout_ms = parseReaderFileSessionTimeoutFromHeader(header);
             }
             else
             {
