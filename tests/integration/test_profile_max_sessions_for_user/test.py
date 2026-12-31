@@ -443,6 +443,14 @@ def test_profile_max_sessions_for_user_client_waits_for_slow_history(started_clu
                     assert time.monotonic() < deadline, "no hint from the history"
                     # Ctrl-U clears the line.
                     client1.send("\x15", eol="")
+
+        instance.query("SYSTEM FLUSH LOGS query_log")
+        duration_ms = instance.query(
+            "SELECT max(query_duration_ms) FROM system.query_log WHERE type = 'QueryFinish' "
+            f"AND user = '{user}' AND query LIKE '%autocomplete history seed%'"
+        )
+        # The embedded client gives up after 3 seconds. This client must not.
+        assert int(duration_ms) > 3000, "the history was not slow to read"
     finally:
         instance.query("DROP ROW POLICY IF EXISTS slow_history ON system.user_query_log")
         instance.query(f"DROP USER {user}")

@@ -68,8 +68,8 @@ public:
     void startWithoutHistory();
 
     /// Seed the model from the query history through an already established connection,
-    /// reading the history synchronously (in the embedded client, for a few seconds at most), and building
-    /// the model in the background.
+    /// reading the history synchronously and building the model in the background.
+    /// With `has_time_limit`, the history is read for a few seconds at most.
     /// Errors are reported to `error_stream` (inside the embedded client, the standard error stream
     /// belongs to the server process, not to the user's terminal).
     void load(
@@ -77,7 +77,8 @@ public:
         const ConnectionTimeouts & timeouts,
         const ClientInfo & client_info,
         const Settings & settings,
-        WriteBuffer & error_stream);
+        WriteBuffer & error_stream,
+        bool has_time_limit);
 
     int getLastError() const { return last_error.load(); }
 

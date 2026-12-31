@@ -713,7 +713,8 @@ void Autocomplete::load(
     const ConnectionTimeouts & timeouts,
     const ClientInfo & client_info,
     const Settings & settings,
-    WriteBuffer & error_stream)
+    WriteBuffer & error_stream,
+    bool has_time_limit)
 {
     /// The background thread, if there was one, has ended: its error is what brought the client here.
     if (loading_thread.joinable())
@@ -723,9 +724,6 @@ void Autocomplete::load(
     try
     {
         last_exchange_ended_in_sync = false;
-
-        /// Only the embedded client has a time limit here: it reads the history before its first prompt.
-        const bool has_time_limit = dynamic_cast<const LocalConnection *>(&connection) != nullptr;
 
         /// Captures nothing by reference: the context of the query keeps a copy, which can outlive the model.
         const auto must_stop = [has_time_limit, watch = Stopwatch()]
