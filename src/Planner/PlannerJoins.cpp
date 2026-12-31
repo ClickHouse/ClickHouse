@@ -87,14 +87,14 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
         const auto & input_name = column_node->getColumnName();
         const auto * column_source = column_node->getColumnSource().get();
         if (!column_source)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "No source for column {} in JOIN {}", input_name, join_node.formatASTForErrorMessage());
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "No source for column {} in {}", input_name, join_node.formatASTForErrorMessage());
 
         bool is_column_from_left_expr = left_table_expressions.contains(column_source);
         bool is_column_from_right_expr = right_table_expressions.contains(column_source);
 
         if (!is_column_from_left_expr && !is_column_from_right_expr)
             throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                "JOIN {} actions has column {} that do not exist in left {} or right {} table expression columns",
+                "{} actions has column {} that do not exist in left {} or right {} table expression columns",
                 join_node.formatASTForErrorMessage(),
                 column_source->formatASTForErrorMessage(),
                 join_node.getLeftTableExpressionNode()->formatASTForErrorMessage(),

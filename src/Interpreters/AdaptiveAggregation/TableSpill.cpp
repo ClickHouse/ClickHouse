@@ -97,7 +97,7 @@ public:
         , layout(producer.session->layout)
         , first_bucket(producer.index * ADAPTIVE_AGGREGATION_NUM_BUCKETS / producer.session->producers)
         , format(aggregator.spilledGroupRecordFormat<Method>())
-        , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.min_free_disk_space)
+        , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.settings.min_free_disk_space)
         , large_threshold(std::max(table.memoryUsage() / ADAPTIVE_AGGREGATION_NUM_BUCKETS, adaptive_large_states_min_bytes))
         , states_out([this]() -> WriteBuffer & { return startStreamedGroup(*current_group); })
         , blocks(table.hasCellIndex() ? 1 : layout.partitionsPerBucket())
@@ -587,7 +587,7 @@ void Aggregator::mergeLargeSpilledStatesOnPool(
                 destroyAggregateStates(states);
     });
 
-    const size_t jobs = std::min({params.max_threads, waiting.size(), bytes / adaptive_large_states_job_bytes});
+    const size_t jobs = std::min({params.settings.max_threads, waiting.size(), bytes / adaptive_large_states_job_bytes});
     forEachOnPool(*thread_pool, waiting.size(), jobs, [&](size_t i)
     {
         if (is_cancelled.load(std::memory_order_seq_cst))

@@ -174,7 +174,8 @@ bool TemplateRowInputFormat::deserializeField(const DataTypePtr & type,
     }
 }
 
-bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number)
+bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & columns, WriteBuffer & out, size_t row_number,
+                                                           bool is_row_between_delimiter_already_skipped)
 {
     /// `deserializeField` changes the CSV delimiters, and the next skipped CSV field uses them.
     FormatSettings::CSV csv_settings = settings.csv;
@@ -212,7 +213,8 @@ bool TemplateRowInputFormat::parseRowAndPrintDiagnosticInfo(MutableColumns & col
     out << "\nUsing format string (from format_schema_rows): " << row_format.dump() << "\n";
     out << "\nTrying to parse next row, because suffix does not match:\n";
     /// Template has no header, so the delimiter is expected only from row 2 on.
-    if (likely(row_number != 1) && !parseDelimiterWithDiagnosticInfo(out, *buf, row_between_delimiter, "delimiter between rows", ignore_spaces))
+    if (!is_row_between_delimiter_already_skipped && likely(row_number != 1)
+        && !parseDelimiterWithDiagnosticInfo(out, *buf, row_between_delimiter, "delimiter between rows", ignore_spaces))
         return false;
 
     for (size_t i = 0; i < row_format.columnsCount(); ++i)
@@ -303,7 +305,6 @@ void TemplateRowInputFormat::resetParser()
 {
     RowInputFormatWithDiagnosticInfo::resetParser();
     end_of_stream = false;
-    row_between_delimiter_already_skipped = false;
     settings.csv.delimiter = default_csv_delimiter;
     settings.csv.custom_delimiter.clear();
 }

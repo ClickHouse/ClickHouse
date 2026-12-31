@@ -4262,8 +4262,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                                 inputs[i]->result_name, toString(input_sides[i]));
             --unread->second;
         }
-        expression_actions = JoinExpressionActions(
-            *left_header, *right_header, std::move(actions_dag), input_sides, ctx.header_mismatch_error_code);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
     }
     else
     {
@@ -4272,7 +4271,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
-        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), ctx.header_mismatch_error_code);
+        expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
     }
 
     if (ctx.step_version >= 3 && (flags & JOIN_LOGICAL_FLAG_HAS_SOURCE_ASSIGNMENTS))
@@ -4289,10 +4288,6 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
-
-    /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    if (expression_actions.getActionsDAG()->getOutputs().empty())
-        throw Exception(ctx.header_mismatch_error_code, "Deserialized JoinStepLogical has no output columns");
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);
