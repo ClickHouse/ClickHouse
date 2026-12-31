@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/CurrentThread.h>
+#include <Common/StringUtils.h>
 #include <Common/ThreadStatus.h>
 
 #include <Access/ContextAccess.h>
@@ -18,6 +19,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TableNameHints.h>
+#include <Parsers/ASTSetQuery.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Storages/IStorage.h>
 #include <Storages/MemorySettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -1017,62 +1020,89 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
     return db;
 }
 
+/// Moves the dependencies of the tables of the renamed databases to their new names.
+/// The tables they depend on keep their names.
+static void renameDatabasesInGraph(TablesDependencyGraph & graph, const DatabaseCatalog::DatabaseRenames & renames)
+{
+    std::vector<std::pair<StorageID, std::vector<StorageID>>> moved;
+    for (const auto & rename : renames)
+        for (const auto & table_name : rename.tables)
+            if (auto dependencies = graph.removeDependencies(StorageID{rename.old_name, table_name}, /* remove_isolated_tables= */ true); !dependencies.empty())
+                moved.emplace_back(StorageID{rename.new_name, table_name}, std::move(dependencies));
+
+    for (const auto & [table_id, dependencies] : moved)
+        graph.addDependencies(table_id, dependencies);
+}
+
 void DatabaseCatalog::updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database)
 {
+    renameDatabases({{old_name, new_name, tables_in_database}}, /* keep_source_view_dependencies= */ false);
+}
+
+void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies, bool check_cyclic_dependencies)
+{
+    chassert(!renames.empty());
+
+    /// The new database name of every renamed table by its old name.
+    std::unordered_map<QualifiedTableName, String> new_database_names;
+    for (const auto & rename : renames)
+        for (const auto & table_name : rename.tables)
+            new_database_names.emplace(QualifiedTableName{rename.old_name, table_name}, rename.new_name);
+
+    auto renamed = [&](const StorageID & table_id)
+    {
+        auto it = new_database_names.find(table_id.getQualifiedName());
+        return it == new_database_names.end() ? table_id : StorageID{it->second, table_id.table_name};
+    };
+
     std::lock_guard lock{databases_mutex};
 
     /// Re-check under the same lock as the rewrite: a concurrent `CREATE TABLE` in another database may
     /// have added an edge to a table under the new name since the preflight check of the caller.
     /// Nothing is modified yet, so the exception leaves the catalog intact.
-    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_name, new_name, tables_in_database);
+    if (check_cyclic_dependencies)
+        checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
 
-    chassert(!databases.contains(new_name));
-    auto it = databases.find(old_name);
-    chassert(it != databases.end());
-    auto db = it->second;
-    databases.erase(it);
-    databases.emplace(new_name, db);
-
-    auto datalake_it = databases_without_datalake_catalogs.find(old_name);
-    if (datalake_it != databases_without_datalake_catalogs.end())
+    /// All the old names are released before any new name is taken, so that the databases can swap names.
+    auto rename_in = [&](Databases & map)
     {
-        databases_without_datalake_catalogs.erase(datalake_it);
-        databases_without_datalake_catalogs.emplace(new_name, db);
-    }
+        std::vector<std::pair<String, DatabasePtr>> renamed_databases;
+        for (const auto & rename : renames)
+            if (auto node = map.extract(rename.old_name))
+                renamed_databases.emplace_back(rename.new_name, std::move(node.mapped()));
 
-    auto local_it = databases_without_remote.find(old_name);
-    if (local_it != databases_without_remote.end())
-    {
-        databases_without_remote.erase(local_it);
-        databases_without_remote.emplace(new_name, db);
-    }
-
-    for (const auto & table_name : tables_in_database)
-    {
-        auto removed_ref_deps = referential_dependencies.removeDependencies(StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-        auto removed_loading_deps = loading_dependencies.removeDependencies(StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-        referential_dependencies.addDependencies(StorageID{new_name, table_name}, removed_ref_deps);
-        loading_dependencies.addDependencies(StorageID{new_name, table_name}, removed_loading_deps);
-
-        /// `view_dependencies` is rewired in both directions: the table being renamed
-        /// may be a materialized view (incoming edges from its source) and/or a source
-        /// of materialized views (outgoing edges to its dependent MVs). Both sides must
-        /// be re-keyed under `new_name`, otherwise lookups by the new name fail and
-        /// inserts into the renamed source no longer reach its MVs.
-        auto tables_from = view_dependencies.getDependents(StorageID{old_name, table_name});
-        for (const auto & the_table_from : tables_from)
+        for (auto & [new_name, database] : renamed_databases)
         {
-            view_dependencies.removeDependency(the_table_from, StorageID{old_name, table_name}, /* remove_isolated_tables= */ true);
-            addViewDependencyUnlocked(the_table_from, StorageID{new_name, table_name});
+            [[maybe_unused]] bool inserted = map.emplace(new_name, std::move(database)).second;
+            chassert(inserted);
         }
+    };
 
-        auto views_from = view_dependencies.getDependencies(StorageID{old_name, table_name});
-        for (const auto & view : views_from)
-        {
-            view_dependencies.removeDependency(StorageID{old_name, table_name}, view, /* remove_isolated_tables= */ true);
-            addViewDependencyUnlocked(StorageID{new_name, table_name}, view);
-        }
+    for (const auto & rename : renames)
+        chassert(databases.contains(rename.old_name));
+    rename_in(databases);
+    rename_in(databases_without_datalake_catalogs);
+    rename_in(databases_without_remote);
+
+    renameDatabasesInGraph(referential_dependencies, renames);
+    renameDatabasesInGraph(loading_dependencies, renames);
+
+    /// All the edges of the renamed tables are removed before any is added back, as the old and the new names overlap.
+    std::vector<std::pair<StorageID, StorageID>> view_edges;
+    for (const auto & [old_name, _] : new_database_names)
+    {
+        StorageID table_id{old_name};
+        for (const auto & source : view_dependencies.getDependents(table_id))
+            view_edges.emplace_back(source, table_id);
+        for (const auto & view : view_dependencies.getDependencies(table_id))
+            view_edges.emplace_back(table_id, view);
     }
+
+    for (const auto & [source, view] : view_edges)
+        view_dependencies.removeDependency(source, view, /* remove_isolated_tables= */ true);
+    /// The definition of a materialized view is not rewritten, so its source keeps the name it has in the definition.
+    for (const auto & [source, view] : view_edges)
+        addViewDependencyUnlocked(keep_source_view_dependencies ? source : renamed(source), renamed(view));
 }
 
 void DatabaseCatalog::updateMetadataFile(const String & database_name, const ASTPtr & create_query)
@@ -1193,6 +1223,38 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
             res.emplace(database_name, database);
     }
     return res;
+}
+
+VectorWithMemoryTracking<String> DatabaseCatalog::getDatabaseNamesCaseInsensitive(const String & database_name) const
+{
+    VectorWithMemoryTracking<String> result;
+    std::lock_guard lock{databases_mutex};
+    for (const auto & [name, _] : databases)
+        if (equalsCaseInsensitive(name, database_name))
+            result.push_back(name);
+    return result;
+}
+
+VectorWithMemoryTracking<String> DatabaseCatalog::getTableNamesCaseInsensitive(
+    const String & database_name, const String & table_name, ContextPtr local_context) const
+{
+    auto database = tryGetDatabase(database_name);
+    if (!database)
+        return {};
+
+    /// Listing the tables of a remote or data lake catalog is a remote call: only the name as written is tried.
+    if (database->isExternal())
+        return {table_name};
+
+    if (database->isTableExist(table_name, local_context))
+        return {table_name};
+
+    VectorWithMemoryTracking<String> result;
+    /// Names are listed from memory, including tables that are still loading; no table is loaded.
+    for (const auto & name : database->getAllTableNames(local_context))
+        if (equalsCaseInsensitive(name, table_name))
+            result.push_back(name);
+    return result;
 }
 
 void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
@@ -1563,6 +1625,15 @@ std::unique_lock<SharedMutex> DatabaseCatalog::getExclusiveDDLGuardForDatabase(c
     return std::unique_lock{getDatabaseGuard(database).database_ddl_mutex};
 }
 
+std::pair<std::unique_lock<SharedMutex>, std::unique_lock<SharedMutex>> DatabaseCatalog::getExclusiveDDLGuardsForDatabases(
+    const String & first_database, const String & second_database)
+{
+    std::unique_lock first_lock{getDatabaseGuard(first_database).database_ddl_mutex, std::defer_lock};
+    std::unique_lock second_lock{getDatabaseGuard(second_database).database_ddl_mutex, std::defer_lock};
+    std::lock(first_lock, second_lock);
+    return {std::move(first_lock), std::move(second_lock)};
+}
+
 std::unique_lock<SharedMutex> DatabaseCatalog::getLockForDropDatabase(const String & database)
 {
     return std::unique_lock{getDatabaseGuard(database).restart_replica_mutex};
@@ -1718,7 +1789,11 @@ void DatabaseCatalog::loadMarkedAsDroppedTables()
         auto full_path = elem.first;
         auto storage_id = elem.second.first;
         auto db_disk = elem.second.second;
-        runner.enqueueAndKeepTrack([this, full_path, storage_id, db_disk]() { this->enqueueDroppedTableCleanup(storage_id, nullptr, db_disk, full_path); });
+        runner.enqueueAndKeepTrack([this, full_path, storage_id, db_disk]()
+        {
+            this->addUUIDMapping(storage_id.uuid);
+            this->enqueueDroppedTableCleanup(storage_id, nullptr, db_disk, full_path);
+        });
     }
     runner.waitForAllToFinishAndRethrowFirstError();
 }
@@ -1749,17 +1824,18 @@ String DatabaseCatalog::getPathForMetadata(const StorageID & table_id) const
 }
 
 void DatabaseCatalog::enqueueDroppedTableCleanup(
-    StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
+    const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay)
 {
     chassert(table_id.hasUUID());
     chassert(!table || table->getStorageID().uuid == table_id.uuid);
     chassert(dropped_metadata_path == getPathForDroppedMetadata(table_id));
+    chassert(hasUUIDMapping(table_id.uuid));
 
     /// Table was removed from database. Enqueue removal of its data from disk.
     time_t drop_time = 0;
+    bool skip_disk_cleanup = false;
     if (table)
     {
-        chassert(hasUUIDMapping(table_id.uuid));
         drop_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         /// Do not postpone removal of in-memory tables
         ignore_delay = ignore_delay || !table->storesDataOnDisk();
@@ -1792,13 +1868,43 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
                                             ". Will remove metadata and " + data_path +
                                             ". Garbage may be left in ZooKeeper.");
             }
+
+            /// Fail close: if the storage object could not be materialized but the
+            /// metadata declares `leader_election = 1`, the table's data lives on
+            /// shared object storage owned by another node. `removeRecursive` here
+            /// would delete data the live leader still owns. Skip per-disk cleanup
+            /// instead — leaking the metadata file is preferable to destroying
+            /// shared data on a transient load failure.
+            if (!table && create->storage && create->storage->settings)
+            {
+                /// The last occurrence of the setting: a definition may state it several times, and the last
+                /// one is the value that the table had.
+                const Field * value = nullptr;
+                for (const auto & change : create->storage->settings->changes)
+                    if (change.name == "leader_election")
+                        value = &change.value;
+
+                if (value)
+                {
+                    try
+                    {
+                        skip_disk_cleanup = !value->isNull() && applyVisitor(FieldVisitorConvertToNumber<bool>(), *value);
+                    }
+                    catch (...) /// Ok: fail close on any parse error
+                    {
+                        /// Treat an unparsable `leader_election` value as fail close: we
+                        /// cannot prove the table is local, so do not risk a destructive
+                        /// `removeRecursive` against shared object storage.
+                        skip_disk_cleanup = true;
+                    }
+                }
+            }
         }
         else
         {
             LOG_WARNING(log, "Cannot parse metadata of partially dropped table {} from {}. Will remove metadata file and data directory. Garbage may be left in /store directory and ZooKeeper.", table_id.getNameForLogs(), dropped_metadata_path);
         }
 
-        addUUIDMapping(table_id.uuid);
         drop_time = db_disk->getLastModified(dropped_metadata_path).epochTime();
     }
 
@@ -1808,7 +1914,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         /// Insert it before first_async_drop_in_queue, so sync drop queries will have priority over async ones,
         /// but the queue will remain fair for multiple sync drop queries.
         tables_marked_dropped.emplace(
-            first_async_drop_in_queue, TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time});
+            first_async_drop_in_queue,
+            TableMarkedAsDropped{table_id, table, db_disk, dropped_metadata_path, drop_time, skip_disk_cleanup});
     }
     else
     {
@@ -1818,7 +1925,8 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
              db_disk,
              dropped_metadata_path,
              drop_time
-                 + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec])});
+                 + static_cast<time_t>(getContext()->getServerSettings()[ServerSetting::database_atomic_delay_before_drop_table_sec]),
+             skip_disk_cleanup});
         if (first_async_drop_in_queue == tables_marked_dropped.end())
             --first_async_drop_in_queue;
     }
@@ -1831,7 +1939,7 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
         (*drop_task)->schedule();
 }
 
-void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> throw_if_cancelled)
+void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled)
 {
     auto database = getDatabase(table_id.database_name);
     auto db_disk = database->getDisk();
@@ -1874,6 +1982,10 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
                 "Table {} is being dropped, has been dropped, or the database engine does not support UNDROP",
                 table_id.getNameForLogs());
+        if (!dropped_table.table)
+            throw Exception(ErrorCodes::UNKNOWN_TABLE,
+                "Table {} cannot be undropped because it could not be loaded",
+                dropped_table.table_id.getNameForLogs());
         /// Check the limit before moving the metadata file: a table that cannot be attached must
         /// stay in the dropped-table queue, so that `UNDROP` can be retried after freeing a slot.
         if (auto * database_on_disk = dynamic_cast<DatabaseOnDisk *>(database.get()))
@@ -1969,7 +2081,10 @@ DatabaseCatalog::TablesMarkedAsDropped DatabaseCatalog::getTablesToDrop()
         {
             if (first_async_drop_in_queue == it)
                 ++first_async_drop_in_queue;
-            result.splice(result.end(), tables_marked_dropped, it++);
+            /// Advance before `splice`: after it, the iterator of the moved element belongs to `result`.
+            auto to_move = it;
+            ++it;
+            result.splice(result.end(), tables_marked_dropped, to_move);
         }
         else
             ++it;
@@ -2125,16 +2240,39 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
         return is_disk_eligible;
     };
 
-    /// Even if table is not loaded, try remove its data from disks.
-    for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+    /// Storages whose data lives on shared object storage (for example, `MergeTree`
+    /// with `leader_election = 1`) manage cleanup externally. Their own `drop()` has
+    /// already skipped local cleanup; iterating disks here would have us retry the
+    /// `removeRecursive` against a prefix that the leader has already deleted, and
+    /// the per-table dropper retries indefinitely on every failure — hanging
+    /// `DROP TABLE ... SYNC` on every node except the one that actually owned the
+    /// data when it was dropped.
+    ///
+    /// If the storage object itself could not be materialized (`table.table` is
+    /// null because `createTableFromAST` failed during dropped-metadata recovery),
+    /// `enqueueDroppedTableCleanup` precomputes the same skip from the metadata
+    /// AST — see `TableMarkedAsDropped::skip_disk_cleanup`.
+    bool skip_disk_cleanup = table.skip_disk_cleanup
+        || (table.table && table.table->dropSkipsDataDirectoryCleanup());
+    if (skip_disk_cleanup)
     {
-        String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
-        auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
-        if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
-            continue;
+        LOG_INFO(log,
+            "Skipping per-disk data cleanup of dropped table {}: storage manages its data externally",
+            table.table_id.getNameForLogs());
+    }
+    else
+    {
+        /// Even if table is not loaded, try remove its data from disks.
+        for (const auto & [disk_name, disk] : getContext()->getDisksMap())
+        {
+            String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
+            auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
+            if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
+                continue;
 
-        LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
-        disk->removeRecursive(data_path);
+            LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);
+            disk->removeRecursive(data_path);
+        }
     }
 
     LOG_INFO(log, "Removing metadata {} of dropped table {}", table.metadata_path, table.table_id.getNameForLogs());
@@ -2472,28 +2610,28 @@ void DatabaseCatalog::checkTablesCanBeExchangedWithNoCyclicDependencies(const St
 void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependencies(
     const String & old_database_name, const String & new_database_name, const Strings & tables_in_database)
 {
-    std::lock_guard lock{databases_mutex};
-    checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(old_database_name, new_database_name, tables_in_database);
+    checkDatabasesCanBeRenamedWithNoCyclicDependencies({{old_database_name, new_database_name, tables_in_database}});
 }
 
-void DatabaseCatalog::checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-    const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const
+void DatabaseCatalog::checkDatabasesCanBeRenamedWithNoCyclicDependencies(const DatabaseRenames & renames)
+{
+    std::lock_guard lock{databases_mutex};
+    checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(renames);
+}
+
+void DatabaseCatalog::checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(const DatabaseRenames & renames) const
 {
     auto check = [&](const TablesDependencyGraph & dependencies)
     {
         TablesDependencyGraph after_rename = dependencies;
-        for (const auto & table_name : tables_in_database)
-        {
-            auto old_dependencies = after_rename.removeDependencies(StorageID{old_database_name, table_name}, /* remove_isolated_tables= */ true);
-            after_rename.addDependencies(StorageID{new_database_name, table_name}, old_dependencies);
-        }
+        renameDatabasesInGraph(after_rename, renames);
 
         if (after_rename.hasCyclicDependencies())
             throw Exception(
                 ErrorCodes::INFINITE_LOOP,
                 "Cannot rename database {} to {}, because it will lead to cyclic dependencies: {}",
-                backQuoteIfNeed(old_database_name),
-                backQuoteIfNeed(new_database_name),
+                backQuoteIfNeed(renames.front().old_name),
+                backQuoteIfNeed(renames.front().new_name),
                 after_rename.describeCyclicDependencies());
     };
 
@@ -2672,7 +2810,8 @@ void DDLGuard::releaseTableLock() noexcept
 
     table_lock_removed = true;
     guards_lock.lock();
-    UInt32 counter = --it->second.counter;
+    --it->second.counter;
+    UInt32 counter = it->second.counter;
     if (table_lock.owns_lock())
         table_lock.unlock();
     if (counter == 0)

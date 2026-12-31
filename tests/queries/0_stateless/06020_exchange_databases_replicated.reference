@@ -1,0 +1,22 @@
+-- before
+a	db_a
+a	['only_a','t']
+b	db_b
+b	['t']
+-- exchanged
+t	b	a
+db_a	created_in_a	0
+db_a	t	1
+db_b	renamed_in_b	0
+db_b	t	0
+a	db_b
+a	['renamed_in_b','t']
+b	db_a
+b	['created_in_a','t']
+-- refused
+-- reattached
+t	b	a
+a	db_b
+a	['renamed_in_b','t']
+b	db_a
+b	['created_after_attach','created_in_a','t']

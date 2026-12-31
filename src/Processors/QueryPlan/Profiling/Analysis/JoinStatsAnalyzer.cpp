@@ -6,7 +6,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Core/Joins.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
@@ -21,27 +21,6 @@ namespace DB
 
 namespace
 {
-
-void swapReportSides(StepAnalysisReport & report)
-{
-    for (auto & group : report)
-    {
-        if (group.key == MetricGroupKey::Left)
-            group.key = MetricGroupKey::Right;
-        else if (group.key == MetricGroupKey::Right)
-            group.key = MetricGroupKey::Left;
-        else if (group.key == MetricGroupKey::Spill)
-        {
-            for (auto & metric : group.metrics)
-            {
-                if (metric.key == MetricKey::LeftSpilled)
-                    metric.key = MetricKey::RightSpilled;
-                else if (metric.key == MetricKey::RightSpilled)
-                    metric.key = MetricKey::LeftSpilled;
-            }
-        }
-    }
-}
 
 struct JoinSideRows
 {
@@ -303,16 +282,9 @@ AnalyzedStepData analyzeJoinStep(const StepStatsContext & context, StepAnalysisR
     if (!join_inputs.join)
         return buildAnalyzedStepData(context, std::move(report));
 
-    /// Only JoinStep can swap its inputs; a filled join always keeps the storage on the right.
-    const bool swapped = join_inputs.swapped;
-    const auto & table_join = join_inputs.join->getTableJoin();
+    const auto & join_spec = join_inputs.join->getJoinSpec();
 
-    const JoinKind logical_kind = swapped ? reverseJoinKind(table_join.kind()) : table_join.kind();
-
-    if (swapped)
-        swapReportSides(report);
-
-    const auto matched_output_rows = enrichJoinSides(report, context.io.output_rows, logical_kind, table_join.strictness());
+    const auto matched_output_rows = enrichJoinSides(report, context.io.output_rows, join_spec.kind, join_spec.strictness);
 
     appendSortShare(report, context, MetricGroupKey::Build, JoinStep::JoinStage::Build);
     appendSortShare(report, context, MetricGroupKey::Probe, JoinStep::JoinStage::Probe);

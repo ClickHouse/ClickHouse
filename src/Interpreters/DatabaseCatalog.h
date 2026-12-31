@@ -8,6 +8,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/escapeForFileName.h>
 
@@ -144,6 +145,9 @@ public:
     DDLGuardPtr getDDLGuardForStorage(const StoragePtr & storage, const Poco::Timespan & timeout);
     /// Get an object that protects the database from concurrent DDL queries all tables in the database
     std::unique_lock<SharedMutex> getExclusiveDDLGuardForDatabase(const String & database);
+    /// The same for two databases. Does not hold the lock of one database while it waits for the other.
+    std::pair<std::unique_lock<SharedMutex>, std::unique_lock<SharedMutex>> getExclusiveDDLGuardsForDatabases(
+        const String & first_database, const String & second_database) TSA_NO_THREAD_SAFETY_ANALYSIS;
 
     /// We need special synchronization between DROP/DETACH DATABASE and SYSTEM RESTART REPLICA
     /// because IStorage::flushAndPrepareForShutdown cannot be protected by DDLGuard (and a race with IStorage::startup is possible)
@@ -167,6 +171,20 @@ public:
     DatabasePtr detachDatabase(ContextPtr local_context, const String & database_name, bool drop = false, bool check_empty = true);
     void updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database);
 
+    /// A database getting a new name, with the tables that are re-keyed under it.
+    struct DatabaseRename
+    {
+        String old_name;
+        String new_name;
+        Strings tables;
+    };
+    using DatabaseRenames = std::vector<DatabaseRename>;
+
+    /// Renames the databases in one step. A new name may be the old name of another database of the list.
+    /// The sources of materialized views keep their names if `keep_source_view_dependencies`, as in `EXCHANGE TABLES`.
+    /// `check_cyclic_dependencies` is false if the rename is already committed elsewhere and must not be refused.
+    void renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies, bool check_cyclic_dependencies = true);
+
     /// database_name must be not empty
     DatabasePtr getDatabase(std::string_view database_name) const;
     DatabasePtr tryGetDatabase(std::string_view database_name) const;
@@ -186,6 +204,12 @@ public:
 
     /// Same as getDatabase(const String & database_name), but if database_name is empty, current database of local_context is used
     DatabasePtr getDatabase(const String & database_name, ContextPtr local_context) const;
+
+    /// Real names of the databases whose name is equal to `database_name` ignoring ASCII case.
+    VectorWithMemoryTracking<String> getDatabaseNamesCaseInsensitive(const String & database_name) const;
+
+    /// The name as written if the table exists or the database lists tables remotely, else the table names equal ignoring ASCII case.
+    VectorWithMemoryTracking<String> getTableNamesCaseInsensitive(const String & database_name, const String & table_name, ContextPtr local_context) const;
 
     /// For all of the following methods database_name in table_id must be not empty (even for temporary tables).
     void assertTableDoesntExist(const StorageID & table_id, ContextPtr context) const;
@@ -252,8 +276,8 @@ public:
     String getPathForDroppedMetadata(const StorageID & table_id) const;
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
-        StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
-    void undropTable(StorageID table_id, std::function<void()> throw_if_cancelled = {});
+        const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
+    void undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled = {});
 
     void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
 
@@ -279,6 +303,7 @@ public:
     void checkTableCanBeRenamedWithNoCyclicDependencies(const StorageID & from_table_id, const StorageID & to_table_id);
     void checkTablesCanBeExchangedWithNoCyclicDependencies(const StorageID & table_id_1, const StorageID & table_id_2);
     void checkDatabaseCanBeRenamedWithNoCyclicDependencies(const String & old_database_name, const String & new_database_name, const Strings & tables_in_database);
+    void checkDatabasesCanBeRenamedWithNoCyclicDependencies(const DatabaseRenames & renames);
 
     struct TableMarkedAsDropped
     {
@@ -287,6 +312,12 @@ public:
         DiskPtr db_disk;
         String metadata_path;
         time_t drop_time{};
+        /// Set when the storage object could not be materialized but the metadata
+        /// signals that table data lives on shared object storage (for example,
+        /// `MergeTree` with `leader_election = 1`). In that case `dropTableFinally`
+        /// must fail close: it must not run `removeRecursive` against disks because
+        /// the data is shared with another node that still owns the lease.
+        bool skip_disk_cleanup = false;
     };
     using TablesMarkedAsDropped = std::list<TableMarkedAsDropped>;
 
@@ -318,8 +349,7 @@ private:
     /// Attaches even during shutdown, so `detachDatabase` can put back a database it failed to detach.
     void attachDatabaseUnlocked(const String & database_name, const DatabasePtr & database) TSA_REQUIRES(databases_mutex);
     void assertDatabaseDoesntExistUnlocked(const String & database_name) const TSA_REQUIRES(databases_mutex);
-    void checkDatabaseCanBeRenamedWithNoCyclicDependenciesUnlocked(
-        const String & old_database_name, const String & new_database_name, const Strings & tables_in_database) const TSA_REQUIRES(databases_mutex);
+    void checkDatabasesCanBeRenamedWithNoCyclicDependenciesUnlocked(const DatabaseRenames & renames) const TSA_REQUIRES(databases_mutex);
 
     /// Waits on the table lock at most `table_lock_timeout`, single attempt on the database lock.
     /// Always returns a guard, check `ownsTableLock` for the outcome.

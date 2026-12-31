@@ -3,10 +3,24 @@
 #include <base/PackedStringRef.h>
 #include <base/types.h>
 
+/// The byte of null flags that follows the fixed-width values of a key with a nullable column (see
+/// `KeysAndPackedString`).
+constexpr size_t keys_and_packed_string_null_flags_bytes = 1;
+
+/// The most columns, the `String` column included, of a key with a nullable column: one null flag each.
+constexpr size_t keys_and_packed_string_max_keys_with_null_flags = 8;
+
 /// The key of a `GROUP BY` over fixed-width columns and one `String` column (the `keys32_packed_string`,
 /// `keys64_packed_string` and `keys128_packed_string` aggregation methods): the fixed-width values packed
 /// into `Keys` (`UInt32`, `UInt64` or `UInt128`, laid out as in the `keys32`, `keys64` and `keys128` methods)
 /// and the string as a packed reference.
+///
+/// When a column is nullable, `keys` holds a byte of null flags right after the values: bit `i` for the
+/// `i`-th value, and the next bit for the string. A NULL packs as zero bytes or an empty string, with its
+/// flag set. The bytes after the values of a key without nullable columns are zero, so it is the same key
+/// with every flag clear. The flags follow the values, while the null bitmap of `nullable_keys128` leads them,
+/// so the values keep the offsets that they have without nullable columns, each aligned to its size as
+/// `packFixedBatch` needs, and a staged record of the adaptive aggregator keeps a prefix of `keys`.
 ///
 /// The key stores a 32-bit hash that covers the whole key, the fixed-width part included, so it is the hash
 /// of the key (`getHash`, see `HashMethodKeysAndPackedString`). The `PackedStringRef` of the `UInt64` and
