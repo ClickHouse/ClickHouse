@@ -4648,8 +4648,7 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
                     table_expressions_outer_scope_columns[i],
                     planner_context));
 
-                /// A query that another server runs up to an intermediate stage keeps the constants of ALIAS columns:
-                /// its header is computed on the initiator and must have the same columns.
+                /// The header of an intermediate stage is computed on the initiator, with the constants of ALIAS columns.
                 /// A SEMI join returns no rows without a match.
                 if (select_query_options.to_stage == QueryProcessingStage::Complete && join_node.getStrictness() != JoinStrictness::Semi)
                 {

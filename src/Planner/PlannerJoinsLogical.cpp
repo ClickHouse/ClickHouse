@@ -298,9 +298,8 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             return component;
         };
 
-        /// A constant ALIAS key is a constant in the condition, but the join returns the column, which it may fill.
-        /// The constant gets a name of its own, because both can be in one header and their types may differ.
         VectorWithMemoryTracking<JoinActionRef> outputs;
+        /// An ALIAS column and its constant can be in one header with different types, so their names must differ.
         auto rename_constant = [](auto & dag, const auto & nodes)
         {
             const auto * constant = nodes.at(0);

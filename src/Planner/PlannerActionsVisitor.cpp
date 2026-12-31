@@ -1092,7 +1092,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         /// source columns from constant expression are removed, so that the attempt to recalculate it fails.
         /// The constant is named after the column, so, as any other column, it is named differently
         /// in lambda scopes if a lambda argument shadows it.
-        /// A row that an outer join filled has the default value or NULL, not the constant, so read it from the join.
+        /// In a row that an outer join filled, the column has the default value or NULL, not the constant.
         if (expression->getNodeType() == QueryTreeNodeType::CONSTANT
             && !(is_padded_by_outer_join && use_column_identifier_as_action_node_name))
             return visitConstant(expression, column_node_name,
