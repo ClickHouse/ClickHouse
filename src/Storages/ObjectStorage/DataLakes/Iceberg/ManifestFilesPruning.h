@@ -89,8 +89,7 @@ private:
     const DB::KeyDescription * partition_key = nullptr;
     std::optional<DB::KeyCondition> partition_key_condition;
     std::vector<Int32TruncateWraparound> int32_truncate_wraparounds;
-    /// Partition tuple positions whose source field cannot hold NULL. A NULL there comes from a NULL struct, whose
-    /// fields are read as defaults.
+    /// A NULL at these positions of the partition tuple comes from a NULL struct, whose fields are read as defaults.
     std::vector<size_t> non_nullable_partition_positions;
     /// The same key over Nullable inputs, for a partition tuple that holds NULL.
     std::optional<DB::KeyDescription> nullable_partition_key;
@@ -103,7 +102,6 @@ private:
     std::unordered_map<Int32, DB::DataTypePtr> min_max_column_types;
     /// Field ids whose manifest bounds, null counts and partition values may not describe the values a read returns.
     std::unordered_set<Int32> columns_with_unreliable_statistics;
-    /// Field ids of the filter that are inside a struct.
     std::unordered_set<Int32> columns_in_struct;
 
 public:

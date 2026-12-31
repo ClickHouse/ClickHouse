@@ -215,8 +215,7 @@ bool ManifestListPruner::canBePruned(Int32 partition_spec_id, const PartitionFie
 
         const auto & summary = partition_summaries[i];
         auto bounds = boundsOfPartitionFieldSummary(summary, partition_key.data_types.at(i), partition_spec_id, i);
-        /// The NULL may be a NULL struct, whose required fields are read as defaults, and the manifest list does not
-        /// tell the schema of the files.
+        /// The NULL may be a NULL struct, whose required fields are read as defaults. The manifest list has no schema of the files.
         if (!bounds || (summary.contains_null && condition_it->second.fields_in_struct[i]))
             hyperrectangle.push_back(Range::createWholeUniverse());
         else if (summary.contains_null)

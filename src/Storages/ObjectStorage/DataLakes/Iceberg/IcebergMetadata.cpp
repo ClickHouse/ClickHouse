@@ -267,8 +267,7 @@ VectorWithMemoryTracking<Int32> getSourceIdsOfTruncateOverLong(const Poco::JSON:
     return result;
 }
 
-/// Source ids of the default sort order's fields that are required inside an optional struct. Where the struct is NULL, a read
-/// gives such a field its default, but the file has the row where the NULLs are.
+/// Where an optional struct is NULL, its required fields are read as defaults, but a sorted file has the row where the NULLs are.
 VectorWithMemoryTracking<Int32> getSourceIdsRequiredInOptionalStruct(
     const Poco::JSON::Object::Ptr & metadata_object, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
 {
@@ -1862,7 +1861,6 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
     const auto & schema_processor = *persistent_components.schema_processor;
-    /// The schemas whose order is checked, with the sort fields that need a value in every row of a file.
     UnorderedMapWithMemoryTracking<Int32, VectorWithMemoryTracking<Int32>> ordered_schemas;
     /// Iceberg truncates an `int` in 32 bits, so a file written before its column was promoted to `long` is in another order.
     /// Its bounds keep the width of the type it was written with: 8 bytes for a `long`, 4 for an `int`.
