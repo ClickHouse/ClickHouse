@@ -9,6 +9,11 @@ omit_metric_name = false	[{'__name__':'m','a':'1','b':'2'},{'__name__':'m','b':'
 1	[{'__name__':'m','a':'1','b':'2'},{'__name__':'m','b':'4'}]
 2	[{'a':'1','b':'2'},{'b':'4'}]
 3	[{'a':'1','b':'2'},{'b':'4'}]
+-- the name of `e` is used, the name of `p` is not used
+e > 7 and e / p < 5 and p	[({'__name__':'e','d':'1'},40),({'__name__':'e','d':'2'},75)]
+without the name:	1	all the tags:	1	removes tags:	1
+e < p or (p * on (d) group_left (__name__) (p < on (d) group_right () e))	[({'__name__':'e','d':'1'},40),({'__name__':'e','d':'2'},2916)]
+without the name:	1	all the tags:	1	removes tags:	1
 -- only one of the two sets of tags is registered
 -- wrong arguments
 -- PromQL queries to tables of other versions and with other types of identifiers

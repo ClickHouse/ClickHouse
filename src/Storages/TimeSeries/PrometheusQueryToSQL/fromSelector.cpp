@@ -9,9 +9,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/findMetricsWithUsedName.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-
-#include <algorithm>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -42,15 +41,14 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
-        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
-        const bool single_metric_name = std::ranges::any_of(
-            instant_selector_node->matchers,
-            [](const PrometheusQueryTree::Matcher & matcher)
-            {
-                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
-                    && !matcher.label_value.empty();
-            });
-        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
+        /// Series of several metrics can become equal without the name, and that must stay an error, so only the name of
+        /// a single metric can be left out.
+        const String metric_name = getExactMetricName(instant_selector_node);
+        const bool omit_metric_name = !metric_name.empty() && !context.metrics_with_used_name.contains(metric_name);
+        if (omit_metric_name)
+            res.metric_name_count = MetricNameCount::ZERO;
+        else
+            res.metric_name_count = metric_name.empty() ? MetricNameCount::UNKNOWN : MetricNameCount::ONE;
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
@@ -59,6 +57,8 @@ namespace
         /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
         ///                         return_columns = 'id_timestamp_value', store_tags_in_context = true)
+        /// If the metric name is left out, it's `timeSeriesIdToGroupWithoutMetricName(id)` and one more argument
+        /// `omit_metric_name = true`.
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'id_samples' too: the table function doesn't read its histograms. For a
@@ -66,7 +66,9 @@ namespace
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
+        builder.select_list.push_back(makeASTFunction(
+            omit_metric_name ? "timeSeriesIdToGroupWithoutMetricName" : "timeSeriesIdToGroup",
+            make_intrusive<ASTIdentifier>(ColumnNames::ID)));
         builder.select_list.back()->setAlias(ColumnNames::Group);
 
         /// The samples keep the types they have in the table (see StoreMethod).
@@ -95,8 +97,8 @@ namespace
         }
 
         /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
-        /// of the table itself, rounding them towards the inside of the range. The query reads the tags of the time series with
-        /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`).
+        /// of the table itself, rounding them towards the inside of the range. The query reads the groups of the time series with
+        /// the function above, so the selector registers their tags (`store_tags_in_context = true`).
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
@@ -109,6 +111,10 @@ namespace
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "id_samples" : "id_timestamp_value"})),
             makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
+
+        if (omit_metric_name)
+            builder.from_table_function->as<ASTFunction &>().arguments->children.push_back(
+                makeASTFunction("equals", make_intrusive<ASTIdentifier>("omit_metric_name"), make_intrusive<ASTLiteral>(Field{true})));
 
         res.select_query = builder.getSelectQuery();
         return res;

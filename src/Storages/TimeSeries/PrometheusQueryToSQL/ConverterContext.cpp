@@ -5,6 +5,7 @@
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/findMetricsWithUsedName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
 
 
@@ -36,6 +37,7 @@ ConverterContext::ConverterContext(std::shared_ptr<const PrometheusQueryTree> pr
     , result_timestamp_scale(settings_.time_scale)
     , result_type(getResultType(*promql_tree_, settings_))
     , node_range_getter(promql_tree_, settings_)
+    , metrics_with_used_name(findMetricsWithUsedName(*promql_tree_))
     , result_value_type(tryGetColumnType(result_columns_description, ColumnNames::Value))
     , result_histogram_type(tryGetColumnType(result_columns_description, ColumnNames::Histogram))
     , result_histograms_type(tryGetColumnType(result_columns_description, ColumnNames::Histograms))

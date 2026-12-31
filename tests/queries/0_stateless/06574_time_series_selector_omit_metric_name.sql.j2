@@ -12,7 +12,13 @@ CREATE TABLE ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'a': 'a_column'}
 INSERT INTO ts (metric_name, tags, samples) VALUES
     ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 1.)]),
     ('m', {'b': '4'}, [(toDateTime64(100, 3), 2.)]),
-    ('n', {}, [(toDateTime64(100, 3), 3.)]);
+    ('n', {}, [(toDateTime64(100, 3), 3.)]),
+    ('e', {'d': '1'}, [(toDateTime64(130, 3), 40.)]),
+    ('e', {'d': '2'}, [(toDateTime64(130, 3), 75.)]),
+    ('e', {'d': '3'}, [(toDateTime64(130, 3), 10.)]),
+    ('p', {'d': '1'}, [(toDateTime64(130, 3), 41.)]),
+    ('p', {'d': '2'}, [(toDateTime64(130, 3), 54.)]),
+    ('p', {'d': '4'}, [(toDateTime64(130, 3), 52.)]);
 
 SELECT '-- the registered tags';
 {% for return_columns in ['id_samples', 'id_timestamp_value', 'id_tags'] -%}
@@ -38,6 +44,18 @@ SELECT source, arraySort(groupArray(tags)) FROM
 )
 GROUP BY source ORDER BY source;
 
+SELECT '-- the name of `e` is used, the name of `p` is not used';
+{% for query in [
+    'e > 7 and e / p < 5 and p',
+    'e < p or (p * on (d) group_left (__name__) (p < on (d) group_right () e))'
+] -%}
+SELECT $${{ query }}$$, groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts, $${{ query }}$$, time = 130) ORDER BY ALL);
+SELECT
+    'without the name:', max(explain ILIKE '%timeSeriesIdToGroupWithoutMetricName(%'),
+    'all the tags:', max(explain ILIKE '%timeSeriesIdToGroup(%'),
+    'removes tags:', max(match(explain, 'timeSeriesRemove(All)?Tag'))
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, $${{ query }}$$, time = 130));
+{% endfor %}
 SELECT '-- only one of the two sets of tags is registered';
 SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(ts, 'm', return_columns = 'id_samples', store_tags_in_context = true, omit_metric_name = true); -- { serverError BAD_ARGUMENTS }
 SELECT timeSeriesIdToGroupWithoutMetricName(id) FROM timeSeriesSelector(ts, 'm', return_columns = 'id_samples', store_tags_in_context = true); -- { serverError BAD_ARGUMENTS }

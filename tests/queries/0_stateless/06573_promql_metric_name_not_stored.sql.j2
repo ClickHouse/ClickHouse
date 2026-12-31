@@ -1,0 +1,46 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- The selectors of a metric don't store the tag `__name__` if no part of the query uses the name of this metric.
+
+SET enable_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0;
+
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('e', {'d': '1'}, [(toDateTime64(100, 3), 5.), (toDateTime64(110, 3), 10.), (toDateTime64(120, 3), 20.), (toDateTime64(130, 3), 40.)]),
+    ('e', {'d': '2'}, [(toDateTime64(100, 3), 5.), (toDateTime64(110, 3), 15.), (toDateTime64(120, 3), 35.), (toDateTime64(130, 3), 75.)]),
+    ('e', {'d': '3'}, [(toDateTime64(100, 3), 0.), (toDateTime64(110, 3), 5.), (toDateTime64(120, 3), 5.), (toDateTime64(130, 3), 10.)]),
+    ('p', {'d': '1'}, [(toDateTime64(100, 3), 1.), (toDateTime64(110, 3), 11.), (toDateTime64(120, 3), 21.), (toDateTime64(130, 3), 41.)]),
+    ('p', {'d': '2'}, [(toDateTime64(100, 3), 4.), (toDateTime64(110, 3), 14.), (toDateTime64(120, 3), 34.), (toDateTime64(130, 3), 54.)]),
+    ('p', {'d': '4'}, [(toDateTime64(100, 3), 2.), (toDateTime64(110, 3), 12.), (toDateTime64(120, 3), 32.), (toDateTime64(130, 3), 52.)]),
+    ('h', {'d': '1', 'le': '1'}, [(toDateTime64(130, 3), 5.)]),
+    ('h', {'d': '1', 'le': '+Inf'}, [(toDateTime64(130, 3), 10.)]);
+
+{% macro result_and_plan(query) -%}
+SELECT $${{ query }}$$, groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts, $${{ query }}$$, time = 130) ORDER BY ALL);
+SELECT
+    'without the name:', max(explain ILIKE '%timeSeriesIdToGroupWithoutMetricName(%'),
+    'all the tags:', max(explain ILIKE '%timeSeriesIdToGroup(%'),
+    'removes tags:', max(match(explain, 'timeSeriesRemove(All)?Tag'))
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts, $${{ query }}$$, time = 130));
+{%- endmacro -%}
+
+SELECT '-- the metric name is not used';
+{% for query in [
+    'rate(e[20s]) / rate(p[20s])',
+    'abs(e) + hour(e) + clamp_max(e, 12) + round(e, 20)',
+    'predict_linear(e[20s], 10) + quantile_over_time(0.5, e[20s]) + integral(e[20s]) + double_exponential_smoothing(e[20s], 0.5, 0.5)',
+    'max_over_time(e[20s:10s]) - e offset 10s + (e == bool p)',
+    'sum by (d) (topk(5, label_replace(sort(last_over_time(e[20s:10s])), "x", "$1", "d", "(.*)")) > 7)',
+    '-e + timestamp(e) + timestamp(-p)',
+    'histogram_quantile(0.25, h) or (e < ignoring (__name__) (p * ignoring (__name__) e))',
+    'vector(scalar(h{le="1"})) or count_values("v", e) unless absent(p) unless absent_over_time(p[20s])',
+    'sum by (d) (p > e) or (e > on (d) p)'
+] -%}
+{{ result_and_plan(query) }}
+{% endfor %}
+
+DROP TABLE ts;
