@@ -2990,10 +2990,14 @@ bool HashJoin::repeatedRoundDue() const
     /// The waiting blocks take half of the memory that the query had for them, or a `GraceHashJoin` bucket would split at
     /// `max_bytes_in_join`. Even a few repeated keys can free a block. The margin covers the error of the key estimate.
     const size_t split_bytes = parameters->settings.legacy_join_size_limits_trigger_spilling ? parameters->getSizeLimits().max_bytes : 0;
-    if (waiting_bytes >= getQueryRoom() || (split_bytes && getByteCountEstimate() >= split_bytes))
+    const size_t room = getQueryRoom();
+    if (waiting_bytes >= room || (split_bytes && getByteCountEstimate() >= split_bytes))
         return rows > keys + keys / 16;
     if (rows < 4 * keys)
         return false;
+    /// A round frees most of these blocks. Leave the memory to the next block, which can be much larger than the ones so far.
+    if (waiting_bytes >= room / 8)
+        return true;
     /// A `GraceHashJoin` bucket takes blocks past the spill threshold when no split can help, and right after a split. Then run
     /// the round as soon as the waiting blocks are half of the join.
     if (data->budget->exhausted() && waiting_bytes >= data->budget->getUsed() / 2)

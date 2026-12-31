@@ -32,6 +32,13 @@ SELECT 'few repeated keys', count(), sum(length(r.v)) FROM (SELECT 0 AS k) AS l 
 ) AS r ON l.k = r.k
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_block_size = 1000;
 
+-- Four blocks of 20 MB, then two of 140 MB. A large block fits only if a round has freed the blocks before it.
+SELECT 'growing blocks', count(), sum(r.v) FROM (SELECT repeat('x', 4000) AS k) AS l ANY LEFT JOIN
+(
+    SELECT repeat('x', 4000) AS k, 1 AS v FROM (SELECT arrayJoin(range(if(number < 4, 5000, 35000))) FROM numbers(6))
+) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_block_size = 1;
+
 -- `max_bytes_in_join` makes the join split its buckets. The files of too many buckets take more than the memory limit.
 SELECT 'size limit that spills', count(), sum(l.k) FROM (SELECT number AS k FROM numbers(10)) AS l LEFT SEMI JOIN
 (
