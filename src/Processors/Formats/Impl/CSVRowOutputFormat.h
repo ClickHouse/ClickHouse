@@ -1,6 +1,8 @@
 #pragma once
 
+#include <span>
 #include <Processors/Formats/IRowOutputFormat.h>
+#include <Processors/Formats/Impl/TextOutputColumn.h>
 #include <Formats/FormatSettings.h>
 
 
@@ -27,6 +29,11 @@ public:
     bool supportsSpecialSerializationKinds() const override { return format_settings.allow_special_serialization_kinds; }
 
 private:
+    void consume(Chunk chunk) override;
+    template <bool with_number_columns>
+    void writeRows(size_t num_rows);
+
+    void write(const Columns & columns, size_t row_num) override;
     void writeField(const IColumn & column, const ISerialization & serialization, size_t row_num) override;
     void writeFieldDelimiter() override;
     void writeRowEndDelimiter() override;
@@ -38,12 +45,13 @@ private:
     void writeBeforeExtremes() override;
 
     void writePrefix() override;
-    void writeLine(const std::vector<String> & values);
+    void writeLine(std::span<const String> values);
 
     bool with_names;
     bool with_types;
     const FormatSettings format_settings;
     DataTypes data_types;
+    VectorWithMemoryTracking<TextOutputColumn> chunk_columns;
 };
 
 }

@@ -14,6 +14,7 @@
 #include <IO/WriteBufferFromVector.h>
 
 #include <pcg_random.hpp>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -24,8 +25,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -184,6 +183,7 @@ namespace
             writeChar(')', buf);
     }
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void writeEnumValues(const String & column_name, pcg64 & rng, WriteBuffer & buf, ssize_t max_value)
     {
         /// Don't generate big enums, because it will lead to really big result
@@ -369,31 +369,6 @@ FunctionPtr FunctionGenerateRandomStructure::create(DB::ContextPtr context)
     return std::make_shared<FunctionGenerateRandomStructure>(context->getSettingsRef()[Setting::allow_suspicious_low_cardinality_types].value);
 }
 
-DataTypePtr FunctionGenerateRandomStructure::getReturnTypeImpl(const DataTypes & arguments) const
-{
-    if (arguments.size() > 2)
-        throw Exception(
-            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-            "Number of arguments for function {} doesn't match: passed {}, expected from 0 to 2",
-            getName(), arguments.size());
-
-
-    for (size_t i = 0; i != arguments.size(); ++i)
-    {
-        if (!isUInt(arguments[i]) && !arguments[i]->onlyNull())
-        {
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Illegal type {} of the {} argument of function {}, expected unsigned integer or Null",
-                arguments[i]->getName(),
-                i + 1,
-                getName());
-        }
-    }
-
-    return std::make_shared<DataTypeString>();
-}
-
 ColumnPtr FunctionGenerateRandomStructure::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
 {
     size_t seed = randomSeed();
@@ -401,7 +376,7 @@ ColumnPtr FunctionGenerateRandomStructure::executeImpl(const ColumnsWithTypeAndN
 
     if (!arguments.empty() && !arguments[0].column->onlyNull())
     {
-        number_of_columns = arguments[0].column->getUInt(0);
+        number_of_columns = clampUnsignedIntegerColumnToUInt64(arguments[0].column)->getUInt(0);
         if (number_of_columns > MAX_NUMBER_OF_COLUMNS)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,

@@ -20,7 +20,7 @@ SharedHeader makeHeader(const Names & names)
     Block header;
     for (const auto & name : names)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = DB::make_intrusive<DataTypeUInt64>();
         header.insert({type->createColumn(), type, name});
     }
     return std::make_shared<const Block>(std::move(header));
@@ -35,7 +35,7 @@ struct Chain
 
     void addSource(const Names & names)
     {
-        nodes.emplace_back().step = std::make_unique<ReadNothingStep>(makeHeader(names));
+        nodes.emplace_back().step = ReadNothingStep::create(makeHeader(names));
     }
 
     /// An expression that outputs the columns `outputs` of the step below. Every column below is an input of its DAG,

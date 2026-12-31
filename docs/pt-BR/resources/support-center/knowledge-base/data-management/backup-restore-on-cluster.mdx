@@ -1,0 +1,99 @@
+---
+title: 'Como usar ON CLUSTER com BACKUP e RESTORE'
+sidebarTitle: 'BACKUP e RESTORE ON CLUSTER'
+slug: /resources/support-center/knowledge-base/data-management/backup-restore-on-cluster
+description: 'O que BACKUP e RESTORE fazem com ON CLUSTER em um cluster autogerenciado, por que todos os hosts precisam do mesmo destino do backup e como as tabelas replicadas e não replicadas são restauradas.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Deployments and Scaling', 'Errors and Exceptions']
+keywords: ['BACKUP', 'RESTORE', 'ON CLUSTER', 'ReplicatedMergeTree', 'backup destination', 'archive']
+---
+
+Em um cluster autogerenciado, `BACKUP ... ON CLUSTER` faz com que cada host do cluster grave suas tabelas em um único backup, e `RESTORE ... ON CLUSTER` recria as tabelas em cada host. Há duas regras: o destino deve ser um armazenamento compartilhado por todos os hosts e não pode ser um arquivo compactado.
+
+```sql
+BACKUP TABLE db.events ON CLUSTER 'my_cluster'
+TO Disk('backups', 'events_2026_12_01');
+
+RESTORE TABLE db.events AS db.events_restored ON CLUSTER 'my_cluster'
+FROM Disk('backups', 'events_2026_12_01');
+```
+
+<Note>
+  Este artigo trata do ClickHouse autogerenciado. No ClickHouse Cloud, os backups são feitos pelo próprio serviço. Consulte [Backups](/pt-BR/products/cloud/features/backups/overview).
+</Note>
+
+## O que o ON CLUSTER faz {#what-on-cluster-does}
+
+O host que recebe a instrução a repassa aos demais hosts do cluster como uma [consulta DDL distribuída](/pt-BR/reference/statements/distributed-ddl). Os hosts coordenam o trabalho por meio do ClickHouse Keeper, no caminho definido por `zookeeper_path` nas configurações do servidor [`backups`](/pt-BR/reference/settings/server-settings/settings/backups#backups), e todos gravam no mesmo destino:
+
+* Para tabelas replicadas (a família `ReplicatedMergeTree`), as réplicas definem entre si qual delas armazena cada parte de dados, e um arquivo presente em várias réplicas é armazenado uma única vez. O backup também inclui as partes que ainda não haviam chegado a todas as réplicas.
+* Para tabelas não replicadas (`MergeTree`), cada host armazena seus próprios dados separadamente, sob seu número de shard e número de réplica no cluster (`shard_num` e `replica_num` em [`system.clusters`](/pt-BR/reference/system-tables/clusters)).
+* Uma tabela especificada em `BACKUP TABLE` deve existir em todos os hosts do cluster. Caso contrário, a instrução falha com o erro do host em que ela não existe.
+
+Sem `ON CLUSTER`, o `BACKUP` armazena apenas o que existe no host que executa a instrução. Para uma tabela replicada em um cluster com um único shard, isso corresponde a uma cópia completa, desde que a réplica esteja sincronizada. Em um cluster com vários shards, ou para tabelas não replicadas, o backup contém apenas os dados daquele host.
+
+## O destino deve ser compartilhado por todos os hosts {#the-destination-must-be-shared-by-all-hosts}
+
+`Disk('backups', ...)` e `File(...)` são resolvidos por cada host de forma independente. Se apontarem para um diretório local, cada host acessará um lugar diferente. O host que recebeu a instrução cria um arquivo de bloqueio no destino, os outros hosts não o encontram e o backup falha:
+
+```text
+Lock file .lock suddenly disappeared while writing backup Disk('backups', 'events_2026_12_01'). (FAILED_TO_SYNC_BACKUP_OR_RESTORE)
+```
+
+Use como destino um armazenamento que seja o mesmo para todos os hosts:
+
+* armazenamento de objetos, com [`S3(...)`](/pt-BR/concepts/features/backup-restore/s3-endpoint), [`AzureBlobStorage(...)`](/pt-BR/concepts/features/backup-restore/azure-blob-storage) ou um [disco em armazenamento de objetos](/pt-BR/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk);
+* um sistema de arquivos compartilhado, montado no mesmo caminho em todos os hosts, com o mesmo disco e a mesma configuração de `backups` em cada um deles.
+
+## Arquivos compactados não são suportados {#archives-are-not-supported}
+
+Um destino com extensão de arquivo compactado, como `.zip` ou `.tar`, é rejeitado:
+
+```text
+Using archives with backups on clusters is disabled. (SUPPORT_IS_DISABLED)
+```
+
+Use um nome sem extensão. Assim, o backup é armazenado como um diretório de arquivos. A verificação é feita em cada host que participa de um `BACKUP ... ON CLUSTER` ou de um `RESTORE ... ON CLUSTER`. Um único host pode gravar e ler um arquivo compactado sem `ON CLUSTER`.
+
+## Restauração com ON CLUSTER {#restoring-with-on-cluster}
+
+`RESTORE ... ON CLUSTER` cria as tabelas em todos os hosts do cluster e, em seguida, restaura os dados:
+
+* **Tabelas replicadas.** Uma réplica anexa as partes do backup, e as demais réplicas as recebem por meio da replicação. Aguarde a conclusão da replicação antes de comparar os hosts, por exemplo, com `SYSTEM SYNC REPLICA ON CLUSTER 'my_cluster' db.events_restored`.
+* **Tabelas não replicadas.** Cada host restaura os dados armazenados para o seu próprio número de shard e de réplica. Um host cuja tabela estava vazia no momento do backup terá uma tabela vazia após a restauração. `ON CLUSTER` não copia as linhas de um host para os demais.
+
+## Restauração sem ON CLUSTER {#restoring-without-on-cluster}
+
+Sem `ON CLUSTER`, `RESTORE` cria e preenche a tabela apenas no host que executa a instrução:
+
+* **Uma tabela replicada cujo Caminho do Keeper contém `{uuid}`**, como é o caso do caminho padrão `/clickhouse/tables/{uuid}/{shard}`, recebe um novo UUID e, portanto, um novo caminho. O resultado é uma tabela independente com uma única réplica nesse host.
+
+* **Uma tabela replicada com um Caminho do Keeper fixo** é restaurada com o caminho da tabela original. Restaurá-la com outro nome em um host que ainda tenha a original falha com `REPLICA_ALREADY_EXISTS`. Se você removeu a tabela apenas neste host, a tabela restaurada se junta às réplicas restantes e recebe os dados delas por meio da replicação. Se elas tiverem algum dado, `RESTORE` falha com `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`). A tabela existe após esse erro, mas contém os dados atuais das outras réplicas, e não os dados do backup: linhas que foram excluídas ou alteradas após a criação do backup não são recuperadas. Se o que você deseja é uma nova réplica com os dados atuais, restaure apenas a definição, o que gera a mesma tabela sem o erro:
+
+  ```sql
+  RESTORE TABLE db.events FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS structure_only = true;
+  ```
+
+  Para obter as linhas do backup, crie uma tabela vazia que difira da original apenas no Caminho do Keeper (ou no motor: `MergeTree` em vez de `ReplicatedMergeTree`) e faça a restauração nela:
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_from_backup FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS allow_different_table_def = true;
+  ```
+
+  Não use `allow_non_empty_tables = true` na réplica recriada para isso. Essa configuração adiciona as partes do backup aos dados recebidos das outras réplicas, de modo que as linhas presentes em ambos ficam armazenadas em duplicidade.
+
+* **Uma tabela não replicada de um backup `ON CLUSTER`** é preenchida com os dados que foram armazenados para a primeira réplica do primeiro shard. Para usar os dados de outro host, especifique-o com as configurações `shard_num_in_backup` e `replica_num_in_backup` de `RESTORE`:
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_copy FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS replica_num_in_backup = 2;
+  ```
+
+## Páginas relacionadas {#related-pages}
+
+* [Backup e restauração no ClickHouse](/pt-BR/concepts/features/backup-restore/overview): sintaxe e configurações de ambas as instruções.
+* [`BACKUP` / `RESTORE` em disco](/pt-BR/concepts/features/backup-restore/local-disk): configuração de um disco de backup.
+* [`system.backups`](/pt-BR/reference/system-tables/backups): status e erro de uma operação.

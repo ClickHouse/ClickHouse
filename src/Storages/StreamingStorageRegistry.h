@@ -1,6 +1,6 @@
 #pragma once
 #include <Common/logger_useful.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <boost/noncopyable.hpp>
 #include <unordered_set>
 #include <mutex>
@@ -25,7 +25,7 @@ public:
 
     void unregisterTable(const StorageID & storage, bool if_exists = false);
 
-    void renameTable(const StorageID & from, const StorageID & to);
+    void renameTable(const StorageID & from, const StorageID & to, bool if_exists = false);
 
     void shutdown();
 

@@ -9,12 +9,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # formats cannot represent positions. The `compatibility` setting may pin an older default on an
 # existing table, but that must not make the index unwritable: inserts and merges keep working
 # and keep writing the format the index requires, and readers take the format version from the
-# on-disk header of each part.
+# on-disk header of each part. The codec is explicit: the pin would resolve the default codec to
+# `none`, and phrase search does not support posting lists written without a codec.
 
 data_path="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 $CLICKHOUSE_LOCAL --path "$data_path" -m -q "
-CREATE TABLE tab (id UInt32, str String, INDEX text_idx str TYPE text(tokenizer = 'splitByNonAlpha', support_phrase_search = 1))
+CREATE TABLE tab (id UInt32, str String, INDEX text_idx str TYPE text(tokenizer = 'splitByNonAlpha', support_phrase_search = 1, posting_list_codec = 'pfor'))
 ENGINE = MergeTree ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1;
 INSERT INTO tab SELECT number, 'foo bar' FROM numbers(512);
@@ -43,7 +44,9 @@ SELECT count() FROM tab WHERE hasPhrase(str, 'qux quux');
 
 echo '-- the part merged under the pin contains the positions substream'
 part_path=$($CLICKHOUSE_LOCAL --path "$data_path" -q "SELECT path FROM system.parts WHERE database = currentDatabase() AND table = 'tab' AND active")
-if [ -f "${part_path}skp_idx_text_idx.pos.idx" ]; then
+# The file name is hashed on case-insensitive file systems.
+hashed_name=$($CLICKHOUSE_LOCAL -q "SELECT lower(hex(reverse(sipHash128('skp_idx_text_idx.pos'))))")
+if [ -f "${part_path}skp_idx_text_idx.pos.idx" ] || [ -f "${part_path}${hashed_name}.idx" ]; then
     echo 'positions file exists'
 else
     echo "no positions file in $part_path:"

@@ -1,0 +1,4 @@
+GET /?query=SELECT%201&database=default HTTP/1.1
+Host: localhost:8123
+User-Agent: curl/8.5.0
+

@@ -3,7 +3,7 @@ name: cpu-profile
 description: Profile a ClickHouse query using the sampling query profiler and system.trace_log. Use when the user wants to find CPU hotspots, analyze where time is spent in a query, or investigate performance bottlenecks.
 argument-hint: [query_id or query text]
 disable-model-invocation: false
-allowed-tools: Task, Bash, Read, Grep, Glob, AskUserQuestion
+allowed-tools: Bash, Read, Grep, Glob, AskUserQuestion
 ---
 
 # CPU Profile Analysis Skill
@@ -71,9 +71,9 @@ Wait 2 seconds for `trace_log` to flush, then proceed to Step 3.
 
 ## Step 3 — Collect and analyze trace data
 
-Run these analyses in parallel using Task tool (3 tasks):
+Run these three queries in parallel (three Bash calls in one message):
 
-### Agent A — Top functions by CPU samples
+### Query A — Top functions by CPU samples
 
 ```sql
 SELECT
@@ -89,7 +89,7 @@ LIMIT 30
 SETTINGS allow_introspection_functions = 1
 ```
 
-### Agent B — Top stack traces (full call paths)
+### Query B — Top stack traces (full call paths)
 
 ```sql
 SELECT
@@ -107,7 +107,7 @@ LIMIT 15
 SETTINGS allow_introspection_functions = 1
 ```
 
-### Agent C — Export collapsed stacks for flamegraph
+### Query C — Export collapsed stacks for flamegraph
 
 ```sql
 SELECT

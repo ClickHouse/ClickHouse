@@ -22,7 +22,7 @@ ColumnWithTypeAndName makeConstantMapOfAggregateState(const DataTypePtr & state_
     Field state_field;
     state_column->get(0, state_field);
 
-    auto map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), state_type);
+    auto map_type = DB::make_intrusive<DataTypeMap>(DB::make_intrusive<DataTypeString>(), state_type);
     auto map_column = map_type->createColumn();
     map_column->insert(Map{Tuple{key, state_field}});
 

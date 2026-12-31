@@ -12,9 +12,12 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/ProfileEvents.h>
+#include <Common/SipHash.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/NestedUtils.h>
 #include <queue>
 #include <ranges>
 
@@ -58,6 +61,10 @@ static MutationCommand createCommandWithUpdatedColumns(
     res.max_parser_depth = command.max_parser_depth;
     res.max_parser_backtracks = command.max_parser_backtracks;
     res.ast_text = command.ast_text;
+    /// The rewritten command keeps the partition scope resolved on the original one, so that
+    /// `MutationsInterpreter` reads the resolved ids instead of the partition expression.
+    res.has_partition = command.has_partition;
+    res.partition_ids = command.partition_ids;
 
     auto handle = res.mutateAst();
     auto new_assignments = make_intrusive<ASTExpressionList>();
@@ -121,6 +128,8 @@ static MutationCommand createLightweightDeleteCommand(const MutationCommand & co
     /// patch-visibility window of the stage is unbounded above: a patch part created *after* this
     /// `DELETE` would be applied before its predicate is evaluated.
     mutation_command->mutation_version = command.mutation_version;
+    /// Same for the partition scope resolved on the original command.
+    mutation_command->partition_ids = command.partition_ids;
 
     return *mutation_command;
 }
@@ -128,13 +137,52 @@ static MutationCommand createLightweightDeleteCommand(const MutationCommand & co
 AlterConversions::AlterConversions(
     const MutationCommands & mutation_commands_,
     const PatchPartsForReader & patch_parts_,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    bool is_patch_part_)
+    : is_patch_part(is_patch_part_)
 {
     for (const auto & command : mutation_commands_)
         addMutationCommand(command, context);
 
     for (const auto & patch : patch_parts_)
         addPatchPart(patch);
+
+    if (!mutation_commands_.empty() || !patch_parts.empty())
+    {
+        SipHash hash;
+        hash.update(mutation_commands_.size());
+        for (const auto & command : mutation_commands_)
+        {
+            hash.update(command.type);
+            hash.update(command.mutation_version.has_value());
+            hash.update(command.mutation_version.value_or(0));
+            hash.update(command.ast_text.size());
+            hash.update(command.ast_text);
+        }
+
+        VectorWithMemoryTracking<const PatchPartInfoForReader *> sorted_patches;
+        sorted_patches.reserve(patch_parts.size());
+        for (const auto & patch : patch_parts)
+            sorted_patches.push_back(&patch);
+        std::ranges::sort(sorted_patches, {}, [](const auto * patch) -> const String & { return patch->part->getPartName(); });
+
+        hash.update(sorted_patches.size());
+        for (const auto * patch : sorted_patches)
+        {
+            const auto & name = patch->part->getPartName();
+            const auto patch_conversions = patch->part->getAlterConversions();
+            hash.update(name.size());
+            hash.update(name);
+            hash.update(patch->mode);
+            hash.update(patch->perform_alter_conversions);
+            hash.update(patch_conversions ? patch_conversions->getReadOverlayHash() : 0);
+        }
+
+        /// 0 means "no overlay".
+        read_overlay_hash = hash.get64();
+        if (read_overlay_hash == 0)
+            read_overlay_hash = 1;
+    }
 
     /// Do not throw if there are no mutations or patches.
     if (number_of_alter_mutations > 1)
@@ -208,6 +256,14 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
 
     if (command.type == RENAME_COLUMN)
     {
+        columns_touched_by_metadata_mutations.insert(command.column_name);
+        columns_touched_by_metadata_mutations.insert(command.rename_to);
+
+        /// A rename changes which column a name reads, so an index over that name is stale whatever its
+        /// granules were typed - the type record certifies the type, never the column identity.
+        value_updated_columns.insert(command.column_name);
+        value_updated_columns.insert(command.rename_to);
+
         /// Handle chained renames: if column A was renamed to B, and now B is renamed to C,
         /// update the existing entry to map A directly to C instead of having two separate entries.
         bool chained = false;
@@ -225,6 +281,14 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
     }
     else if (command.type == DROP_COLUMN)
     {
+        /// `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) is applied by the
+        /// mutation alone: the reader matches pending patch parts by the stored values, so they must stay
+        /// readable until the mutation applies the patches and removes the stored values.
+        if (command.clear && (command.column_name == BlockNumberColumn::name || command.column_name == BlockOffsetColumn::name))
+            return;
+
+        columns_touched_by_metadata_mutations.insert(command.column_name);
+
         /// Handle a drop after a rename: if column A was renamed to B and B is now dropped,
         /// record the drop under A, and erase the mapping of A to B.
         auto dropped_column_name = command.column_name;
@@ -235,6 +299,8 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
             rename_map.erase(it);
         }
 
+        /// The reader returns the replacement column's defaults instead of the stored values.
+        value_updated_columns.insert(dropped_column_name);
         dropped_columns.emplace(std::move(dropped_column_name));
     }
     else if (command.type == READ_COLUMN)
@@ -256,6 +322,7 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
                 "Function '{}' is non-deterministic", *result.nondeterministic_function_name);
 
         addUpdatedColumns(command, all_updated_columns);
+        addUpdatedColumns(command, value_updated_columns);
         mutation_commands.push_back(command);
     }
 }
@@ -277,6 +344,7 @@ void AlterConversions::addPatchPart(PatchPartInfoForReader patch_part)
             updated_column_name = patch_conversions->getColumnNewName(column.name);
 
         all_updated_columns.insert(updated_column_name);
+        value_updated_columns.insert(updated_column_name);
         columns_updated_in_patches.insert(updated_column_name);
     }
 
@@ -331,8 +399,23 @@ std::string AlterConversions::getColumnOldName(const std::string & new_name) con
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} was not renamed", new_name);
 }
 
+NameSet AlterConversions::getColumnsInvalidatingIndexes() const
+{
+    /// `rename_map` and `dropped_columns` are normalized (chained renames are collapsed, a drop after
+    /// a rename is recorded under the original name), so they lose the intermediate names. Those names
+    /// can be reused as well, so the raw names of the commands are collected separately.
+    NameSet res = all_updated_columns;
+    res.insert(columns_touched_by_metadata_mutations.begin(), columns_touched_by_metadata_mutations.end());
+    res.insert(dropped_columns.begin(), dropped_columns.end());
+    return res;
+}
+
 bool AlterConversions::isColumnDropped(const std::string & name, bool share_nested_offsets) const
 {
+    /// Exact names only: a Nested column under such a name is a column of the table.
+    if (is_patch_part && isPatchPartSystemColumn(name))
+        return false;
+
     /// Check exact match (e.g. DROP COLUMN `n.s`)
     if (dropped_columns.contains(name))
         return true;
@@ -422,7 +505,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
     {
         if (bind_sample_factor)
         {
-            DataTypePtr type = std::make_shared<DataTypeFloat64>();
+            DataTypePtr type = make_intrusive<DataTypeFloat64>();
             auto column = type->createColumnConst(1, Field(1.0));
             actions.dag.substituteInputForConsumersOnly(
                 "_sample_factor", ColumnWithTypeAndName{column->getPtr(), type, "_sample_factor"});
@@ -443,6 +526,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             .perform_alter_conversions = perform_alter_conversions,
             .columns_overwritten_by_chain = perform_alter_conversions ? NameSet{} : columns_overwritten_by_chain,
             .mutation_version = actions.mutation_version,
+            .is_mutation_step = true,
         };
 
         steps.push_back(std::make_shared<PrewhereExprStep>(std::move(step)));
@@ -713,6 +797,32 @@ void MutationCounters::assertNotNegative() const
 
     if (num_metadata < 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "On-fly metadata mutations counter is negative ({})", num_metadata);
+}
+
+std::vector<NestedSizesSource> getNestedSizesSourcesInPart(
+    const NameSet & nested_names,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets)
+{
+    std::vector<NestedSizesSource> sources;
+    for (const auto & column : columns)
+    {
+        if (!isArray(column.type) || !nested_names.contains(Nested::extractTableName(column.name)) || !columns.hasPhysical(column.name))
+            continue;
+
+        String name_in_part = column.name;
+        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+            name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+        auto column_in_part = part_columns.tryGetPhysical(name_in_part);
+        if (column_in_part && isArray(column_in_part->type)
+            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
+            sources.push_back({column.name, std::move(name_in_part)});
+    }
+
+    return sources;
 }
 
 }

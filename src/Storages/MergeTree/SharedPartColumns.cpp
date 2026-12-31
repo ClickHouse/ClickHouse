@@ -42,7 +42,10 @@ SharedPartColumns::NameToNumber buildColumnPositions(const NamesAndTypesList & c
     positions.reserve(columns.size());
     size_t pos = 0;
     for (const auto & column : columns)
-        positions.emplace(std::string_view(column.name), pos++);
+    {
+        positions.emplace(std::string_view(column.name), pos);
+        ++pos;
+    }
     return positions;
 }
 
@@ -146,6 +149,19 @@ SerializationByName PartSerializations::toSerializationByName() const
     for (const auto & [name, slot] : *name_to_slot)
         result.emplace(name, groups[slot.first]->serializations[slot.second]);
     return result;
+}
+
+SerializationPtr PartSerializations::tryGetSubcolumnSerialization(const String & column_name, const String & subcolumn_name) const
+{
+    auto column_it = name_to_slot->find(column_name);
+    if (column_it == name_to_slot->end() || column_it->second.second != 0)
+        return nullptr;
+
+    auto it = name_to_slot->find(Nested::concatenateName(column_name, subcolumn_name));
+    if (it == name_to_slot->end() || it->second.first != column_it->second.first)
+        return nullptr;
+
+    return groups[it->second.first]->serializations[it->second.second];
 }
 
 const PartSerializations::NameToSlotPtr & PartSerializations::getEmptyNameToSlot()
@@ -504,7 +520,8 @@ std::shared_ptr<const ColumnsSubstreams> SharedPartColumns::internColumnsSubstre
         size_t entry_index = 0;
         interned.internColumnEntries([&](const ColumnsSubstreams::ColumnEntryPtr & entry) TSA_NO_THREAD_SAFETY_ANALYSIS
         {
-            UInt128 entry_hash = entry_hashes[entry_index++];
+            UInt128 entry_hash = entry_hashes[entry_index];
+            ++entry_index;
 
             /// The entry is shared and long-lived, but it was built incrementally (e.g. by a part
             /// writer) and may carry container growth overshoot, so what gets interned is a compact copy

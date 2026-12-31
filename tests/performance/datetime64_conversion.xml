@@ -1,4 +1,6 @@
 <test>
     <query>SELECT count() FROM numbers(20000000) WHERE NOT ignore(toDateTime64(rand(), 0))</query>
     <query>SELECT count() FROM numbers(20000000) WHERE NOT ignore(toDateTime64(rand(), 3))</query>
+    <query>SELECT count() FROM numbers(20000000) WHERE NOT ignore(CAST(toDateTime64(number, 3) AS Decimal256(30)))</query>
+    <query>SELECT count() FROM numbers(20000000) WHERE NOT ignore(CAST(toDateTime64(number, 3) AS Decimal128(20)))</query>
 </test>

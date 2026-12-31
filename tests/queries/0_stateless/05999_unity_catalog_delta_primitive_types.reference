@@ -1,0 +1,22 @@
+use_unity_catalog_v2 = 1
+c01_short Int16
+c02_byte Int8
+c03_float Float32
+c04_boolean Bool
+c05_date Date32
+c06_timestamp DateTime64(6)
+c07_timestamp_ntz DateTime64(6)
+c08_decimal Decimal(10, 2)
+c09_varchar String
+c10_char String
+use_unity_catalog_v2 = 0
+c01_short Int16
+c02_byte Int8
+c03_float Float32
+c04_boolean Bool
+c05_date Date32
+c06_timestamp DateTime64(6)
+c07_timestamp_ntz DateTime64(6)
+c08_decimal Decimal(10, 2)
+c09_varchar String
+c10_char String

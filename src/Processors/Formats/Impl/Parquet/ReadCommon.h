@@ -1,7 +1,12 @@
 #pragma once
 
+#include <Access/Common/AccessType.h>
+#include <Core/UUID.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Formats/FormatSettings.h>
+
+#include <atomic>
+#include <mutex>
 
 namespace DB
 {
@@ -9,10 +14,48 @@ struct FormatParserSharedResources;
 using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResources>;
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
+class ColumnsCache;
+struct ColumnsCacheEntry;
+struct ColumnsCacheWriteBudget;
 }
 
 namespace DB::Parquet
 {
+
+/// How a reader uses the columns cache (`use_columns_cache`). Set only for a file whose content is
+/// identified by a strong version token (an ETag, the identity of an immutable file recorded by its
+/// table, or the version token of a local file that has settled), see `Reader::initColumnsCache`.
+struct ColumnsCacheOptions
+{
+    std::shared_ptr<ColumnsCache> cache;
+
+    /// Shown as the `part` of the entries in `system.columns_cache`.
+    String file_path;
+
+    /// The table the file is read by: `system.columns_cache` shows the entries only to a user who
+    /// may see the table. The nil UUID for a table function, see `source`.
+    UUID table_uuid = UUIDHelpers::Nil;
+
+    /// For a table function: the source whose `READ` grant is required to see the entries in
+    /// `system.columns_cache`.
+    AccessTypeObjects::Source source = AccessTypeObjects::Source::FILE;
+
+    /// A hash of what identifies the content of the file - the path among all storages, its version token
+    /// and the size - and of the format settings that change the values decoded
+    /// from it. Part of the key of every entry of the file.
+    UInt64 file_identity = 0;
+
+    bool enable_reads = false;
+    bool enable_writes = false;
+
+    /// `columns_cache_max_bytes_to_write_to_cache` and `columns_cache_max_estimated_bytes_to_write_to_cache`,
+    /// 0 means half of the current size limit of the cache.
+    size_t max_bytes_to_write = 0;
+    size_t max_estimated_bytes_to_write = 0;
+
+    /// Shared by all readers of the query, so that the budgets above apply to the query as a whole.
+    std::shared_ptr<ColumnsCacheWriteBudget> write_budget;
+};
 
 struct ReadOptions
 {
@@ -22,8 +65,8 @@ struct ReadOptions
     bool schema_inference_force_not_nullable = false;
 
     /// Use dictionary filter if the dictionary page is at most this size (the maximum is inclusive)
-    /// and all values in the column chunk are dictionary-encoded. This takes precedence over bloom
-    /// filter. 0 to disable.
+    /// and all values in the column chunk are dictionary-encoded. Applied only to the row groups that
+    /// the bloom filters did not rule out. 0 to disable.
     size_t dictionary_filter_limit_bytes = 0;
 
     size_t min_bytes_for_seek = 64 << 10;
@@ -34,12 +77,50 @@ struct ReadOptions
     /// probability becomes very high. E.g. if bloom filter has 1% false positive probability,
     /// searching for 100 elements would have 63% false positive probability.
     size_t bloom_filter_max_set_size = 100;
+
+    /// The file is read from object storage or a URL.
+    bool is_remote_fs = false;
+
+    /// Null if the columns cache is not used.
+    std::shared_ptr<const ColumnsCacheOptions> columns_cache;
+
+    NameSet map_columns_read_by_keys;
+    NameSet map_columns_read_by_values;
+
+    /// See `IInputFormat::setBytesPerRowAddedAfterReading`.
+    size_t bytes_per_row_added_after_reading = 0;
+};
+
+/// What one more request to the remote storage costs: the minimal time to first byte (slowly forgotten, since queueing
+/// only adds to it) times the average transfer rate is the number of bytes that take as long to read as a request to start.
+class RemoteReadCostModel
+{
+public:
+    void addRead(size_t bytes, double total_seconds, double first_byte_seconds);
+
+    /// 0 while unknown.
+    size_t breakEvenGap() const { return break_even_gap.load(std::memory_order_relaxed); }
+
+private:
+    std::mutex mutex;
+    double latency = 0;
+    /// The minimal time to first byte of the reads that give a transfer rate.
+    double large_read_latency = 0;
+    double bandwidth = 0;
+    /// The moving average of 1 / bytes of the same reads as `bandwidth`.
+    double inverse_bytes = 0;
+    size_t latency_samples = 0;
+    size_t large_read_latency_samples = 0;
+    size_t bandwidth_samples = 0;
+    std::atomic<size_t> break_even_gap {0};
 };
 
 struct SharedResourcesExt
 {
     size_t total_memory_low_watermark = 0;
     size_t total_memory_high_watermark = 0;
+
+    RemoteReadCostModel remote_read_cost_model;
 
     struct Limits
     {
@@ -49,6 +130,7 @@ struct SharedResourcesExt
     };
 
     static Limits getLimitsPerReader(const FormatParserSharedResources & parser_shared_resources, double fraction);
+    static double getMemoryFractionPerReader(const FormatParserSharedResources & parser_shared_resources, double fraction);
 };
 
 
@@ -227,7 +309,7 @@ struct PruningMemoryReservation
 
     /// Reserve `bytes` against the shared budget. Returns true and charges the counter if it fits;
     /// otherwise charges nothing and returns false (skip pruning). Unbounded reservations always fit.
-    bool tryReserve(size_t bytes) const
+    [[nodiscard]] bool tryReserve(size_t bytes) const
     {
         if (stage_memory == nullptr || watermark == 0)
             return true;

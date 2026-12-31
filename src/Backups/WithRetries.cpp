@@ -9,7 +9,7 @@ namespace DB
 WithRetries::WithRetries(
     LoggerPtr log_, zkutil::GetZooKeeper get_zookeeper_, const BackupKeeperSettings & settings_, QueryStatusPtr process_list_element_, RenewerCallback callback_)
     : log(log_)
-    , get_zookeeper(get_zookeeper_)
+    , get_zookeeper(std::move(get_zookeeper_))
     , settings(settings_)
     , process_list_element(process_list_element_)
     , callback(callback_)
@@ -47,6 +47,21 @@ void WithRetries::renewZooKeeper(FaultyKeeper my_faulty_zookeeper) const
     {
         my_faulty_zookeeper->setKeeper(zookeeper);
     }
+}
+
+void WithRetries::retryLoop(const String & name, Kind kind, const std::function<void(const FaultyKeeper &)> & f) const
+{
+    auto holder = createRetriesControlHolder(name, kind);
+    holder.retries_ctl.retryLoop([&]
+    {
+        renewZooKeeper(holder.faulty_zookeeper);
+        f(holder.faulty_zookeeper);
+    });
+}
+
+void WithRetries::retryLoop(const String & name, const std::function<void(const FaultyKeeper &)> & f) const
+{
+    retryLoop(name, kNormal, f);
 }
 
 const BackupKeeperSettings & WithRetries::getKeeperSettings() const

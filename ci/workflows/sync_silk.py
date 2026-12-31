@@ -1,6 +1,6 @@
 from praktika import Job, Workflow
 
-from ci.defs.defs import BASE_BRANCH, SECRETS, RunnerLabels
+from ci.defs.defs import BASE_BRANCH, GH_AUTH_WRITE_LAMBDA_NAME, SECRETS, RunnerLabels
 
 workflow = Workflow.Config(
     name="SyncSilk",
@@ -13,6 +13,9 @@ workflow = Workflow.Config(
             command="python3 ./ci/jobs/update_silk_submodule.py",
             runs_on=RunnerLabels.ARM_TINY,
             enable_gh_auth=True,
+            # Pushes the submodule bump branch, so it needs the write-capable
+            # minter rather than the minimal-scope default.
+            gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
         ),
     ],
     secrets=SECRETS,

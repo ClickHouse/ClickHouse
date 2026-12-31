@@ -4,6 +4,7 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
 
 #include <AggregateFunctions/AggregateFunctionNothing.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 
 
@@ -21,11 +22,11 @@ namespace
 class AggregateFunctionCombinatorNull final : public IAggregateFunctionCombinator
 {
 public:
-    String getName() const override { return "Null"; }
+    [[nodiscard]] String getName() const override { return "Null"; }
 
-    bool isForInternalUsageOnly() const override { return true; }
+    [[nodiscard]] bool isForInternalUsageOnly() const override { return true; }
 
-    DataTypes transformArguments(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override
     {
         size_t size = arguments.size();
         DataTypes res(size);
@@ -41,7 +42,7 @@ public:
     }
 
     template <typename T>
-    std::optional<AggregateFunctionPtr> tryTransformStateFunctionImpl(const AggregateFunctionPtr & nested_function,
+    [[nodiscard]] std::optional<AggregateFunctionPtr> tryTransformStateFunctionImpl(const AggregateFunctionPtr & nested_function,
                                                        const AggregateFunctionProperties & properties,
                                                        const DataTypes & arguments,
                                                        const Array & params) const
@@ -58,7 +59,7 @@ public:
         return {};
     }
 
-    AggregateFunctionPtr tryTransformStateFunction(const AggregateFunctionPtr & nested_function,
+    [[nodiscard]] AggregateFunctionPtr tryTransformStateFunction(const AggregateFunctionPtr & nested_function,
                                                    const AggregateFunctionProperties & properties,
                                                    const DataTypes & arguments,
                                                    const Array & params) const
@@ -68,7 +69,7 @@ public:
             .value_or(nullptr);
     }
 
-    AggregateFunctionPtr transformAggregateFunction(
+    [[nodiscard]] AggregateFunctionPtr transformAggregateFunction(
         const AggregateFunctionPtr & nested_function,
         const AggregateFunctionProperties & properties,
         const DataTypes & arguments,
@@ -128,6 +129,8 @@ public:
 
         bool return_type_is_nullable = !properties.returns_default_when_only_null && nested_function->getResultType()->canBeInsideNullable();
         bool serialize_flag = return_type_is_nullable || properties.returns_default_when_only_null;
+        if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(nested_function->getResultType()->getCustomName()))
+            return_type_is_nullable = false;
 
         if (arguments.size() == 1)
         {

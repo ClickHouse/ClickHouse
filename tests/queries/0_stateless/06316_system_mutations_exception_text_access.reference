@@ -1,0 +1,27 @@
+admin	t	1	1	CANNOT_PARSE_TEXT
+admin	t_r	1	1	CANNOT_PARSE_TEXT
+admin	t_r	1	1
+2
+SHOW TABLES	t	0	0	CANNOT_PARSE_TEXT
+SHOW TABLES	t_r	0	0	CANNOT_PARSE_TEXT
+SHOW TABLES	t_r	0	0
+0
+SELECT(id, n)	t	0	0	CANNOT_PARSE_TEXT
+SELECT(id, n)	t_r	0	0	CANNOT_PARSE_TEXT
+SELECT(id, n)	t_r	0	0
+0
+row policy	t	0	0	CANNOT_PARSE_TEXT
+row policy	t_r	0	0	CANNOT_PARSE_TEXT
+row policy	t_r	0	0
+0
+always true row policy	t	1	1	CANNOT_PARSE_TEXT
+always true row policy	t_r	1	1	CANNOT_PARSE_TEXT
+always true row policy	t_r	1	1
+2
+SELECT	t	1	1	CANNOT_PARSE_TEXT
+SELECT	t_r	1	1	CANNOT_PARSE_TEXT
+SELECT	t_r	1	1
+2
+unmatched	t	CANNOT_PARSE_TEXT	1
+unmatched	t_r	CANNOT_PARSE_TEXT	1
+unmatched	t_r	1	1

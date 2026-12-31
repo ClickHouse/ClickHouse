@@ -38,33 +38,28 @@ TEST(AggregatingStep, ClearsReadStreamCountWasReducedFlag)
     auto context = Context::createCopy(context_holder.context);
 
     /// Minimal header: a single UInt64 key column "k".
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
     auto shared_header = std::make_shared<const Block>(header);
 
-    /// Aggregator params: group by "k", no aggregate functions.
-    /// The merge-only constructor is the simplest path through transformPipeline.
-    Aggregator::Params agg_params(
-        Names{"k"},              // keys
-        AggregateDescriptions{}, // aggregates
-        false,                   // overflow_row
-        1,                       // max_threads
-        65536,                   // max_block_size
-        0.5f,                    // min_hit_rate_to_use_consecutive_keys_optimization
-        false,                   // serialize_string_with_zero_byte
-        true);                   // enable_packed_string_keys
-
+    /// Group by "k", no aggregate functions. The merge of states is the simplest path through transformPipeline.
     AggregatingStep step(
-        shared_header,
-        agg_params,
-        GroupingSetsParamsList{}, // empty → no grouping sets
-        /*final=*/true,
-        /*max_block_size=*/65536,
+        AggregationDescription(
+            shared_header,
+            Names{"k"},
+            AggregateDescriptions{},
+            /*grouping_sets=*/{},
+            {.final = true, .only_merge = true},
+            {}),
+        AggregationSettings{
+            .max_block_size = 65536,
+            .min_hit_rate_to_use_consecutive_keys_optimization = 0.5f,
+            .max_threads = 1,
+        },
         /*aggregation_in_order_max_block_bytes=*/0,
         /*merge_threads=*/1,
         /*temporary_data_merge_threads=*/1,
         /*storage_has_evenly_distributed_read=*/false,
-        /*group_by_use_nulls=*/false,
         /*sort_description_for_merging=*/SortDescription{},
         /*group_by_sort_description=*/SortDescription{},
         /*should_produce_results_in_order_of_bucket_number=*/false,
