@@ -35,7 +35,7 @@ keywords: ['ClickStack', 'Demo Days']
 
 ## صفحة تفاصيل التنبيه مع سجل التقييمات {#alert-detail-page-with-evaluation-history}
 
-*عرض توضيحي من إعداد [@wrn14897](https://github.com/wrn14897)*
+*عرض توضيحي يقدّمه [@wrn14897](https://github.com/wrn14897)*
 
 <iframe width="768" height="432" src="https://www.youtube.com/embed/Y0entaRF-R8" title="مشغل فيديو YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 
@@ -51,7 +51,11 @@ keywords: ['ClickStack', 'Demo Days']
 
 تظل الصفحة متاحة خلف `NEXT_PUBLIC_ENABLE_ALERT_DETAILS`.
 
-**طلبات السحب ذات الصلة:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) نموذج قراءة لتقييمات التنبيهات و`GET /alerts/:id/evaluations`، [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) حفظ أخطاء تقييمات التنبيهات والتحليلات في AlertHistory، [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) صفحة تفاصيل التنبيه مع سجل التقييمات، [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) محاذاة علامات مخطط التنبيه مع بداية الحاوية التي جرى تقييمها، [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) السماح بتحرير التنبيهات وحذفها من صفحة تفاصيل التنبيه
+<Note>
+  يتوفر سجل التقييمات في صفحة تفاصيل التنبيه. نقطة النهاية `GET /alerts/:id/evaluations` داخلية وخاصة بواجهة UI؛ فهي ليست جزءًا من واجهة برمجة التطبيقات العامة لـ ClickStack (`/api/v2`)، ولا تُتاح عبر واجهة برمجة تطبيقات ClickHouse Cloud. ولا يمكنك استخدام مفتاح API لاسترداد سجل التقييمات عبر نقطة النهاية هذه.
+</Note>
+
+**طلبات السحب ذات الصلة:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) نموذج قراءة لتقييمات التنبيهات ونقطة نهاية داخلية لواجهة UI، [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) حفظ أخطاء تقييمات التنبيهات والتحليلات في AlertHistory، [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) صفحة تفاصيل التنبيه مع سجل التقييمات، [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) محاذاة علامات مخطط التنبيه مع بداية الحاوية التي جرى تقييمها، [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) السماح بتحرير التنبيهات وحذفها من صفحة تفاصيل التنبيه
 
 ## التحقيق في التنبيهات وتعليقات أدوات MCP التوضيحية {#investigating-alerts-and-mcp-tool-annotations}
 

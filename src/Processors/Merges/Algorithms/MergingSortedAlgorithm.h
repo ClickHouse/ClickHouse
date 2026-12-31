@@ -18,7 +18,7 @@ public:
     MergingSortedAlgorithm(
         SharedHeader header_,
         size_t num_inputs,
-        const SortDescription & description_,
+        const PositionalSortDescription & description_,
         size_t max_block_size_,
         size_t max_block_size_bytes_,
         std::optional<size_t> max_dynamic_subcolumns_,
@@ -45,7 +45,7 @@ private:
     MergedData merged_data;
 
     /// Settings
-    SortDescription description;
+    PositionalSortDescription description;
     const UInt64 limit;
     bool has_collation = false;
 
@@ -104,6 +104,14 @@ private:
 
     template <typename TSortingQueue>
     Status mergeBatchImpl(TSortingQueue & queue);
+
+    void initializeDefaultQueue();
+    void pushToDefaultQueue(size_t source_num);
+    [[nodiscard]] Status mergeDefault();
+
+    void initializeBatchQueue();
+    void pushToBatchQueue(size_t source_num);
+    [[nodiscard]] Status mergeBatch();
 
     /// Issue read-ahead for the next deferred sources up to the window size.
     void topUpPrefetch();

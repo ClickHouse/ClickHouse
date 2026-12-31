@@ -1,0 +1,9 @@
+<test>
+    <settings>
+        <max_block_size>8192</max_block_size>
+    </settings>
+
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(bitShiftRight(toFixedString(toString(number), 64), number % 8))</query>
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(bitShiftRight(toFixedString(toString(number), 64), 3))</query>
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(bitShiftRight(toFixedString('abcdef', 64), number % 8))</query>
+</test>

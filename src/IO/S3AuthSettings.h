@@ -98,6 +98,10 @@ struct S3AuthSettings
     /// or ADC triple, so there is no Google credential whose origin would have to be restored.
     bool google_credentials_explicit = false;
 
+    /// See `S3::CredentialsConfiguration::use_server_web_identity`.
+    /// It is not a user setting. Only the Iceberg REST catalog sets it.
+    bool use_server_web_identity = false;
+
     void serialize(WriteBuffer & out, ContextPtr context) const;
     static S3AuthSettings deserialize(ReadBuffer & in, ContextPtr context);
 

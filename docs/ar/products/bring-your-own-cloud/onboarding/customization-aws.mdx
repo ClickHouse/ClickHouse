@@ -71,24 +71,25 @@ doc_type: 'reference'
 
 #### وحدة Terraform {#terraform-module-aws}
 
-    إذا كنت تفضل استخدام Terraform بدلاً من CloudFormation، فاستخدم وحدة [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding):
+    إذا كنت تفضل استخدام Terraform بدلاً من CloudFormation، فاستخدم وحدة [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws):
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_vpc_write_permissions = false
     }
     ```
 
-    استبدل `<version>` بأحدث وسم من [صفحة الإصدارات](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) الخاصة بالوحدة — استخدم دائمًا أحدث إصدار.
+    استبدل `<version>` بأحدث إصدار من [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) أو من [صفحة الإصدارات](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) الخاصة بالوحدة — استخدم دائمًا أحدث إصدار.
 
     تُنتج الوحدة `clickhouse_management_role_arn`. في المسار القياسي، لا يلزم اتخاذ أي إجراء بشأنه — يستمر الإعداد في ClickHouse Cloud console — ولكن احتفظ به في متناول اليد: سيطلبه ClickHouse إذا كان إعدادك يختلف عن الإعدادات الافتراضية (على سبيل المثال، اسم دور مخصص ومنسّق).
 
     تُنشأ قيمة `external_id` بواسطة ClickHouse Cloud console وتكون مشتركة بين جميع البنى التحتية لـ BYOC ضمن حساب AWS نفسه. راجع [AWS external ID](/ar/products/bring-your-own-cloud/onboarding/standard#aws-external-id) للحصول على التفاصيل، بما في ذلك العنصر النائب القديم `emptyid`.
 
     <Note>
-      كانت الوحدة تُوزَّع سابقًا كملف tarball على `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. يظل عنوان URL هذا متاحًا، لكنه Deprecated — استخدم وحدة GitHub أعلاه.
+      كانت الوحدة تُوزَّع سابقًا كملف tarball على `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. يظل عنوان URL هذا متاحًا، لكنه Deprecated — استخدم وحدة Terraform Registry أعلاه.
     </Note>
   </Step>
 
@@ -148,21 +149,23 @@ doc_type: 'reference'
 
     ```hcl
     module "clickhouse_onboarding" {
-      source                        = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source                        = "ClickHouse/byoc-onboarding/aws"
+      version                       = "<version>"
       external_id                   = "<external-id-provided-by-clickhouse>"
       include_iam_write_permissions = false
     }
     ```
 
-    استبدل `<version>` بأحدث وسم من [صفحة الإصدارات](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) الخاصة بالوحدة — واستخدم دائمًا أحدث إصدار.
+    استبدل `<version>` بأحدث إصدار من [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) أو من [صفحة الإصدارات](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) الخاصة بالوحدة — واستخدم دائمًا أحدث إصدار.
   </Step>
 
   <Step title="أنشئ أدوار IAM الخاصة بكل بنية تحتية" id="byo-iam-per-infra-roles">
-    قبل تجهيز كل بنية تحتية من BYOC، أنشئ أدوار IAM المطلوبة لها (أدوار هوية كبسولات EKS، ودور وصول ClickHouse إلى S3، ودور إدارة مستوى البيانات) باستخدام وحدة البنية التحتية الفردية من [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding):
+    قبل تجهيز كل بنية تحتية من BYOC، أنشئ أدوار IAM المطلوبة لها (أدوار هوية كبسولات EKS، ودور وصول ClickHouse إلى S3، ودور إدارة مستوى البيانات) باستخدام الوحدة الفرعية `per-infra-iam` من [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws):
 
     ```hcl
     module "clickhouse_per_infra_iam" {
-      source = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws-per-infra-iam?ref=<version>"
+      source  = "ClickHouse/byoc-onboarding/aws//modules/per-infra-iam"
+      version = "<version>"
 
       spoken_name = "<spoken-name-provided-by-clickhouse>"
       region      = "<aws-region-of-the-infrastructure>"
@@ -170,7 +173,7 @@ doc_type: 'reference'
     }
     ```
 
-    استبدل `<version>` بأحدث وسم من [صفحة الإصدارات](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) الخاصة بالوحدة — واستخدم دائمًا أحدث إصدار.
+    استبدل `<version>` بأحدث إصدار من [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) أو من [صفحة الإصدارات](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) الخاصة بالوحدة — واستخدم دائمًا أحدث إصدار، على أن يكون الإصدار نفسه المستخدم لوحدة دور الإدارة أعلاه. قبل `v3.0.0`، كانت هذه الوحدة الفرعية منشورة باسم `modules/aws-per-infra-iam` ضمن [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding).
   </Step>
 
   <Step title="حافظ على تحديث الأدوار الخاصة بكل بنية تحتية" id="byo-iam-keep-up-to-date">
@@ -180,4 +183,4 @@ doc_type: 'reference'
   </Step>
 </Steps>
 
-للاطلاع على معلومات حول أدوار IAM التي ينشئها ClickHouse Cloud افتراضيًا، راجع [مرجع امتيازات BYOC](/ar/products/bring-your-own-cloud/reference/privilege).
+للاطلاع على معلومات حول أدوار IAM التي ينشئها ClickHouse Cloud افتراضيًا، راجع [امتيازات BYOC على AWS](/ar/products/bring-your-own-cloud/reference/privilege-aws#additional-iam-roles-created-by-the-controller).

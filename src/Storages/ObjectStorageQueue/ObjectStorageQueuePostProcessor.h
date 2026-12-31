@@ -4,7 +4,7 @@
 #include <Common/SecretString.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueTableMetadata.h>
 
 #include <atomic>
@@ -51,6 +51,9 @@ public:
 
 private:
     [[nodiscard]] String getName() const { return engine_name; }
+
+    /// Apply the `after_processing` action to the objects, appending the objects it completed to `successful_objects`.
+    void applyAfterProcessingAction(const StoredObjects & objects, StoredObjects & successful_objects) const;
 
     void doWithRetries(std::function<void()> action) const;
 

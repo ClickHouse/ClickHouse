@@ -1,3 +1,6 @@
+-- The fuzzer query needs concat to convert its leading tuple to a string.
+SET function_concat_appends_elements_to_arrays_and_tuples = 0;
+
 -- Regression test for block structure mismatch between main and totals streams.
 --
 -- Root cause: `defaultImplementationForNulls` in IFunction.cpp returned a non-const

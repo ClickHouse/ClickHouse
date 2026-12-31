@@ -19,6 +19,8 @@
 #include <Common/NaNUtils.h>
 #include <Common/StringUtils.h>
 #include <base/arithmeticOverflow.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -221,7 +223,7 @@ private:
     /// The still image, or, in the streaming animated mode, the frame currently being filled.
     Frame single_frame;
     /// All frames of the animation in the buffered mode, ordered by `t`.
-    std::map<UInt64, Frame> buffered_frames;
+    MapWithMemoryTracking<UInt64, Frame> buffered_frames;
     /// The frame the current row is written into.
     Frame * active_frame = nullptr;
 
@@ -248,9 +250,9 @@ private:
         ValueKind kind = ValueKind::UInt;
         bool nullable = false;
     };
-    std::vector<ChannelExtractor> channel_extractors;
+    VectorWithMemoryTracking<ChannelExtractor> channel_extractors;
 
-    std::vector<ColumnPtr> src_columns;
+    VectorWithMemoryTracking<ColumnPtr> src_columns;
 
     void writePixel(size_t x, size_t y, const UInt8 * components);
     void switchFrame(size_t row_num);
@@ -704,7 +706,8 @@ void PNGSerializer::Impl::writeRow(size_t row_num)
 
         writePixel(active_frame->implicit_x, active_frame->implicit_y, components);
 
-        if (++active_frame->implicit_x == width)
+        ++active_frame->implicit_x;
+        if (active_frame->implicit_x == width)
         {
             active_frame->implicit_x = 0;
             ++active_frame->implicit_y;

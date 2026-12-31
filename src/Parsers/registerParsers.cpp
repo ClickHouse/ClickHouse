@@ -19,8 +19,12 @@
 #include <Parsers/ParserCheckQuery.h>
 #include <Parsers/ParserCreateFunctionQuery.h>
 #include <Parsers/ParserCreateHandlerQuery.h>
+#include <Parsers/ParserCreateIndexQuery.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/ParserCreateResourceQuery.h>
+#include <Parsers/ParserCreateWorkloadQuery.h>
 #include <Parsers/ParserDeleteQuery.h>
+#include <Parsers/ParserDescribeCacheQuery.h>
 #include <Parsers/ParserDescribeTableQuery.h>
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserExplainQuery.h>
@@ -39,6 +43,7 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserShowTablesQuery.h>
+#include <Parsers/ParserStreamSettings.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
@@ -65,15 +70,19 @@ void registerParsers()
     registry.registerParser<ParserColumnsTransformers>();
     registry.registerParser<ParserCreateFunctionQuery>();
     registry.registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<ParserCreateHandlerQuery>(/*end_*/ nullptr); });
+    registry.registerParser<ParserCreateIndexQuery>();
     registry.registerParser<ParserCreateMaskingPolicy>();
     registry.registerParser<ParserCreateQuery>();
     registry.registerParser<ParserCreateQuotaQuery>();
+    registry.registerParser<ParserCreateResourceQuery>();
     registry.registerParser<ParserCreateRoleQuery>();
     registry.registerParser<ParserCreateRowPolicyQuery>();
     registry.registerParser<ParserCreateSettingsProfileQuery>();
     registry.registerParser<ParserCreateTokenQuery>();
     registry.registerParser<ParserCreateUserQuery>();
+    registry.registerParser<ParserCreateWorkloadQuery>();
     registry.registerParser<ParserDeleteQuery>();
+    registry.registerParser<ParserDescribeCacheQuery>();
     registry.registerParser<ParserDescribeTableQuery>();
     registry.registerParser<ParserDropQuery>();
     registry.registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<ParserExecuteAsQuery>(dummy_subquery_parser); });
@@ -95,6 +104,7 @@ void registerParsers()
     registry.registerParser<ParserSetQuery>();
     registry.registerParser<ParserSetRoleQuery>();
     registry.registerParser<ParserShowTablesQuery>();
+    registry.registerParser<ParserStreamSettings>();
     registry.registerParser<ParserSystemQuery>();
     registry.registerParser<ParserTablePropertiesQuery>();
     registry.registerParser<ParserTablesInSelectQuery>();

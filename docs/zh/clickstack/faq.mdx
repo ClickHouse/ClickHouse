@@ -68,8 +68,8 @@ keywords: ['ClickStack', '常见问题', '告警', '仪表盘', '下钻', '指�
 <Accordion title="支持哪些下钻能力？">
   ClickStack 支持以下下钻工作流：
 
-  * [仪表盘级过滤](/zh/clickstack/features/dashboards/overview#filter-dashboards): 在仪表盘级别应用的 Lucene 或 SQL 过滤器以及时间范围调整，会同步到所有卡片。
-  * 自定义仪表盘过滤器: 自定义仪表盘支持专门的过滤控件，其选项取自你的数据，因此用户无需手动编写查询即可限定所有卡片的范围。
+  * [仪表盘级过滤](/zh/clickstack/features/dashboards/overview#filter-dashboards): 在仪表盘级别应用的 Lucene 或 SQL 过滤器以及时间范围调整，会同步到图表构建器卡片。原始 SQL 卡片仅通过 [查询参数](/zh/clickstack/features/dashboards/sql-visualizations#query-parameters) 和 [宏](/zh/clickstack/features/dashboards/sql-visualizations#macros) 应用这些设置；PromQL 卡片会应用时间范围，但不会应用 Lucene 或 SQL 过滤器。
+  * 自定义仪表盘过滤器: 自定义仪表盘支持专门的过滤控件，其选项取自你的数据，因此用户无需手动编写查询即可限定参与过滤的卡片范围。
   * 点击查看事件: 点击仪表盘卡片中的数据并选择 **View Events** 后，会跳转到 [搜索](/zh/clickstack/features/search) 页面，并自动带上适用于日志和 trace 数据的相关过滤器。
   * [表格行点击下钻](/zh/clickstack/features/dashboards/row-click-drilldowns): 可将表格卡片配置为在点击某一行时打开搜索页面或另一个仪表盘，并将该行的值作为过滤器一并传递。这支持多级工作流，例如从服务清单下钻到按服务划分的详情仪表盘。
   * [预置仪表盘下钻](/zh/clickstack/features/dashboards/overview#presets): [Services](/zh/clickstack/features/dashboards/overview#services-dashboard)、[ClickHouse](/zh/clickstack/features/dashboards/overview#clickhouse-dashboard) 和 [Kubernetes](/zh/clickstack/features/dashboards/overview#kubernetes-dashboard) 仪表盘提供更丰富的内置跨选项卡下钻导航。

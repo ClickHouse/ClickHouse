@@ -32,14 +32,16 @@ for _ in {1..60}
 do
     ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS text_log"
     # The logger is checked too because this query is itself written to the text log, so otherwise
-    # an iteration would match the previous one instead of the background exception.
+    # an iteration would match the previous one instead of the background exception. The table is
+    # checked as another run of this test may log the same refusal.
     # `event_date` is in the server time zone, and the session one is randomized.
     refused=$(${CLICKHOUSE_CLIENT} --query "
         SELECT count() > 0 FROM system.text_log
         WHERE event_date >= yesterday()
           AND event_time_microseconds >= fromUnixTimestamp64Micro(${START})
           AND logger_name LIKE '%StorageBuffer%'
-          AND message LIKE '%can only be executed on behalf of a user%'")
+          AND message LIKE '%can only be executed on behalf of a user%'
+          AND message LIKE '%${CLICKHOUSE_DATABASE}.dest_bg%'")
     [ "$refused" = "1" ] && break
     sleep 0.5
 done

@@ -7,6 +7,7 @@
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
@@ -42,6 +43,27 @@ protected:
 NO_INLINE DB::ThreadStatus * loadCurrentThread()
 {
     return DB::current_thread;
+}
+
+struct ForeignFiberParameters
+{
+};
+
+int runForeignFiber(ForeignFiberParameters *) noexcept
+{
+    constexpr size_t suspensions = 42;
+
+    EXPECT_FALSE(LockMemoryExceptionInThread::isBlocked(VariableContext::Global, false));
+    {
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+        for (size_t i = 0; i < suspensions; ++i)
+        {
+            silk::FiberScheduler::yield();
+            EXPECT_TRUE(LockMemoryExceptionInThread::isBlocked(VariableContext::Global, false));
+        }
+    }
+    EXPECT_FALSE(LockMemoryExceptionInThread::isBlocked(VariableContext::Global, false));
+    return 0;
 }
 
 }
@@ -106,6 +128,22 @@ TEST_F(SilkFiberSchedulerTest, CurrentThreadIsPreservedAcrossSuspensions)
     for (size_t i = 0; i < num_fibers; ++i)
     {
         futures[i].wait();
+    }
+}
+
+TEST_F(SilkFiberSchedulerTest, ForeignFiberKeepsItsFiberLocalStorageAcrossSuspensions)
+{
+    constexpr size_t num_fibers = 42;
+
+    std::vector<silk::FiberFuture> futures(num_fibers);
+    for (size_t i = 0; i < num_fibers; ++i)
+    {
+        ASSERT_EQ(silk::FiberScheduler::run(&runForeignFiber, ForeignFiberParameters{}, &futures[i]), 0);
+    }
+
+    for (size_t i = 0; i < num_fibers; ++i)
+    {
+        EXPECT_EQ(futures[i].wait(), 0);
     }
 }
 

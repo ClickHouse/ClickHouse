@@ -31,7 +31,8 @@ public:
 
     static ObjectStorageFactory & instance();
 
-    void registerObjectStorageType(const std::string & type, Creator creator);
+    /// `storage_type` is what `creator` builds, known before it runs.
+    void registerObjectStorageType(const std::string & type, ObjectStorageType storage_type, Creator creator);
 
     [[nodiscard]] ObjectStoragePtr create(
         const std::string & name,
@@ -45,7 +46,13 @@ public:
     void clearRegistry();
 
 private:
-    using Registry = std::unordered_map<String, Creator>;
+    struct RegisteredType
+    {
+        ObjectStorageType storage_type;
+        Creator creator;
+    };
+
+    using Registry = std::unordered_map<String, RegisteredType>;
     Registry registry;
 };
 

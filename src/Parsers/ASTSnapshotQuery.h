@@ -1,11 +1,14 @@
 #pragma once
 
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Common/SetWithMemoryTracking.h>
 
 namespace DB
 {
 class ASTFunction;
 using DatabaseAndTableName = std::pair<String, String>;
+using ExceptTableNames = SetWithMemoryTracking<DatabaseAndTableName>;
+using ExceptDatabaseNames = SetWithMemoryTracking<String>;
 
 class ASTSnapshotQuery : public ASTQueryWithOutput
 {
@@ -21,8 +24,8 @@ public:
         ElementType type{};
         String table_name;
         String database_name;
-        std::set<DatabaseAndTableName> except_tables;
-        std::set<String> except_databases;
+        ExceptTableNames except_tables;
+        ExceptDatabaseNames except_databases;
     };
 
     Element element;

@@ -1,0 +1,14 @@
+--- a regular file
+значение 20000 <&>
+--- a pipe
+значение 19999 <&>
+1
+--- the standard input
+значение 12345 <&>
+12345
+--- a pipe that ends in the middle of the document
+SAXParseException: Partial character in '/dev/fd/N', line 4172 column 32
+--- a pipe without data
+SAXParseException: No element found in '/dev/fd/N', line 1 column 0
+--- a directory
+Cannot open file: not a file: directory.xml

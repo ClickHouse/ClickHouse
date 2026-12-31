@@ -1,0 +1,10 @@
+Reading a zip archive
+stored: OK
+deflated_1: OK
+deflated_6: OK
+deflated_9: OK
+Reading an Avro file with the deflate codec
+OK
+Writing an Avro file with the deflate codec
+ClickHouse reads it: OK
+The reference implementation reads it: OK

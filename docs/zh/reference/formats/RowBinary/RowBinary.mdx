@@ -53,9 +53,9 @@ import RowBinaryFormatSettings from '/snippets/zh/common-row-binary-format-setti
 
 这是一种**无符号小端序**可变长度整数编码，用于编码 `String`、`Array` 和 `Map` 等可变大小数据类型的长度。示例实现可参见 [LEB128 wiki 页面](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer)。
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
 
-所有整数类型都会使用适当数量的字节按**小端序**编码。有符号类型 (`Int8` 到 `Int256`) 采用**二进制补码**表示。大多数编程语言都支持使用内置工具或常见库从字节数组中提取这类整数。对于 `Int128`/`Int256` 和 `UInt128`/`UInt256`，由于它们超出了大多数语言的原生整数位宽，可能需要自定义反序列化。
+所有整数类型都会使用适当数量的字节按**小端序**编码。有符号类型 (`Int8` 到 `Int512`) 采用**二进制补码**表示。大多数编程语言都支持使用内置工具或常见库从字节数组中提取这类整数。对于 `Int128`/`Int256`/`Int512` 和 `UInt128`/`UInt256`/`UInt512` (16、32 和 64 字节)，由于它们超出了大多数语言的原生整数位宽，可能需要自定义反序列化。
 
 ### Bool {#bool}
 
@@ -101,7 +101,7 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // 1.25 的 BFloat16 表示
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
 
 Decimal 类型以具有相应位宽的 **小端序** 整数表示。
 
@@ -109,12 +109,13 @@ Decimal 类型以具有相应位宽的 **小端序** 整数表示。
 * `Decimal64` - 8 字节，或 `Int64`。
 * `Decimal128` - 16 字节，或 `Int128`。
 * `Decimal256` - 32 字节，或 `Int256`。
+* `Decimal512` - 64 字节，或 `Int512`。
 
 反序列化 Decimal 值时，可以使用以下伪代码得出整数部分和小数部分：
 
 ```text
 let scale_multiplier = 10 ** scale
-let whole_part = trunc(value / scale_multiplier)  // 向零截断
+let whole_part = trunc(value / scale_multiplier)  // truncate toward zero
 let fractional_part = value % scale_multiplier
 let result = Decimal(whole_part, fractional_part)
 ```

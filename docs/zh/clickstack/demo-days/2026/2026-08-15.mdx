@@ -35,7 +35,7 @@ keywords: ['ClickStack', '演示日']
 
 ## 包含评估历史的告警详情页 {#alert-detail-page-with-evaluation-history}
 
-*由 [@wrn14897](https://github.com/wrn14897) 演示*
+*演示者 [@wrn14897](https://github.com/wrn14897)*
 
 <iframe width="768" height="432" src="https://www.youtube.com/embed/Y0entaRF-R8" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 
@@ -51,7 +51,11 @@ keywords: ['ClickStack', '演示日']
 
 该页面仍受 `NEXT_PUBLIC_ENABLE_ALERT_DETAILS` 控制。
 
-**相关 PR：**[#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型和 `GET /alerts/:id/evaluations`、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和分析数据、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 包含评估历史的告警详情页、[#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 将告警图表标记与所评估桶的起始位置对齐、[#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 支持从告警详情页编辑和删除告警
+<Note>
+  评估历史可在告警详情页中查看。`GET /alerts/:id/evaluations` 端点仅供 UI 内部使用，不属于公开的 ClickStack API (`/api/v2`) ，也不会通过 ClickHouse Cloud API 对外提供。您无法使用 API key 通过此端点获取评估历史。
+</Note>
+
+**相关 PR：**[#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型和 UI 内部端点、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和分析数据、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 包含评估历史的告警详情页、[#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 将告警图表标记与所评估桶的起始位置对齐、[#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 支持从告警详情页编辑和删除告警
 
 ## 调查告警和 MCP 工具注解 {#investigating-alerts-and-mcp-tool-annotations}
 

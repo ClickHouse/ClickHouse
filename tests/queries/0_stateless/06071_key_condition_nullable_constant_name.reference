@@ -1,0 +1,6 @@
+key Nullable, cityHash64	1
+query Nullable, modulo uses key	52
+query nullIf, modulo uses key	52
+query scalar subquery, modulo uses key	52
+query Nullable, cityHash64 of modulo uses key	52
+query LowCardinality, concat uses key	1

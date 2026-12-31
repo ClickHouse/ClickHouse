@@ -4,6 +4,7 @@
 #include <Core/Field.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/NaNUtils.h>
+#include <base/arithmeticOverflow.h>
 
 #include <numeric>
 
@@ -17,6 +18,7 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 namespace
@@ -34,16 +36,37 @@ struct QuantilePrometheusHistogram
 
     Map map;
 
+    /// A cumulative value is a number of observations: a sum that does not fit is rejected instead of wrapping around.
+    static CumulativeHistogramValue addCumulativeValues(CumulativeHistogramValue lhs, CumulativeHistogramValue rhs)
+    {
+        if constexpr (std::is_floating_point_v<CumulativeHistogramValue>)
+            return lhs + rhs;
+        else
+        {
+            CumulativeHistogramValue sum = 0;
+            if (common::addOverflow(lhs, rhs, sum))
+                throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                    "The sum of cumulative bucket values in a Prometheus histogram quantile does not fit UInt64");
+            return sum;
+        }
+    }
+
     void add(const Value & x, CumulativeHistogramValue cumulative_histogram_value)
     {
         if (!isNaN(x))
-            map[x] += cumulative_histogram_value;
+        {
+            auto & value = map[x];
+            value = addCumulativeValues(value, cumulative_histogram_value);
+        }
     }
 
     void merge(const QuantilePrometheusHistogram & rhs)
     {
         for (const auto & pair : rhs.map)
-            map[pair.getKey()] += pair.getMapped();
+        {
+            auto & value = map[pair.getKey()];
+            value = addCumulativeValues(value, pair.getMapped());
+        }
     }
 
     void serialize(WriteBuffer & buf) const
@@ -194,7 +217,7 @@ private:
 };
 
 template <typename Value, typename CumulativeHistogramValue>
-using FuncQuantilePrometheusHistogram = AggregateFunctionQuantile<
+using FuncQuantilePrometheusHistogram = AggregateFunctionQuantileCreator<
     Value,
     QuantilePrometheusHistogram<Value, CumulativeHistogramValue>,
     NameQuantilePrometheusHistogram,
@@ -203,7 +226,7 @@ using FuncQuantilePrometheusHistogram = AggregateFunctionQuantile<
     false,
     false>;
 template <typename Value, typename CumulativeHistogramValue>
-using FuncQuantilesPrometheusHistogram = AggregateFunctionQuantile<
+using FuncQuantilesPrometheusHistogram = AggregateFunctionQuantileCreator<
     Value,
     QuantilePrometheusHistogram<Value, CumulativeHistogramValue>,
     NameQuantilesPrometheusHistogram,
@@ -226,9 +249,9 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     if (which_upper_bound.idx == TypeIndex::Float32)
     {
         if (isFloat(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float32, Float64>>(argument_types, params);
+            return Function<Float32, Float64>::create(argument_types, params);
         else if (isUInt(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float32, UInt64>>(argument_types, params);
+            return Function<Float32, UInt64>::create(argument_types, params);
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                         cumulative_histogram_value_argument_type->getName(), name);
@@ -236,9 +259,9 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     else if (which_upper_bound.idx == TypeIndex::Float64)
     {
         if (isFloat(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float64, Float64>>(argument_types, params);
+            return Function<Float64, Float64>::create(argument_types, params);
         else if (isUInt(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float64, UInt64>>(argument_types, params);
+            return Function<Float64, UInt64>::create(argument_types, params);
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     cumulative_histogram_value_argument_type->getName(), name);
