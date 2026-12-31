@@ -41,7 +41,7 @@ ColumnPtr makeDateTime64Array(UInt32 element_scale, size_t elements)
 
 TEST(ValidateColumnType, DecimalScaleDivergence)
 {
-    auto type_dt64_3 = DB::make_intrusive<DataTypeDateTime64>(3);
+    auto type_dt64_3 = std::make_shared<DataTypeDateTime64>(3);
 
     auto matching = makeDateTime64Column(3, 4);
     auto divergent = makeDateTime64Column(7, 4);
@@ -58,7 +58,7 @@ TEST(ValidateColumnType, DecimalScaleDivergence)
 TEST(ValidateColumnType, DecimalScaleDivergenceNested)
 {
     /// The divergence reaches the gate nested inside Array(DateTime64(3)) (the exact #108517 shape).
-    auto array_type = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeDateTime64>(3));
+    auto array_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(3));
 
     auto matching_array = makeDateTime64Array(3, 2);
     auto divergent_array = makeDateTime64Array(7, 2);

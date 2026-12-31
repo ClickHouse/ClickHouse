@@ -112,8 +112,6 @@ public:
                 std::make_heap(items.begin(), items.begin() + heap_size);
                 child_idx = heap_size;
                 // Keep `active`: the parent drops this node on its next `dequeueRequest`
-                if (heap_size == 0)
-                    flushThroughputOnDeactivation();
             }
 
             // Now detach inactive child
@@ -147,7 +145,6 @@ public:
             if (heap_size == 0)
             {
                 active = false;
-                flushThroughputOnDeactivation();
                 return {nullptr, false};
             }
 
@@ -194,13 +191,13 @@ public:
                     max_vruntime = 0;
                 }
                 system_vruntime = max_vruntime;
-                incrementCounter(busy_periods);
+                busy_periods++;
             }
 
             if (request)
             {
                 active = heap_size > 0;
-                incrementDequeued(request->cost, active);
+                incrementDequeued(request->cost);
                 SCHED_DBG("{} -- dequeue(child={}, cost={}, vruntime={:.2f}, sys_vruntime={:.2f})",
                     getPath(), current.child->basename, request->cost, current.vruntime, system_vruntime);
                 return {request, active};

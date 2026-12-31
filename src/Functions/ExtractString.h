@@ -8,6 +8,10 @@
 #include <memory>
 #include <utility>
 
+#ifdef __SSE4_2__
+#    include <nmmintrin.h>
+#endif
+
 namespace DB
 {
 
@@ -37,7 +41,7 @@ struct ExtractStringImpl
     {
         size_t length = UTF8::seqLength(*pos);
 
-        if (static_cast<size_t>(end - pos) < length)
+        if (pos + length > end)
             length = end - pos;
 
         pos += length;

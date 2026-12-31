@@ -1,9 +1,7 @@
 #include <Access/Common/AccessRightsElement.h>
-#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <unordered_set>
 
 
@@ -11,30 +9,12 @@ namespace DB
 {
 namespace
 {
-    /// `ParserRolesOrUsersSet` reads these bare words as keywords, so a role or user with such a name must stay quoted.
-    /// `DEFAULT` only where the set says so (`quote_default`), so the user `default` is not quoted everywhere.
-    bool isRolesOrUsersSetKeyword(std::string_view name, bool quote_default)
-    {
-        for (std::string_view keyword : {"NONE", "ALL", "ANY", "EXCEPT", "CURRENT_USER", "CURRENTUSER"})
-            if (equalsCaseInsensitive(name, keyword))
-                return true;
-        return quote_default && equalsCaseInsensitive(name, "DEFAULT");
-    }
-
-    void formatNameOrID(const ASTUserNameWithHost & name, bool is_id, bool quote_default, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatNameOrID(const String & str, bool is_id, WriteBuffer & ostr, const IAST::FormatSettings &)
     {
         if (is_id)
-            ostr << "ID(" << quoteString(name.toString()) << ")";
-        /// Before the query parameter case: a parameter that was substituted (`{target:Identifier}` bound to `NONE`)
-        /// would otherwise be formatted bare, and the query sent to the other hosts would read it as the keyword.
-        /// A parameter that is not substituted yet keeps its placeholder, which is not a keyword. The user name is checked
-        /// without the host, and the whole `name@host` is quoted, because a bare keyword would end the list before `@`.
-        else if (isRolesOrUsersSetKeyword(name.getBaseName(), quote_default))
-            ostr << backQuote(name.toString());
-        else if (name.usernameWasQueryParameter())
-            name.format(ostr, settings);
+            ostr << "ID(" << quoteString(str) << ")";
         else
-            ostr << backQuoteIfNeed(name.toString());
+            ostr << backQuoteIfNeed(str);
     }
 }
 
@@ -57,14 +37,11 @@ void ASTRolesOrUsersSet::formatImpl(WriteBuffer & ostr, const FormatSettings & s
     }
     else
     {
-        if (names)
+        for (const auto & name : names)
         {
-            for (const auto & name : *names)
-            {
-                if (std::exchange(need_comma, true))
-                    ostr << ", ";
-                formatNameOrID(name->as<const ASTUserNameWithHost &>(), id_mode, quote_default, ostr, settings);
-            }
+            if (std::exchange(need_comma, true))
+                ostr << ", ";
+            formatNameOrID(name, id_mode, ostr, settings);
         }
 
         if (current_user)
@@ -75,19 +52,16 @@ void ASTRolesOrUsersSet::formatImpl(WriteBuffer & ostr, const FormatSettings & s
         }
     }
 
-    if (except_current_user || (except_names && !except_names->children.empty()))
+    if (except_current_user || !except_names.empty())
     {
         ostr << " EXCEPT ";
         need_comma = false;
 
-        if (except_names)
+        for (const auto & name : except_names)
         {
-            for (const auto & name : *except_names)
-            {
-                if (std::exchange(need_comma, true))
-                    ostr << ", ";
-                formatNameOrID(name->as<const ASTUserNameWithHost &>(), id_mode, quote_default, ostr, settings);
-            }
+            if (std::exchange(need_comma, true))
+                ostr << ", ";
+            formatNameOrID(name, id_mode, ostr, settings);
         }
 
         if (except_current_user)
@@ -104,33 +78,22 @@ void ASTRolesOrUsersSet::replaceCurrentUserTag(const String & current_user_name)
 {
     if (current_user)
     {
-        if (!names)
-        {
-            names = make_intrusive<ASTUserNamesWithHost>();
-        }
-        names->children.push_back(make_intrusive<ASTUserNameWithHost>(current_user_name));
+        names.push_back(current_user_name);
         current_user = false;
     }
 
     if (except_current_user)
     {
-        if (!except_names)
-        {
-            except_names = make_intrusive<ASTUserNamesWithHost>();
-        }
-        except_names->children.push_back(make_intrusive<ASTUserNameWithHost>(current_user_name));
+        except_names.push_back(current_user_name);
         except_current_user = false;
     }
 }
 
-
-AccessRightsElements ASTRolesOrUsersSet::collectRequiredGrants(AccessType access_type) const
+AccessRightsElements ASTRolesOrUsersSet::collectRequiredGrants(AccessType access_type)
 {
     AccessRightsElements res;
-    const Strings except_all = except_names ? except_names->toStrings() : Strings{};
-    std::unordered_set except(except_all.begin(), except_all.end());
-    const Strings all_names = names ? names->toStrings() : Strings{};
-    for (const auto & name : all_names)
+    std::unordered_set<String> except(except_names.begin(), except_names.end());
+    for (const auto & name: names)
     {
         if (except.contains(name))
             continue;
@@ -140,30 +103,6 @@ AccessRightsElements ASTRolesOrUsersSet::collectRequiredGrants(AccessType access
 
     if (all)
         res.push_back(AccessRightsElement(access_type));
-
-    return res;
-}
-
-
-ASTPtr ASTRolesOrUsersSet::clone() const
-{
-    auto res = make_intrusive<ASTRolesOrUsersSet>(*this);
-
-    res->children.clear();
-
-    if (names)
-    {
-        res->names = boost::static_pointer_cast<ASTUserNamesWithHost>(names->clone());
-        if (res->names->hasQueryParameters())
-            res->children.push_back(res->names);
-    }
-
-    if (except_names)
-    {
-        res->except_names = boost::static_pointer_cast<ASTUserNamesWithHost>(except_names->clone());
-        if (res->except_names->hasQueryParameters())
-            res->children.push_back(res->except_names);
-    }
 
     return res;
 }

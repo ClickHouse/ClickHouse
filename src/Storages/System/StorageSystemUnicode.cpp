@@ -237,14 +237,14 @@ static DataTypePtr getEnumTypeForProperty(UProperty prop)
     if (use_enum16)
     {
         if (enum16_values.empty())
-            return make_intrusive<DataTypeInt32>();
-        return make_intrusive<DataTypeEnum16>(enum16_values);
+            return std::make_shared<DataTypeInt32>();
+        return std::make_shared<DataTypeEnum16>(enum16_values);
     }
     else
     {
         if (enum8_values.empty())
-            return make_intrusive<DataTypeInt32>();
-        return make_intrusive<DataTypeEnum8>(enum8_values);
+            return std::make_shared<DataTypeInt32>();
+        return std::make_shared<DataTypeEnum8>(enum8_values);
     }
 }
 
@@ -252,66 +252,60 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
 {
     NamesAndTypes names_and_types;
     auto prop_names = getPropNames();
-    names_and_types.emplace_back("code_point", make_intrusive<DataTypeString>());
-    names_and_types.emplace_back("code_point_value", make_intrusive<DataTypeInt32>());
-    names_and_types.emplace_back("notation", make_intrusive<DataTypeString>());
+    names_and_types.emplace_back("code_point", std::make_shared<DataTypeString>());
+    names_and_types.emplace_back("code_point_value", std::make_shared<DataTypeInt32>());
+    names_and_types.emplace_back("notation", std::make_shared<DataTypeString>());
     size_t prop_index = 0;
     // Process binary properties
     for (size_t i = 0; i < sizeof(binary_properties) / sizeof(binary_properties[0]); ++i)
     {
-        const auto & [prop_name, prop] = prop_names[prop_index];
-        ++prop_index;
+        const auto & [prop_name, prop] = prop_names[prop_index++];
         names_and_types.emplace_back(Poco::toLower(prop_name), DataTypeFactory::instance().get("Bool"));
     }
 
     // Process integer properties
     for (size_t i = 0; i < sizeof(int_properties) / sizeof(int_properties[0]); ++i)
     {
-        const auto & [prop_name, prop] = prop_names[prop_index];
-        ++prop_index;
+        const auto & [prop_name, prop] = prop_names[prop_index++];
         names_and_types.emplace_back(Poco::toLower(prop_name), getEnumTypeForProperty(prop));
     }
 
     // Process mask properties
     for (size_t i = 0; i < sizeof(mask_properties) / sizeof(mask_properties[0]); ++i)
     {
-        const auto & [prop_name, prop] = prop_names[prop_index];
-        ++prop_index;
-        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeInt32>());
+        const auto & [prop_name, prop] = prop_names[prop_index++];
+        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeInt32>());
     }
 
     // Process double properties
     for (size_t i = 0; i < sizeof(double_properties) / sizeof(double_properties[0]); ++i)
     {
-        const auto & [prop_name, prop] = prop_names[prop_index];
-        ++prop_index;
-        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeFloat64>());
+        const auto & [prop_name, prop] = prop_names[prop_index++];
+        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeFloat64>());
     }
 
     // Process string properties
     for (size_t i = 0; i < sizeof(string_properties) / sizeof(string_properties[0]); ++i)
     {
-        const auto & [prop_name, prop] = prop_names[prop_index];
-        ++prop_index;
-        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeString>());
+        const auto & [prop_name, prop] = prop_names[prop_index++];
+        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeString>());
     }
 
     // Process other properties
     for (size_t i = 0; i < sizeof(other_properties) / sizeof(other_properties[0]); ++i)
     {
-        const auto & [prop_name, prop] = prop_names[prop_index];
-        ++prop_index;
+        const auto & [prop_name, prop] = prop_names[prop_index++];
         // UCHAR_SCRIPT_EXTENSIONS and UCHAR_IDENTIFIER_TYPE are arrays of LowCardinality(String)
         names_and_types.emplace_back(
             Poco::toLower(prop_name),
-            make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())));
+            std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())));
     }
 
     auto result = ColumnsDescription::fromNamesAndTypes(names_and_types);
 
     result.modify("code_point", [](ColumnDescription & col) { col.comment = "The Unicode code point represented as U+XXXX."; });
     result.modify("code_point_value", [](ColumnDescription & col) { col.comment = "The integer value of the Unicode code point."; });
-    result.modify("notation", [](ColumnDescription & col) { col.comment = "The code point in `U+XXXX` notation, e.g. `U+0041`."; });
+    result.modify("notation", [](ColumnDescription & col) { col.comment = "The character notation (visual representation of the code point)."; });
 
     return result;
 }
@@ -319,8 +313,8 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
 Block StorageSystemUnicode::getFilterSampleBlock() const
 {
     return {
-        {{}, make_intrusive<DataTypeString>(), "code_point"},
-        {{}, make_intrusive<DataTypeInt32>(), "code_point_value"},
+        {{}, std::make_shared<DataTypeString>(), "code_point"},
+        {{}, std::make_shared<DataTypeInt32>(), "code_point_value"},
     };
 }
 
@@ -353,8 +347,8 @@ static Block getFilteredCodePoints(const ActionsDAG::Node * predicate, ContextPt
     }
 
     Block filter_block{
-        ColumnWithTypeAndName(std::move(code_point_column), make_intrusive<DataTypeString>(), "code_point"),
-        ColumnWithTypeAndName(std::move(code_point_value_column), make_intrusive<DataTypeInt32>(), "code_point_value")};
+        ColumnWithTypeAndName(std::move(code_point_column), std::make_shared<DataTypeString>(), "code_point"),
+        ColumnWithTypeAndName(std::move(code_point_value_column), std::make_shared<DataTypeInt32>(), "code_point_value")};
 
     VirtualColumnUtils::filterBlockWithPredicate(predicate, filter_block, context);
     return filter_block;
@@ -376,28 +370,25 @@ void StorageSystemUnicode::fillData(
     Block filtered_block = getFilteredCodePoints(predicate, context, encoding);
     size_t mask_index = 0;
     size_t column_index = 0;
-    if (columns_mask[mask_index])
+    if (columns_mask[mask_index++])
     {
-        res_columns[column_index] = IColumn::mutate(std::move(filtered_block.getByPosition(0).column));
-        ++column_index;
+        res_columns[column_index++] = IColumn::mutate(std::move(filtered_block.getByPosition(0).column));
     }
-    ++mask_index;
 
-    ColumnInt32::ContainerView filtered_code_points
-        = assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
-    if (columns_mask[mask_index])
+    const ColumnInt32::Container * filtered_code_points_ptr
+        = &assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
+    if (columns_mask[mask_index++])
     {
         res_columns[column_index] = IColumn::mutate(std::move(filtered_block.getByPosition(1).column));
-        filtered_code_points = assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
+        filtered_code_points_ptr = &assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
         ++column_index;
     }
-    ++mask_index;
+    const ColumnInt32::Container & filtered_code_points = *filtered_code_points_ptr;
 
     // First, process U+XXXX notation for all code points
-    if (columns_mask[mask_index])
+    if (columns_mask[mask_index++])
     {
-        ColumnString & col_notation = assert_cast<ColumnString &>(*res_columns[column_index]);
-        ++column_index;
+        ColumnString & col_notation = assert_cast<ColumnString &>(*res_columns[column_index++]);
         ColumnString::Offsets & col_notation_offsets = col_notation.getOffsets();
         ColumnString::Chars & col_notation_chars = col_notation.getChars();
 
@@ -406,7 +397,7 @@ void StorageSystemUnicode::fillData(
             ColumnString::Offset offset = col_notation_offsets.back();
             if (code <= 0xFFFF)
             {
-                col_notation_chars.resize(offset + 6);
+                col_notation_chars.resize(offset + 7);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
@@ -415,11 +406,13 @@ void StorageSystemUnicode::fillData(
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
+                col_notation_chars[offset] = 0;
+                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else if (code <= 0xFFFFF)
             {
-                col_notation_chars.resize(offset + 7);
+                col_notation_chars.resize(offset + 8);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
@@ -430,11 +423,13 @@ void StorageSystemUnicode::fillData(
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
+                col_notation_chars[offset] = 0;
+                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else if (code <= 0x10FFFF)
             {
-                col_notation_chars.resize(offset + 8);
+                col_notation_chars.resize(offset + 9);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
@@ -445,36 +440,34 @@ void StorageSystemUnicode::fillData(
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
+                col_notation_chars[offset] = 0;
+                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Code point {} is outside of the Unicode range", code);
         }
     }
-    ++mask_index;
 
     // Process binary properties
     for (const auto & binary_prop : binary_properties)
     {
-        if (columns_mask[mask_index])
+        if (columns_mask[mask_index++])
         {
-            ColumnUInt8 & column = assert_cast<ColumnUInt8 &>(*res_columns[column_index]);
-            ++column_index;
+            ColumnUInt8 & column = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]);
             for (UChar32 code : filtered_code_points)
             {
                 column.insert(u_hasBinaryProperty(code, binary_prop));
             }
         }
-        ++mask_index;
     }
 
     // Process integer properties
     for (const auto & int_prop : int_properties)
     {
-        if (columns_mask[mask_index])
+        if (columns_mask[mask_index++])
         {
-            IColumn & column = *res_columns[column_index];
-            ++column_index;
+            IColumn & column = *res_columns[column_index++];
 
             // Try Int8 (for Enum8) first, then Int16 (for Enum16), then fallback to Int32
             if (auto * col_int8 = typeid_cast<ColumnInt8 *>(&column))
@@ -502,33 +495,29 @@ void StorageSystemUnicode::fillData(
                 }
             }
         }
-        ++mask_index;
     }
 
     // Process mask properties
     for (const auto & mask_prop : mask_properties)
     {
-        if (columns_mask[mask_index])
+        if (columns_mask[mask_index++])
         {
-            ColumnInt32 & column = assert_cast<ColumnInt32 &>(*res_columns[column_index]);
-            ++column_index;
+            ColumnInt32 & column = assert_cast<ColumnInt32 &>(*res_columns[column_index++]);
             for (UChar32 code : filtered_code_points)
             {
                 column.insert(u_getIntPropertyValue(code, mask_prop));
             }
         }
-        ++mask_index;
     }
 
     // Process double properties
     for (const auto & double_prop : double_properties)
     {
-        if (columns_mask[mask_index])
+        if (columns_mask[mask_index++])
         {
             if (double_prop == UCHAR_NUMERIC_VALUE)
             {
-                ColumnFloat64 & column = assert_cast<ColumnFloat64 &>(*res_columns[column_index]);
-                ++column_index;
+                ColumnFloat64 & column = assert_cast<ColumnFloat64 &>(*res_columns[column_index++]);
                 for (UChar32 code : filtered_code_points)
                 {
                     auto type = u_getIntPropertyValue(code, UCHAR_NUMERIC_TYPE);
@@ -543,16 +532,14 @@ void StorageSystemUnicode::fillData(
                 }
             }
         }
-        ++mask_index;
     }
 
     // Process string properties
     for (const auto & string_prop : string_properties)
     {
-        if (columns_mask[mask_index])
+        if (columns_mask[mask_index++])
         {
-            ColumnString & column = assert_cast<ColumnString &>(*res_columns[column_index]);
-            ++column_index;
+            ColumnString & column = assert_cast<ColumnString &>(*res_columns[column_index++]);
 
             if (string_prop == UCHAR_AGE)
             {
@@ -695,18 +682,16 @@ void StorageSystemUnicode::fillData(
                 column.insertManyDefaults(filtered_code_points.size());
             }
         }
-        ++mask_index;
     }
 
     // Process other properties
     for (const auto & other_prop : other_properties)
     {
-        if (columns_mask[mask_index])
+        if (columns_mask[mask_index++])
         {
             if (other_prop == UCHAR_SCRIPT_EXTENSIONS)
             {
-                ColumnArray & column = assert_cast<ColumnArray &>(*res_columns[column_index]);
-                ++column_index;
+                ColumnArray & column = assert_cast<ColumnArray &>(*res_columns[column_index++]);
                 for (UChar32 code : filtered_code_points)
                 {
                     const static int32_t SCX_ARRAY_CAPACITY = 32;
@@ -739,8 +724,7 @@ void StorageSystemUnicode::fillData(
             }
             else if (other_prop == UCHAR_IDENTIFIER_TYPE)
             {
-                ColumnArray & column = assert_cast<ColumnArray &>(*res_columns[column_index]);
-                ++column_index;
+                ColumnArray & column = assert_cast<ColumnArray &>(*res_columns[column_index++]);
                 for (UChar32 code : filtered_code_points)
                 {
                     UIdentifierType types[12];
@@ -766,7 +750,6 @@ void StorageSystemUnicode::fillData(
                 }
             }
         }
-        ++mask_index;
     }
 }
 

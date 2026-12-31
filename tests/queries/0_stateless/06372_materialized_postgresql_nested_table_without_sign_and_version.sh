@@ -16,7 +16,7 @@ UUID_C=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 ENGINE="ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key"
 
 $CLICKHOUSE_CLIENT -nm -q "
-SET enable_materialized_postgresql_table = 1, ignore_drop_queries_probability = 0;
+SET allow_experimental_materialized_postgresql_table = 1, ignore_drop_queries_probability = 0;
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB ENGINE = Atomic;
 

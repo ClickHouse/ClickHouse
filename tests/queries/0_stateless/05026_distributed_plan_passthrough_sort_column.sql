@@ -1,3 +1,6 @@
+-- Tags: no-old-analyzer
+-- no-old-analyzer: make_distributed_plan requires the analyzer.
+
 -- A sorted `GatherExchange` under a step whose `ActionsDAG` does not mention a sort column at all.
 -- `ActionsDAG::updateHeader` copies such a column from the input header into the output header without
 -- giving it a node in `outputs`, so the move-up check found it in the header and then failed to look it
@@ -39,9 +42,6 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_ex
     distributed_plan_optimize_exchanges = 1, max_threads = 4, max_rows_to_group_by = 0,
     optimize_read_in_order = 0, optimize_sorting_by_input_stream_properties = 1;
 
--- The sort columns are not read above the inner window, so they pass through only if they are not removed as unused.
-SET query_plan_remove_unused_columns = 0;
-
 -- The outer window argument is a non-trivial expression on purpose: a plain aggregate is pushed below
 -- the gather and does not build the failing shape.
 SELECT 'query runs', count() FROM
@@ -49,7 +49,7 @@ SELECT 'query runs', count() FROM
     SELECT uniq(modulo(s, finalizeAggregation(initializeAggregation('anyState', toNullable(-1)))))
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_passthrough_sort)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 -- The same shape with the sort column wrapped. Each of these was rejected before the fix too.
 SELECT 'Nullable key', count() FROM
@@ -57,7 +57,7 @@ SELECT 'Nullable key', count() FROM
     SELECT uniq(modulo(s, finalizeAggregation(initializeAggregation('anyState', toNullable(-1)))))
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a_nullable, v, sum(v) OVER (PARTITION BY a_nullable ORDER BY v) AS s FROM t_passthrough_sort)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 SELECT 'LowCardinality key', count() FROM
 (
@@ -65,7 +65,7 @@ SELECT 'LowCardinality key', count() FROM
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a_low_cardinality, v, sum(v) OVER (PARTITION BY a_low_cardinality ORDER BY v) AS s
         FROM t_passthrough_sort)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 SELECT 'LowCardinality(Nullable) key', count() FROM
 (
@@ -73,14 +73,14 @@ SELECT 'LowCardinality(Nullable) key', count() FROM
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a_low_cardinality_nullable, v,
         sum(v) OVER (PARTITION BY a_low_cardinality_nullable ORDER BY v) AS s FROM t_passthrough_sort)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 SELECT 'Array key', count() FROM
 (
     SELECT uniq(modulo(s, finalizeAggregation(initializeAggregation('anyState', toNullable(-1)))))
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a_array, v, sum(v) OVER (PARTITION BY a_array ORDER BY v) AS s FROM t_passthrough_sort)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 -- An empty input still builds the plan, so the branch is reached with no rows to merge.
 SELECT 'empty input', count() FROM
@@ -89,7 +89,7 @@ SELECT 'empty input', count() FROM
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_passthrough_sort
         WHERE v > 999999999)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 -- The move-up witness. A `GatherExchange` is present in this plan whether or not it moved
 -- (`tryMakeDistributedSorting` creates it unconditionally), so its mere presence proves nothing. What
@@ -132,7 +132,7 @@ SELECT 'window values distributed', sum(cityHash64(a, v, s, r)) FROM
     SELECT a, v, s, uniq(modulo(s, finalizeAggregation(initializeAggregation('anyState', toNullable(-1)))))
         OVER (PARTITION BY 'c' ROWS BETWEEN CURRENT ROW AND CURRENT ROW) AS r
     FROM (SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_passthrough_sort)
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 
 SELECT 'window values local', sum(cityHash64(a, v, s, r)) FROM
 (

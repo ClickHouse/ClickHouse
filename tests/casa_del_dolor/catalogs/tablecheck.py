@@ -1,5 +1,6 @@
 import logging
 import re
+import traceback
 import random
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
@@ -25,17 +26,8 @@ try:
 except ImportError:
     _TEMPORAL_NTZ_TYPES = ()
 
-try:
-    from pyspark.sql.types import VariantType
-
-    # ClickHouse `JSON` maps to VARIANT, and the engines print it differently: e.g. Spark keeps
-    # null object fields (`{"k0":null}`) while ClickHouse drops them (`{}`)
-    _VARIANT_TYPES = (VariantType,)
-except ImportError:
-    _VARIANT_TYPES = ()
-
-from .laketables import SparkTable, LakeFormat, LakeCatalogs
-from tests.integration.helpers.client import Client
+from .laketables import SparkTable, LakeFormat
+from integration.helpers.client import Client
 
 # Row-hash placeholder for SQL NULL, so rows with a NULL in a compared column are
 # still compared instead of silently dropped (Spark CONCAT/COLLECT_LIST and ClickHouse
@@ -44,10 +36,10 @@ from tests.integration.helpers.client import Client
 # this literal, so it cannot collide with a real value.
 _NULL_SENTINEL = "<NULL>"
 
-# ClickHouse unsigned and 128/256/512-bit integers have no Spark equivalent: they are clamped
+# ClickHouse unsigned and 128/256-bit integers have no Spark equivalent: they are clamped
 # to BIGINT/DECIMAL on the lake side, so out-of-range values wrap and the engines print
 # different strings for the same stored bytes. Matched anywhere in the type (Array, Nullable...).
-_LOSSY_CH_INT_RE = re.compile(r"\b(?:UInt(?:64|128|256|512)|Int(?:128|256|512))\b")
+_LOSSY_CH_INT_RE = re.compile(r"\b(?:UInt(?:64|128|256)|Int128|Int256)\b")
 
 
 class SparkAndClickHouseCheck:
@@ -74,8 +66,7 @@ class SparkAndClickHouseCheck:
                 TimestampType,
                 DateType,
             )
-            + _TEMPORAL_NTZ_TYPES
-            + _VARIANT_TYPES,
+            + _TEMPORAL_NTZ_TYPES,
         ):
             # Map type is not comparable in Spark, Struct is complicated.
             # TIMESTAMP_NTZ is excluded like TimestampType: its string form differs
@@ -109,59 +100,12 @@ class SparkAndClickHouseCheck:
             return True, engine
         return engine.startswith(expected), engine
 
-    def _log_time_travel_context(self, client, spark, table: SparkTable, next_time):
-        """Dump both engines' snapshot history after a time-travel mismatch.
-
-        Without this a mismatch reports only the instant, and the table is usually gone by the
-        time anyone looks, so there is no way to tell whether the two engines resolved that
-        instant to the same snapshot. Diagnostic only: never fail the check from here.
-        """
-        if table.lake_format != LakeFormat.Iceberg or next_time is None:
-            return
-        try:
-            rows = spark.sql(
-                f"SELECT made_current_at, snapshot_id, is_current_ancestor "
-                f"FROM {table.get_table_full_path()}.history ORDER BY made_current_at;"
-            ).collect()
-            self.logger.error(
-                f"Spark history for {table.get_clickhouse_path()}: "
-                + ", ".join(
-                    f"{r.made_current_at}={r.snapshot_id}"
-                    f"{'' if r.is_current_ancestor else ' (not ancestor)'}"
-                    for r in rows
-                )
-            )
-        except Exception as e:
-            self.logger.error(f"Could not read Spark history: {e}")
-        try:
-            # `system.iceberg_history.table` holds the unquoted identifier, so build it from the
-            # table's own fields: `get_clickhouse_path()` is SQL text and backticks the namespace
-            # path for catalog-backed tables, which would never match.
-            name = (
-                table.table_name
-                if table.catalog == LakeCatalogs.NoCatalog
-                else table.get_namespace_path()
-            )
-            ch_history = client.query(
-                f"SELECT made_current_at, snapshot_id, is_current_ancestor "
-                f"FROM system.iceberg_history "
-                f"WHERE database = '{table.database_name}' AND table = '{name}' "
-                f"ORDER BY made_current_at FORMAT TSV;"
-            )
-            self.logger.error(
-                f"ClickHouse history for {table.get_clickhouse_path()}: "
-                f"{ch_history.strip() if isinstance(ch_history, str) else ch_history}"
-            )
-        except Exception as e:
-            self.logger.error(f"Could not read ClickHouse iceberg_history: {e}")
-
     def check_table(
         self,
         cluster,
         spark: SparkSession,
         table: SparkTable,
         extra_ch_settings: str = "",
-        ch_where: str = "",
     ) -> bool:
         try:
             clickhouse_predicate = ""
@@ -169,7 +113,6 @@ class SparkAndClickHouseCheck:
             extra_predicate = ""
             snapshots = []
             timestamps = []
-            next_time = None
 
             client = Client(
                 host=(
@@ -191,16 +134,10 @@ class SparkAndClickHouseCheck:
             # There is multithreading, so time travel is now required
             if table.lake_format == LakeFormat.Iceberg:
                 result = spark.sql(
-                    f"SELECT snapshot_id FROM {table.get_table_full_path()}.snapshots;"
+                    f"SELECT snapshot_id, committed_at FROM {table.get_table_full_path()}.snapshots;"
                 ).collect()
                 snapshots = [r.snapshot_id for r in result]
-                # Sample the time-travel instant from `history`, not `snapshots`: both
-                # `TIMESTAMP AS OF` and `iceberg_timestamp_ms` resolve through the snapshot log, so
-                # after a rollback a `committed_at` can name a time that snapshot was never current.
-                result = spark.sql(
-                    f"SELECT made_current_at FROM {table.get_table_full_path()}.history;"
-                ).collect()
-                timestamps = [r.made_current_at for r in result]
+                timestamps = [r.committed_at for r in result]
             elif table.lake_format == LakeFormat.DeltaLake:
                 result = spark.sql(
                     f"DESCRIBE HISTORY {table.get_table_full_path()};"
@@ -220,7 +157,6 @@ class SparkAndClickHouseCheck:
                 spark_predicate = f" TIMESTAMP AS OF '{next_time}'"
                 extra_predicate = f" on timestamp {next_time}"
 
-            # `ch_where` restricts the ClickHouse side to the rows Spark has, e.g. to one data file
             # Fold in caller-supplied ClickHouse settings (e.g. the File-table reader's
             # engine_file_skip_empty_files / missing-column pins) so the count and hash queries
             # below run under the same settings as the caller's probe, not the randomized defaults
@@ -237,7 +173,7 @@ class SparkAndClickHouseCheck:
             ).collect()
             spark_count = spark_query[0]["c"]
             ch_count_str = client.query(
-                f"SELECT count(*) FROM {table.get_clickhouse_path()}{ch_where}{clickhouse_predicate};"
+                f"SELECT count(*) FROM {table.get_clickhouse_path()}{clickhouse_predicate};"
             )
             if not isinstance(ch_count_str, str) or ch_count_str == "":
                 self.logger.error(
@@ -249,10 +185,9 @@ class SparkAndClickHouseCheck:
                 self.logger.error(
                     f"The row count for table {table.get_clickhouse_path()}{extra_predicate} doesn't match between Spark: {spark_count} and ClickHouse: {ch_count}"
                 )
-                self._log_time_travel_context(client, spark, table, next_time)
                 return False
 
-            # Big-int CH types (UInt64/128/256/512, Int128/256/512) map to Spark Long or an under-precision
+            # Big-int CH types (UInt64/128/256, Int128/256) map to Spark Long or an under-precision
             # Decimal, so they are not losslessly representable in the lake. Exclude only those
             # columns from the hash and keep comparing the rest; falling back to a count-only check
             # for the whole table would let a divergence in any other column slip through.
@@ -358,7 +293,7 @@ class SparkAndClickHouseCheck:
             FROM (
                 SELECT lower(hex(MD5({concat_cols}))) as row_hash
                 FROM (SELECT {', '.join([f'{v} AS {k}' for k, v in clickhouse_strings.items()])}
-                      FROM {table.get_clickhouse_path()}{ch_where}) x
+                      FROM {table.get_clickhouse_path()}) x
                 ORDER BY {', '.join([f'{k} ASC NULLS FIRST' for k in clickhouse_strings.keys()])}
             ){clickhouse_predicate};
             """)
@@ -369,9 +304,9 @@ class SparkAndClickHouseCheck:
                 self.logger.error(
                     f"The hash for table {table.get_clickhouse_path()}{extra_predicate} doesn't match between Spark and ClickHouse"
                 )
-                self._log_time_travel_context(client, spark, table, next_time)
                 return False
         except Exception as e:
             # If an error happens, ignore it, but log it
+            traceback.print_exc()
             self.logger.exception(e)
         return True

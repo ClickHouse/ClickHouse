@@ -37,8 +37,6 @@ GRANT CREATE TABLE, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON MergeTree TO $user;
 GRANT READ, WRITE ON AZURE('$url/$container/$db/data/.*') TO $user;
 GRANT WRITE ON AZURE('$url/$container/$db/pct/%41/.*') TO $user;
-GRANT WRITE ON AZURE('$url/$container/$db/pw/[^1]*') TO $user;
-GRANT WRITE ON AZURE('$url/$container/$db/ren/a.csv') TO $user;
 GRANT READ ON AZURE('$db/old/.*') TO $user;
 GRANT READ ON AZURE('$url/[\$]logs/$db/.*') TO $user;
 GRANT READ ON AZURE('$url/$container//$db/ls/.*') TO $user;
@@ -83,17 +81,13 @@ echo "a port not followed by / in the connection string: $(check 'READ ON AZURE'
 echo "DESCRIBE in another container: $(check 'READ ON AZURE' "DESCRIBE TABLE azureBlobStorage('$url', 'other-$container', '$db/data/a.csv', 'devstoreaccount1', '$key', 'CSV')")"
 echo "the cluster function, granted location: $(${CLICKHOUSE_CLIENT} --user "$user" -q "SELECT x FROM azureBlobStorageCluster('test_shard_localhost', '$url', '$container', '$db/data/a.csv', 'devstoreaccount1', '$key', 'CSV', 'auto', 'x UInt8')")"
 echo "the cluster function, a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM azureBlobStorageCluster('test_shard_localhost', '$url', '$container', '$db/old/a.csv', 'devstoreaccount1', '$key', 'CSV', 'auto', 'x UInt8')")"
-# Passes the grant, then is refused for the server's own identity before any request.
-echo "url('abfss://...'), granted location: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/data/a.csv', 'CSV', 'x UInt8') SETTINGS s3_allow_server_credentials_in_user_queries = 0")"
+# Passes the grant; the read itself then fails, as the server has no Azure identity here.
+echo "url('abfss://...'), granted location: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/data/a.csv', 'CSV', 'x UInt8')" | cut -d, -f1)"
 echo "url('abfss://...'), a filter of the blob path alone: $(check 'READ ON AZURE' "SELECT x FROM url('abfss://$container@devstoreaccount1.dfs.core.windows.net/$db/old/a.csv', 'CSV', 'x UInt8')")"
 echo "a OneLake DFS endpoint elsewhere, write: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION azureBlobStorage('$fabric', '$container', '$db/data/a.csv', 'CSV', 'auto', 'x UInt8') SETTINGS azure_truncate_on_insert = 1 SELECT 1")"
 
 ${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/{_partition_id}.csv") PARTITION BY x SELECT number FROM numbers(2)"
 echo "partitions with an escape in the path: $(${CLICKHOUSE_CLIENT} -q "SELECT arraySort(groupArray(x)) FROM (SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/0.csv") UNION ALL SELECT x FROM $(azure "$url" devstoreaccount1 "$container" "$db/pct/%41/1.csv"))")"
-echo "a partition outside the grant: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/pw/{_partition_id}.csv") PARTITION BY x SELECT number FROM numbers(2)")"
-
-${CLICKHOUSE_CLIENT} --user "$user" -q "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/ren/a.csv") SELECT 1"
-echo "a renamed key outside the grant: $(check 'WRITE ON AZURE' "INSERT INTO FUNCTION $(azure "$url" devstoreaccount1 "$container" "$db/ren/a.csv") SETTINGS azure_truncate_on_insert = 0, azure_create_new_file_on_insert = 1 SELECT 1")"
 
 echo "backup: $(${CLICKHOUSE_CLIENT} --user "$user" -q "BACKUP TABLE $db.t TO AzureBlobStorage('$url', '$container', '$db/data/backup', 'devstoreaccount1', '$key')" | cut -f2)"
 echo "backup to another container: $(check 'WRITE ON AZURE' "BACKUP TABLE $db.t TO AzureBlobStorage('$url', 'other-$container', '$db/data/backup', 'devstoreaccount1', '$key')")"

@@ -1,9 +1,12 @@
 #include <Interpreters/Streaming/Utils.h>
-#include <Interpreters/ActionsDAG.h>
-#include <Interpreters/Context.h>
-#include <Parsers/StorageID.h>
+#include <Core/Block.h>
+#include <Core/ColumnWithTypeAndName.h>
 
 #include <Parsers/IAST.h>
+
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/StorageID.h>
 
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -14,12 +17,6 @@
 #include <Planner/Utils.h>
 
 #include <Storages/StorageDummy.h>
-#include <Storages/StorageSnapshot.h>
-
-#include <Core/Block.h>
-#include <Core/ColumnWithTypeAndName.h>
-
-#include <DataTypes/DataTypeDateTime64.h>
 
 namespace DB
 {
@@ -27,12 +24,12 @@ namespace DB
 bool isIdleExpired(
     const std::chrono::steady_clock::time_point & now,
     const std::chrono::steady_clock::time_point & last_active,
-    const TimeSettingsPtr & time_settings)
+    const WatermarkSettingsPtr & watermark)
 {
-    if (!time_settings->idle_timeout)
+    if (watermark->idle_timeout.count() <= 0)
         return false;
 
-    return now > last_active + *time_settings->idle_timeout;
+    return now > last_active + watermark->idle_timeout;
 }
 
 ActionsDAG buildWatermarkActionsDAG(
@@ -53,10 +50,9 @@ ActionsDAG buildWatermarkActionsDAG(
         execution_context,
         std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}),
         SelectQueryOptions{});
-    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
+    collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
 
     auto [dag, _] = buildActionsDAGFromExpressionNode(expression, header.getColumnsWithTypeAndName(), planner_context, {});
-    dag.removeUnusedActions();
     return std::move(dag);
 }
 
@@ -72,16 +68,5 @@ Names collectWatermarkSourceColumns(
     return buildWatermarkActionsDAG(watermark_expression, header, context).getRequiredColumnsNames();
 }
 
-DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, const StorageSnapshotPtr & storage_snapshot)
-{
-    if (isProcessingTimeStream(stream_settings))
-        return make_intrusive<DataTypeDateTime64>(3);
-
-    if (isEventTimeStream(stream_settings))
-        if (const auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, stream_settings.time->event_time_column))
-            return column->type;
-
-    return nullptr;
-}
 
 }

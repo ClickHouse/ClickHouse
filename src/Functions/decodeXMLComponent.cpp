@@ -2,7 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringToString.h>
 #include <Common/StringUtils.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 #include <base/find_symbols.h>
 
 
@@ -24,8 +24,8 @@ namespace
     {
     public:
         static void vector(
-            ColumnString::CharsView data,
-            ColumnString::OffsetsView offsets,
+            const ColumnString::Chars & data,
+            const ColumnString::Offsets & offsets,
             ColumnString::Chars & res_data,
             ColumnString::Offsets & res_offsets,
             size_t input_rows_count)
@@ -54,7 +54,7 @@ namespace
             res_data.resize(res_offset);
         }
 
-        [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
+        [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
         {
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function decodeXMLComponent cannot work with FixedString argument");
         }
@@ -73,7 +73,7 @@ namespace
             {
                 const char * entity_pos = find_first_symbols<'&'>(src_pos, src_end);
 
-                if (static_cast<size_t>(src_end - entity_pos) <= strlen("lt;"))
+                if (entity_pos + strlen("lt;") >= src_end)
                     break;
 
                 /// Copy text between entities.
@@ -194,7 +194,7 @@ namespace
 
         static bool isValidNumericEntity(const char * src, const char * end, uint32_t & code_point)
         {
-            if (static_cast<size_t>(end - src) <= strlen("#"))
+            if (src + strlen("#") >= end)
                 return false;
 
             if (src[0] != '#' || (end - src > 1 + max_decimal_length_of_unicode_point))
@@ -246,9 +246,9 @@ Decodes XML entities in a string to their corresponding characters.
         "Usage example",
         "SELECT decodeXMLComponent('&lt;tag&gt;Hello &amp; World&lt;/tag&gt;')",
         R"(
-┌─decodeXMLComponent('&lt;tag&gt;Hello &amp; World&lt;/tag&gt;')─┐
-│ <tag>Hello & World</tag>                                       │
-└────────────────────────────────────────────────────────────────┘
+┌─decodeXMLCom⋯;/tag&gt;')─┐
+│ <tag>Hello & World</tag> │
+└──────────────────────────┘
         )"
     }
     };

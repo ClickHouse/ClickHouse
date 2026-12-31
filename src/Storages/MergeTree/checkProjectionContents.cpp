@@ -395,14 +395,13 @@ std::optional<Names> getColumnsToCompare(
     Names columns;
     for (const auto & column : projection.sample_block)
     {
-        /// A subcolumn (`x.a`) is filled together with its column (`x`), so it is calculated from the parent part only if the
-        /// part stores that column.
-        String column_in_storage = column.name;
-        if (auto table_column = table_metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name))
-            column_in_storage = table_column->getNameInStorage();
+        /// A subcolumn (`x.a`) is neither stored in the projection part nor calculated: its column (`x`), which the projection always
+        /// has too, is compared instead.
+        auto table_column = table_metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name);
+        if (table_column && table_column->isSubcolumn())
+            continue;
 
-        if (projection_part.tryGetColumn(column.name) && !not_stored_in_part.contains(column.name)
-            && !not_stored_in_part.contains(column_in_storage))
+        if (projection_part.tryGetColumn(column.name) && !not_stored_in_part.contains(column.name))
             columns.push_back(column.name);
         else if (!columns_are_copied)
             return {};
@@ -576,7 +575,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
             for (auto & projection : projections)
             {
-                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, *metadata_snapshot, calculation_context));
+                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, calculation_context));
 
                 /// The calculation from all rows evaluates the projection on the deleted rows too, which can fail where the existing
                 /// rows do not (for example, a division by zero). Then the projection part cannot hold the deleted rows either: an older
@@ -586,7 +585,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
                     continue;
                 try
                 {
-                    projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, *metadata_snapshot, calculation_context));
+                    projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, calculation_context));
                 }
                 catch (const Exception & e)
                 {

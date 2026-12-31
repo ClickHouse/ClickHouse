@@ -3,6 +3,7 @@
 -- as a column but computes it again, so it is found by what it computes rather than by its name.
 -- Every result below is the one with `query_plan_filter_push_down = 0`.
 
+SET enable_analyzer = 1;
 SET query_plan_filter_push_down = 1;
 SET enable_join_runtime_filters = 0;
 
@@ -66,9 +67,12 @@ SELECT countIf(explain LIKE '%ilter column:%k + 1 < 8%') FROM (
 
 SELECT 'A key that is not deterministic is not the same value in the predicate';
 SELECT count(), sum(l.k), sum(r.k) FROM t_l AS l INNER JOIN t_r AS r ON l.k + rand() % 1 = r.k WHERE l.k + rand() % 1 < 8;
+-- `use_join_disjunctions_push_down` copies a predicate that is not deterministic to its side on this branch.
+-- https://github.com/ClickHouse/ClickHouse/pull/112700 fixed it on master, so the setting is disabled here.
 SELECT countIf(explain LIKE '%ilter column:%rand()%') FROM (
     EXPLAIN actions = 1
     SELECT count() FROM t_l AS l INNER JOIN t_r AS r ON l.k + rand() % 1 = r.k WHERE l.k + rand() % 1 < 8
+    SETTINGS use_join_disjunctions_push_down = 0
 );
 
 SELECT 'The side that join_use_nulls makes Nullable';

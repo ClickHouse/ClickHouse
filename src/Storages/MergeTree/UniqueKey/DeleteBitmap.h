@@ -1,13 +1,10 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/TransactionID.h>
-#include <Columns/IColumn.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 
-#include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -23,44 +20,48 @@ namespace DB
 class ReadBuffer;
 class WriteBuffer;
 
-using BitmapVersion = CSN;
+/// UNIQUE KEY — monotonic version number of a per-part delete bitmap.
+/// Each install of a new bitmap uses a strictly higher version. Stored
+/// in the on-disk filename and in cache keys; readers pin a version and
+/// receive the bitmap with the highest installed version not above the
+/// pin. The source of the version (e.g., a per-partition commit sequence
+/// number) is the caller's concern; the bitmap layer only relies on
+/// monotonicity.
+using BitmapVersion = UInt64;
 
-struct DeleteRowsWithPart
-{
-    String part_name;
-    DeleteBitmapPtr rows;
-};
-
-using DeleteRowsByPart = std::vector<DeleteRowsWithPart>;
-using DeleteRowsByPartition = std::map<String, DeleteRowsByPart>;
-
-constexpr CSN INVALID_CSN = Tx::UnknownCSN;
-constexpr CSN UNBOUNDED_CSN = Tx::MaxCommittedCSN;
-
-/** Per-part delete bitmap — row positions (within a part, 0-based) that are
-  * logically deleted.
+/** UNIQUE KEY per-part delete bitmap — row positions (within a part, 0-based)
+  * that are logically deleted.
   *
   * The bitmap picks its underlying roaring representation dynamically: a
   * narrow `roaring::Roaring` while every set value fits in `UInt32`, then
   * auto-upgrades to `roaring::Roaring64Map` on the first value above. The
   * choice is internal — the public API is uniformly `UInt64`.
   *
-  * Persistence: one file per bitmap version, or, for a merge, one file holding the union of its sources' versions,
-  * named for the part it kills and kept in the part that wrote it (see the naming block below). Format (all
-  * little-endian on the wire):
+  * Persistence: one file per bitmap version, named
+  *   `delete_bitmap_{csn}.rbm`
+  * inside the part directory. Format (all little-endian on the wire):
   *   magic(4) "RBM1" | version(4) | body_size(4) | body[body_size] | crc32(4)
   * `version` (`VERSION_R32` / `VERSION_R64`) selects which roaring layout
   * the body uses. CRC covers the LE-encoded magic + version + body_size +
   * body bytes — its bytes-on-disk, so the check is host-independent.
   *
-  * Endian portability: header fields and `VERSION_R32` bodies are LE-explicit
-  * and fully portable, like other MergeTree sidecars. `VERSION_R64` bodies are
-  * not — croaring's `Roaring64Map::write` emits `map_size` and the per-bucket
-  * high-32 keys host-native, so a cross-endian read fails loudly at `readSafe`
-  * instead of mis-decoding.
+  * Endian portability: this matches the conventional MergeTree sidecar
+  * pattern (`MergeTreeDataPartChecksum`, `MarkRange`, `MergeTreeIndexText`
+  * posting list, compressed-block checksums) — LE-explicit on the wire.
+  *   - Header fields (magic, version, body_size, crc) and `VERSION_R32`
+  *     bodies (roaring `portable=true`) are fully cross-endian portable.
+  *   - `VERSION_R64` bodies are the one known exception: the croaring C++
+  *     `Roaring64Map::write(portable=true)` writes its outer `map_size`
+  *     (`uint64_t`) and per-bucket high-32 keys (`uint32_t`) host-native.
+  *     Cross-endian reads of an R64 body fail loudly at
+  *     `Roaring64Map::readSafe` (the byteswapped `map_size` won't parse)
+  *     rather than silently mis-decode.
   *
-  * TODO(unique-key): move the R64 path to the C-API
-  * `roaring64_bitmap_portable_serialize` and drop that limitation.
+  * TODO(UNIQUE KEY, endian): switch the R64 path from the croaring C++
+  * `Roaring64Map` to the C-API `roaring64_bitmap_t` so we can use
+  * `roaring64_bitmap_portable_serialize` /
+  * `roaring64_bitmap_portable_deserialize_safe` (RoaringFormatSpec 64-bit
+  * extension) and drop the cross-endian limitation above.
   */
 class DeleteBitmap
 {
@@ -74,10 +75,11 @@ public:
     DeleteBitmap & operator=(DeleteBitmap &&) noexcept;
 
     /// True if `row` is set.
-    [[nodiscard]] bool contains(UInt64 row) const;
+    bool contains(UInt64 row) const;
 
-    /// Zero `filter[row - begin]` for every set row in [`begin`, `begin` + `n`); returns how many rows that is.
-    size_t clearInFilter(UInt64 begin, size_t n, UInt8 * filter) const;
+    /// Bulk point-containment; writes 1 to `out_keep[i]` when `rows[i]` is
+    /// *not* in the bitmap, 0 otherwise. `n == 0` is a no-op.
+    void containsBulk(const UInt64 * rows, size_t n, uint8_t * out_keep) const;
 
     /// Set `row`.
     void add(UInt64 row);
@@ -85,33 +87,39 @@ public:
     void addMany(const std::vector<UInt64> & rows);
     /// In-place union: `*this |= other`.
     void merge(const DeleteBitmap & other);
-    /// In-place difference: `*this -= other`
-    void subtract(const DeleteBitmap & other);
 
     /// Number of set bits.
-    [[nodiscard]] size_t cardinality() const;
+    size_t cardinality() const;
     /// True if no bits are set.
-    [[nodiscard]] bool empty() const;
+    bool empty() const;
 
-    /// |bitmap ∩ [begin, end)|. In 32-bit mode reads only the containers the range covers, not the ones before it.
-    [[nodiscard]] size_t rangeCardinality(UInt64 begin, UInt64 end) const;
+    /// |bitmap ∩ [begin, end)|, computed as `rank(end-1) - rank(begin-1)`.
+    /// O(log N) per `rank` on bitset containers, O(log K) on array containers.
+    size_t rangeCardinality(UInt64 begin, UInt64 end) const;
 
     /// All set row indices in ascending order. O(cardinality).
-    [[nodiscard]] std::vector<UInt64> toVector() const;
-    /// Call `visit` on every set row in ascending order, without materializing them.
-    void forEach(const std::function<void(UInt64)> & visit) const;
-    [[nodiscard]] IColumn::Permutation toPermutation() const;
+    std::vector<UInt64> toVector() const;
 
     /// Portable-serialized size + a small entry overhead. Stable proxy for
-    /// the on-disk cost of the serialized bitmap; empty bitmap returns a small non-zero constant
+    /// the on-disk `.rbm` cost; empty bitmap returns a small non-zero constant
     /// so cache weighting works.
-    [[nodiscard]] size_t memoryUsage() const;
+    size_t memoryUsage() const;
 
     /// Serialize to the on-disk format.
     void serialize(WriteBuffer & out) const;
     /// Deserialize; validates magic / version / declared body size / crc and
     /// throws on mismatch. Returned bitmap is independent of `in`.
     static std::unique_ptr<DeleteBitmap> deserialize(ReadBuffer & in);
+
+    /// File name convention: `delete_bitmap_{csn}.rbm`.
+    static std::string fileNameForCSN(BitmapVersion csn);
+
+    /// True if `file_name` matches the canonical `delete_bitmap_{csn}.rbm` form.
+    static bool isDeleteBitmapFile(std::string_view file_name);
+
+    /// Extract csn from `delete_bitmap_{csn}.rbm`. Caller must have screened
+    /// the name via `isDeleteBitmapFile`; throws if `file_name` does not match.
+    static BitmapVersion parseCSNFromFileName(std::string_view file_name);
 
     /// File-format constants. Exposed so tests can corrupt bytes deterministically.
     static constexpr UInt32 MAGIC = 0x314D4252; /// "RBM1" little-endian
@@ -129,27 +137,13 @@ private:
     /// this file.
     std::variant<R32Ptr, R64Ptr> bitmap;
 
-    [[nodiscard]] bool is64Bit() const;
+    bool is64Bit() const;
     void upgradeTo64();
 };
 
-/// Counts a `DeleteBitmap`'s set rows before a given row below `rows_count`, from per-container counts taken once.
-/// Borrows the bitmap.
-class DeleteBitmapPrefixCounts
-{
-public:
-    DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count);
+using DeleteBitmapPtr = std::shared_ptr<DeleteBitmap>;
 
-    /// |bitmap ∩ [0, `row`)|, for `row` < `rows_count`.
-    [[nodiscard]] UInt64 countBefore(UInt64 row) const;
-
-private:
-    const DeleteBitmap & bitmap;
-    /// Set rows before each container, so a lookup reads only the container holding `row`; empty for an empty bitmap.
-    std::vector<UInt64> before_container;
-};
-
-/// Result of a tolerant, non-throwing parse of a serialized bitmap for inspection tooling
+/// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling
 /// (`clickhouse-disk read-bitmap`): a malformed magic / version / CRC / body is
 /// reported via the flags below rather than thrown. A failed stage leaves later
 /// fields at their defaults with the matching `*_ok` / `decoded` flag clear.
@@ -172,7 +166,7 @@ struct DeleteBitmapInspection
     std::vector<UInt64> sample; /// all set bits (ascending) when collect_values; else empty
 };
 
-/// Tolerantly parse a serialized bitmap for inspection — never throws; returns what
+/// Tolerantly parse a `.rbm` stream for inspection — never throws; returns what
 /// parsed with the rest of the flags clear. `header_read == false` means too short
 /// for even the 12-byte header. `collect_values` fills `sample` with every set bit.
 DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values);

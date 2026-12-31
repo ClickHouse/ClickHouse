@@ -13,7 +13,9 @@ Ce guide explique comment migrer des données de [BigQuery](https://cloud.google
 
 Nous commençons par exporter une table vers [le stockage d’objets de Google (GCS)](https://cloud.google.com/storage), puis nous importons ces données dans [ClickHouse Cloud](https://clickhouse.com/cloud). Ces étapes doivent être répétées pour chaque table que vous souhaitez exporter de BigQuery vers ClickHouse.
 
-## Combien de temps faut-il pour exporter des données vers ClickHouse ? {#how-long-will-exporting-data-to-clickhouse-take}
+<div id="how-long-will-exporting-data-to-clickhouse-take">
+  ## Combien de temps faut-il pour exporter des données vers ClickHouse ?
+</div>
 
 Le temps nécessaire pour exporter des données de BigQuery vers ClickHouse dépend de la taille de votre jeu de données. À titre de comparaison, il faut environ une heure pour exporter le [jeu de données public Ethereum de 4 To](https://cloud.google.com/blog/products/data-analytics/ethereum-bigquery-public-dataset-smart-contract-analytics) de BigQuery vers ClickHouse à l’aide de ce guide.
 
@@ -63,11 +65,15 @@ Le temps nécessaire pour exporter des données de BigQuery vers ClickHouse dép
   </Step>
 
   <Step title="Importation de données dans ClickHouse depuis GCS" id="2-importing-data-into-clickhouse-from-gcs">
-    Une fois l’exportation terminée, nous pouvons importer ces données dans une table de ClickHouse. Vous pouvez utiliser la [console SQL de ClickHouse](/fr/integrations/connectors/sql-clients/sql-console) ou [`clickhouse-client`](/fr/concepts/features/interfaces/client) pour exécuter les commandes ci-dessous.
+    Une fois l’exportation terminée, nous pouvons importer ces données dans une table de ClickHouse. Vous pouvez utiliser la [console SQL de ClickHouse](/fr/integrations/connectors/sql-clients/sql-console) ou [`clickhouse-client`](/fr/concepts/features/interfaces/cli) pour exécuter les commandes ci-dessous.
 
-    Vous devez d’abord [créer votre table](/fr/reference/statements/create/table) dans ClickHouse :
+    Vous devez d’abord [créer votre table](/fr/reference/statements/create/table) dans ClickHouse :
 
     ```sql
+    -- If your BigQuery table contains a column of type STRUCT, you must enable this setting
+    -- to map that column to a ClickHouse column of type Nested
+    SET input_format_parquet_import_nested = 1;
+
     CREATE TABLE default.mytable
     (
             `timestamp` DateTime64(6),
@@ -77,11 +83,7 @@ Le temps nécessaire pour exporter des données de BigQuery vers ClickHouse dép
     ORDER BY (timestamp);
     ```
 
-    <Note>
-      Dans les versions 21.9 à 23.7, activez le chargement de tableaux de structures, par exemple une colonne BigQuery `ARRAY<STRUCT>`, dans une colonne `Nested` avec `SET input_format_parquet_import_nested = 1;` avant l’insertion.
-    </Note>
-
-    Après avoir créé la table, activez le paramètre `parallel_distributed_insert_select` si votre cluster comporte plusieurs répliques ClickHouse, afin d’accélérer l’export. Si vous n’avez qu’un seul nœud ClickHouse, vous pouvez ignorer cette étape :
+    Après avoir créé la table, activez le paramètre `parallel_distributed_insert_select` si votre cluster comporte plusieurs répliques ClickHouse, afin d’accélérer l’export. Si vous n’avez qu’un seul nœud ClickHouse, vous pouvez ignorer cette étape :
 
     ```sql
     SET parallel_distributed_insert_select = 1;
@@ -109,7 +111,7 @@ Le temps nécessaire pour exporter des données de BigQuery vers ClickHouse dép
     <Info>
       **Utilisez `ifNull` lors de l’exportation de colonnes Nullable**
 
-      Dans la requête ci-dessus, nous utilisons la [fonction `ifNull`](/fr/reference/functions/regular-functions/functions-for-nulls#ifNull) avec la colonne `some_text` pour insérer des données dans notre table ClickHouse en utilisant une valeur par défaut. Vous pouvez également définir vos colonnes dans ClickHouse comme [`Nullable`](/fr/reference/data-types/nullable), mais ce n’est pas recommandé, car cela peut nuire aux performances.
+      Dans la requête ci-dessus, nous utilisons la [`fonction ifNull`](/fr/reference/functions/regular-functions/functions-for-nulls#ifNull) avec la colonne `some_text` pour insérer des données dans notre table ClickHouse en utilisant une valeur par défaut. Vous pouvez également définir vos colonnes dans ClickHouse comme [`Nullable`](/fr/reference/data-types/nullable), mais ce n’est pas recommandé, car cela peut nuire aux performances.
 
       Vous pouvez aussi définir `SET input_format_null_as_default=1` et toutes les valeurs manquantes ou NULL seront remplacées par les valeurs par défaut de leurs colonnes respectives, si celles-ci sont spécifiées.
     </Info>
@@ -126,7 +128,9 @@ Le temps nécessaire pour exporter des données de BigQuery vers ClickHouse dép
   </Step>
 </Steps>
 
-## Pour aller plus loin et obtenir de l’aide {#further-reading-and-support}
+<div id="further-reading-and-support">
+  ## Pour aller plus loin et obtenir de l’aide
+</div>
 
 En complément de ce guide, nous vous recommandons également de lire notre article de blog expliquant [comment utiliser ClickHouse pour accélérer BigQuery et gérer des imports incrémentiels](https://clickhouse.com/blog/clickhouse-bigquery-migrating-data-for-realtime-queries).
 

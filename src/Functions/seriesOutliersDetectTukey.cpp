@@ -16,6 +16,7 @@ namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
 extern const int ILLEGAL_COLUMN;
+extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
 /// Detects a possible anomaly in series using [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences)
@@ -26,30 +27,45 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSeriesOutliersDetectTukey>(); }
 
-    [[nodiscard]] std::string getName() const override { return name; }
+    std::string getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
+    bool isVariadic() const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return "(Array, [const Float, const Float, const NativeNumber]) -> Array(Float64)";
+        if (arguments.size() != 1 && arguments.size() != 4)
+            throw Exception(
+                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+                "Function {} needs either 1 or 4 arguments; passed {}.",
+                getName(),
+                arguments.size());
+
+        FunctionArgumentDescriptors mandatory_args{{"time_series", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"}};
+        FunctionArgumentDescriptors optional_args{
+            {"min_percentile", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isFloat), isColumnConst, "Number"},
+            {"max_percentile", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isFloat), isColumnConst, "Number"},
+            {"k", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeNumber), isColumnConst, "Number"}};
+
+        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
+
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
     }
 
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ColumnPtr col = arguments[0].column;
         const ColumnArray & col_arr = checkAndGetColumn<ColumnArray>(*col);
 
         const IColumn & arr_data = col_arr.getData();
-        ColumnArray::OffsetsView arr_offsets = col_arr.getOffsets();
+        const ColumnArray::Offsets & arr_offsets = col_arr.getOffsets();
 
         ColumnPtr col_res;
         if (input_rows_count == 0)
@@ -98,7 +114,7 @@ private:
     template <typename T>
     bool executeNumber(
         const IColumn & arr_data,
-        ColumnArray::OffsetsView arr_offsets,
+        const ColumnArray::Offsets & arr_offsets,
         Float64 min_percentile,
         Float64 max_percentile,
         Float64 k,
@@ -108,7 +124,7 @@ private:
         if (!src_data_concrete)
             return false;
 
-        PaddedSpan<const T> src_vec = src_data_concrete->getData();
+        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
 
         auto outliers = ColumnFloat64::create();
         auto & outlier_data = outliers->getData();
@@ -126,42 +142,34 @@ private:
             if (len < 4)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "At least four data points are needed for function {}", getName());
 
-            src_sorted.clear();
-            for (size_t j = prev_src_offset; j < src_offset; ++j)
-                if (!isNaN(src_vec[j]))
-                    src_sorted.push_back(static_cast<Float64>(src_vec[j]));
+            src_sorted.assign(src_vec.begin() + prev_src_offset, src_vec.begin() + src_offset);
             std::sort(src_sorted.begin(), src_sorted.end());
 
-            /// NaN values have no place in the order, so the quartiles are taken over the other values.
-            Float64 q1 = std::numeric_limits<Float64>::quiet_NaN();
-            Float64 q2 = std::numeric_limits<Float64>::quiet_NaN();
-            if (src_sorted.size() >= 4)
+            Float64 q1 = 0;
+            Float64 q2 = 0;
+
+            Float64 p1 = static_cast<Float64>(len) * min_percentile;
+            if (p1 == static_cast<Float64>(static_cast<Int64>(p1)))
             {
-                Float64 n = static_cast<Float64>(src_sorted.size());
+                size_t index = static_cast<size_t>(p1) - 1;
+                q1 = (src_sorted[index] + src_sorted[index + 1]) / 2;
+            }
+            else
+            {
+                size_t index = static_cast<size_t>(std::ceil(p1)) - 1;
+                q1 = src_sorted[index];
+            }
 
-                Float64 p1 = n * min_percentile;
-                if (p1 == static_cast<Float64>(static_cast<Int64>(p1)))
-                {
-                    size_t index = static_cast<size_t>(p1) - 1;
-                    q1 = (src_sorted[index] + src_sorted[index + 1]) / 2;
-                }
-                else
-                {
-                    size_t index = static_cast<size_t>(std::ceil(p1)) - 1;
-                    q1 = src_sorted[index];
-                }
-
-                Float64 p2 = n * max_percentile;
-                if (p2 == static_cast<Float64>(static_cast<Int64>(p2)))
-                {
-                    size_t index = static_cast<size_t>(p2) - 1;
-                    q2 = (src_sorted[index] + src_sorted[index + 1]) / 2;
-                }
-                else
-                {
-                    size_t index = static_cast<size_t>(std::ceil(p2)) - 1;
-                    q2 = src_sorted[index];
-                }
+            Float64 p2 = static_cast<Float64>(len) * max_percentile;
+            if (p2 == static_cast<Float64>(static_cast<Int64>(p2)))
+            {
+                size_t index = static_cast<size_t>(p2) - 1;
+                q2 = (src_sorted[index] + src_sorted[index + 1]) / 2;
+            }
+            else
+            {
+                size_t index = static_cast<size_t>(std::ceil(p2)) - 1;
+                q2 = src_sorted[index];
             }
 
             Float64 iqr = q2 - q1; /// interquantile range
@@ -187,8 +195,6 @@ REGISTER_FUNCTION(SeriesOutliersDetectTukey)
 {
     FunctionDocumentation::Description description = R"(
 Detects outliers in series data using [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
-
-`NaN` values are ignored when the quartiles are computed, and their score is `NaN`. The series needs at least four elements. If it has fewer than four non-`NaN` values, every score is `NaN`.
     )";
     FunctionDocumentation::Syntax syntax = "seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])";
     FunctionDocumentation::Arguments arguments = {
@@ -203,9 +209,9 @@ Detects outliers in series data using [Tukey Fences](https://en.wikipedia.org/wi
         "Basic outlier detection",
         "SELECT seriesOutliersDetectTukey([-3, 2, 15, 3, 5, 6, 4, 5, 12, 45, 12, 3, 3, 4, 5, 6]) AS print_0",
         R"(
-┌─print_0────────────────────────────┐
-│ [0,0,0,0,0,0,0,0,0,27,0,0,0,0,0,0] │
-└────────────────────────────────────┘
+┌───────────print_0─────────────────┐
+│[0,0,0,0,0,0,0,0,0,27,0,0,0,0,0,0] │
+└───────────────────────────────────┘
         )"
     },
     {

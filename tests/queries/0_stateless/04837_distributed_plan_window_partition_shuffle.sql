@@ -1,3 +1,6 @@
+-- Tags: no-old-analyzer
+-- no-old-analyzer: make_distributed_plan requires the analyzer.
+
 -- A PARTITION BY window under make_distributed_plan=1 is parallelized: the "any" scatter feeding the
 -- window's sort is retargeted to hash by the partition columns and the window runs per bucket below a
 -- sorted gather (`tryPushWindowBelowSortedGather`). The reference pins the full distributed EXPLAIN,
@@ -50,7 +53,7 @@ SELECT sum(cityHash64(a, v, s, roll, rn)) FROM
         sum(v) OVER (PARTITION BY a ORDER BY v ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS roll,
         row_number() OVER (PARTITION BY a ORDER BY v) AS rn
     FROM t_window_shuffle
-) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+);
 SELECT sum(cityHash64(a, v, s, roll, rn)) FROM
 (
     SELECT a, v,
@@ -59,23 +62,5 @@ SELECT sum(cityHash64(a, v, s, roll, rn)) FROM
         row_number() OVER (PARTITION BY a ORDER BY v) AS rn
     FROM t_window_shuffle
 ) SETTINGS make_distributed_plan = 0;
-
--- The per-bucket partitioned sort fans out: a bucket task runs the window on several lanes.
-SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_shuffle ORDER BY a, v FORMAT Null
-SETTINGS distributed_plan_fallback_to_local_execution = 0, log_processors_profiles = 1, log_comment = '04837_window_lanes';
-SET make_distributed_plan = 0;
-SYSTEM FLUSH LOGS query_log, processors_profile_log;
-SELECT 'window runs on several lanes in a bucket:', max(windows) > 1
-FROM
-(
-    SELECT p.query_id, countIf(p.name = 'WindowTransform') AS windows
-    FROM system.processors_profile_log AS p
-    WHERE p.event_date >= yesterday() AND p.event_time >= now() - INTERVAL 10 MINUTE
-      AND p.initial_query_id IN (
-        SELECT query_id FROM system.query_log
-        WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
-          AND log_comment = '04837_window_lanes' AND type = 'QueryFinish' AND is_initial_query)
-    GROUP BY p.query_id
-);
 
 DROP TABLE t_window_shuffle;

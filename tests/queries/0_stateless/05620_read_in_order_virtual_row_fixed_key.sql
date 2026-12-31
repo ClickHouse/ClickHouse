@@ -1,6 +1,3 @@
--- Disable force_primary_key_reverse_order: the reference pins the read type `InOrder`/`InReverseOrder`, which flips with a descending key
-SET force_primary_key_reverse_order = 0;
-
 -- A key column fixed by the filter (`WHERE key = constant`) and listed in `ORDER BY` does not determine the direction of reading.
 -- If the read goes in the direction of that column anyway, `ORDER BY` follows the sorting key as it is, and the virtual row
 -- of reading in order stays enabled. Reading in order through an `INNER JOIN` needs it.
@@ -95,8 +92,6 @@ SELECT '--- key (a, b): the parts which begin with `a = 1` far from the result a
 SELECT b FROM t_fixed_key WHERE a = 1 ORDER BY a, b LIMIT 5 FORMAT Null SETTINGS log_comment = '05620_virtual_row';
 SELECT b FROM t_fixed_key WHERE a = 1 ORDER BY a, b LIMIT 5 FORMAT Null SETTINGS read_in_order_use_virtual_row = 0, log_comment = '05620_no_virtual_row';
 SYSTEM FLUSH LOGS query_log;
--- system.query_log holds every other test's queries: read it in default-size blocks.
-SET max_block_size = DEFAULT;
 
 SELECT
     (SELECT read_rows FROM system.query_log
@@ -105,7 +100,6 @@ SELECT
   < (SELECT read_rows FROM system.query_log
      WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05620_no_virtual_row' AND event_date >= yesterday()
      ORDER BY event_time_microseconds DESC LIMIT 1);
-SET max_block_size = 8;
 
 SELECT '--- key (a, b, c)';
 

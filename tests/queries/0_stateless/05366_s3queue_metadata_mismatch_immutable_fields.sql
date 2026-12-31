@@ -8,10 +8,6 @@
 -- there, so each of the immutable fields below is rejected with `METADATA_MISMATCH` on its own.
 -- The object storage is never contacted: the metadata check happens while the engine is built.
 
--- Keep this file's DDL and keeper rewrites out of the AST fuzzer: a fuzzed rewrite can leave a `metadata` node that is not
--- JSON, and a replayed `CREATE` is a second queue on the same `keeper_path`; either one can stop the next server start.
-SET ast_fuzzer_any_query = 0;
-
 DROP TABLE IF EXISTS tq_base;
 DROP TABLE IF EXISTS tq_bucket_base;
 
@@ -96,14 +92,6 @@ DROP TABLE tq_same;
 DROP TABLE tq_bucket_base;
 DROP TABLE tq_base;
 
--- In `exclusive` mode each server reads its own path, so the paths may differ, but the bucket must be the same.
-CREATE TABLE tq_x1 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_x1/*', NOSIGN, 'CSV') SETTINGS mode = 'exclusive', keeper_path = '/clickhouse/{database}/05366_exclusive';
-CREATE TABLE tq_x2 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_x2/*', NOSIGN, 'CSV') SETTINGS mode = 'exclusive', keeper_path = '/clickhouse/{database}/05366_exclusive';
--- A different bucket is rejected.
-CREATE TABLE tq_x3 (x String) ENGINE = S3Queue('http://localhost:11111/other/05366_x1/*', NOSIGN, 'CSV') SETTINGS mode = 'exclusive', keeper_path = '/clickhouse/{database}/05366_exclusive'; -- { serverError METADATA_MISMATCH }
-SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'tq_x%';
-DROP TABLE tq_x2; DROP TABLE tq_x1;
-
 -- An `AzureQueue` and an `S3Queue` with the same endpoint, bucket and path read different storages.
 CREATE TABLE tq_type_azure (x String) ENGINE = AzureQueue('http://localhost:11111', 'test', '05366_type/*', 'devstoreaccount1', 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==', 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_type';
 CREATE TABLE tq_type_s3 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_type/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_type'; -- { serverError METADATA_MISMATCH }
@@ -134,12 +122,6 @@ DROP TABLE tq_az_sas;
 -- `send_logs_level` keeps the warnings of the attached tables, and the errors of the refused queries, out of the test output.
 SET send_logs_level = 'fatal';
 
--- `tq_a` and `tq_b` here, and `tq_k` and `tq_nc` below, disagree with keeper for a while, and ATTACH refuses such a
--- table: they live in a Memory database, whose tables a restart never loads.
-DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
-CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = Memory;
-USE {CLICKHOUSE_DATABASE_2:Identifier};
-
 CREATE TABLE tq_a (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_shared/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_shared', processing_threads_num = 1;
 CREATE TABLE tq_b (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_shared/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_shared', processing_threads_num = 1, after_processing = 'keep';
 -- Keeper has only a hash of the source.
@@ -167,7 +149,6 @@ ALTER TABLE tq_a MODIFY SETTING after_processing = 'keep';
 ALTER TABLE tq_a MODIFY SETTING processing_threads_num = 2;
 ALTER TABLE tq_b MODIFY SETTING processing_threads_num = 1;
 SELECT table, value FROM system.s3_queue_settings WHERE database = currentDatabase() AND table IN ('tq_a', 'tq_b') AND name = 'processing_threads_num' ORDER BY table;
-USE {CLICKHOUSE_DATABASE:Identifier};
 
 -- A setting that the mode does not allow to change can still be repeated with the value of the definition,
 -- also when the queue uses the value of another table (`tq_o1` uses 4 threads of `tq_o`).
@@ -187,8 +168,8 @@ SELECT create_table_query LIKE '%parallel_inserts = 1%polling_max_timeout_ms = 2
 DROP TABLE tq_p;
 
 -- `after_processing` is still checked when a table is attached, as on master. A table that fails to attach cannot be
--- detached again in a `Replicated` database, and a restart must not load such a table, so this uses a `Memory` one.
-CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+-- detached again in a `Replicated` database, so this uses an `Atomic` one.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_stale/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_stale', after_processing = 'keep';
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s2 (x String) ENGINE = S3Queue('http://localhost:11111/test/05366_stale/*', NOSIGN, 'CSV') SETTINGS mode = 'unordered', keeper_path = '/clickhouse/{database}/05366_stale', after_processing = 'keep';
 -- After the `ALTER` of `tq_s1`, `tq_s2` still has `keep` in its definition and keeper has `delete`.
@@ -213,10 +194,7 @@ SELECT JSONExtractString(value, 'after_processing') FROM system.zookeeper WHERE 
 -- An `ALTER` of `after_processing` itself is written to keeper.
 ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tq_s1 MODIFY SETTING after_processing = 'tag', after_processing_tag_key = 'k', after_processing_tag_value = 'v';
 SELECT JSONExtractString(value, 'after_processing') FROM system.zookeeper WHERE path = '/clickhouse/' || currentDatabase() || '_1/05366_stale' AND name = 'metadata';
--- A table left in this database disagrees with keeper and cannot be loaded at the next server start.
-DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC SETTINGS ignore_drop_queries_probability = 0;
-
-USE {CLICKHOUSE_DATABASE_2:Identifier};
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
 
 -- Set `delete` directly in keeper, as another server would, while the definition and the copy of this server have
 -- `keep`. An explicit `keep` must still reach keeper, by a `MODIFY` and by a `RESET`.
@@ -260,4 +238,3 @@ SELECT JSONExtractString(value, 'source_hash') NOT IN ('', '00') FROM system.zoo
 
 DROP TABLE tq_b;
 DROP TABLE tq_a;
-DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};

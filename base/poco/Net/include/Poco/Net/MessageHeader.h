@@ -19,6 +19,7 @@
 
 
 #include <istream>
+#include <ostream>
 #include <vector>
 #include "Poco/Net/NameValueCollection.h"
 #include "Poco/Net/Net.h"
@@ -63,8 +64,8 @@ namespace Net
         MessageHeader & operator=(const MessageHeader & messageHeader);
         /// Assigns the content of another MessageHeader.
 
-        void write(std::string & out) const;
-        /// Appends the message header to the given string.
+        virtual void write(std::ostream & ostr) const;
+        /// Writes the message header to the given output stream.
         ///
         /// The format is one name-value pair per line, with
         /// name and value separated by a colon and lines

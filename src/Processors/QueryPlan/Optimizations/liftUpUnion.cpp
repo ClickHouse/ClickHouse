@@ -61,7 +61,7 @@ size_t tryLiftUpUnion(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, c
 
             expr_node.step = std::make_unique<ExpressionStep>(
                 expr_node.children.front()->step->getOutputHeader(),
-                expression->getBoundExpression().clone());
+                expression->getExpression().clone());
             expr_node.step->setStepDescription(*expression);
         }
 
@@ -96,7 +96,7 @@ size_t tryLiftUpUnion(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, c
 
             distinct_node.step = std::make_unique<DistinctStep>(
                 distinct_node.children.front()->step->getOutputHeader(),
-                distinct->getSettings(),
+                distinct->getSetSizeLimits(),
                 distinct->getLimitHint(),
                 distinct->getColumnNames(),
                 distinct->isPreliminary());

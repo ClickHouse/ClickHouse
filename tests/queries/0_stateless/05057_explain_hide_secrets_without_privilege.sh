@@ -52,19 +52,35 @@ GRANT SELECT ON $db.nested_const_view TO $user;
 GRANT SELECT ON $db.where_const_view TO $user;
 EOF
 
-# The session setting alone must not disclose secrets
-new_settings="SETTINGS format_display_secrets_in_show_and_select = 1"
+# The analyzer, the session setting alone must not disclose secrets
+new_settings="SETTINGS enable_analyzer = 1, format_display_secrets_in_show_and_select = 1"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN actions = 1 SELECT * FROM $db.encrypted_view $new_settings"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN actions = 1 SELECT * FROM $db.encrypted_view $new_settings, explain_query_plan_default = 'legacy'"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN actions = 1 SELECT * FROM $db.nested_const_view $new_settings, explain_query_plan_default = 'legacy'"
-# `Memory` tables support PREWHERE, and the move of the view's `WHERE` would report it as
-# `Prewhere info` of the reading step instead of a `Filter` step; the plan is pinned here.
-${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN actions = 1 SELECT * FROM $db.where_const_view $new_settings, explain_query_plan_default = 'legacy', optimize_move_to_prewhere = 0"
+${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN actions = 1 SELECT * FROM $db.where_const_view $new_settings, explain_query_plan_default = 'legacy'"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN json = 1, actions = 1 SELECT * FROM $db.encrypted_view $new_settings"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN header = 1 SELECT * FROM $db.encrypted_view $new_settings"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN QUERY TREE SELECT * FROM $db.encrypted_view $new_settings"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN SYNTAX SELECT * FROM $db.encrypted_view $new_settings"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "EXPLAIN PIPELINE header = 1 SELECT * FROM $db.sorted_view $new_settings"
+
+# Whether the output of the query, including an error, shows the key.
+function shows_key()
+{
+    if ${CLICKHOUSE_CLIENT} --user "$user" --query "$1" 2>&1 | grep -q -F "$key"; then echo 1; else echo 0; fi
+}
+
+
+# The old analyzer never masks, but the plan of the view is hidden from the restricted user, so no EXPLAIN shows the key
+old_settings="SETTINGS enable_analyzer = 0"
+shows_key "EXPLAIN actions = 1 SELECT * FROM $db.encrypted_view $old_settings, explain_query_plan_default = 'legacy'"
+shows_key "EXPLAIN actions = 1 SELECT * FROM $db.nested_const_view $old_settings, explain_query_plan_default = 'legacy'"
+shows_key "EXPLAIN actions = 1 SELECT * FROM $db.where_const_view $old_settings, explain_query_plan_default = 'legacy'"
+shows_key "EXPLAIN header = 1 SELECT * FROM $db.encrypted_view $old_settings"
+shows_key "EXPLAIN ANALYZE actions = 1 SELECT * FROM $db.encrypted_view $old_settings"
+shows_key "EXPLAIN ANALYZE actions = 1 SELECT * FROM $db.nested_const_view $old_settings, explain_query_plan_default = 'legacy'"
+shows_key "EXPLAIN PIPELINE header = 1 SELECT * FROM $db.sorted_view $old_settings"
+shows_key "EXPLAIN PIPELINE SELECT * FROM $db.sorted_view $old_settings"
 
 echo "-- the view itself stays usable for the restricted user"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT count() FROM $db.encrypted_view"

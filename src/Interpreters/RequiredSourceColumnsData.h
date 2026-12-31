@@ -18,6 +18,14 @@ struct RequiredSourceColumnsData
     struct NameInfo
     {
         std::set<String> aliases;
+        size_t appears = 0;
+
+        void addInclusion(const String & alias)
+        {
+            if (!alias.empty())
+                aliases.insert(alias);
+            ++appears;
+        }
     };
 
     std::unordered_map<String, NameInfo> required_names;
@@ -34,7 +42,8 @@ struct RequiredSourceColumnsData
     bool addArrayJoinAliasIfAny(const IAST & ast);
     void addArrayJoinIdentifier(const ASTIdentifier & node);
 
-    [[nodiscard]] NameSet requiredColumns() const;
+    NameSet requiredColumns() const;
+    size_t nameInclusion(const String & name) const;
 };
 
 std::ostream & operator << (std::ostream & os, const RequiredSourceColumnsData & cols);

@@ -1,4 +1,8 @@
--- DROP INDEX of one of two indices `a` and `a.b` must keep the other one's data in skp_idx.packed.
+-- Regression: DROP INDEX must not collide with another index whose getIndexFileName begins with
+-- the dropped one's filename. With escape_index_filenames=0 the on-disk substream filenames for
+-- indices `a` and `a.b` share the `skp_idx_a` prefix; the archive filter must match exact
+-- substream filenames, not "<prefix>." starts_with patterns, otherwise dropping `a` would also
+-- erase `a.b`'s data inside skp_idx.packed.
 
 SET explain_query_plan_default = 'legacy';
 
@@ -13,7 +17,8 @@ CREATE TABLE t_drop_prefix_a
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0,
+SETTINGS escape_index_filenames = 0,
+         min_bytes_for_wide_part = 0,
          packed_skip_index_max_bytes = '1M',
          auto_statistics_types = '',
          index_granularity = 1024;
@@ -32,7 +37,7 @@ FROM (
     SELECT extractGroups(explain, 'Granules: (\\d+)/(\\d+)') AS g
     FROM (EXPLAIN indexes = 1 SELECT * FROM t_drop_prefix_a WHERE w = 250)
     WHERE match(explain, 'Granules: \\d+/\\d+') AND explain NOT LIKE '%PrimaryKey%'
-);
+) SETTINGS allow_experimental_analyzer = 1;
 CHECK TABLE t_drop_prefix_a SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_drop_prefix_a;
 
@@ -48,7 +53,8 @@ CREATE TABLE t_drop_prefix_ab
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0,
+SETTINGS escape_index_filenames = 0,
+         min_bytes_for_wide_part = 0,
          packed_skip_index_max_bytes = '1M',
          auto_statistics_types = '',
          index_granularity = 1024;
@@ -63,6 +69,6 @@ FROM (
     SELECT extractGroups(explain, 'Granules: (\\d+)/(\\d+)') AS g
     FROM (EXPLAIN indexes = 1 SELECT * FROM t_drop_prefix_ab WHERE v = 250)
     WHERE match(explain, 'Granules: \\d+/\\d+') AND explain NOT LIKE '%PrimaryKey%'
-);
+) SETTINGS allow_experimental_analyzer = 1;
 CHECK TABLE t_drop_prefix_ab SETTINGS check_query_single_value_result = 1;
 DROP TABLE t_drop_prefix_ab;

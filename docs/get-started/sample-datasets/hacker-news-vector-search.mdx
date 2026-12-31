@@ -1,6 +1,7 @@
 ---
 description: 'Dataset containing 28+ million Hacker News postings & their vector embeddings'
 sidebarTitle: 'Hacker News vector search dataset'
+slug: /getting-started/example-datasets/hackernews-vector-search-dataset
 title: 'Hacker News vector search dataset'
 keywords: ['semantic search', 'vector similarity', 'approximate nearest neighbours', 'embeddings']
 doc_type: 'guide'
@@ -13,8 +14,6 @@ postings and their vector embeddings. The embeddings were generated using [Sente
 
 This dataset can be used to walk through the design, sizing and performance aspects for a large scale,
 real world vector search application built on top of user generated, textual data.
-
-To explore Hacker News comments before loading any data, open the [Embeddings Explorer](https://embeddings.info/) and select Hacker News. The presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/) compares embedding models for these comments.
 
 ## Dataset details {#dataset-details}
 
@@ -102,7 +101,7 @@ The first time load of the vector index into memory could take a few seconds/min
 [Sentence Transformers](https://www.sbert.net/) provide local, easy to use embedding
 models for capturing the semantic meaning of sentences and paragraphs.
 
-The dataset in this HackerNews dataset contains vector embeddings generated from the 
+The dataset in this HackerNews dataset contains vector emebeddings generated from the 
 [all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) model.
 
 An example Python script is provided below to demonstrate how to programmatically generate

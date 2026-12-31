@@ -3,7 +3,6 @@
 #include <Parsers/Access/ASTGrantQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTShowGrantsQuery.h>
-#include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
 #include <Access/CachedAccessChecking.h>
@@ -16,7 +15,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 #include <base/sort.h>
 
 
@@ -32,7 +31,7 @@ namespace
     void getGrantsFromAccess(
         ASTs & res,
         const AccessRights & access,
-        const boost::intrusive_ptr<ASTRolesOrUsersSet> & grantees,
+        const boost::intrusive_ptr<ASTRolesOrUsersSet> grantees,
         const AccessControl * access_control,
         bool attach_mode = false,
         bool with_implicit = false)
@@ -93,25 +92,13 @@ namespace
         ASTs res;
 
         boost::intrusive_ptr<ASTRolesOrUsersSet> grantees = make_intrusive<ASTRolesOrUsersSet>();
-        grantees->names = make_intrusive<ASTUserNamesWithHost>(grantee.getName());
+        grantees->names.push_back(grantee.getName());
 
-        AccessRights access_copy;
-
+        AccessRights access = grantee.access;
         if (final)
-        {
-            access_copy = grantee.access;
-            unionAccessFromRoles(access_copy, grantee, access_control);
-        }
+            unionAccessFromRoles(access, grantee, access_control);
 
-        const AccessRights & access = final ? access_copy : grantee.access;
-
-        getGrantsFromAccess(
-            res,
-            access,
-            grantees,
-            access_control,
-            attach_mode,
-            with_implicit);
+        getGrantsFromAccess(res, access, grantees, access_control, attach_mode, with_implicit);
 
         if (!final)
         {
@@ -179,7 +166,7 @@ QueryPipeline InterpreterShowGrantsQuery::executeImpl()
     if (desc.starts_with(prefix))
         desc = desc.substr(prefix.length()); /// `desc` always starts with "SHOW ", so we can trim this prefix.
 
-    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), make_intrusive<DataTypeString>(), desc}})));
+    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), std::make_shared<DataTypeString>(), desc}})));
 }
 
 
@@ -229,10 +216,7 @@ ASTs InterpreterShowGrantsQuery::getGrantQueries() const
     const auto & show_query = query_ptr->as<const ASTShowGrantsQuery &>();
     ASTs grant_queries;
     for (const auto & entity : entities)
-    {
-        auto entity_grant_queries = getGrantQueries(*entity, access_control, show_query.with_implicit, show_query.final);
-        grant_queries.insert(grant_queries.end(), entity_grant_queries.begin(), entity_grant_queries.end());
-    }
+        boost::range::push_back(grant_queries, getGrantQueries(*entity, access_control, show_query.with_implicit, show_query.final));
 
     return grant_queries;
 }

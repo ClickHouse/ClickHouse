@@ -72,39 +72,24 @@ void FunctionFactory::registerFunction(
 }
 
 
-const SecretArgumentsSpec * FunctionFactory::tryGetSecretArgumentsSpec(const std::string & name) const
-{
-    auto it = secret_arguments.find(getCanonicalNameIfAny(getAliasToOrName(name)));
-    return it == secret_arguments.end() ? nullptr : &it->second;
-}
-
-bool FunctionFactory::hasArgumentSecretsIgnoringCase(const std::string & name) const
-{
-    return std::ranges::any_of(secret_arguments, [&](const auto & entry)
-        { return Poco::icompare(entry.first, name) == 0 && entry.second.hasArgumentSecrets(); });
-}
-
 FunctionOverloadResolverPtr FunctionFactory::getImpl(
     const std::string & name,
     ContextPtr context) const
 {
     auto res = tryGetImpl(name, context);
     if (!res)
-        throwUnknownFunction(name);
+    {
+        String extra_info;
+        if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
+            extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
+
+        auto hints = this->getHints(name);
+        if (!hints.empty())
+            throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
+        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
+    }
 
     return res;
-}
-
-void FunctionFactory::throwUnknownFunction(const std::string & name) const
-{
-    String extra_info;
-    if (AggregateFunctionFactory::instance().hasNameOrAlias(name))
-        extra_info = ". There is an aggregate function with the same name, but ordinary function is expected here";
-
-    auto hints = this->getHints(name);
-    if (!hints.empty())
-        throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}. Maybe you meant: {}", name, extra_info, toString(hints));
-    throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown function {}{}", name, extra_info);
 }
 
 Strings FunctionFactory::getAllNames() const

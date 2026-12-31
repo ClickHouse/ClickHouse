@@ -1,5 +1,3 @@
-#include <base/defines.h>
-
 #include <Functions/array/arrayFilter.h>
 #include <Functions/FunctionFactory.h>
 
@@ -9,7 +7,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
-    extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
 
 ColumnPtr ArrayFilterImpl::execute(const ColumnArray & array, ColumnPtr mapped)
@@ -28,18 +25,10 @@ ColumnPtr ArrayFilterImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         return ColumnArray::create(array.getDataPtr()->cloneEmpty(), ColumnArray::ColumnOffsets::create(array.size(), 0));
     }
 
-    IColumn::FilterView filter = column_filter->getData();
-    IColumn::OffsetsView in_offsets = array.getOffsets();
+    const IColumn::Filter & filter = column_filter->getData();
+    ColumnPtr filtered = array.getData().filter(filter, -1);
 
-    if (filter.size() != array.getData().size())
-        throw Exception(
-            ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH,
-            "Size of filter ({}) doesn't match size of column ({})",
-            filter.size(),
-            array.getData().size());
-
-    chassert(filter.size() == array.getData().size());
-
+    const IColumn::Offsets & in_offsets = array.getOffsets();
     auto column_offsets = ColumnArray::ColumnOffsets::create(in_offsets.size());
     IColumn::Offsets & out_offsets = column_offsets->getData();
 
@@ -55,13 +44,6 @@ ColumnPtr ArrayFilterImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         out_offsets[i] = out_pos;
     }
 
-    if (out_pos == filter.size())
-        return array.clone();
-
-    if (out_pos == 0)
-        return ColumnArray::create(array.getDataPtr()->cloneEmpty(), std::move(column_offsets));
-
-    ColumnPtr filtered = array.getData().filter(filter, -1);
     return ColumnArray::create(filtered, std::move(column_offsets));
 }
 

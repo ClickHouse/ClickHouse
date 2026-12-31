@@ -66,15 +66,9 @@ public:
     /// Check if Variant has provided type in the list of variants and return its discriminator.
     std::optional<ColumnVariant::Discriminator> tryGetVariantDiscriminator(const String & type_name) const;
 
-    size_t getNumberOfChildren() const override { return variants.size(); }
-    const DataTypePtr & getChild(size_t index) const override
-    {
-        chassert(index < variants.size());
-        return variants[index];
-    }
+    void forEachChild(const ChildCallback & callback) const override;
 
 private:
-    DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
     std::string doGetName() const override;
     std::string doGetPrettyName(size_t indent) const override;
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
@@ -83,9 +77,6 @@ private:
 /// Check if conversion from from_type to to_type is Variant extension
 /// (both types are Variants and to_type contains all variants from from_type).
 bool isVariantExtension(const DataTypePtr & from_type, const DataTypePtr & to_type);
-
-/// Returns true if provided type is Variant or has Variant type as a nested type.
-bool hasVariantType(const DataTypePtr & type);
 
 }
 

@@ -80,7 +80,7 @@ struct State
         count += other.count;
     }
 
-    [[nodiscard]] Float result() const
+    Float result() const
     {
         return sum / static_cast<Float>(count);
     }
@@ -426,10 +426,7 @@ Float NO_INLINE microsort(const PODArray<UInt8> & keys, const PODArray<Float> & 
         positions[i] = positions[i - 1] + count[i - 1];
 
     for (UInt32 i = 0; i < size; ++i)
-    {
-        *positions[keys[i]] = i;
-        ++positions[keys[i]];
-    }
+        *positions[keys[i]]++ = i;
 
     /// Update states.
 
@@ -463,8 +460,7 @@ Float NO_INLINE buffered(const PODArray<UInt8> & keys, const PODArray<Float> & v
     {
         *ptrs[*key] = *value;
 
-        ++ptrs[*key];
-        if (ptrs[*key] == &buffers[(*key + 1) * BUF_SIZE])  /// Calculation is better than L1d load of cached end pointer.
+        if (++ptrs[*key] == &buffers[(*key + 1) * BUF_SIZE])  /// Calculation is better than L1d load of cached end pointer.
         {
             ptrs[*key] -= BUF_SIZE;
             map[*key].addBatch<BUF_SIZE>(ptrs[*key], BUF_SIZE);
@@ -519,7 +515,7 @@ struct State4
         ++count[idx];
     }
 
-    [[nodiscard]] Float result() const
+    Float result() const
     {
         return (sum[0] + sum[1] + sum[2] + sum[3]) / static_cast<Float>(count[0] + count[1] + count[2] + count[3]);
     }
