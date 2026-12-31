@@ -28,11 +28,6 @@ namespace
 using BloomDivider = libdivide::divider<size_t, libdivide::BRANCHFREE>;
 constexpr size_t BLOOM_WORD_BITS = 8 * sizeof(BloomFilter::UnderType);
 
-ALWAYS_INLINE UInt64 hashWithSeedCityHash(UInt64 hash, UInt64 hash_seed)
-{
-    return CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(hash, hash_seed));
-}
-
 ALWAYS_INLINE size_t fastMod(size_t value, size_t modulus, const BloomDivider & divider)
 {
     return value - (value / divider) * modulus;
@@ -227,6 +222,11 @@ bool operator== (const BloomFilter & a, const BloomFilter & b)
         if (a.filter[i] != b.filter[i])
             return false;
     return true;
+}
+
+UInt64 BloomFilter::hashWithSeedCityHash(UInt64 hash, UInt64 hash_seed)
+{
+    return CityHash_v1_0_2::Hash128to64(CityHash_v1_0_2::uint128(hash, hash_seed));
 }
 
 void BloomFilter::addHashWithSeed(const UInt64 & hash, const UInt64 & hash_seed)

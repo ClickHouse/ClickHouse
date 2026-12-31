@@ -138,6 +138,8 @@ using MergeTreeIndexGranulePtr = std::shared_ptr<IMergeTreeIndexGranule>;
 using MergeTreeIndexGranules = std::vector<MergeTreeIndexGranulePtr>;
 
 
+class IMergeTreeIndexCondition;
+
 /// Stores many granules at once in a more optimal form, allowing bulk filtering.
 struct IMergeTreeIndexBulkGranules
 {
@@ -178,6 +180,9 @@ struct IMergeTreeIndexBulkGranules
     {
         return numValues() >= DEFAULT_BLOCK_SIZE ? 0 : std::numeric_limits<size_t>::max();
     }
+
+    /// Allow an index to evaluate its condition while the granule is still in the read buffer.
+    virtual void setCondition(const IMergeTreeIndexCondition &) {}
 };
 
 using MergeTreeIndexBulkGranulesPtr = std::shared_ptr<IMergeTreeIndexBulkGranules>;
