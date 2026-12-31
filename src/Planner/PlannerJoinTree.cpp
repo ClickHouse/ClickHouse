@@ -2906,9 +2906,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             }
                         }
 
-                        /// `tryGetTrivialViewUnderlyingStorage` checks the text of the view query, where a function
-                        /// passed by name, as in `COLUMNS(x) APPLY sum`, is not visible. Every shard would aggregate
-                        /// its own rows only.
+                        /// `tryGetTrivialViewUnderlyingStorage` checks the AST, which does not show an aggregate or
+                        /// a window function passed by name, as in `COLUMNS(x) APPLY sum`.
                         const auto & inner_projection = inner_query_tree->as<QueryNode &>().getProjectionNode();
                         const bool is_projection_per_row
                             = !hasAggregateFunctionNodes(inner_projection) && !hasWindowFunctionNodes(inner_projection);
