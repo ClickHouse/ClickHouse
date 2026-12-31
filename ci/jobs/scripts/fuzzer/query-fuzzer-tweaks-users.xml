@@ -84,6 +84,7 @@
             <enable_database_hms_catalog>1</enable_database_hms_catalog>
             <enable_database_materialized_postgresql>1</enable_database_materialized_postgresql>
             <enable_database_paimon_rest_catalog>1</enable_database_paimon_rest_catalog>
+            <enable_drain_patterns_function>1</enable_drain_patterns_function>
             <enable_elasticsearch>1</enable_elasticsearch>
             <enable_eval_table_function>1</enable_eval_table_function>
             <enable_full_text_index>1</enable_full_text_index>

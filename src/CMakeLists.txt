@@ -756,6 +756,10 @@ if (TARGET ch_rust::pco)
     target_link_libraries(clickhouse_compression PUBLIC ch_rust::pco)
 endif()
 
+if (TARGET ch_rust::drain3)
+    target_link_libraries(clickhouse_aggregate_functions PRIVATE ch_rust::drain3)
+endif()
+
 target_link_libraries(clickhouse_common_io
         PUBLIC
             boost::program_options

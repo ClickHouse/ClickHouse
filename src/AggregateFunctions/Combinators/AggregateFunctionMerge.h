@@ -74,10 +74,11 @@ public:
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
-    /// Merging states only combines what the states already hold, it does not do what the settings may forbid
+    /// Merging states may be allowed when adding rows is not
     /// (e.g. `estimateCompressionRatioMerge` only adds byte counters and never runs the codec).
-    void checkAllowedBySettings(const Settings & /*settings*/) const override
+    void checkAllowedBySettings(const Settings & settings) const override
     {
+        nested_func->checkMergeAllowedBySettings(settings);
     }
 
     /// The state is the state of the nested function.

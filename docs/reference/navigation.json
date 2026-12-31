@@ -571,6 +571,7 @@
                 "reference/functions/aggregate-functions/distinctDynamicTypes",
                 "reference/functions/aggregate-functions/distinctJSONPaths",
                 "reference/functions/aggregate-functions/distinctJSONPathsAndTypes",
+                "reference/functions/aggregate-functions/drainPatterns",
                 "reference/functions/aggregate-functions/entropy",
                 "reference/functions/aggregate-functions/estimateCompressionRatio",
                 "reference/functions/aggregate-functions/exponentialMovingAverage",

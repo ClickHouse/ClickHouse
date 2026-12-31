@@ -633,6 +633,15 @@ public:
             nested->checkAllowedBySettings(settings);
     }
 
+    /** The same for a query that only merges the states of the function (the `-Merge` combinator), without adding rows
+      * to them. By default it is allowed: merging usually combines only what the states already hold.
+      */
+    virtual void checkMergeAllowedBySettings(const Settings & settings) const
+    {
+        if (auto nested = getNestedFunction())
+            nested->checkMergeAllowedBySettings(settings);
+    }
+
     const DataTypePtr & getResultType() const override { return result_type; }
     const DataTypes & getArgumentTypes() const override { return argument_types; }
 

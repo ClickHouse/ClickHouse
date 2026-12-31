@@ -1,0 +1,8 @@
+[package]
+workspace = ".."
+edition = "2021"
+name = "_ch_rust_drain3"
+version = "0.1.0"
+
+[dependencies]
+drain3 = "=0.4.0"

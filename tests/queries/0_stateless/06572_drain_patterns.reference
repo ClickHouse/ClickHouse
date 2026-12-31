@@ -1,0 +1,55 @@
+-- Patterns and counts
+('Cache miss <*>',4000)
+('Worker <*> started successfully',3000)
+('Request <*> finished in <*>',2000)
+('User <*> logged in from <*>',1000)
+Array(Tuple(\n    pattern String,\n    count UInt64,\n    sample String))	1
+-- GROUP BY, combinators and types
+db	[('Cache miss <*>',1334),('Worker <*> started successfully',1000),('Request <*> finished in <*>',666),('User <*> logged in from <*>',334)]
+web	[('Cache miss <*>',2666),('Worker <*> started successfully',2000),('Request <*> finished in <*>',1334),('User <*> logged in from <*>',666)]
+[('Cache miss <*>',4000),('Worker <*> started successfully',3000)]
+[('Cache miss <*>',4000),('Worker <*> started successfully',3000)]
+[('Cache miss <*>',4000),('Worker <*> started successfully',3000)]
+[]
+-- Parameters
+[('disk <*> is full',2,'disk 1 is full')]
+['disk <*> is full']
+['disk 1 is full','disk 2 is full']
+['user=alice,id=1','user=bob,id=2']
+['user <*> id <*>']
+['alice has left','bob has left']
+['<*> has left']
+-- A frequent pattern is kept when many rare ones follow it
+5	Connected to host <*>	1000
+-- There are 2501 patterns: the rarest are dropped from the state, unless max_patterns is larger
+1	2501
+-- A small max_patterns finds a frequent pattern when rare ones come between its rows
+[('Connected to host <*>',350,'Connected to host 9')]
+-- States
+('Cache miss <*>',4000)
+('Worker <*> started successfully',3000)
+('Request <*> finished in <*>',2000)
+('User <*> logged in from <*>',1000)
+db	[('Cache miss <*>',1334),('Worker <*> started successfully',1000),('Request <*> finished in <*>',666),('User <*> logged in from <*>',334)]
+web	[('Cache miss <*>',2666),('Worker <*> started successfully',2000),('Request <*> finished in <*>',1334),('User <*> logged in from <*>',666)]
+('Cache miss <*>',8000)
+('Worker <*> started successfully',6000)
+('Request <*> finished in <*>',4000)
+('User <*> logged in from <*>',2000)
+[('disk <*> is full',2,'disk 1 is full'),('reboot',1,'reboot')]
+[('disk 1 is full',1,'disk 1 is full'),('disk 2 is full',1,'disk 2 is full')]
+1
+-- Sparse columns
+logs_full	Default
+logs_sparse	Sparse
+1
+-- Bytes
+[('',2,'')]
+[('6120EFBFBD2062',1,'6120FF2062')]
+[('EFBFBD',2,'F48FBFBF')]
+[('price <*> USD',1,'price <*> USD')]
+[('price <*> USD',4)]
+[(65535,65535,1)]
+-- The setting
+db	[('Cache miss <*>',2668),('Worker <*> started successfully',2000),('Request <*> finished in <*>',1332),('User <*> logged in from <*>',668)]
+web	[('Cache miss <*>',5332),('Worker <*> started successfully',4000),('Request <*> finished in <*>',2668),('User <*> logged in from <*>',1332)]
