@@ -33,6 +33,7 @@ struct MergeTreeIndexGranuleMinMax final : public IMergeTreeIndexGranule
     Ranges hyperrectangle;
     Serializations serializations;
     DataTypes datatypes;
+    VectorWithMemoryTracking<UInt8> has_runtime_typed_type;
     FormatSettings format_settings;
 };
 

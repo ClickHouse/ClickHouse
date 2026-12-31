@@ -1,5 +1,6 @@
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -19,7 +20,6 @@
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
@@ -39,6 +39,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/AggregationUtils.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/TopK/TopKCandidates.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
@@ -891,47 +892,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             is_simple_count = true;
     }
 
-    if (params.bucket_top_k)
+    if (params.bucket_top_k.isCount() && !is_simple_count)
     {
-        const auto & rank_function = *params.aggregates[params.bucket_top_k_rank_index].function;
-        if (params.bucket_top_k_extremum != Params::BucketTopKExtremum::None)
-        {
-            bucket_top_k_rank = BucketTopKRank::Extremum;
-            const DataTypePtr & result_type = rank_function.getResultType();
-            bucket_top_k_extremum_nullable = result_type->isNullable();
-            bucket_top_k_extremum_type = removeNullable(result_type)->getTypeId();
-            bucket_top_k_extremum_inverted = params.bucket_top_k_extremum == Params::BucketTopKExtremum::Min;
-        }
-        else if (params.bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::None)
-        {
-            bucket_top_k_rank = BucketTopKRank::PositiveSum;
-            bucket_top_k_positive_sum = params.bucket_top_k_positive_sum;
-            const DataTypePtr & result_type = rank_function.getResultType();
-            bucket_top_k_positive_sum_nullable = result_type->isNullable();
-            bucket_top_k_extremum_type = removeNullable(result_type)->getTypeId();
-            bucket_top_k_positive_sum_signed = bucket_top_k_extremum_type == TypeIndex::Int64;
-            const auto & arguments = rank_function.getArgumentTypes();
-            if (bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::CountIf)
-                bucket_top_k_positive_sum_value_type = removeNullable(arguments.front())->getTypeId();
-            if (bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::Sum)
-                bucket_top_k_positive_sum_condition_type = removeNullable(arguments.back())->getTypeId();
-        }
-        else if (is_simple_count)
-            bucket_top_k_rank = BucketTopKRank::InlineCount;
-        else if (typeid_cast<const AggregateFunctionCount *>(&rank_function))
-            bucket_top_k_rank = BucketTopKRank::CountState;
-        else
-            bucket_top_k_rank = BucketTopKRank::FinalizedResult;
-        /// The rank is a `count`, `uniqExact` or `uniqExactIf` (see `tryPushBucketTopKIntoAggregation`). A
-        /// group has at least one row, and the first row that the function does not skip makes the rank 1. So
-        /// the rank is at least 1 unless the function can skip rows. A wrapper can: `uniqExactIf` skips the
-        /// rows that its condition rejects, and the NULL adapter of a `Nullable` argument skips the NULLs. So
-        /// can a function on an argument that can hold NULL, as `count(x)` of a `Nullable` argument does
-        /// without a wrapper. For example, `uniqExact(number)` ranks at least 1, and `uniqExact(x)` of a
-        /// `Nullable` `x` ranks 0 for a group whose `x` is always NULL.
-        const bool may_skip_rows = rank_function.getNestedFunction()
-            || std::ranges::any_of(rank_function.getArgumentTypes(), [](const DataTypePtr & type) { return canContainNull(*type); });
-        bucket_top_k_min_rank = may_skip_rows ? 0 : 1;
+        const auto & function = params.aggregates[params.bucket_top_k.getAggregateIndex()].function;
+        ranks_by_count_state = typeid_cast<const AggregateFunctionCount *>(function.get()) != nullptr;
     }
 
     method_chosen = AggregatedDataVariants::chooseMethod(header_, params.keys, key_sizes);
@@ -1046,15 +1010,14 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// its group, which must bound the group's rank. A rank of `count` makes the selection count rows. A
         /// rank of `uniqExact` or `uniqExactIf` is compared, so a record carries at most one of its distinct
         /// values. The other rank, `count` of a `Nullable` argument, depends on every row, so its aggregation
-        /// has no selection. An `Extremum` rank is the value of the row that its aggregate's slot keeps. A `PositiveSum`
-        /// rank depends on every row, so its aggregation has no selection and every record is a row.
+        /// has no selection. A `max` or `min` uses the row its slot keeps. An `avg`, `sum`, `sumIf` or
+        /// `countIf` needs every row, so its aggregation has no selection and every record is a row.
         if (params.adaptive_aggregator_combine_rows && !is_simple_count)
             adaptive_row_selection = adaptiveRowSelectionOf(params.aggregates);
         chassert(
-            !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
-            || adaptive_row_selection->compares(params.bucket_top_k_rank_index)
-            || bucket_top_k_rank == BucketTopKRank::Extremum);
-        chassert(!adaptive_row_selection || bucket_top_k_rank != BucketTopKRank::PositiveSum);
+            !adaptive_row_selection || !params.bucket_top_k.hasRank() || params.bucket_top_k.isExtremum()
+            || (params.bucket_top_k.isCount()
+                && (adaptive_row_selection->countsRows() || adaptive_row_selection->compares(params.bucket_top_k.getAggregateIndex()))));
         adaptive_aggregates_take_any_row = std::ranges::all_of(
             aggregate_functions,
             [](const IAggregateFunction * function)
@@ -2325,7 +2288,7 @@ void NO_INLINE Aggregator::executeImplBatch(
     AggregateFunctionInstruction * aggregate_instructions,
     bool no_more_keys,
     bool all_keys_are_const,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
@@ -3263,13 +3226,19 @@ void Aggregator::buildAggregateFunctionInstruction(
 
 bool Aggregator::executeOnBlock(Columns columns,
     size_t row_begin, size_t row_end,
-    AggregatedDataVariants & result,
+    AggregatedDataVariantsPtr & active_table,
     ColumnRawPtrs & key_columns,
     AggregateColumns & aggregate_columns,
     bool & no_more_keys,
     AdaptiveAggregationProducer * adaptive,
     const std::atomic<bool> * is_cancelled) const
 {
+    /// A replacement pays off only if another block arrives. A spill between blocks may already
+    /// have emptied the table and put the producer back into its learning phase.
+    if (adaptive && adaptive->relearningPending())
+        startNewAdaptiveTable(active_table, *adaptive);
+    auto & result = *active_table;
+
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
 
@@ -3495,6 +3464,9 @@ bool Aggregator::executeOnBlock(Columns columns,
         {
             std::optional<MemoryTrackerSwitcher> scope;
             aggregator_scope(scope, /*reports_table_memory=*/true);
+
+            /// Only the prefix of this block contributed to the density of the learning table.
+            accountAdaptiveLearningRows(result, *adaptive, split - row_begin);
             freezeAdaptive(result, *adaptive);
             executeFrozen(
                 columns,
@@ -3530,6 +3502,11 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// producer over the limit throws before it writes its staged records to disk.
     if (adaptive && adaptive->distinct_key_counter)
         checkEstimatedGroupLimit(*adaptive->distinct_key_counter);
+
+    if (adaptive && params.bucket_top_k.isAverage())
+        adaptive->top_k_avg.addBlock(
+            params.bucket_top_k.argumentType(), *columns[aggregates_positions[params.bucket_top_k.getAggregateIndex()][0]], row_begin, row_end);
+
     Int64 current_memory_usage = getCurrentQueryMemoryUsage();
     const bool over_external_threshold = params.max_bytes_before_external_group_by
         && current_memory_usage > static_cast<Int64>(params.max_bytes_before_external_group_by);
@@ -3941,25 +3918,36 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
         pools_for_output = &pools_with_bucket_arena;
     }
 
-    /// The threshold of the adaptive merge drops groups from a bucket of any size. Without it, a positive-sum rank is
-    /// selected by its result (`result_bucket_top_k`).
-    const size_t groups = method.data.impls[bucket].size();
     AggregatedChunks chunks;
-    if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
-        && (top_k_threshold || (bucket_top_k_rank != BucketTopKRank::PositiveSum && params.selectsBestGroups(groups))))
-    {
-        chunks.push_back(
-            convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
-        return chunks;
-    }
-
-    /// The dataflow statistics (`untruncated_keys`) describe the conversion of every group, so the bucket converts as usual.
     if constexpr (MapAggregationMethod<Method>)
     {
-        if (final && params.result_bucket_top_k && !untruncated_keys && params.selectsBestGroups(groups))
+        /// The adaptive threshold applies to buckets of any size. Without it, `avg` and sums
+        /// compare finalized results and follow the same size limits as other result types.
+        chassert(!top_k_threshold || params.bucket_top_k.hasRank());
+        const size_t groups = method.data.impls[bucket].size();
+        if (final && groups && (top_k_threshold || params.selectsBestGroups(groups))
+            && !dense_top_k_ties.load(std::memory_order_relaxed))
         {
-            chunks.push_back(convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer));
-            return chunks;
+            std::optional<AggregatedChunk> selected;
+            if (top_k_threshold || !params.bucket_top_k.usesResult())
+            {
+                /// The adaptive threshold already includes the `HAVING` bound.
+                if (!top_k_threshold)
+                    top_k_threshold = params.bucket_top_k.getHavingRank();
+                selected = convertOneBucketToChunkTopK(
+                    method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
+            }
+
+            /// Selection by result cannot supply statistics for the groups it discards.
+            else if (!untruncated_keys)
+                selected = convertOneBucketToChunkResultTopK(method, arena, *pools_for_output, bucket, keep_table_buffer);
+
+            if (selected)
+            {
+                ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
+                chunks.push_back(std::move(*selected));
+                return chunks;
+            }
         }
     }
 
@@ -4001,19 +3989,23 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunk(
     return std::move(chunks.front());
 }
 
-/// `bucket_top_k` ranks groups by an aggregate, which a set method cannot have. The call site tests it at run
-/// time, so this overload is needed for the set instantiation to exist; it is never reached.
-template <typename Method>
-requires SetAggregationMethod<Method>
-Aggregator::AggregatedChunk
-Aggregator::convertOneBucketToChunkTopK(Method &, Arena *, Arenas &, Int32, UntruncatedAggregationKeys *, bool, std::optional<UInt64>) const
+/// The winners have given up their states. The remaining cells and the separate NULL key
+/// still own the states of the losing groups.
+template <typename Table, typename Discard>
+static void discardRemainingGroups(Table & table, AggregateDataPtr * null_key_place, Discard discard)
 {
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "The bucket-local Top-K conversion does not support set methods");
+    table.forEachMapped([&](AggregateDataPtr & mapped)
+    {
+        if (mapped)
+            discard(&mapped);
+    });
+    if (null_key_place && *null_key_place)
+        discard(null_key_place);
 }
 
 template <typename Method>
 requires MapAggregationMethod<Method>
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
+std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTopK(
     Method & method,
     Arena * arena,
     Arenas & pools_for_output,
@@ -4031,7 +4023,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
 
 template <bool finalized_rank, typename Method>
 requires MapAggregationMethod<Method>
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
+std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkTopKImpl(
     Method & method,
     Arena * arena,
     Arenas & pools_for_output,
@@ -4041,20 +4033,15 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     std::optional<UInt64> top_k_threshold) const
 {
     auto & data = method.data.impls[bucket];
-    chassert(params.bucket_top_k_rank_index < params.aggregates_size);
-    ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
+    chassert(params.bucket_top_k.getAggregateIndex() < params.aggregates_size);
 
-    /// One selection pass with a bounded heap: the rank is read straight from the state (the inline table value for
-    /// simple count, the count state's UInt64, or the result of `uniqExact`, `max` or `min` finalized from its state, see
-    /// `finalizeBucketTopKRank`), so no group is finalized as a whole to be ranked, and the state pointers are chased
-    /// exactly once - a second full pass over the bucket costs more than the whole materialization it saves. The heap
-    /// keeps the first-seen cells on boundary ties, which is exact for LIMIT semantics: any correct top set is valid,
-    /// and the sorter above orders it.
-    const size_t rank_offset = offsets_of_aggregate_states[params.bucket_top_k_rank_index];
+    /// A single pass reads the inline count, the count state or the finalized result of the
+    /// leading aggregate. Only the selected groups need the results of the other aggregates.
+    const size_t rank_offset = offsets_of_aggregate_states[params.bucket_top_k.getAggregateIndex()];
     /// A lone `count` keeps the count in the cell itself, so its groups have no states to read or destroy.
-    const bool inline_count = !finalized_rank && bucket_top_k_rank == BucketTopKRank::InlineCount;
+    const bool inline_count = !finalized_rank && is_simple_count;
     const auto better
-        = [ascending = params.bucket_top_k_ascending](UInt64 a, UInt64 b) { return ascending ? a < b : a > b; };
+        = [ascending = params.bucket_top_k.rankAscending()](UInt64 a, UInt64 b) { return ascending ? a < b : a > b; };
 
     /// The key is stored as whatever the cells hand out (the packed-string cell, for one,
     /// unpacks to a view), so the candidate insertion below takes it exactly like the ordinary
@@ -4102,51 +4089,38 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             key_bytes_meter->add(method, key);
     };
 
-    /// A finalized rank is the result of a state, and a `uniqExact` one owns its set, so every loser has a state to destroy:
-    /// the scan destroys it and nulls the cell as soon as it rejects the cell, or evicts it from the heap, while the
-    /// state is in the cache, instead of a second pass over the bucket that chases every state pointer again.
-    std::vector<Candidate> top;
-    top.reserve(std::min(params.bucket_top_k, data.size()));
+    /// A single sort key lets the scan destroy rejected states while they are in cache.
+    /// With more keys the table still owns every group until the final ties fit in the buffer.
+    const auto & selection = params.bucket_top_k;
+    const size_t limit = selection.getLimit();
+    const bool keep_ties = selection.keepsTies();
+    TopKCandidates<Candidate> candidates(limit, std::min(data.size(), selection.candidateLimit(data.size())), keep_ties);
+    const auto reject = [&](const Candidate & candidate)
+    {
+        if constexpr (finalized_rank)
+            if (!keep_ties)
+                discard(candidate.mapped);
+    };
     const auto offer = [&](UInt64 value, const TableKey & key, AggregateDataPtr * mapped)
     {
-        /// A cell ranked worse than the threshold has `bucket_top_k` groups ahead of it in the output of the
-        /// other conversions (see `convertOneBucketToChunk`), so it loses like a cell the full heap rejects.
         if (top_k_threshold && better(*top_k_threshold, value))
-        {
-            if constexpr (finalized_rank)
-                discard(mapped);
-            return;
-        }
-        if (top.size() < params.bucket_top_k)
-        {
-            top.push_back({value, key, mapped});
-            std::push_heap(top.begin(), top.end(), worse_first);
-        }
-        else if (better(value, top.front().value))
-        {
-            std::pop_heap(top.begin(), top.end(), worse_first);
-            if constexpr (finalized_rank)
-                discard(top.back().mapped);
-            top.back() = {value, key, mapped};
-            std::push_heap(top.begin(), top.end(), worse_first);
-        }
-        else if constexpr (finalized_rank)
-        {
-            discard(mapped);
-        }
+            reject({value, key, mapped});
+        else
+            candidates.offer({value, key, mapped}, worse_first, reject);
     };
 
-    /// A NULL has the key 0, like the type's extreme value (or the smallest sum) that ranks before it, and the heap keeps the
-    /// first-seen cell on a tie, so the NULL ranks are offered after every other one. Only `bucket_top_k` of them can be kept.
-    const bool defer_null_ranks = finalized_rank && keyedBucketTopKRank() && keyedBucketTopKRankNullable();
+    /// NULL and the worst non-NULL value can both have rank zero. When the heap keeps only
+    /// the first groups on a tie, offer up to K NULLs last. Otherwise the final sort separates them.
+    const bool defer_null_ranks = finalized_rank && !keep_ties && params.bucket_top_k.nullable();
     VectorWithMemoryTracking<Candidate> null_ranks;
+
     /// `value` is the rank of the result at row `row` of `results`.
     [[maybe_unused]] const auto offer_finalized
         = [&](UInt64 value, const IColumn & results, size_t row, const TableKey & key, AggregateDataPtr * mapped)
     {
         if (defer_null_ranks && value == 0 && results.isNullAt(row))
         {
-            if (null_ranks.size() < params.bucket_top_k)
+            if (null_ranks.size() < params.bucket_top_k.getLimit())
                 null_ranks.push_back({value, key, mapped});
             else
                 discard(mapped);
@@ -4173,7 +4147,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
                 offer_finalized(value, *null_key_scratch, 0, TableKey{}, null_key_place);
             }
             else
-                offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
+                offer(bucketTopKRank(*null_key_place, nullptr, arena), TableKey{}, null_key_place);
         }
     }
 
@@ -4195,7 +4169,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         /// reaches their cells and finalized a batch at a time, and the cells are still offered in scan order. All of the
         /// rank aggregate's state is prefetched, because a `uniqExact` set keeps its size behind its inline buffer.
         static constexpr size_t finalize_batch_size = 128;
-        const size_t rank_state_bytes = aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData();
+        const size_t rank_state_bytes = aggregate_functions[params.bucket_top_k.getAggregateIndex()]->sizeOfData();
         auto scratch = createBucketTopKRankScratch();
         struct PendingCell
         {
@@ -4266,12 +4240,19 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
     for (const auto & candidate : null_ranks)
         offer(candidate.value, candidate.key, candidate.mapped);
 
+    if (candidates.overflowed())
+    {
+        recordDenseTopKTies(data.size());
+        return std::nullopt;
+    }
+
     if (untruncated_keys)
     {
         untruncated_keys->bytes = key_bytes_meter->getBytes();
         untruncated_keys->sample_columns = key_bytes_meter->detachSample();
     }
 
+    auto & top = candidates.groups();
     const size_t keep = top.size();
     auto out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, keep);
 
@@ -4311,22 +4292,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         for (const auto & candidate : top)
             *candidate.mapped = nullptr;
 
-        /// The losers of a count rank only need their nontrivial states destroyed - that is the one case that pays a
-        /// second pass; for the common all-POD queries there is nothing to destroy and the bucket just clears.
-        if constexpr (!finalized_rank)
-        {
-            if (!nontrivial_destructors.empty())
-            {
-                data.forEachValue(
-                    [&](const auto &, auto & mapped)
-                    {
-                        if (mapped)
-                            discard(&mapped);
-                    });
-                if (null_key_place && *null_key_place)
-                    discard(null_key_place);
-            }
-        }
+        if ((!finalized_rank || keep_ties) && !nontrivial_destructors.empty())
+            discardRemainingGroups(data, null_key_place, discard);
 
         bool use_compiled_functions = false;
 #if USE_EMBEDDED_COMPILER
@@ -4341,14 +4308,14 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
 
 template <typename Method>
 requires MapAggregationMethod<Method>
-Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
+std::optional<Aggregator::AggregatedChunk> Aggregator::convertOneBucketToChunkResultTopK(
     Method & method, Arena * arena, Arenas & pools_for_output, Int32 bucket, bool keep_table_buffer) const
 {
     auto & data = method.data.impls[bucket];
-    const size_t rank_index = params.result_bucket_top_k_rank_index;
-    const size_t limit = params.result_bucket_top_k;
+    const auto & selection = params.bucket_top_k;
+    const size_t rank_index = selection.getAggregateIndex();
+    const size_t limit = selection.getLimit();
     chassert(rank_index < params.aggregates_size && limit > 0);
-    ProfileEvents::increment(ProfileEvents::AggregationBucketTopKConversions);
 
     using TableKey = std::decay_t<decltype(std::declval<const typename std::decay_t<decltype(data)>::cell_type &>().getKey())>;
     struct Candidate
@@ -4370,43 +4337,59 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
     const auto & rank_function = *aggregate_functions[rank_index];
     const size_t rank_offset = offsets_of_aggregate_states[rank_index];
-    /// The comparison of the sort itself: its direction and `nulls_direction`, which also places NaN.
-    const int direction = params.result_bucket_top_k_direction;
-    const int nulls_direction = params.result_bucket_top_k_nulls_direction;
-    const auto sort_direction
-        = direction == -1 ? IColumn::PermutationSortDirection::Descending : IColumn::PermutationSortDirection::Ascending;
 
-    /// After a compaction, row `limit - 1` of `kept_ranks` is the threshold. On a tie the earlier group stays: exact for `LIMIT`.
+    /// The sort direction and `nulls_direction` also determine where NaNs go.
+    const int direction = selection.getDirection();
+    const int nulls_direction = selection.getNullsDirection();
+    const bool keep_ties = selection.keepsTies();
+    const size_t max_keep = selection.candidateLimit(data.size());
+    bool overflow = false;
+    size_t compact_at = 2 * limit;
+
+    /// Compaction keeps the cutoff at row K - 1. Doubling the next batch with the number kept
+    /// avoids sorting a growing range of equal values after each insertion.
     auto kept_ranks = rank_function.getResultType()->createColumn();
-    kept_ranks->reserve(2 * limit);
+    kept_ranks->reserve(compact_at);
     VectorWithMemoryTracking<Candidate> kept;
-    kept.reserve(2 * limit);
+    kept.reserve(compact_at);
     bool has_threshold = false;
 
     const auto compact = [&]
     {
-        IColumn::Permutation best;
-        kept_ranks->getPermutation(sort_direction, IColumn::PermutationSortStability::Unstable, limit, nulls_direction, best);
-        const size_t keep = std::min(limit, kept.size());
-        PODArray<UInt8> selected(kept.size(), 0);
-        for (size_t i = 0; i < keep; ++i)
-            selected[best[i]] = 1;
-        for (size_t i = 0; i < kept.size(); ++i)
-            if (!selected[i])
-                discard(kept[i].mapped);
+        auto best = selection.bestResultRows(*kept_ranks);
+        if (keep_ties)
+        {
+            /// An overflow only concerns the old boundary. A better cutoff excludes all its ties.
+            if (overflow && kept_ranks->compareAt(best[limit - 1], limit - 1, *kept_ranks, nulls_direction) != 0)
+                overflow = false;
+            if (best.size() > max_keep)
+                overflow = true;
+            if (overflow)
+                best.resize(limit);
+            compact_at = 2 * best.size();
+        }
+        else
+        {
+            PODArray<UInt8> selected(kept.size(), 0);
+            for (size_t row : best)
+                selected[row] = 1;
+            for (size_t i = 0; i < kept.size(); ++i)
+                if (!selected[i])
+                    discard(kept[i].mapped);
+        }
 
         auto ranks = kept_ranks->cloneEmpty();
-        ranks->reserve(2 * limit);
+        ranks->reserve(compact_at);
         VectorWithMemoryTracking<Candidate> candidates;
-        candidates.reserve(2 * limit);
-        for (size_t i = 0; i < keep; ++i)
+        candidates.reserve(compact_at);
+        for (size_t row : best)
         {
-            ranks->insertFrom(*kept_ranks, best[i]);
-            candidates.push_back(kept[best[i]]);
+            ranks->insertFrom(*kept_ranks, row);
+            candidates.push_back(kept[row]);
         }
         kept_ranks = std::move(ranks);
         kept = std::move(candidates);
-        has_threshold = kept.size() == limit;
+        has_threshold = true;
     };
 
     /// The states sit in the arena in creation order, not in cell order, so they are prefetched and finalized in batches.
@@ -4425,23 +4408,32 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
         if (!rows)
             return;
         rank_function.insertResultIntoBatchWithoutDestroying(0, rows, batch_places.data(), rank_offset, *batch_ranks, arena);
-        /// A compaction inside the batch only tightens the threshold, so the one of the batch start admits a superset.
-        const bool filter = has_threshold;
+
+        /// Until the first compaction, compare against `HAVING`. Then use the Kth result and
+        /// collect ties only while they fit. A compaction can only tighten the cutoff, so the
+        /// whole batch can use its initial value.
+        const auto & having = selection.getHavingBound();
+        const bool filter = has_threshold || having;
+        const bool reject_ties = has_threshold ? !keep_ties || overflow : having && having->strict;
         if (filter)
         {
             compare_results.clear();
-            batch_ranks->compareColumn(*kept_ranks, limit - 1, nullptr, compare_results, direction, nulls_direction);
+            batch_ranks->compareColumn(
+                has_threshold ? *kept_ranks : *having->value,
+                has_threshold ? limit - 1 : 0,
+                nullptr, compare_results, direction, nulls_direction);
         }
         for (size_t i = 0; i < rows; ++i)
         {
-            if (filter && compare_results[i] >= 0)
+            if (filter && (reject_ties ? compare_results[i] >= 0 : compare_results[i] > 0))
             {
-                discard(batch[i].mapped);
+                if (!keep_ties)
+                    discard(batch[i].mapped);
                 continue;
             }
             kept_ranks->insertFrom(*batch_ranks, i);
             kept.push_back(batch[i]);
-            if (kept.size() == 2 * limit)
+            if (kept.size() == compact_at)
                 compact();
         }
         batch_ranks->popBack(rows);
@@ -4473,6 +4465,12 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     if (kept.size() > limit)
         compact();
 
+    if (overflow)
+    {
+        recordDenseTopKTies(data.size());
+        return std::nullopt;
+    }
+
     const size_t keep = kept.size();
     auto out_cols = prepareOutputBlockColumns(params, aggregate_functions, key_types, aggregate_state_types, pools_for_output, /*final=*/true, keep);
     auto shuffled_key_sizes = method.shuffleKeyColumns(out_cols.raw_key_columns, key_sizes);
@@ -4494,6 +4492,9 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
     for (const auto & candidate : kept)
         *candidate.mapped = nullptr;
 
+    if (keep_ties && !nontrivial_destructors.empty())
+        discardRemainingGroups(data, null_key_place, discard);
+
     bool use_compiled_functions = false;
 #if USE_EMBEDDED_COMPILER
     use_compiled_functions = compiled_aggregate_functions_holder != nullptr && !Method::low_cardinality_optimization;
@@ -4506,88 +4507,27 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkResultTopK(
 
 UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const
 {
-    const size_t rank = params.bucket_top_k_rank_index;
-    if (keyedBucketTopKRank())
-    {
-        /// The result of a `max` or `min` of a group has a value, unless its argument is `Nullable` and NULL in every row, and
-        /// that of a `sum` unless it is NULL.
-        if (!scratch.empty())
-            scratch.popBack(scratch.size());
-        aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
-        if (keyedBucketTopKRankNullable())
-        {
-            const auto & result = assert_cast<const ColumnNullable &>(scratch);
-            if (result.isNullAt(0))
-                return 0;
-            return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, result.getNestedColumn(), 0));
-        }
-        return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
-    }
-    auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
-    counts.clear();
+    const size_t rank = params.bucket_top_k.getAggregateIndex();
+    if (!scratch.empty())
+        scratch.popBack(scratch.size());
     aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
-    return counts.back();
-}
-
-UInt64 Aggregator::positiveSumMagnitude(UInt64 rank, const IColumn & scratch, size_t row) const
-{
-    if (isNullPositiveSum(rank, scratch, row))
-        return 0;
-    return adaptiveSumMagnitudeOfKey(rank, bucket_top_k_positive_sum_signed);
+    return params.bucket_top_k.rank(scratch);
 }
 
 MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
 {
-    if (keyedBucketTopKRank())
-        return aggregate_functions[params.bucket_top_k_rank_index]->getResultType()->createColumn();
-    return ColumnUInt64::create();
+    return aggregate_functions[params.bucket_top_k.getAggregateIndex()]->getResultType()->createColumn();
 }
 
 std::span<const UInt64> Aggregator::finalizeBucketTopKRanks(
     const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const
 {
-    const size_t rank = params.bucket_top_k_rank_index;
+    const size_t rank = params.bucket_top_k.getAggregateIndex();
     if (!scratch.empty())
         scratch.popBack(scratch.size());
     aggregate_functions[rank]->insertResultIntoBatchWithoutDestroying(
         0, places.size(), places.data(), offsets_of_aggregate_states[rank], scratch, arena);
-    return bucketTopKRanks(scratch, keys);
-}
-
-std::span<const UInt64> Aggregator::bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const
-{
-    if (keyedBucketTopKRank())
-    {
-        keys.resize(column.size());
-        fillExtremumRankKeys(column, nullptr, keys.size(), keys.data());
-        return {keys.data(), keys.size()};
-    }
-    return assert_cast<const ColumnUInt64 &>(column).getData();
-}
-
-void Aggregator::fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const
-{
-    ColumnPtr full;
-    const IColumn * values = &column;
-    const ColumnUInt8 * null_map = nullptr;
-    if (keyedBucketTopKRankNullable())
-    {
-        full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-        const auto & nullable = assert_cast<const ColumnNullable &>(*full);
-        values = &nullable.getNestedColumn();
-        null_map = nullable.tryGetNullMapColumn();
-    }
-    auto * images = reinterpret_cast<Int64 *>(keys);
-    fillOrderedImages(bucket_top_k_extremum_type, *values, rows, size, images);
-    for (size_t i = 0; i < size; ++i)
-        keys[i] = extremumRankKey(images[i]);
-    if (null_map)
-    {
-        const auto & is_null = null_map->getData();
-        for (size_t i = 0; i < size; ++i)
-            if (is_null[rows ? rows[i] : i])
-                keys[i] = 0;
-    }
+    return params.bucket_top_k.ranks(scratch, keys);
 }
 
 Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
@@ -4612,7 +4552,7 @@ Aggregator::AggregatedChunk Aggregator::mergeAndConvertOneBucketToChunk(
     ///   merge reads and merges states only;
     /// - the HAVING pre-filter is enabled: only the ordinary conversion applies it.
     if (final && params.threshold_top_k && !is_simple_count
-        && (!params.bucket_top_k || params.aggregates_size > 1 || keyedBucketTopKRank())
+        && (!params.bucket_top_k.isCount() || params.aggregates_size > 1)
         && params.having_prefilter_op == Params::HavingPrefilterOp::Disabled && !updater)
         if (auto threshold_chunk = tryMergeAndConvertOneBucketToChunkThresholdTopK(
                 variants, arena, bucket, is_cancelled, threshold_top_k_verdict, merged_group_count))
@@ -5820,7 +5760,7 @@ Chunks Aggregator::convertToBlockImplFinal(
     Table & data,
     Arena * arena,
     Arenas & aggregates_pools,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     bool return_single_block,
     size_t max_rows_per_block,
     bool allow_having_prefilter,
@@ -6511,7 +6451,7 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     DeferredMerges * deferred,
     Arena * arena,
     std::atomic<bool> & is_cancelled,
-    [[maybe_unused]] bool skip_compiled) const
+    bool skip_compiled) const
 {
     auto is_skipped = [&](size_t i)
     {
@@ -7126,13 +7066,19 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
     LOG_TRACE(log, "Merging aggregated data");
 
-    /// `data_variants` lacks the tables that producers wrote to disk, so its sizes are not those of the run once
-    /// there are any.
-    const bool has_all_tables = !adaptive_session || !adaptive_session->has_spilled_tables;
+    /// Size hints need one complete table per producer. A spill leaves out groups, and several
+    /// tables from the same producer can count the same key more than once. The thaw verdict still applies.
+    const bool has_sizes = !adaptive_session || (!adaptive_session->has_spilled_tables && adaptive_session->completed_tables.empty());
     updateStatistics(
-        has_all_tables ? &data_variants : nullptr,
+        has_sizes ? &data_variants : nullptr,
         adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
         params.stats_collecting_params);
+
+    if (adaptive_session)
+    {
+        data_variants.append_range(adaptive_session->completed_tables | std::views::as_rvalue);
+        adaptive_session->completed_tables.clear();
+    }
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());
