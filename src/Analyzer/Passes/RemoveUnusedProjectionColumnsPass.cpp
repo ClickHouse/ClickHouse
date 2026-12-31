@@ -114,52 +114,34 @@ void updateUsedProjectionIndexes(const QueryTreeNodePtr & query_or_union_node, s
     }
 }
 
-/// EXCEPT and INTERSECT compare the kept column, the next step of a recursive CTE reads it, INTERPOLATE refers to it
-/// by name, and it decides which ARRAY JOIN arrays are kept, whose sizes may differ. A storage may return rows that
-/// depend on the columns read, see `IStorage::returnsSameRowsForAnyColumns`.
-bool canReplaceKeptColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
+/// `ARRAY JOIN` and other storages can return different rows for different columns, see
+/// `IStorage::returnsSameRowsForAnyColumns`, `INTERPOLATE` needs its column
+bool canReplaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
 {
-    auto * union_node = query_or_union_node->as<UnionNode>();
-    if (!union_node)
+    const auto sources = extractTableExpressions(static_pointer_cast<ITableExpressionNode>(query_or_union_node), /*add_array_join=*/ true, /*recursive=*/ true);
+    return std::ranges::all_of(sources, [](const auto & source)
     {
-        const auto & query_node = query_or_union_node->as<QueryNode &>();
-        if (query_node.hasInterpolate())
-            return false;
-
-        auto table_expressions = extractTableExpressions(query_node.getJoinTreeNodeTyped(), true /* add_array_join */, true /* recursive */);
-        return std::all_of(table_expressions.begin(), table_expressions.end(), [](const auto & node)
-        {
-            switch (node->getNodeType())
-            {
-                case QueryTreeNodeType::ARRAY_JOIN:
-                    return false;
-                case QueryTreeNodeType::TABLE:
-                    return node->template as<TableNode &>().getStorage()->returnsSameRowsForAnyColumns();
-                case QueryTreeNodeType::TABLE_FUNCTION:
-                    return node->template as<TableFunctionNode &>().getStorage()->returnsSameRowsForAnyColumns();
-                default:
-                    return true;
-            }
-        });
-    }
-
-    const auto & queries = union_node->getQueries().getNodes();
-    return union_node->getUnionMode() == SelectUnionMode::UNION_ALL && !union_node->hasRecursiveCTETable()
-        && std::all_of(queries.begin(), queries.end(), canReplaceKeptColumnWithConstant);
+        if (const auto * table_node = source->template as<TableNode>())
+            return table_node->getStorage()->returnsSameRowsForAnyColumns();
+        if (const auto * table_function_node = source->template as<TableFunctionNode>())
+            return table_function_node->getStorage()->returnsSameRowsForAnyColumns();
+        if (const auto * query_node = source->template as<QueryNode>())
+            return !query_node->hasInterpolate();
+        return source->getNodeType() == QueryTreeNodeType::UNION;
+    });
 }
 
-void replaceKeptColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
+void replaceUnusedColumnWithConstant(const QueryTreeNodePtr & query_or_union_node)
 {
-    if (auto * union_node = query_or_union_node->as<UnionNode>())
+    if (const auto * union_node = query_or_union_node->as<UnionNode>())
     {
-        for (const auto & query : union_node->getQueries().getNodes())
-            replaceKeptColumnWithConstant(query);
+        std::ranges::for_each(union_node->getQueries().getNodes(), replaceUnusedColumnWithConstant);
         return;
     }
 
     auto & query_node = query_or_union_node->as<QueryNode &>();
     auto constant = std::make_shared<ConstantNode>(UInt64(1));
-    /// Column aliases such as `AS t(a, b)` are already applied to the projection names
+    /// the aliases are already in the projection names
     query_node.setProjectionAliasesToOverride({});
     query_node.resolveProjectionColumns({{query_node.getProjectionColumns().front().name, constant->getResultType()}});
     query_node.getProjection().getNodes().front() = std::move(constant);
@@ -308,7 +290,7 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
             updateUsedProjectionIndexes(query_or_union_node, used_projection_indexes);
 
             /// Keep at least 1 column if used projection columns are empty
-            bool no_column_is_used = used_projection_indexes.empty();
+            const bool no_column_is_used = used_projection_indexes.empty();
             if (no_column_is_used)
                 used_projection_indexes.insert(0);
 
@@ -317,9 +299,9 @@ void RemoveUnusedProjectionColumnsPass::run(QueryTreeNodePtr & query_tree_node, 
             else if (auto * query_node = query_or_union_node->as<QueryNode>())
                 query_node->removeUnusedProjectionColumns(used_projection_indexes);
 
-            /// Then the planner reads only what the other clauses need, or the cheapest column, like for `count()` over a table
-            if (no_column_is_used && canReplaceKeptColumnWithConstant(query_or_union_node))
-                replaceKeptColumnWithConstant(query_or_union_node);
+            /// then the planner reads the cheapest column, as for `count()`
+            if (no_column_is_used && canReplaceUnusedColumnWithConstant(query_or_union_node))
+                replaceUnusedColumnWithConstant(query_or_union_node);
         }
 
         /// The queries of the outermost union give the names to its columns as well.
