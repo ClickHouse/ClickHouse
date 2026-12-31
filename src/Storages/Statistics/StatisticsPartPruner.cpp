@@ -72,7 +72,7 @@ std::optional<String> tryResolveNullMapParent(const ColumnsDescription & columns
     if (!name.ends_with(".null"))
         return std::nullopt;
 
-    /// Not the text before `.null`: `a.b.null` can be a column, or a path of a JSON column `a`, next to a column `a.b`.
+    /// `a.b.null` can be a column, or a path of a JSON column `a`, next to a column `a.b`.
     const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
     if (!column || !column->isSubcolumn() || column->getSubcolumnName() != "null")
         return std::nullopt;

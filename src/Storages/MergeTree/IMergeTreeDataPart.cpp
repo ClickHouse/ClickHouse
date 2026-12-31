@@ -1671,7 +1671,6 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
 
 std::optional<String> IMergeTreeDataPart::tryGetNullMapParent(const String & column_name) const
 {
-    /// Every query passes here for every part and column, so the metadata is taken only for such a name.
     if (!column_name.ends_with(".null"))
         return {};
 

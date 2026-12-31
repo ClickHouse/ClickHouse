@@ -1118,7 +1118,6 @@ private:
     void loadDefaultCompressionCodec();
     void loadPatchPartIndex();
 
-    /// The column whose NULL map `column_name` is, if it is one, see `tryResolveNullMapParent`.
     std::optional<String> tryGetNullMapParent(const String & column_name) const;
 
     /// The statistics files that `loadStatistics(required_columns)` reads, with the columns they belong to.
