@@ -729,6 +729,9 @@ static BitSet strictOnRelations(const ActionsDAG::Node * node, const JoinExpress
     BitSet result;
     visitReachableNodes({node}, [&](const ActionsDAG::Node * cur)
     {
+        if (cur->isArrayJoin())
+            return VisitResult::SkipChildren;
+
         switch (cur->type)
         {
             case ActionsDAG::ActionType::INPUT:

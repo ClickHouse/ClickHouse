@@ -162,21 +162,24 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
-/// First query-plan serialization version that knows the `IMPORTANT` plan setting
-/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`. A peer that does not know it rejects a plan that
-/// carries it.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which carries the suffix of the
+/// coordinator stream of a parallel replicas read (`SelectQueryInfo::parallel_replicas_read_suffix`). A read with the
+/// suffix cannot be written below it.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `read_in_order_use_buffering` and
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
-/// First global query-plan version that writes version 2 of `ReadFromMergeTree`: a distributed read in order carries
+/// First global query-plan version that writes version 3 of `ReadFromMergeTree`: a distributed read in order carries
 /// the prefix of the sorting key that the coordinator reads in the order of, next to the length of the prefix, and
 /// a distributed read with `FINAL` carries the sorting key and the size of the primary key that its buckets are for.
 /// The keys of a table can be changed by `ALTER TABLE ... MODIFY ORDER BY`, and the servers apply the change
 /// one after another, so a server whose table has other keys refuses the plan instead of giving the rows
 /// in another order or merging them by another key. Towards an older peer the keys are omitted, and the peer uses its own.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 1 of `ReadFromTable`, which carries the row policy filter of
+/// the read. A read with such a filter is not sent to a peer below this version.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ShuffleSend`, which carries whether the hash of the keys
 /// is mixed before it selects the bucket. With an older plan, every worker uses the hash without the mix, as release 26.12
 /// does, so workers of both releases send equal keys to the same bucket.

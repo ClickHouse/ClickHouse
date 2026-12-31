@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
@@ -550,6 +551,11 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_TABLE;
 }
+
+/// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
+static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+/// Version of the `ReadFromMergeTree` step which carries the sorting key of a distributed read in order or with `FINAL`.
+static constexpr UInt64 STEP_VERSION_WITH_SORTING_KEY = 3;
 
 namespace FailPoints
 {
@@ -5766,7 +5772,12 @@ String ReadFromMergeTree::getParallelReplicasStreamId() const
             return *read_id;
     }
 
-    return data.getStorageID().getFullTableName();
+    return data.getStorageID().getFullTableName() + query_info.parallel_replicas_read_suffix;
+}
+
+void ReadFromMergeTree::setParallelReplicasReadSuffix(size_t read_number)
+{
+    query_info.parallel_replicas_read_suffix = fmt::format("#read_{}", read_number);
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -9587,14 +9598,14 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         /// The receiver applies the length of the prefix to the sorting key that its table has. The key can be
         /// changed by ALTER, and the servers apply the change one after another, so the prefix itself is sent as
         /// well: the receiver refuses the plan if it is not a prefix of its own sorting key (see `deserialize`).
-        if (ctx.step_version >= 2)
+        if (ctx.step_version >= STEP_VERSION_WITH_SORTING_KEY)
             write_sorting_key_columns(query_info.input_order_info->used_prefix_of_sorting_key_size);
     }
 
-    /// A server of an older version cannot get the keys (the step is serialized with a version below 2 for it),
+    /// A server of an older version cannot get the keys (the step is serialized with a version below 3 for it),
     /// and it applies the plan to the keys that its own table has. An older version does not change the keys the way
     /// that leaves previous keys, so if the table has them here, that server has other keys: the plan is not sent.
-    if (ctx.step_version < 2 && getStorageMetadata()->hasPreviousSortingKeys()
+    if (ctx.step_version < STEP_VERSION_WITH_SORTING_KEY && getStorageMetadata()->hasPreviousSortingKeys()
         && (ship_input_order_info || (distributed_read_bucket_count > 0 && isQueryWithFinal())))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "make_distributed_plan: a distributed read in the order of the sorting key, or with FINAL, of a table whose keys "
@@ -9604,7 +9615,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     /// The buckets of a read with FINAL are ranges of the primary key, and the receiver merges the rows of a bucket by
     /// the sorting key that its table has. The keys can be changed by ALTER, and the servers apply the change one after
     /// another, so the keys are sent with such a read: the receiver refuses the plan if its table has other keys.
-    if (ctx.step_version >= 2)
+    if (ctx.step_version >= STEP_VERSION_WITH_SORTING_KEY)
     {
         const bool ship_keys = distributed_read_bucket_count > 0 && isQueryWithFinal();
         writeVarUInt(ship_keys ? 1 : 0, ctx.out);
@@ -9617,11 +9628,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
 
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        writeStringBinary(query_info.parallel_replicas_read_suffix, ctx.out);
+    else if (!query_info.parallel_replicas_read_suffix.empty())
+        /// A parallel replicas plan is written with the newest version, and a replica that can't read it is excluded.
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A parallel replicas read with the suffix '{}' is written with step version {}",
+            query_info.parallel_replicas_read_suffix, ctx.step_version);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
 /// The output header check does not cover columns used only in filters.
-static void checkFilterInputsMatchTable(
+void checkFilterInputsMatchTable(
     const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id)
 {
     /// Look up the columns as the reader does, so the types are those the filters will get.
@@ -9736,7 +9755,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         readIntBinary(input_order_direction, ctx.in);
         readVarUInt(input_order_limit, ctx.in);
 
-        if (ctx.step_version >= 2)
+        if (ctx.step_version >= STEP_VERSION_WITH_SORTING_KEY)
             input_order_sorting_key_prefix = read_sorting_key_columns();
     }
 
@@ -9744,7 +9763,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     /// of its first columns that are the primary key.
     std::optional<SortingKeyColumns> sorting_key_of_final;
     size_t primary_key_size_of_final = 0;
-    if (ctx.step_version >= 2)
+    if (ctx.step_version >= STEP_VERSION_WITH_SORTING_KEY)
     {
         bool has_keys_of_final = false;
         readVarUInt(has_keys_of_final, ctx.in);
@@ -9757,6 +9776,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        readStringBinary(query_info.parallel_replicas_read_suffix, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
@@ -9857,9 +9879,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
             const auto & sorting_key = read_from_merge_tree_step->getStorageMetadata()->getSortingKey();
 
             /// A coordinator of an older version does not tell the keys that it has built the plan for (the step has
-            /// a version below 2), and it does not change the keys the way that leaves previous keys. So if the table
+            /// a version below 3), and it does not change the keys the way that leaves previous keys. So if the table
             /// has them on this server, the plan is built for other keys, and nothing here can check it.
-            if (ctx.step_version < 2 && (has_input_order_info || read_from_merge_tree_step->isQueryWithFinal())
+            if (ctx.step_version < STEP_VERSION_WITH_SORTING_KEY && (has_input_order_info || read_from_merge_tree_step->isQueryWithFinal())
                 && read_from_merge_tree_step->getStorageMetadata()->hasPreviousSortingKeys())
                 throw Exception(ErrorCodes::METADATA_MISMATCH,
                     "The query plan reads table {} in the order of its sorting key or with FINAL, and it comes from a server "
@@ -9944,12 +9966,14 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it.
-    /// Version 2 carries the prefix of the sorting key of a distributed read in order, and the keys of a distributed read with FINAL.
+    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read.
+    /// Version 3 carries the prefix of the sorting key of a distributed read in order, and the keys of a distributed read with FINAL.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY}});
+        {{1, 0},
+         {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM},
+         {STEP_VERSION_WITH_SORTING_KEY, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SORTING_KEY}});
 }
 
 }
