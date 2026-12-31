@@ -14,6 +14,7 @@
 #include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
@@ -620,6 +621,8 @@ std::optional<String> GCSObjectStorage::tryGetDefaultStorageClass(
     auto bucket_metadata = snapshot->client->GetBucketMetadata(dest_bucket, gcs::Fields("storageClass,autoclass"), request_options);
     if (!bucket_metadata)
     {
+        /// The retry policy turns a cancellation of the query into an error status.
+        CurrentThread::checkIfNotCancelled();
         if (isGCSRefusal(bucket_metadata.status()))
         {
             LOG_INFO(log, "Cannot get the storage class of bucket '{}': {}", dest_bucket, bucket_metadata.status().message());
@@ -683,6 +686,10 @@ bool GCSObjectStorage::tryCopyObjectBetweenBuckets(
 
     if (result)
         return true;
+
+    /// The retry policy turns a cancellation of the query into an error status. Throw the cancellation instead, and
+    /// do not let the caller fall back to streaming the file.
+    CurrentThread::checkIfNotCancelled();
 
     if (isGCSRefusal(result.status()))
     {

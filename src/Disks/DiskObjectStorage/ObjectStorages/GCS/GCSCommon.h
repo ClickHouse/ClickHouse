@@ -24,7 +24,9 @@ bool isGCSRefusal(const google::cloud::Status & status);
 /// Per-call options of a request that retries up to `max_attempts` times with an exponential backoff between
 /// `initial_backoff_ms` and `max_backoff_ms`, and stops retrying once the query of the current thread is cancelled
 /// (unlike the retry loop of the SDK itself, which does not see cancellation). For the requests of `BACKUP` and `RESTORE`,
-/// which must ride out the same transient errors as the S3 client of the backup.
+/// which must ride out the same transient errors as the S3 client of the backup. Once the query is cancelled, the SDK
+/// returns an error status ("Retry policy exhausted"), which is not the cancellation: a caller must call
+/// `CurrentThread::checkIfNotCancelled` on a failure before it looks at the status.
 google::cloud::Options makeGCSRetryOptions(UInt64 max_attempts, UInt64 initial_backoff_ms, UInt64 max_backoff_ms);
 
 /// Translate a failed google-cloud-cpp Status into a ClickHouse exception (GOOGLE_CLOUD_ERROR).

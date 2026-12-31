@@ -7,14 +7,27 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/Memory/MetadataStorageFromMemory.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSObjectStorage.h>
 #include <IO/S3/tests/TestPocoHTTPServer.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSCommon.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
+#include <Common/setThreadName.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_helper_functions.h>
 
 #include <Poco/Util/MapConfiguration.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <thread>
+
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int QUERY_WAS_CANCELLED;
+}
+
 namespace
 {
 
@@ -77,6 +90,13 @@ TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
     /// Both endpoints have the same bucket name. Only the original one has the backup.
     TestHTTPServer source(std::make_shared<RestoreHandlerFactory>([&](HTTPServerRequest & request, HTTPServerResponse & response)
     {
+        /// The storage class of the bucket of the disk, looked up before `HEAD`.
+        if (Poco::URI(request.getURI()).getPath() == "/storage/v1/b/bucket")
+        {
+            EXPECT_EQ(request.getMethod(), "GET");
+            sendResponse(response, R"({"name":"bucket","storageClass":"STANDARD"})");
+            return;
+        }
         EXPECT_EQ(request.getURI(), "/backups/file");
         response.setContentLength(9);
         if (request.getMethod() == "HEAD")
@@ -128,6 +148,68 @@ TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
     ASSERT_EQ(objects.size(), 1u);
     EXPECT_EQ(uploaded_key, objects.front().remote_path);
     EXPECT_TRUE(uploaded_body.contains("xyz-12345"));
+}
+
+/// Once the query is cancelled, the retry policy of the backup makes the SDK skip the request and return an error status.
+/// The copy must throw the cancellation rather than that error, and must not let the caller fall back to buffers.
+TEST(BackupGCS, CopyThrowsCancellation)
+{
+    EnvironmentProxySetter proxy_setter;
+
+    std::atomic<size_t> requests = 0;
+    TestHTTPServer server(std::make_shared<RestoreHandlerFactory>([&](HTTPServerRequest &, HTTPServerResponse & response)
+    {
+        ++requests;
+        sendResponse(response, R"({"name":"bucket","storageClass":"STANDARD"})");
+    }), 0, makeMockServerParams());
+    server.start();
+
+    const auto & context = getContext().context;
+    const String endpoint = fmt::format("http://127.0.0.1:{}", server.socket().address().port());
+    GCSObjectStorageSettings settings;
+    settings.bucket = "bucket";
+    settings.endpoint_override = endpoint;
+    settings.no_sign_request = true;
+    GCSObjectStorage storage(getGCSClient(settings, context), settings, endpoint, createObjectStorageKeyGeneratorByPrefix(""), "disk");
+    const auto retry_options = makeGCSRetryOptions(3, 1, 1);
+
+    std::optional<int> storage_class_error;
+    std::optional<int> copy_error;
+    /// A dedicated thread, so the thread group does not depend on what other gtests left behind.
+    std::thread thread([&]
+    {
+        ThreadStatus thread_status;
+        auto group = std::make_shared<ThreadGroup>(context, 0);
+        group->setQueryCancellationPredicates(
+            [] { return true; },
+            [] { throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled"); });
+        ThreadGroupSwitcher switcher(group, ThreadName::TCP_HANDLER);
+
+        try
+        {
+            storage.tryGetDefaultStorageClass(endpoint, "backups", retry_options);
+        }
+        catch (const Exception & e)
+        {
+            storage_class_error = e.code();
+        }
+
+        try
+        {
+            storage.tryCopyObjectBetweenBuckets(
+                endpoint, "bucket", "src", std::nullopt, "backups", "dest", 9, "STANDARD", std::nullopt, nullptr, retry_options);
+        }
+        catch (const Exception & e)
+        {
+            copy_error = e.code();
+        }
+    });
+    thread.join();
+    server.stop();
+
+    EXPECT_EQ(storage_class_error, ErrorCodes::QUERY_WAS_CANCELLED);
+    EXPECT_EQ(copy_error, ErrorCodes::QUERY_WAS_CANCELLED);
+    EXPECT_EQ(requests.load(), 0u);
 }
 
 }

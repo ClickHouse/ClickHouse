@@ -39,7 +39,8 @@ GENERATION = "1700000000000001"
 lock = Lock()
 objects = {}  # (bucket, name) -> data
 uploads = {}  # id of a resumable or multipart upload -> [bucket, name, data or parts]
-stats = {"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set(), "attempts": 0}
+stats = {"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set(), "attempts": 0, "metadata_failed": False}
+fail_next_bucket_metadata = [False]  # set by the test: the next `buckets.get` answers 503
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -100,6 +101,12 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 1:  # buckets.get
             if bucket == "no-metadata":
                 return self.refuse(403, "forbidden")
+            with lock:
+                failed = fail_next_bucket_metadata[0]
+                fail_next_bucket_metadata[0] = False
+                stats["metadata_failed"] |= failed
+            if failed:
+                return self.refuse(503, "backendError")
             return self.json({"name": bucket, "storageClass": "NEARLINE" if bucket == "backups" else "STANDARD"})
         upload = query.get("uploadType", [""])[0]
         if upload:
@@ -219,8 +226,15 @@ class Handler(BaseHTTPRequestHandler):
                     len(stats["downloaded"]), len(stats["uploaded"]))
                 if stats["attempts"]:
                     line += "    data file rewrite attempts: %d\n" % stats["attempts"]
-                stats.update({"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set(), "attempts": 0})
+                if stats["metadata_failed"]:
+                    line += "    a bucket metadata request failed once\n"
+                stats.update({"copied": 0, "refused": 0, "downloaded": set(), "uploaded": set(), "attempts": 0,
+                    "metadata_failed": False})
             return self.reply(200, line.encode(), "text/plain")
+        if url.path == "/fail_bucket_metadata":  # for the test itself: answer 503 to the next `buckets.get`
+            with lock:
+                fail_next_bucket_metadata[0] = True
+            return self.reply(200, b"", "text/plain")
         if "/storage/v1/b/" in url.path:
             return self.handle_json(url.path, query)
         self.handle_xml(url.path, query)
@@ -283,8 +297,11 @@ INSERT INTO ${table_and_disk%% *} SELECT number, randomString(1000) FROM numbers
 done
 ${CLICKHOUSE_CURL} -sS "${URL}/stats" > /dev/null
 
-# A single retry is allowed by the backup settings, even though the disk itself allows none.
+# A single retry is allowed by the backup settings, even though the disk itself allows none. It applies to the rewrites
+# and to the request for the storage class of the destination bucket.
+${CLICKHOUSE_CURL} -sS "${URL}/fail_bucket_metadata"
 check "backup" "BACKUP TABLE data TO S3('${URL}/backups/backup', 'key', 'secret') SETTINGS backup_restore_s3_retry_attempts = 1"
+${CLICKHOUSE_CURL} -sS "${URL}/fail_bucket_metadata"
 check "restore" "RESTORE TABLE data AS restored FROM S3('${URL}/backups/backup', 'key', 'secret') SETTINGS backup_restore_s3_retry_attempts = 1"
 check "restore without a generation" \
     "RESTORE TABLE data AS restored_unversioned FROM S3('${URL}/backups/backup', 'unversioned', 'secret')"

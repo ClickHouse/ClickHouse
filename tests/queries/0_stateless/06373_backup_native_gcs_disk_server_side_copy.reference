@@ -1,9 +1,11 @@
 backup: BACKUP_CREATED
     server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
     data file rewrite attempts: 2
+    a bucket metadata request failed once
 restore: RESTORED
     server-side copies: yes, refused: no, data files downloaded: 0, uploaded: 0
     data file rewrite attempts: 2
+    a bucket metadata request failed once
 restore without a generation: RESTORED
     server-side copies: no, refused: no, data files downloaded: 1, uploaded: 1
 backup with explicit storage class: BACKUP_CREATED
