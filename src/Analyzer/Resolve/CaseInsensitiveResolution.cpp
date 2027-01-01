@@ -153,7 +153,6 @@ CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
 {
     Subcolumn result;
 
-    auto exact_subcolumn = table_expression_data.tryGetSubcolumnInfo(name);
     const auto & column_node_map = table_expression_data.getColumnNodeMap();
     for (auto [column_name, subcolumn_path] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
@@ -184,10 +183,6 @@ CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
         if (candidates.empty())
             continue;
 
-        /// `tryGetSubcolumnInfo` weighed this column as well and chose another one.
-        if (exact_subcolumn && exact_subcolumn->column_node != column_node_it->second && candidates.front() == subcolumn_path)
-            continue;
-
         if (candidates.size() > 1)
         {
             for (const auto & candidate : candidates)
@@ -195,9 +190,13 @@ CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
             return result;
         }
 
-        result.subcolumn_name = std::move(candidates.front());
-        result.subcolumn_type = column_type->getSubcolumnType(result.subcolumn_name);
-        result.column_node = table_expression_data.tryGetColumnNode(column_name);
+        /// Now that the real name is known, another column can claim the same one.
+        auto real_name = column_node_it->second->getColumnName() + "." + candidates.front();
+        result.column_node = table_expression_data.tryGetColumnOfSubcolumn(real_name);
+        if (!result.column_node)
+            result.column_node = table_expression_data.tryGetColumnNode(column_name);
+        result.subcolumn_name = real_name.substr(result.column_node->getColumnName().size() + 1);
+        result.subcolumn_type = result.column_node->getResultType()->getSubcolumnType(result.subcolumn_name);
         return result;
     }
 

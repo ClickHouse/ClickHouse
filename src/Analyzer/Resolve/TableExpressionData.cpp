@@ -156,6 +156,27 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
     return std::nullopt;
 }
 
+ColumnNodePtr AnalysisTableExpressionData::tryGetColumnOfSubcolumn(std::string_view real_name) const
+{
+    NamesAndTypes claimants;
+    for (const auto & column : column_names_and_types)
+    {
+        if (real_name.size() <= column.name.size() || !real_name.starts_with(column.name) || real_name[column.name.size()] != '.')
+            continue;
+
+        auto it = getColumnNodeMap().find(lower_case_column_keys ? toLowerCopyASCII(column.name) : column.name);
+        if (it != getColumnNodeMap().end() && isSubcolumnClaimant(it->second))
+            claimants.push_back(column);
+    }
+
+    auto position = SubcolumnResolution::findColumnOfSubcolumn(real_name, claimants);
+    if (!position)
+        return nullptr;
+
+    const auto & column_name = claimants[*position].name;
+    return tryGetColumnNode(lower_case_column_keys ? toLowerCopyASCII(column_name) : column_name);
+}
+
 bool AnalysisTableExpressionData::isSubcolumnClaimant(const ColumnNodePtr & column_node) const
 {
     return !column_node->getColumn().isSubcolumn() && !column_node->hasExpression()

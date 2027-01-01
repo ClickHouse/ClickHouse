@@ -10,7 +10,7 @@ CREATE TABLE t_json_first (id UInt64, j JSON(`m.size0` UInt64), `j.m` Map(String
 INSERT INTO t_map_first VALUES (1, map('a', 1, 'b', 2, 'c', 3), '{"m":{"size0":1}}'), (2, map('a', 1), '{"m":{"size0":3}}'), (3, map('a', 1, 'b', 2), '{"m":{"size0":2}}');
 INSERT INTO t_json_first (id, `j.m`, j) SELECT * FROM t_map_first;
 SELECT 'select', groupArray(j.m.size0) FROM (SELECT j.m.size0 FROM t_map_first ORDER BY id);
-SELECT 'primary key', count() FROM t_map_first WHERE j.m.size0 = 3;
+SELECT 'primary key', count() FROM t_map_first WHERE j.m.size0 = 3 SETTINGS force_primary_key = 1;
 SELECT 'no primary key', count() FROM t_map_first WHERE j.m.size0 = 3 SETTINGS use_primary_key = 0;
 SELECT 'partition', groupArray((j.m.size0, _partition_id)) FROM (SELECT j.m.size0, _partition_id FROM t_json_first ORDER BY id);
 SELECT 'reorder allowed';
@@ -55,7 +55,7 @@ INSERT INTO t_tuple_first VALUES (tuple([1, 2, 3]), tuple(7)), (tuple([1]), tupl
 INSERT INTO t_tuple_last (a, `a.b`) SELECT * FROM t_tuple_first;
 SELECT 'select', arraySort(groupArray(a.b.size0)) FROM t_tuple_first;
 SELECT 'select', arraySort(groupArray(a.b.size0)) FROM t_tuple_last;
-SELECT 'primary key', count() FROM t_tuple_first WHERE a.b.size0 = 9;
+SELECT 'primary key', count() FROM t_tuple_first WHERE a.b.size0 = 9 SETTINGS force_primary_key = 1;
 SELECT 'no primary key', count() FROM t_tuple_first WHERE a.b.size0 = 9 SETTINGS use_primary_key = 0;
 DROP TABLE t_tuple_first;
 DROP TABLE t_tuple_last;
@@ -101,7 +101,7 @@ CREATE TABLE t_declared_ttl (d DateTime, `a.b` JSON(x UInt64), a JSON(`b.x` UInt
 INSERT INTO t_declared VALUES ('{"x":1}', '{"b":{"x":30}}'), ('{"x":2}', '{"b":{"x":20}}'), ('{"x":3}', '{"b":{"x":10}}');
 INSERT INTO t_declared_ttl SELECT '2000-01-01', * FROM t_declared;
 SELECT 'select', arraySort(groupArray(a.b.x)) FROM t_declared;
-SELECT 'primary key', count() FROM t_declared WHERE a.b.x = 3;
+SELECT 'primary key', count() FROM t_declared WHERE a.b.x = 3 SETTINGS force_primary_key = 1;
 SELECT 'no primary key', count() FROM t_declared WHERE a.b.x = 3 SETTINGS use_primary_key = 0;
 OPTIMIZE TABLE t_declared_ttl FINAL;
 SELECT 'ttl', groupArray(a.b.x) FROM (SELECT a.b.x FROM t_declared_ttl ORDER BY a.b.x);
@@ -243,9 +243,11 @@ CREATE TABLE t_case
     j JSON, `j.b` JSON,
     c Tuple(b Array(UInt64)), `c.b` Tuple(size0 UInt64),
     d JSON, `d.b` Tuple(X UInt64),
-    e Tuple(`B.X` UInt64) ALIAS tuple(13), `e.b` JSON
+    e Tuple(`B.X` UInt64) ALIAS tuple(13), `e.b` JSON,
+    f Tuple(B Array(UInt64)), `f.B` Tuple(size0 UInt64),
+    g Tuple(b Tuple(X UInt64)) ALIAS tuple(tuple(16)), `g.b` Tuple(X UInt64)
 ) ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
-INSERT INTO t_case VALUES ('{"b":{"x":1},"B":{"X":2}}', tuple(3), '{"b":{"x":4},"B":{"X":5}}', '{"x":6,"X":7}', tuple([1, 2]), tuple(8), '{"b":{"X":9},"B":{"X":10}}', tuple(11), '{"x":12}');
-SELECT 'select', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x FROM t_case SETTINGS enable_case_insensitive_syntax = 1;
-SELECT 'subquery', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x FROM (SELECT * FROM t_case) SETTINGS enable_case_insensitive_syntax = 1;
+INSERT INTO t_case VALUES ('{"b":{"x":1},"B":{"X":2}}', tuple(3), '{"b":{"x":4},"B":{"X":5}}', '{"x":6,"X":7}', tuple([1, 2]), tuple(8), '{"b":{"X":9},"B":{"X":10}}', tuple(11), '{"x":12}', tuple([1, 2]), tuple(14), tuple(15));
+SELECT 'select', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x, f.B.size0, f.b.size0, g.b.X, g.b.x FROM t_case SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'subquery', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x, f.B.size0, f.b.size0, g.b.X, g.b.x FROM (SELECT * FROM t_case) SETTINGS enable_case_insensitive_syntax = 1;
 DROP TABLE t_case;
