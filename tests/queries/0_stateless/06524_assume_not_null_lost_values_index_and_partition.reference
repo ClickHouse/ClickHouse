@@ -3,6 +3,7 @@ set	100
 minmax	100
 bloom_filter	100
 tuple element	100
+text	50
 -- an element was added to the Tuple after the part was written
 mutations	0
 at the end	1

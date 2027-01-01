@@ -16,7 +16,8 @@ CREATE TABLE tab
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
+-- The index is not used in a part that stores `commandline1` sparse.
+SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi', ratio_of_defaults_for_sparse_serialization = 1;
 
 INSERT INTO tab SELECT number, 'hello world' FROM numbers(2000);
 INSERT INTO tab VALUES (2001, 'Some ATISH here'), (2002, 'lower atish token'), (2003, 'MixEd AtIsH case'), (2004, 'no match here'), (2005, NULL);

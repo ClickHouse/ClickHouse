@@ -27,6 +27,14 @@ SELECT 'bloom_filter', count() FROM t_index WHERE assumeNotNull(k) = 0 SETTINGS 
 SELECT 'tuple element', count() FROM t_index WHERE assumeNotNull(t.a) = 0;
 DROP TABLE t_index;
 
+CREATE TABLE t_text (n UInt64, s Nullable(String), INDEX i assumeNotNull(s) TYPE text(tokenizer = splitByNonAlpha))
+ENGINE = MergeTree ORDER BY n
+SETTINGS index_granularity = 10, skip_empty_columns_on_insert = 0,
+    serialization_info_version = 'with_types', nullable_serialization_version = 'allow_sparse', ratio_of_defaults_for_sparse_serialization = 0;
+INSERT INTO t_text SELECT number, nullIf(materialize('foo'), if(number % 3, 'foo', 'bar')) FROM numbers(150);
+SELECT 'text', count() FROM t_text WHERE hasAnyTokens(assumeNotNull(s), ['foo']);
+DROP TABLE t_text;
+
 SELECT '-- an element was added to the Tuple after the part was written';
 SET allow_metadata_only_named_tuple_alter = 1;
 CREATE TABLE t_tuple_end (n UInt64, t Tuple(a Nullable(UInt64), b UInt64), INDEX i assumeNotNull(t.a) TYPE minmax)
