@@ -48,3 +48,6 @@ b	2	B
 100200	19800
 off	10000
 weekday	20000
+\N	N	N	LowCardinality(String)
+1	A	A	LowCardinality(String)
+2	D	D	LowCardinality(String)

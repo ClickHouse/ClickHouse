@@ -17,3 +17,6 @@ SELECT x, transform(x, ['a', 'b'], [1, 2], 0), CASE x WHEN 'a' THEN 'A' WHEN 'b'
 SELECT sum(transform(x, [NULL, 3, 5], [100, 3, 5], 0)), countIf(transform(x, [NULL, 3, 5], [100, 3, 5], 0) = 100), sum(transform(x, [3, 5], [3, 5], 7)) FROM (SELECT if(number % 11 = 0, NULL, nullIf(toInt32(number % 10), 3)) AS x FROM numbers(300000)) SETTINGS max_block_size = 1000;
 SELECT sum(transform(x, [NULL, 1], [100, 1], 0)), sum(transform(toNullable(toString(x)), ['1'], [1], 7)) FROM (SELECT if(intDiv(number, 1000) = 1, NULL, toInt32(number % 10)) AS x FROM numbers(3000)) SETTINGS max_block_size = 1000;
 SELECT k, count() FROM (SELECT CASE nullIf(s, 'Sunday') WHEN 'Sunday' THEN 'weekend' WHEN 'Holiday' THEN 'off' ELSE 'weekday' END AS k FROM (SELECT arrayElement(['Sunday', 'Monday', 'Holiday'], number % 3 + 1) AS s FROM numbers(30000))) GROUP BY k ORDER BY k;
+
+-- The `LowCardinality` result maps the same lookup to dictionary indexes.
+SELECT x, transform(x, [NULL, 1], ['N', 'A'], 'D') AS r, transform(toString(x), [NULL, '1'], ['N', 'A'], 'D'), toTypeName(r) FROM (SELECT arrayJoin([NULL, 1, 2]::Array(Nullable(Int32))) AS x) SETTINGS optimize_if_transform_const_strings_to_lowcardinality = 1, optimize_if_transform_strings_to_enum = 0;

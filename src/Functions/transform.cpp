@@ -350,13 +350,10 @@ namespace
             positions->getData().assign(known_values.positions.begin(), known_values.positions.end());
             auto indexes = castColumn({std::move(positions), make_intrusive<DataTypeUInt64>(), ""}, result->index_type);
 
-            auto index_cache = std::make_shared<TransformCache>();
-            index_cache->table_num_to_idx = cache->table_num_to_idx;
-            index_cache->table_string_to_idx = cache->table_string_to_idx;
-            index_cache->table_anything_to_idx = cache->table_anything_to_idx;
-            index_cache->from_column = cache->from_column;
+            auto index_cache = std::make_shared<TransformCache>(*cache);
             index_cache->to_column = indexes->cut(0, num_mapped_values);
             index_cache->default_column = indexes->cut(num_mapped_values, 1);
+            index_cache->to_column_with_default = indexes;
 
             result->index_cache = std::move(index_cache);
             result->dictionary = std::move(known_values.dictionary);
@@ -405,7 +402,7 @@ namespace
             auto & indexes = indexes_column->getData();
 
             /// The value under a NULL is ignored.
-            const auto & null_map = in.getNullMapData();
+            const UInt8 * null_map = in.getNullMapRawDataOrZeros();
             const size_t null_idx = cache->null_from_idx.value_or(not_found);
 
             const IColumn & nested = in.getNestedColumn();
@@ -470,7 +467,7 @@ namespace
 
         template <typename Column>
         void lookupString(
-            const Column & column, const NullMap & null_map, size_t null_idx, PaddedPODArray<UInt64> & indexes, size_t not_found) const
+            const Column & column, const UInt8 * null_map, size_t null_idx, PaddedPODArray<UInt64> & indexes, size_t not_found) const
         {
             const auto & table = *cache->table_string_to_idx;
             for (size_t i = 0; i < column.size(); ++i)
@@ -1002,7 +999,6 @@ namespace
 
         DataTypePtr lookup_type = from_type;
         const IColumn * lookup_from = cache->from_column.get();
-        const NullMap * from_null_map = nullptr;
         if (const auto * from_nullable = checkAndGetColumn<ColumnNullable>(cache->from_column.get()))
         {
             DataTypePtr nested_type = removeNullable(from_type);
@@ -1010,7 +1006,6 @@ namespace
             {
                 lookup_type = std::move(nested_type);
                 lookup_from = &from_nullable->getNestedColumn();
-                from_null_map = &from_nullable->getNullMapData();
                 cache->lookup_nested = true;
                 if (cache->default_column)
                 {
@@ -1049,7 +1044,7 @@ namespace
                 || accurateEquals((*cache->from_column)[i], (*from_column_uncast)[i]);
             if (!accepted)
                 return false;
-            if (from_null_map && (*from_null_map)[i])
+            if (cache->lookup_nested && cache->from_column->isNullAt(i))
             {
                 if (!cache->null_from_idx)
                     cache->null_from_idx = i;
