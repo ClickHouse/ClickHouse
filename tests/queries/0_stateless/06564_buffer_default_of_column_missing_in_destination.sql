@@ -6,12 +6,12 @@ SET send_logs_level = 'error'; -- the read warns about each missing column
 DROP TABLE IF EXISTS buf;
 DROP TABLE IF EXISTS dst;
 
-CREATE TABLE dst (k UInt64, a UInt64, arr Array(UInt8), s String) ENGINE = MergeTree ORDER BY k;
-INSERT INTO dst VALUES (1, 100, [1, 2, 3], '[1,2,3]'), (3, 200, [4], '[4]');
+CREATE TABLE dst (k UInt64, a UInt64, arr Array(UInt8), s String, b UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst VALUES (1, 100, [1, 2, 3], '[1,2,3]', 105), (3, 200, [4], '[4]', 7);
 
 CREATE TABLE buf
 (
-    k UInt64, a UInt64, arr Array(UInt8), s Array(UInt8),
+    k UInt64, a UInt64, arr Array(UInt8), s Array(UInt8), b UInt64 DEFAULT a + (5 AS p),
     x UInt64 DEFAULT a + 1,
     y UInt64 DEFAULT x + 10,
     m UInt64 MATERIALIZED a + 2,
@@ -19,7 +19,8 @@ CREATE TABLE buf
     l UInt64 DEFAULT length(s),
     r Array(UInt64) DEFAULT range(intDiv(a, 50)),
     v UInt64 DEFAULT k + (2 AS q),
-    w UInt64 DEFAULT arraySum(arrayMap(i -> length([1] AS q), [1])) + q
+    w UInt64 DEFAULT arraySum(arrayMap(i -> length([1] AS q), [1])) + q,
+    u UInt64 DEFAULT b + p
 )
 ENGINE = Buffer(currentDatabase(), dst, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 
@@ -43,6 +44,10 @@ SELECT k, length(r) FROM buf ORDER BY k SETTINGS optimize_functions_to_subcolumn
 -- The default of `w` uses an alias that the default of `v` declares too.
 SELECT k, v FROM buf ORDER BY k;
 SELECT k, v, w FROM buf ORDER BY k;
+
+-- The default of `u` uses an alias that the default of `b` declares, and the destination has `b`.
+SELECT k, u FROM buf ORDER BY k;
+SELECT k, b, u FROM buf ORDER BY k;
 
 CREATE ROW POLICY p ON buf USING a = 100 TO ALL;
 SELECT k, x FROM buf ORDER BY k;

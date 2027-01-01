@@ -190,12 +190,28 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
     return identity;
 }
 
+bool containsAlias(const ASTPtr & ast)
+{
+    return !ast->tryGetAlias().empty() || std::ranges::any_of(ast->children, containsAlias);
+}
+
 /// Actions that compute `names`, which are columns that `available_columns` lacks or subcolumns of such columns, by the default
 /// expressions of `columns`. The inputs are only the columns that these expressions read, and they stay in the outputs.
 ActionsDAG buildDefaultsActions(
-    const Names & names, const Block & available_columns, const ColumnsDescription & columns, const ContextPtr & context)
+    const Names & names, const Block & available_columns, ColumnsDescription columns, const ContextPtr & context)
 {
-    /// Of all missing columns at once, like on `INSERT`: a default can use an alias that another default declares.
+    /// All defaults are resolved at once, like in `CREATE TABLE`: a default can use an alias that another default declares.
+    /// The value of an available column is not its default, so such a default gets another name.
+    for (const auto & column : available_columns)
+    {
+        auto description = columns.get(column.name);
+        if (description.default_desc.expression && containsAlias(description.default_desc.expression))
+        {
+            description.name = "__default_of_" + column.name;
+            columns.addIfNotExists(std::move(description));
+        }
+    }
+
     auto defaults_dag = addMissingDefaults(available_columns, columns.getAllPhysical(), columns, context);
     auto inputs_dag = createSubcolumnsExtractionActions(available_columns, defaults_dag.getRequiredColumnsNames(), context, &columns);
     auto subcolumns_dag = createSubcolumnsExtractionActions(Block(defaults_dag.getResultColumns()), names, context, &columns);
