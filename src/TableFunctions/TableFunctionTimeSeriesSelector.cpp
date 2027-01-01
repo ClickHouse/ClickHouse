@@ -301,7 +301,6 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
             "so it can't be used with the argument 'store_tags_in_context' = true",
             name, quoteString(return_columns_str));
 
-    /// The argument `omit_metric_name` tells whether the tags are registered without the metric name, false by default.
     bool omit_metric_name = false;
     if (auto omit_metric_name_arg = find_named_arg("omit_metric_name"))
         omit_metric_name = getBoolConstArgument(omit_metric_name_arg, context, "omit_metric_name");

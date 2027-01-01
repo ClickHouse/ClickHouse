@@ -17,7 +17,6 @@ namespace ErrorCodes
 
 /// Function timeSeriesIdToGroup(id) converts the specified identifier of a time series to its group index.
 /// Group indices are numbers 0, 1, 2, 3 associated with each unique set of tags in the context of the currently executed query.
-/// Function timeSeriesIdToGroupWithoutMetricName() uses the tags stored by function timeSeriesStoreTagsWithoutMetricName().
 template <bool without_metric_name>
 class FunctionTimeSeriesIdToGroup final : public IFunction
 {

@@ -30,7 +30,6 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    /// Whether the function removes the metric name from its result and doesn't use it otherwise.
     bool functionRemovesMetricName(std::string_view function_name)
     {
         return (isFunctionOverRange(function_name) && !functionOverRangeKeepsMetricName(function_name))
@@ -41,7 +40,6 @@ namespace
             || isFunctionScalar(function_name) || isFunctionAbsent(function_name);
     }
 
-    /// Whether the function returns the series of its argument with the metric name and doesn't read the name itself.
     bool functionKeepsMetricName(const PrometheusQueryTree::Function * function)
     {
         const auto & function_name = function->function_name;
@@ -98,8 +96,7 @@ namespace
         return (argument == (binary_operator->group_right ? right : left)) && is_used_in_result;
     }
 
-    /// Whether the metric name of an argument of the node is used: by the node itself or, if the result of the node keeps it,
-    /// above the node (`is_used_in_result`). Returns `true` if it's not known.
+    /// Whether the metric name of `argument` is used by the node itself or above it (`is_used_in_result`). `true` if it's not known.
     bool isUsedInArgument(const Node * node, const Node * argument, bool is_used_in_result)
     {
         switch (node->node_type)

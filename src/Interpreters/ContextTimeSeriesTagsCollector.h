@@ -32,8 +32,7 @@ class ColumnString;
 /// Different identifiers with the same set of tags are allowed in the mapping,
 /// however different sets of tags with the same identifier are not allowed.
 ///
-/// An identifier can also have a second set of tags: all its tags except the metric name `__name__`, for the queries which don't
-/// use the metric name. This set is stored and found separately (see `without_metric_name`), so both can be stored.
+/// Besides, an identifier can have the set of its tags without `__name__`, which is stored separately (see `without_metric_name`).
 ///
 /// Each unique set of tags is assigned an index named "group". Groups are integers 0, 1, 2, 3, ...
 /// If the same set of tags is added multiple times to the mapping only one group will be added.
@@ -105,7 +104,6 @@ public:
     /// the same typed maps as plain components; only the identifiers of actual rows are looked up,
     /// so a shared dictionary is allowed to also contain identifiers whose rows were all filtered
     /// out and which are therefore unknown to the collector.
-    /// `without_metric_name` must be the same as it was when the tags were stored.
     void getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res, bool without_metric_name = false) const;
 
     /// Returns the sets of tags which were added to the collector with identifiers from a column.
@@ -277,7 +275,7 @@ private:
 
     std::unordered_map<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
 
-    /// Identifier maps: [0] for all tags, [1] for all tags without the metric name.
+    /// Indexed by `without_metric_name`.
     std::array<IDMaps, 2> id_maps TSA_GUARDED_BY(mutex);
 };
 

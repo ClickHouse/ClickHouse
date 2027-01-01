@@ -91,8 +91,7 @@ public:
         /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
 
-        /// Whether the tags are registered without the metric name, for `timeSeriesIdToGroupWithoutMetricName` instead of the other
-        /// functions (the argument `omit_metric_name` of the table function). The returned column `tags` doesn't depend on it.
+        /// Whether these tags are registered without `__name__`, for `timeSeriesIdToGroupWithoutMetricName` only.
         bool omit_metric_name = false;
     };
 

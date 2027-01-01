@@ -18,9 +18,7 @@ namespace ErrorCodes
 /// Function timeSeriesStoreTags(id, [('tag_name_1', 'tag_value_1'), ...], 'tag_name_2', 'tag_value_2', ...) returns `id`
 /// and stores the mapping between the identifier of a time series and its tags in the query context so that
 /// they can later be extracted by function timeSeriesIdToTags().
-///
-/// Function timeSeriesStoreTagsWithoutMetricName() has the same arguments and stores all these tags except `__name__`, for function
-/// timeSeriesIdToGroupWithoutMetricName(). It doesn't affect what timeSeriesStoreTags() stores for the same identifier.
+/// Function timeSeriesStoreTagsWithoutMetricName() separately stores them without `__name__`, for timeSeriesIdToGroupWithoutMetricName().
 template <bool without_metric_name>
 class FunctionTimeSeriesStoreTags final : public IFunction
 {

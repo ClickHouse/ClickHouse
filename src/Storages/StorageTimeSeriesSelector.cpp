@@ -672,9 +672,7 @@ namespace
         return args;
     }
 
-    /// Makes the expression returning `id` and registering the tags of the time series:
-    /// timeSeriesStoreTags(id, tags, '__name__', metric_name, <tag_name>, <tag_column>, ...)
-    /// or the same with `timeSeriesStoreTagsWithoutMetricName` if `omit_metric_name` is set.
+    /// Makes the expression timeSeriesStoreTags(id, tags, '__name__', metric_name, <tag_name>, <tag_column>, ...).
     ASTPtr makeStoreTagsFunction(ASTPtr id, const std::unordered_map<String, String> & column_name_by_tag_name, bool omit_metric_name)
     {
         ASTs args = makeTagsArguments(column_name_by_tag_name);
@@ -718,7 +716,7 @@ namespace
     /// [LIMIT 1 BY id]
     /// [SETTINGS <settings_changes>]
     ///
-    /// `select_id` returns `id`, with `store_tags_in_context` it also registers the tags (see makeStoreTagsFunction).
+    /// `select_id` returns `id`, or `timeSeriesStoreTags(id, ...)` with `store_tags_in_context`.
     /// At most one of the next three can be set, and the last two return no `id`:
     /// `select_all_tags` returns the columns holding the tags (see makeTagsArguments).
     /// `select_tag_names` returns the names of the tags, one row per name (see makeTagNamesExpression).
@@ -1147,7 +1145,8 @@ namespace
         {
             ASTPtr id = make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID);
 
-            /// The tags are registered once per time series.
+            /// timeSeriesStoreTags(id, tags, '__name__', metric_name, ...)
+            /// The function returns `id` and registers the tags of the time series, once per time series.
             /// `tags` here is the map made below, or the column of the tags table with the setting `prefer_column_name_to_alias`,
             /// so the metric name and the tag columns are passed too.
             if ((config.return_columns == ReturnColumns::IDTags) && config.store_tags_in_context)

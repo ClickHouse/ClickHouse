@@ -41,8 +41,7 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
-        /// Series of several metrics can become equal without the name, and that must stay an error, so only the name of
-        /// a single metric can be left out.
+        /// Without the name, series of different metrics can become equal, and that must stay an error.
         const String metric_name = getExactMetricName(instant_selector_node);
         const bool omit_metric_name = !metric_name.empty() && !context.metrics_with_used_name.contains(metric_name);
         if (omit_metric_name)
@@ -57,8 +56,7 @@ namespace
         /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
         ///                         return_columns = 'id_timestamp_value', store_tags_in_context = true)
-        /// If the metric name is left out, it's `timeSeriesIdToGroupWithoutMetricName(id)` and one more argument
-        /// `omit_metric_name = true`.
+        /// Without the metric name: `timeSeriesIdToGroupWithoutMetricName(id)` and `omit_metric_name = true`.
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'id_samples' too: the table function doesn't read its histograms. For a
@@ -97,8 +95,8 @@ namespace
         }
 
         /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
-        /// of the table itself, rounding them towards the inside of the range. The query reads the groups of the time series with
-        /// the function above, so the selector registers their tags (`store_tags_in_context = true`).
+        /// of the table itself, rounding them towards the inside of the range. The query reads the tags of the time series with
+        /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`).
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
