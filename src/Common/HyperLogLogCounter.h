@@ -172,8 +172,7 @@ T sumRankCountsAsInteger(const UInt32 * rank_count)
 /// Fully-functional version of expression's denominator for HyperLogLog algorithm.
 /// Spends more space that lightweight version. Estimates will always be stable.
 /// Used when rank storage is big.
-/// Not packed, so that the counts are aligned: QEMU stops all threads of the process for each misaligned
-/// in-place update on s390x.
+/// Must not be packed: on s390x under QEMU, each in-place update of a misaligned count stops all threads of the process.
 template <UInt8 precision, int max_rank, typename HashValueType, typename DenominatorType, DenominatorMode denominator_mode>
 requires (details::isBigRankStore(precision)) && (denominator_mode == DenominatorMode::StableIfBig)
 class Denominator<precision, max_rank, HashValueType, DenominatorType, denominator_mode>
