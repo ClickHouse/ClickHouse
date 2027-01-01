@@ -136,8 +136,7 @@ ColumnRawPtrs extractKeysForJoin(const Columns & columns, const VectorWithMemory
 
 Int64 getCurrentQueryMemoryUsage();
 
-/// Replaces the columns by the copies that `copy` makes. Aliases of one column stay one column, and a copy is used
-/// only when it is smaller, so `columns` never take more memory than before.
+/// Replaces each column by the result of `copy` if that is smaller. Aliases of one column stay one column.
 void shrinkColumnsToFit(
     Columns & columns,
     ColumnPtr (*copy)(const IColumn &) = [](const IColumn & column) -> ColumnPtr { return column.cloneResized(column.size()); });

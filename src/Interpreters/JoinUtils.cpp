@@ -165,7 +165,6 @@ Int64 getCurrentQueryMemoryUsage()
 
 void shrinkColumnsToFit(Columns & columns, ColumnPtr (*copy)(const IColumn &))
 {
-    /// Only the last occurrence of an aliased column is copied, and the copy replaces all of them.
     for (auto it = columns.begin(); it != columns.end(); ++it)
     {
         const IColumn * old = it->get();
