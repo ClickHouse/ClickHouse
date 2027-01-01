@@ -160,13 +160,11 @@ Names StorageSnapshot::getColumnNamesForSelectAccessCheck(const Names & column_n
 Names StorageSnapshot::getColumnNamesForSelectAccessCheckOfForwardedRead(const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
 {
     const auto & columns = metadata->getColumns();
-    Names names_to_check;
-    names_to_check.reserve(column_names.size());
+    Names names_to_check = column_names;
     for (const auto & name : column_names)
-    {
-        const auto column = columns.hasAlias(name) ? tryGetSampleColumn(name) : std::nullopt;
-        names_to_check.push_back(column && column->isSubcolumn() ? column->getNameInStorage() : name);
-    }
+        if (columns.hasAlias(name))
+            if (auto column = tryGetSampleColumn(name); column && column->isSubcolumn())
+                names_to_check.push_back(column->getNameInStorage());
     return getColumnNamesForSelectAccessCheck(names_to_check, context, table_id);
 }
 
