@@ -736,10 +736,10 @@ ContextPtr StorageTimeSeries::checkTableCanBeTruncated(ContextPtr query_context)
     if (auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name))
         database->waitDatabaseStarted();
 
-    std::vector<StorageID> tables_to_visit;
+    std::vector<StoragePtr> tables_to_visit;
     for (auto target_kind : getTargetKinds())
         if (isInnerTable(target_kind))
-            tables_to_visit.push_back(getTargetTableID(target_kind, query_context));
+            tables_to_visit.push_back(getTargetTable(target_kind, query_context));
 
     /// The tables are truncated one by one, so everything is checked before the first of them is changed.
     /// The grant on an inner table itself is not required. But a table that stands in place of an inner table can pass
@@ -748,21 +748,17 @@ ContextPtr StorageTimeSeries::checkTableCanBeTruncated(ContextPtr query_context)
     std::vector<StoragePtr> tables_to_check_size;
     for (size_t i = 0; i < tables_to_visit.size(); ++i)
     {
-        const StorageID id = tables_to_visit[i];
-        if (!visited.insert(id).second)
+        auto table = tables_to_visit[i];
+        if (!visited.insert(table->getStorageID()).second)
             continue;
 
-        auto table = DatabaseCatalog::instance().getTable(id, query_context);
         if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Load))
-        {
-            for (const auto & [target_database, target_table] : alias->getTargetChain())
-            {
-                query_context->checkAccess(AccessType::TRUNCATE, target_database, target_table);
-                tables_to_visit.emplace_back(target_database, target_table);
-            }
-        }
+            tables_to_visit.push_back(alias->getTargetTable(StorageAlias::TargetAccess{query_context, AccessType::TRUNCATE}));
         else if (auto inner_tables = table->getInnerTables(query_context); !inner_tables.empty())
-            tables_to_visit.insert(tables_to_visit.end(), inner_tables.begin(), inner_tables.end());
+        {
+            for (const auto & inner_table_id : inner_tables)
+                tables_to_visit.push_back(DatabaseCatalog::instance().getTable(inner_table_id, query_context));
+        }
         else
             tables_to_check_size.push_back(std::move(table));
     }
