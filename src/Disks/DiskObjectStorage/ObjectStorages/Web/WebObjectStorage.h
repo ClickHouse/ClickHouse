@@ -59,6 +59,8 @@ public:
 
     std::string getDescription() const override { return getBaseURL(); }
 
+    std::string getDataLocation() const override { return getBaseURL(); }
+
     /// A valid web origin may omit `ETag`, `Content-Length`, and `Last-Modified` altogether,
     /// leaving the metadata with no token to compare object generations by.
     bool supportsObjectGenerationComparison() const override { return false; }

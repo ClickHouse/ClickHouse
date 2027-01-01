@@ -1,4 +1,5 @@
 #include <Common/FilesystemIsolation.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/FilesystemIsolationSupervisor.h>
 #include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>
@@ -232,22 +233,29 @@ void checkNoOpenDirectories()
     SCOPE_EXIT({ ::closedir(dir); });
 
     const int own_fd = ::dirfd(dir);
+    if (own_fd < 0)
+        throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the file descriptor of /proc/self/fd");
+    /// The names are kernel descriptors, see KernelFileDescriptor.h.
+    const int own_kernel_fd = toKernelFileDescriptor(own_fd);
     while (const dirent * entry = ::readdir(dir)) /// NOLINT(concurrency-mt-unsafe): the directory stream is not shared.
     {
         if (entry->d_name[0] == '.')
             continue;
-        const int fd = std::stoi(entry->d_name);
-        if (fd == own_fd)
+        const int kernel_fd = std::stoi(entry->d_name);
+        if (kernel_fd == own_kernel_fd)
             continue;
+        /// The file is examined through its link in the directory and not through a descriptor of the program,
+        /// which an inherited descriptor may not have: no descriptor must be skipped here.
         struct stat st{};
-        if (0 != ::fstat(fd, &st))
+        if (0 != ::fstatat(own_fd, entry->d_name, &st, 0))
             continue; /// Closed in the meantime.
         if (S_ISDIR(st.st_mode))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Cannot isolate the filesystem, because the file descriptor {} refers to a directory, which would let the "
-                "process reach outside the isolated filesystem. It was most likely inherited from the parent process",
-                fd);
+                "Cannot isolate the filesystem, because the file descriptor {} (as listed in /proc/self/fd) refers to a "
+                "directory, which would let the process reach outside the isolated filesystem. "
+                "It was most likely inherited from the parent process",
+                kernel_fd);
     }
 }
 
@@ -319,7 +327,8 @@ std::optional<std::string> resolvePath(const std::string & path, Traversal & tra
             continue;
         }
 
-        if (++links_followed > 40)
+        ++links_followed;
+        if (links_followed > 40)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);
 
         std::string target(PATH_MAX, '\0');
@@ -456,7 +465,7 @@ std::optional<uint64_t> getMountIdOfPath(const std::string & path)
         throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot open {}", path);
     }
     SCOPE_EXIT(closeDescriptor(fd));
-    const std::string fd_info = readFile(fmt::format("/proc/self/fdinfo/{}", fd));
+    const std::string fd_info = readFile(fmt::format("/proc/self/fdinfo/{}", toKernelFileDescriptor(fd)));
     constexpr std::string_view key = "mnt_id:";
     for (size_t line_begin = 0; line_begin < fd_info.size();)
     {
@@ -1399,7 +1408,8 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
         {
             /// Only root can replace a link owned by root in a directory owned by root that nobody else can write.
             struct stat directory{};
-            if (remaining.empty() || ++links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
+            ++links;
+            if (remaining.empty() || links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
                 || directory.st_uid != 0 || (directory.st_mode & (S_IWGRP | S_IWOTH)))
                 return fmt::format(
                     "the pid file {} has the symbolic link {} on its way, which code inside could change if the directory "
