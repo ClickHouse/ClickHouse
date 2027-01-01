@@ -207,14 +207,18 @@ ActionsDAG buildDefaultsActions(
         auto description = columns.get(column.name);
         if (description.default_desc.expression && containsAlias(description.default_desc.expression))
         {
-            description.name = "__default_of_" + column.name;
-            columns.addIfNotExists(std::move(description));
+            do
+                description.name = "__default_of_" + description.name;
+            while (columns.has(description.name));
+            columns.add(std::move(description));
         }
     }
 
     auto defaults_dag = addMissingDefaults(available_columns, columns.getAllPhysical(), columns, context);
-    auto inputs_dag = createSubcolumnsExtractionActions(available_columns, defaults_dag.getRequiredColumnsNames(), context, &columns);
-    auto subcolumns_dag = createSubcolumnsExtractionActions(Block(defaults_dag.getResultColumns()), names, context, &columns);
+    auto inputs_dag = createSubcolumnsExtractionActions(
+        available_columns, defaults_dag.getRequiredColumnsNames(), context, &columns, /*with_ephemeral=*/ false);
+    auto subcolumns_dag = createSubcolumnsExtractionActions(
+        Block(defaults_dag.getResultColumns()), names, context, &columns, /*with_ephemeral=*/ false);
 
     auto actions = ActionsDAG::merge(ActionsDAG::merge(std::move(inputs_dag), std::move(defaults_dag)), std::move(subcolumns_dag));
     actions.removeUnusedActions(names);

@@ -6,12 +6,12 @@ SET send_logs_level = 'error'; -- the read warns about each missing column
 DROP TABLE IF EXISTS buf;
 DROP TABLE IF EXISTS dst;
 
-CREATE TABLE dst (k UInt64, a UInt64, arr Array(UInt8), s String, b UInt64) ENGINE = MergeTree ORDER BY k;
-INSERT INTO dst VALUES (1, 100, [1, 2, 3], '[1,2,3]', 105), (3, 200, [4], '[4]', 7);
+CREATE TABLE dst (k UInt64, a UInt64, arr Array(UInt8), s String, b UInt64, __default_of_b UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst VALUES (1, 100, [1, 2, 3], '[1,2,3]', 105, 0), (3, 200, [4], '[4]', 7, 0);
 
 CREATE TABLE buf
 (
-    k UInt64, a UInt64, arr Array(UInt8), s Array(UInt8), b UInt64 DEFAULT a + (5 AS p),
+    k UInt64, a UInt64, arr Array(UInt8), s Array(UInt8), b UInt64 DEFAULT a + (5 AS p), __default_of_b UInt64,
     x UInt64 DEFAULT a + 1,
     y UInt64 DEFAULT x + 10,
     m UInt64 MATERIALIZED a + 2,
@@ -20,7 +20,8 @@ CREATE TABLE buf
     r Array(UInt64) DEFAULT range(intDiv(a, 50)),
     v UInt64 DEFAULT k + (2 AS q),
     w UInt64 DEFAULT arraySum(arrayMap(i -> length([1] AS q), [1])) + q,
-    u UInt64 DEFAULT b + p
+    u UInt64 DEFAULT b + p,
+    `j.e` Tuple(x UInt64) EPHEMERAL, j JSON DEFAULT '{"e" : {"x" : 1}}'
 )
 ENGINE = Buffer(currentDatabase(), dst, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 
@@ -39,7 +40,9 @@ SELECT k, z FROM buf ORDER BY k;
 SELECT k, l FROM buf ORDER BY k;
 SELECT k, s, l FROM buf ORDER BY k;
 
-SELECT k, length(r) FROM buf ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT k, r.size0 FROM buf ORDER BY k;
+-- The `EPHEMERAL` column `j.e` is not visible on read.
+SELECT k, j.e.x FROM buf ORDER BY k;
 
 -- The default of `w` uses an alias that the default of `v` declares too.
 SELECT k, v FROM buf ORDER BY k;
