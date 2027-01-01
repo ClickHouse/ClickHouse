@@ -474,7 +474,10 @@ void BlockNestedLoopJoinData::finish()
 
         VectorWithMemoryTracking<size_t> next_ordinal(state->spill_sinks.size(), 0);
         for (auto & entry : state->blocks)
-            entry.spill_ordinal = next_ordinal[entry.sink_index]++;
+        {
+            entry.spill_ordinal = next_ordinal[entry.sink_index];
+            ++next_ordinal[entry.sink_index];
+        }
     }
 
     state->row_offsets.resize(state->blocks.size() + 1);

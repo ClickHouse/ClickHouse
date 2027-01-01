@@ -136,7 +136,8 @@ namespace
             for (size_t j = (i ? 1 : 0); j < num_arguments; ++j)
             {
                 checkArgumentType(
-                    function_node, arguments.at(argument_pos++), j, j ? ResultType::STRING : ResultType::INSTANT_VECTOR, context);
+                    function_node, arguments.at(argument_pos), j, j ? ResultType::STRING : ResultType::INSTANT_VECTOR, context);
+                ++argument_pos;
             }
 
             checkLabelName(function_node, impl_info->dest_label_index);
@@ -167,7 +168,8 @@ namespace
 
             for (size_t i = 1; i < function_node->getArguments().size(); ++i)
             {
-                String string_argument = arguments.at(argument_pos++).string_value;
+                String string_argument = arguments.at(argument_pos).string_value;
+                ++argument_pos;
 
                 /// Prometheus doesn't validate the source label of `label_replace`, and a label with an empty or invalid UTF-8 name
                 /// can't exist there, so such a source label always behaves like a missing label. The tags stored in a `TimeSeries`
@@ -225,7 +227,8 @@ namespace
 
             for (size_t i = 1; i < function_node->getArguments().size(); ++i)
             {
-                const String & string_argument = string_arguments.at(string_argument_pos++);
+                const String & string_argument = string_arguments.at(string_argument_pos);
+                ++string_argument_pos;
 
                 if (i < impl_info->src_labels_index)
                     function_arguments.push_back(make_intrusive<ASTLiteral>(string_argument));

@@ -1,0 +1,18 @@
+exact URL, unknown table: yes
+exact URL, 404: yes
+URL PREFIX: no
+URL REGEXP: no
+other protocol: no
+the requested path itself: no
+method-restricted, typo: yes
+two segments, unknown database: yes
+three segments: yes
+the requested path itself, two segments: no
+component equal to a handler: yes
+decoded component: yes
+url_prefix rule: yes
+url_prefix rule, three segments: yes
+url_prefix rule, two segments: yes
+URL with a query string: no
+URL with a space: no
+dropped handler: no

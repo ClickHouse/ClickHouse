@@ -36,6 +36,7 @@
 #include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/assert_cast.h>
@@ -60,6 +61,9 @@ namespace ProfileEvents
 extern const Event VortexScanSplits;
 extern const Event VortexPrewhereStepRows;
 extern const Event VortexScanEmptySplits;
+extern const Event VortexPrunedFiles;
+extern const Event VortexPrunedSplits;
+extern const Event VortexDecodeMicroseconds;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
 extern const Event VortexReadMinMaxFromStatistics;
@@ -139,6 +143,14 @@ extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * spli
 extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t row_begin, uint64_t row_end)
 {
     return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index, row_begin, row_end);
+}
+
+extern "C" void vortexFFIUsageCallback(void * context, FFI_VortexScanUsage usage);
+extern "C" void vortexFFIUsageCallback(void *, FFI_VortexScanUsage usage)
+{
+    ProfileEvents::increment(ProfileEvents::VortexPrunedFiles, usage.pruned_files);
+    ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits, usage.empty_splits);
+    ProfileEvents::increment(ProfileEvents::VortexPrunedSplits, usage.pruned_splits);
 }
 
 extern "C" void vortexFFIFinishCallback(void * context, const char * error);
@@ -253,6 +265,12 @@ void VortexBlockInputFormat::onNotify(FFI_VortexTaskQueue queue) noexcept
     }
 }
 
+static int64_t runDecodeTasks(const FFI_VortexRuntime * runtime, uint32_t max_tasks, char ** error)
+{
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::VortexDecodeMicroseconds);
+    return vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, max_tasks, error);
+}
+
 void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
 {
     /// With one shared pool the CPU drivers run the reads as well; otherwise a file that got no
@@ -267,7 +285,7 @@ void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
         char * error = nullptr;
         int64_t tasks = 0;
         if (drive_cpu)
-            tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 16, &error);
+            tasks = runDecodeTasks(runtime, /* max_tasks */ 16, &error);
         if (tasks >= 0 && drive_io)
         {
             int64_t io_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 16, &error);
@@ -392,9 +410,16 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
         if (kept.empty())
             kept.assign(mask.begin(), mask.end());
         else
+        {
             for (size_t row = 0, step_row = 0; row < num_rows; ++row)
+            {
                 if (kept[row])
-                    kept[row] = mask[step_row++];
+                {
+                    kept[row] = mask[step_row];
+                    ++step_row;
+                }
+            }
+        }
         rows = passed;
     }
 
@@ -465,11 +490,11 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
 {
     try
     {
-        ProfileEvents::increment(ProfileEvents::VortexScanSplits);
-
         DeliveredSplit split;
         if (source)
         {
+            ProfileEvents::increment(ProfileEvents::VortexScanSplits);
+
             Stopwatch convert_watch;
             SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::VortexConvertMicroseconds, convert_watch.elapsedMicroseconds()); });
 
@@ -483,10 +508,6 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
 
             if (scan_has_buckets && std::ranges::any_of(split.pieces, [](const auto & piece) { return piece.chunk.getNumRows() > 0; }))
                 recordRowsOfBuckets(row_begin, row_end, split);
-        }
-        else
-        {
-            ProfileEvents::increment(ProfileEvents::VortexScanEmptySplits);
         }
 
         {
@@ -818,6 +839,7 @@ void VortexBlockInputFormat::prepareReader()
     FFI_VortexScanCallbacks callbacks{};
     callbacks.context = this;
     callbacks.on_chunk = vortexFFIChunkCallback;
+    callbacks.on_usage = vortexFFIUsageCallback;
     callbacks.on_finish = vortexFFIFinishCallback;
 
     /// A split can reach `onChunk` before `vortex_ffi_scan_create` has returned, so the schema it
@@ -955,7 +977,8 @@ VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<
 Chunk VortexBlockInputFormat::takePendingPiece()
 {
     auto & split = *pending_split;
-    DeliveredPiece piece = std::move(split.pieces[split.next_piece++]);
+    DeliveredPiece piece = std::move(split.pieces[split.next_piece]);
+    ++split.next_piece;
 
     if (split.next_piece == split.pieces.size())
     {
@@ -1114,7 +1137,7 @@ Chunk VortexBlockInputFormat::read()
         {
             lock.unlock();
             char * error = nullptr;
-            int64_t cpu_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 8, &error);
+            int64_t cpu_tasks = runDecodeTasks(runtime, /* max_tasks */ 8, &error);
             int64_t io_tasks = cpu_tasks < 0 ? 0 : vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 8, &error);
             if (cpu_tasks < 0 || io_tasks < 0)
                 throwVortexError(error, read_context->getException());
@@ -1275,11 +1298,16 @@ void VortexFileBucketInfo::serialize(WriteBuffer & buffer, size_t /*protocol_ver
 
 void VortexFileBucketInfo::deserialize(ReadBuffer & buffer, size_t /*protocol_version*/)
 {
+    /// The count comes from the peer, so the list grows as the elements arrive.
     size_t size = 0;
     readVarUInt(size, buffer);
-    bucket_ids.resize(size);
-    for (auto & bucket : bucket_ids)
+    bucket_ids.clear();
+    for (size_t i = 0; i < size; ++i)
+    {
+        size_t bucket = 0;
         readVarUInt(bucket, buffer);
+        bucket_ids.push_back(bucket);
+    }
 }
 
 String VortexFileBucketInfo::getIdentifier() const
