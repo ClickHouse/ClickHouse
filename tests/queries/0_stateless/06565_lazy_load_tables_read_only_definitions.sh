@@ -10,6 +10,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work_dir="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${work_dir}"
 mkdir -p "${work_dir}"
+echo 1 > "${work_dir}/log.csv"
 
 DB_UUID='0e2a7b8c-6f0d-4b57-9a53-000000006565'
 T_UUID='0e2a7b8c-6f0d-4b57-9a53-000000016565'
@@ -17,6 +18,7 @@ DETACHED_UUID='0e2a7b8c-6f0d-4b57-9a53-000000026565'
 TS_DB_UUID='0e2a7b8c-6f0d-4b57-9a53-000000036565'
 TS_UUID='0e2a7b8c-6f0d-4b57-9a53-000000046565'
 OTHER_DB_UUID='0e2a7b8c-6f0d-4b57-9a53-000000056565'
+LOG_DB_UUID='0e2a7b8c-6f0d-4b57-9a53-000000066565'
 DISK="type = object_storage, object_storage_type = local, metadata_type = plain_rewritable"
 WRITER_DB_DISK="disk(${DISK}, path = '${work_dir}/meta/')"
 READER_DB_DISK="disk(readonly = true, ${DISK}, path = '${work_dir}/meta/')"
@@ -35,7 +37,7 @@ function reader()
     rm -f "${log}"
     ${CLICKHOUSE_LOCAL} --path "${work_dir}/reader" --log-level=test --server_logs_file="${log}" --ignore-error \
         --calculate_text_stack_trace=0 --query_kind="${QUERY_KIND:-initial_query}" --query "${queries}" \
-        -- --custom_local_disks_base_directory="${work_dir}/" ${USERS_CONFIG:+--users_config="${USERS_CONFIG}"} \
+        -- --custom_local_disks_base_directory="${work_dir}/" --user_files_path="${work_dir}/" ${USERS_CONFIG:+--users_config="${USERS_CONFIG}"} \
         < /dev/null > "${work_dir}/stdout" 2> "${work_dir}/stderr"
     awk '
         FNR == NR && /executeQuery: \(from .*SELECT .-- / { ++step }
@@ -68,8 +70,12 @@ CREATE TABLE ts_db.ts UUID '${TS_UUID}' ENGINE = TimeSeries;
 CREATE TABLE ts_db.exchanged (x UInt64) ENGINE = Memory;
 RENAME TABLE ts_db.\`.inner_id.tags.${TS_UUID}\` TO ts_db.renamed;
 EXCHANGE TABLES ts_db.\`.inner_id.samples.${TS_UUID}\` AND ts_db.exchanged;
-RENAME TABLE ts_db.\`.inner_id.metricfamilies.${TS_UUID}\` TO other_db.moved
-" -- --custom_local_disks_base_directory="${work_dir}/" < /dev/null
+RENAME TABLE ts_db.\`.inner_id.metricfamilies.${TS_UUID}\` TO other_db.moved;
+CREATE DATABASE log_db UUID '${LOG_DB_UUID}' ENGINE = Atomic SETTINGS disk = ${WRITER_DB_DISK};
+CREATE TABLE log_db.log (x UInt64) ENGINE = FileLog('${work_dir}/log.csv', 'CSV');
+CREATE TABLE log_db.lines (x UInt64) ENGINE = Memory;
+CREATE MATERIALIZED VIEW log_db.mv TO log_db.lines AS SELECT x FROM log_db.log
+" -- --custom_local_disks_base_directory="${work_dir}/" --user_files_path="${work_dir}/" < /dev/null
 
 # A process that has loaded a table never gives its UUID to another one. So only the first step that loads `db.t` in a
 # process can use the UUID of that table.
@@ -116,6 +122,10 @@ reader \
     INSERT INTO db.src VALUES (10);
     SELECT * FROM db.dst;
     SELECT * FROM db.mv_inner;" \
+    "SELECT '-- a direct SELECT from a streaming table finds its views';
+    ATTACH DATABASE log_db UUID '${LOG_DB_UUID}' ENGINE = Atomic SETTINGS disk = ${READER_DB_DISK}, lazy_load_tables = 1;
+    SELECT x FROM log_db.log SETTINGS stream_like_engine_allow_direct_select = 1; -- { serverError QUERY_NOT_ALLOWED }
+    DROP DATABASE log_db;" \
     "SELECT '-- system.columns needs all tables';
     SELECT uniqExact(table) FROM system.columns WHERE database = 'db';" \
     "SELECT '-- system.dictionaries needs all tables';

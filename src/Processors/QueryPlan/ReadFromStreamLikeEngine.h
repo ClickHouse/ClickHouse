@@ -22,5 +22,8 @@ protected:
     virtual Pipe makePipe() = 0;
 
     std::shared_ptr<const StorageLimitsList> storage_limits;
+
+private:
+    StorageID storage_id;
 };
 }

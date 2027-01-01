@@ -1486,12 +1486,16 @@ std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & sour
     return views;
 }
 
-std::vector<StorageID> DatabaseCatalog::getDependentViewsForInsert(const StorageID & source_table_id) const
+void DatabaseCatalog::loadDependentViewsOnDemand(const StorageID & source_table_id) const
 {
     if (source_table_id.hasDatabase())
         if (auto database = tryGetDatabase(source_table_id.getDatabaseName()); database && database->readsDefinitionsOnDemand())
             database->getTablesIterator(getContext(), /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ false);
+}
 
+std::vector<StorageID> DatabaseCatalog::getDependentViewsForInsert(const StorageID & source_table_id) const
+{
+    loadDependentViewsOnDemand(source_table_id);
     return getDependentViews(source_table_id);
 }
 

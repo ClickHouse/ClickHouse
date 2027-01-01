@@ -233,8 +233,11 @@ public:
     void removeViewDependency(const StorageID & source_table_id, const StorageID & view_id);
     std::vector<StorageID> getDependentViews(const StorageID & source_table_id) const;
 
-    /// The same, but if the database of the table reads definitions on demand, reads all of them first: `getDependentViews`
-    /// knows only the views that were read. Must not be called while a table is being loaded, because it waits for all tables.
+    /// `getDependentViews` knows only the views whose definitions were read. If the database of the table reads definitions
+    /// on demand, reads all of them. Must not be called while a table is being loaded, because it waits for all tables.
+    void loadDependentViewsOnDemand(const StorageID & source_table_id) const;
+
+    /// The same as `getDependentViews`, but also finds the views whose definitions were not read yet.
     std::vector<StorageID> getDependentViewsForInsert(const StorageID & source_table_id) const;
 
     /// Detach all source-side view-dependency edges of a source table (the table is the source of one

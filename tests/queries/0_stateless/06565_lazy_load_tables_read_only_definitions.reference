@@ -42,6 +42,8 @@ definitions read: 2
 11
 10
 definitions read: 9
+-- a direct SELECT from a streaming table finds its views
+definitions read: 3
 -- system.columns needs all tables
 9
 definitions read: 9
