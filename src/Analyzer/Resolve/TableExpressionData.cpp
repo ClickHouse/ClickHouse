@@ -174,6 +174,9 @@ ColumnNodePtr AnalysisTableExpressionData::tryGetColumnOfSubcolumn(std::string_v
         return nullptr;
 
     const auto & column_name = claimants[*position].name;
+    if (!claimants[*position].type->hasSubcolumn(real_name.substr(column_name.size() + 1)))
+        return nullptr;
+
     return tryGetColumnNode(lower_case_column_keys ? toLowerCopyASCII(column_name) : column_name);
 }
 

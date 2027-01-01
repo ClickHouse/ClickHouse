@@ -360,13 +360,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> findSubcolumn(
 std::optional<size_t> findColumnOfSubcolumn(std::string_view subcolumn_name, const NamesAndTypes & columns, bool allow_dynamic_subcolumns)
 {
     if (columns.size() == 1)
-    {
-        const auto & column = columns.front();
-        auto data = SubstreamData(column.type->getDefaultSerialization()).withType(column.type);
-        if (findSubcolumn(subcolumn_name.substr(column.name.size() + 1), data, 0, false, allow_dynamic_subcolumns))
-            return 0;
-        return {};
-    }
+        return 0;
 
     size_t first_component_size = subcolumn_name.find('.');
     if (columns.empty() || first_component_size == std::string_view::npos)
