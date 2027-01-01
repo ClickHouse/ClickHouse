@@ -4190,8 +4190,9 @@ bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
     /** A `JOIN USING` key records its sides positionally, the left one first. The join condition, the
       * `USING (a AS b)` clause shipped to the shards and the key supertype all read that order, so the
       * sides have to be swapped together with the table expressions. A key that does not hold a plain
-      * column per side is not swappable that way, so leave such a query alone. `NATURAL` needs no separate
-      * handling: the analyzer has already turned it into `USING` by now.
+      * column per side is not swappable that way, so leave such a query alone. Neither is `_shard_num` of
+      * a remote table: the key is shipped by name, and a local table has no such column. `NATURAL` needs
+      * no separate handling: the analyzer has already turned it into `USING` by now.
       */
     std::vector<ListNode *> using_key_sides;
     if (join_node->isUsingJoinExpression())
@@ -4209,7 +4210,7 @@ bool tryRewriteGlobalRightJoinAsLeftJoin(QueryNode & query_node, const ContextPt
             for (const auto & side : key_sides->getNodes())
             {
                 const auto * side_column = side->as<ColumnNode>();
-                if (!side_column || side_column->hasExpression())
+                if (!side_column || side_column->hasExpression() || isShardNumVirtualColumn(*side_column))
                     return false;
             }
 

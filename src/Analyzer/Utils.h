@@ -46,6 +46,9 @@ bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root
 /// Returns true if column name is name of the virtual column with the shard number of a remote table, false otherwise
 bool isShardNumVirtualColumn(const IStorage & storage, const StorageSnapshot & storage_snapshot, const String & column_name);
 
+/// Returns true if column node is the virtual column with the shard number of a remote table, false otherwise
+bool isShardNumVirtualColumn(const ColumnNode & column_node);
+
 /// Returns true if function name is name of IN function or its variations, false otherwise
 bool isNameOfInFunction(const std::string & function_name);
 
