@@ -65,7 +65,7 @@ namespace DB
 /// to its own.
 ///
 /// The version of the newest release branch. Only the release script changes it.
-static constexpr auto DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION = 23;
+static constexpr auto DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION = 24;
 /// The version of the next release. Only the gates and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` use it.
 static constexpr auto DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION + 1;
 /// `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if a gate uses it, else `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
@@ -131,10 +131,15 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT = 23;
 /// First query-plan serialization version that writes the version of a top-level `ActionsDAG` at its start.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG_VERSION = 23;
+/// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which carries the suffix of the
+/// coordinator stream of a parallel replicas read (`SelectQueryInfo::parallel_replicas_read_suffix`). A read with the
+/// suffix cannot be written below it. Backported to 26.12 (https://github.com/ClickHouse/ClickHouse/pull/145656).
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM = 24;
 
 /// The gates of the next release, sorted by name. At the cut, the release script makes them numbers. Release 26.12 has
 /// none of these changes: AMAC, `min_bytes_before_external_sort` and version 1 of `Filter` moved from version 23 to the
-/// next release after the backport to 26.12 (https://github.com/ClickHouse/ClickHouse/pull/141455).
+/// next release after the backport to 26.12 (https://github.com/ClickHouse/ClickHouse/pull/141455), and all of them moved
+/// from version 24 to the next release after the backport of version 24 to 26.12.
 /// First query-plan serialization version that knows the `adaptive_aggregator_combine_rows` plan setting name. It is the
 /// new name of `adaptive_aggregator_combine_arg_min_max`, written only towards a peer at this version or above. The old
 /// name is an alias of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
@@ -149,7 +154,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION
 /// First query-plan serialization version that writes version 1 of `ArrayJoin`, with its sizes-only columns.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
-/// key. Release 26.12 is at version 23 and knows only version 0 of `Filter`.
+/// key. Release 26.12 knows only version 0 of `Filter`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `enable_amac_in_hash_join` plan setting. Older plans use
 /// ordinary hash join lookups.
@@ -162,10 +167,6 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
-/// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which carries the suffix of the
-/// coordinator stream of a parallel replicas read (`SelectQueryInfo::parallel_replicas_read_suffix`). A read with the
-/// suffix cannot be written below it.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `read_in_order_use_buffering` and
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.
