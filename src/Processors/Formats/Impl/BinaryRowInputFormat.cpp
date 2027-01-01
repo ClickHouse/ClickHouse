@@ -21,6 +21,15 @@ namespace ErrorCodes
 /// Bound number of columns in header so user cannot reserve() arbitrarily large amount of memory
 static constexpr auto TOO_MANY_COLUMNS_MESSAGE = "Suspiciously many columns in RowBinary header: {}";
 
+/// A new serialization of the type of a skipped column, also stored in `cached` if the type has no subtypes and no dynamic subcolumns.
+[[nodiscard]] static NO_INLINE SerializationPtr createSkipSerialization(const IDataType & type, SerializationPtr & cached)
+{
+    auto serialization = type.getDefaultSerialization();
+    if (!type.haveSubtypes() && !type.hasDynamicSubcolumnsData())
+        cached = serialization;
+    return serialization;
+}
+
 template <bool with_defaults>
 BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, const IRowInputFormat::Params & params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes<BinaryFormatReader<with_defaults>>(
@@ -93,6 +102,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readHeaderRo
 template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readNames()
 {
+    read_serializations.clear();
     readVarUInt(read_columns, *in);
     if (read_columns > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, TOO_MANY_COLUMNS_MESSAGE, read_columns);
@@ -103,6 +113,7 @@ template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
 {
     read_data_types.clear();
+    read_serializations.clear();
     read_data_types.reserve(read_columns);
     VectorWithMemoryTracking<String> type_names;
     if (format_settings.binary.decode_types_in_binary_format)
@@ -121,6 +132,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
             read_data_types.push_back(getStoredDataType(type_name));
     }
 
+    read_serializations.assign(read_data_types.size(), nullptr);
     return type_names;
 }
 
@@ -184,7 +196,7 @@ void BinaryFormatReader<with_defaults>::skipTypes()
 template <bool with_defaults>
 void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
 {
-    if (file_column >= read_data_types.size())
+    if (file_column >= read_serializations.size())
         throw Exception(ErrorCodes::CANNOT_SKIP_UNKNOWN_FIELD,
                         "Cannot skip unknown field in RowBinary format, because its type is unknown");
 
@@ -197,7 +209,11 @@ void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
     }
 
     Field field;
-    read_data_types[file_column]->getDefaultSerialization()->deserializeBinary(field, *in, format_settings);
+    auto & serialization = read_serializations[file_column];
+    if (serialization)
+        serialization->deserializeBinary(field, *in, format_settings);
+    else
+        createSkipSerialization(*read_data_types[file_column], serialization)->deserializeBinary(field, *in, format_settings);
 }
 
 BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -1180,8 +1196,11 @@ Geo is a category of data types that represent geographical data. It includes:
 - `MultiPolygon` - as `Array(Polygon)`, or `Array(Array(Array(Tuple(Float64, Float64))))`.
 - `LineString` - as `Array(Point)`, or `Array(Tuple(Float64, Float64))`.
 - `MultiLineString` - as `Array(LineString)`, or `Array(Array(Tuple(Float64, Float64)))`.
+- `GeometryCollection` - as `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`.
 
-The wire format of the Geo values is exactly the same as with Tuple and Array. `RowBinaryWithNamesAndTypes` format headers will contain the aliases for these types, e.g., `Point`, `MultiPoint`, `Ring`, `Polygon`, `MultiPolygon`, `LineString`, and `MultiLineString`.
+The wire format of the Geo values is exactly the same as with Tuple, Array, and Variant. `RowBinaryWithNamesAndTypes` format headers will contain the aliases for these types, e.g., `Point`, `MultiPoint`, `Ring`, `Polygon`, `MultiPolygon`, `LineString`, `MultiLineString`, and `GeometryCollection`.
+
+Every member of a `GeometryCollection` starts with a discriminant byte, which is the index of the type of the member in the list above: `0` - `LineString`, `1` - `MultiLineString`, `2` - `MultiPoint`, `3` - `MultiPolygon`, `4` - `Point`, `5` - `Polygon`.
 
 ```sql
 SELECT    (1.0, 2.0)                                       :: Point           AS point,
@@ -1269,11 +1288,12 @@ The discriminant indices for Geometry are:
 | 4 | Polygon |
 | 5 | Ring |
 | 6 | MultiPoint |
+| 7 | GeometryCollection |
 
 Wire format structure:
 
 ```text
-// 1 byte discriminant (0-6)
+// 1 byte discriminant (0-7)
 // followed by the corresponding geo type data
 ```
 
@@ -1298,6 +1318,28 @@ Sample encoding of a `Ring` as `Geometry`:
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x40, // X = 3.0
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, // Y = 4.0
 // Point #2
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x40, // X = 5.0
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40, // Y = 6.0
+```
+
+Sample encoding of a `GeometryCollection` of a `Point` and a `LineString` as `Geometry`:
+
+```sql
+SELECT readWKT('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(3 4,5 6))')
+```
+
+```text
+0x07,       // discriminant = 7 (GeometryCollection)
+0x02,       // LEB128 - the collection has 2 members
+// Member #1
+0x04,                                           // discriminant of the member = 4 (Point)
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, // X = 1.0
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, // Y = 2.0
+// Member #2
+0x00,       // discriminant of the member = 0 (LineString)
+0x02,       // LEB128 - array has 2 points
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x40, // X = 3.0
+0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x40, // Y = 4.0
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x14, 0x40, // X = 5.0
 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x40, // Y = 6.0
 ```

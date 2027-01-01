@@ -57,6 +57,7 @@ OptimizationRulePtr createMergingAggregationImplementation();
 OptimizationRulePtr createAggregationPushdown();
 OptimizationRulePtr createDistinctAggregationSplit();
 OptimizationRulePtr createLocalReadImplementation();
+OptimizationRulePtr createCommonBufferImplementation();
 OptimizationRulePtr createParallelReadImplementation();
 OptimizationRulePtr createReplicatedReadImplementation();
 OptimizationRulePtr createReplicatedSubplanImplementation();

@@ -8,6 +8,8 @@
 namespace DB
 {
 
+/// The input has the keys and then the states of the aggregates, in the order of `params_`, as `Aggregator::mergeBlocks`
+/// requires.
 struct GroupByModifierTransform : public IAccumulatingTransform
 {
     GroupByModifierTransform(SharedHeader header, AggregatingTransformParamsPtr params_, bool use_nulls_);
@@ -21,17 +23,22 @@ protected:
 
     MutableColumnPtr getColumnWithDefaults(size_t key, size_t n) const;
 
+    /// Changes the states in a chunk of the input layout to the values.
+    void finalize(Chunk & chunk) const;
+
     AggregatingTransformParamsPtr params;
 
     bool use_nulls;
 
-    ColumnNumbers keys;
+    /// The keys are the first columns.
+    const size_t keys_size;
 
     std::unique_ptr<Aggregator> output_aggregator;
 
     Block intermediate_header;
     /// The header of a generated chunk after `finalizeChunk`, without `__grouping_set`.
     const Block finalized_header;
+    const ColumnsMask aggregates_mask;
 
     Chunks consumed_chunks;
     Chunk current_chunk;
@@ -49,8 +56,6 @@ protected:
     Chunk generate() override;
 
 private:
-    const ColumnsMask aggregates_mask;
-
     size_t last_removed_key = 0;
     size_t set_counter = 0;
 };

@@ -8,41 +8,45 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 JoinSwitcher::JoinSwitcher(
-    std::shared_ptr<TableJoin> table_join_,
+    JoinParametersPtr parameters_,
     SharedHeader right_sample_block_,
     const bool any_take_last_row_,
     const HashJoinStatsCollectingParams & stats_collecting_params_)
-    : limits(table_join_->sizeLimits())
+    : limits(parameters_->getSizeLimits())
     , switched(false)
-    , table_join(table_join_)
+    , parameters(parameters_)
     , right_sample_block(right_sample_block_->cloneEmpty())
 {
     join = HashJoin::create(
-        table_join, right_sample_block_, HashJoinBuildLayout::oneBucket(1), any_take_last_row_, stats_collecting_params_);
-    /// Until the build phase ends this join may have to hand its right blocks to `MergeJoin`.
-    assert_cast<HashJoin *>(join.get())->keepRightBlocksForAnotherAlgorithm();
+        parameters, right_sample_block_, HashJoinBuildLayout::oneBucket(1), any_take_last_row_, stats_collecting_params_,
+        {.owner = HashJoinBuildPolicy::Owner::Auto});
 
     if (!limits.hasLimits())
-        limits.max_bytes = table_join->defaultMaxBytes();
+        limits.max_bytes = parameters->settings.default_max_bytes_in_join;
 }
 
-bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context)
+bool JoinSwitcher::addChunk(Chunk chunk, JoinBuildContext context)
 {
-    std::lock_guard lock(switch_mutex);
-
     /// `MergeJoin` checks no limits of its own, so it does not matter whether `context` asks for them.
     if (switched)
-        return join->addBlockToJoin(block, num_rows, context);
+        return join->addChunk(std::move(chunk), context);
 
     /// HashJoin with external limits check
 
-    join->addBlockToJoin(block, num_rows, context.callerChecksLimits());
-    size_t rows = join->getTotalRowCount();
-    size_t bytes = join->getTotalByteCount();
+    join->addChunk(std::move(chunk), context.callerChecksLimits());
+    /// The keys of the blocks that wait for a round are not in the tables yet.
+    const auto * hash_join = assert_cast<const HashJoin *>(join.get());
+    size_t rows = hash_join->getKeyCountEstimate();
+    size_t bytes = hash_join->getByteCountEstimate();
 
     if (!limits.softCheck(rows, bytes))
-        return switchJoin(context);
+        switchJoin();
 
     return true;
 }
@@ -51,19 +55,21 @@ void JoinSwitcher::onBuildPhaseFinish()
 {
     join->onBuildPhaseFinish();
 
-    /// The switch to `MergeJoin` only happens while blocks are being added, and that is over: if it
-    /// did not happen, nothing will take the right blocks now, so a join that stores only the keys
-    /// can drop them.
-    std::lock_guard lock(switch_mutex);
     if (!switched)
-        assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+    {
+        /// The last round can build larger tables than `addChunk` estimated.
+        if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
+            switchJoin();
+        else /// No switch comes after this check, so nothing takes the right blocks any more.
+            assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+    }
 }
 
 bool JoinSwitcher::canPreserveLeftBlockOrder() const
 {
     /// The in-memory join has to keep the order on its own, and the order-preserving `MergeJoin` probe covers these joins.
-    const auto strictness = table_join->strictness();
-    return join->preservesLeftBlockOrder() && !join->hasDelayedBlocks() && isInnerOrLeft(table_join->kind())
+    const auto strictness = parameters->spec->strictness;
+    return join->preservesLeftBlockOrder() && !join->hasDelayedBlocks() && isInnerOrLeft(parameters->spec->kind)
         && (strictness == JoinStrictness::All || strictness == JoinStrictness::Any);
 }
 
@@ -74,26 +80,25 @@ void JoinSwitcher::keepLeftPipelineInOrder()
     keep_left_block_order = true;
 }
 
-bool JoinSwitcher::switchJoin(JoinBuildContext context)
+void JoinSwitcher::switchJoin()
 {
     HashJoin * hash_join = assert_cast<HashJoin *>(join.get());
-    BlocksList right_blocks = hash_join->releaseJoinedBlocks(true);
+    hash_join->releaseJoinMaps();
 
-    /// Destroy old join & create new one.
-    auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
+    auto merge_join = std::make_shared<MergeJoin>(parameters, std::make_shared<const Block>(right_sample_block));
+    /// The header of the plan has the columns that the hash join returns.
+    if (merge_join->getResultSources() != hash_join->getResultSources())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoin returns other columns than the HashJoin that it replaces");
     if (keep_left_block_order)
         merge_join->keepLeftPipelineInOrder();
+
+    while (auto taken = hash_join->takeStoredBlock())
+        merge_join->addChunk(std::move(taken.chunk), JoinBuildContext::serial());
+
     join = std::move(merge_join);
-
-    bool success = true;
-    for (const Block & saved_block : right_blocks)
-        success = success && join->addBlockToJoin(saved_block, saved_block.rows(), context);
-
     switched = true;
 
     QueryExecutionCounters::addUsedJoinAlgorithm(JoinAlgorithm::PARTIAL_MERGE);
-
-    return success;
 }
 
 }
