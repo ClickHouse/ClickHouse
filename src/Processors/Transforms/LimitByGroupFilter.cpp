@@ -427,18 +427,12 @@ LimitByGroupFilter::LimitByGroupFilter(
     , owner(owner_)
 {
     /// Constant columns do not help distinguish groups because they have the same value on every row.
-    Names key_names;
-    key_names.reserve(grouping_key_positions.size());
     key_types.reserve(grouping_key_positions.size());
     for (const auto position : grouping_key_positions)
-    {
-        const auto & column = header.getByPosition(position);
-        key_names.push_back(column.name);
-        key_types.push_back(column.type);
-    }
+        key_types.push_back(header.getByPosition(position).type);
 
-    data->keys_size = key_names.size();
-    const auto type = AggregatedDataVariants::chooseMethod(header, key_names, data->key_sizes);
+    data->keys_size = key_types.size();
+    const auto type = AggregatedDataVariants::chooseMethod(key_types, data->key_sizes);
     data->init(type);
     retains_fingerprints = keep_fingerprints_
         && !std::ranges::all_of(key_types, [](const DataTypePtr & key_type) { return hasReliableOrder(*key_type); });

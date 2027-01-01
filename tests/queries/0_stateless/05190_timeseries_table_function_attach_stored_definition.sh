@@ -44,8 +44,8 @@ $CLIENT -mn -q "
     CREATE TABLE ts ENGINE = TimeSeries;
     INSERT INTO ts (metric_name, tags, samples) SELECT 'up', map('job', 'prometheus'), [(1000, 42)];
     CREATE TABLE sel AS timeSeriesSelector(ts, 'up', $ARGS);
-    CREATE TABLE pq  AS prometheusQuery(ts, 'up', 1000);
-    CREATE TABLE pqr AS prometheusQueryRange(ts, 'up', 1000, 1300, 60);
+    CREATE TABLE pq  AS prometheusQuery(ts, 'up', time = 1000);
+    CREATE TABLE pqr AS prometheusQueryRange(ts, 'up', start_time = 1000, end_time = 1300, step = 60);
 "
 reattach sel
 reattach pq
@@ -83,7 +83,7 @@ error_of $CLIENT -q "SELECT count() FROM sel_renamed"
 
 echo '--- (g) a fresh CREATE whose structure is inferred from the function still requires the source ---'
 error_of $CLIENT -q "CREATE TABLE inferred_missing AS timeSeriesSelector(no_such_time_series_table, 'up', $ARGS)"
-error_of $CLIENT -q "CREATE TABLE inferred_missing_pq AS prometheusQuery(no_such_time_series_table, 'up', 1000)"
+error_of $CLIENT -q "CREATE TABLE inferred_missing_pq AS prometheusQuery(no_such_time_series_table, 'up', time = 1000)"
 
 echo '--- (g2) a fresh CREATE with an explicit column list still requires the source ---'
 error_of $CLIENT -q "CREATE TABLE explicit_columns ($SEL_COLUMNS) AS timeSeriesSelector(no_such_time_series_table, 'up', $ARGS)"
@@ -122,8 +122,8 @@ error_of $CLIENT -q "SELECT * FROM timeSeriesSelector(ts_no_histograms, 'up', re
 
 echo '--- (l2) a table name that names nothing is reported ---'
 error_of $CLIENT -q "SELECT * FROM timeSeriesSelector('', 'up', $ARGS)"
-error_of $CLIENT -q "SELECT * FROM prometheusQuery('', 'up', 1000)"
-error_of $CLIENT -q "SELECT * FROM prometheusQueryRange('', 'up', 1000, 1300, 60)"
+error_of $CLIENT -q "SELECT * FROM prometheusQuery('', 'up', time = 1000)"
+error_of $CLIENT -q "SELECT * FROM prometheusQueryRange('', 'up', start_time = 1000, end_time = 1300, step = 60)"
 
 echo '--- (n) a definition naming the table being replayed attaches, and the read reports the engine ---'
 # The source is dropped and the selector takes its name, so the stored definition names itself.
@@ -145,7 +145,7 @@ $CLIENT -mn -q "
     INSERT INTO ${LOADER_DB}.ts_load (metric_name, tags, samples) SELECT 'up', map('job', 'prometheus'), [(1000, 42)];
     CREATE TABLE ${LOADER_DB}.ts_load_gone ENGINE = TimeSeries;
     CREATE TABLE ${LOADER_DB}.sel_load AS timeSeriesSelector(${LOADER_DB}.ts_load, 'up', $ARGS);
-    CREATE TABLE ${LOADER_DB}.pq_load AS prometheusQuery(${LOADER_DB}.ts_load, 'up', 1000);
+    CREATE TABLE ${LOADER_DB}.pq_load AS prometheusQuery(${LOADER_DB}.ts_load, 'up', time = 1000);
     CREATE TABLE ${LOADER_DB}.sel_load_gone AS timeSeriesSelector(${LOADER_DB}.ts_load_gone, 'up', $ARGS);
     DROP TABLE ${LOADER_DB}.ts_load_gone SYNC;
     CREATE TABLE ${LOADER_DB}.ts_self_load ENGINE = TimeSeries;
@@ -176,8 +176,8 @@ $CLIENT -mn -q "
 "
 declare -A p_functions=(
     [p_sel]="timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_p, 'up', $ARGS)"
-    [p_pq]="prometheusQuery(${CLICKHOUSE_DATABASE}.ts_p, 'up', 1000)"
-    [p_pqr]="prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_p, 'up', 1000, 1300, 60)"
+    [p_pq]="prometheusQuery(${CLICKHOUSE_DATABASE}.ts_p, 'up', time = 1000)"
+    [p_pqr]="prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_p, 'up', start_time = 1000, end_time = 1300, step = 60)"
 )
 for t in p_sel p_pq p_pqr; do
     error_of $USER_CLIENT -q "DESCRIBE ${p_functions[$t]}"

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/ConstantValue.h>
 #include <Storages/StorageTimeSeriesSelector.h>
 #include <TableFunctions/ITableFunction.h>
 
@@ -40,7 +41,21 @@ private:
         return "";
     }
 
-    StorageTimeSeriesSelector::Arguments parsed_args;
+    /// The arguments, read without looking the TimeSeries table up: the selectors and the bounds are parsed once the table is checked.
+    struct Arguments
+    {
+        StorageID time_series_storage_id = StorageID::createEmpty();
+        std::optional<ConstantValue> selector;
+        std::optional<ConstantValue> min_time;
+        std::optional<ConstantValue> max_time;
+        StorageTimeSeriesSelector::ReturnColumns return_columns = StorageTimeSeriesSelector::ReturnColumns::IDTags;
+        String tag_name;
+        bool store_tags_in_context = false;
+    };
+
+    StorageTimeSeriesSelector::Configuration resolveConfiguration(const ContextPtr & context) const;
+
+    Arguments parsed_args;
     /// Not set for a stored definition: its TimeSeries table is looked up when the table function is executed.
     std::optional<StorageTimeSeriesSelector::Configuration> config;
 };

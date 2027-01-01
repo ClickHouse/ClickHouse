@@ -2,7 +2,6 @@
 
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/ConstantValue.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 
@@ -92,21 +91,6 @@ public:
         /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
     };
-
-    /// The arguments, read without looking the TimeSeries table up: the selectors and the bounds are parsed once the table is checked.
-    struct Arguments
-    {
-        StorageID time_series_storage_id = StorageID::createEmpty();
-        std::optional<ConstantValue> selector;
-        std::optional<ConstantValue> min_time;
-        std::optional<ConstantValue> max_time;
-        ReturnColumns return_columns = ReturnColumns::IDTags;
-        String tag_name;
-        bool store_tags_in_context = false;
-    };
-
-    static Arguments parseArgumentsOnly(ASTs & args, const ContextPtr & context, bool stored_definition);
-    static Configuration resolveConfiguration(const Arguments & parsed_args, const ContextPtr & context);
 
     StorageTimeSeriesSelector(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 
