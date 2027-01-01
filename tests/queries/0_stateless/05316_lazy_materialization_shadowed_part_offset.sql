@@ -33,10 +33,12 @@ SELECT a, b FROM t_proj WHERE _part_offset AND b < 500 ORDER BY b LIMIT 3;
 SELECT a, b FROM t_proj PREWHERE _part_offset % 2 = 1 AND b + _part_offset > 5000 ORDER BY b LIMIT 3;
 
 -- All of them use lazy materialization.
-SELECT count() FROM (EXPLAIN SELECT _part_offset, a, b FROM t_proj WHERE b < 500 AND _part_offset % 2 = 1 ORDER BY _part_offset LIMIT 3)
-WHERE explain ILIKE '%LazilyReadFromMergeTree%';
-SELECT count() FROM (EXPLAIN SELECT a, b FROM t_proj WHERE _part_offset AND b < 500 ORDER BY b LIMIT 3)
-WHERE explain ILIKE '%LazilyReadFromMergeTree%';
+SELECT count() FROM (EXPLAIN SELECT _part_offset, a, b FROM t_proj WHERE b < 500 AND _part_offset % 2 = 1 ORDER BY _part_offset LIMIT 3) WHERE explain ILIKE '%LazilyReadFromMergeTree%';
+SELECT count() FROM (EXPLAIN SELECT _part_offset, a, b FROM t_proj2 WHERE b < 500 AND _part_offset % 2 = 1 ORDER BY _part_offset, b LIMIT 4) WHERE explain ILIKE '%LazilyReadFromMergeTree%';
+SELECT count() FROM (EXPLAIN SELECT _part_offset, a, b FROM t_proj2 WHERE b < 500 AND _part_offset % 2 = 1 ORDER BY b LIMIT 3) WHERE explain ILIKE '%LazilyReadFromMergeTree%';
+SELECT count() FROM (EXPLAIN SELECT a, b FROM t_proj2 WHERE b < 500 AND _part_offset % 2 = 1 ORDER BY b LIMIT 3) WHERE explain ILIKE '%LazilyReadFromMergeTree%';
+SELECT count() FROM (EXPLAIN SELECT a, b FROM t_proj WHERE _part_offset AND b < 500 ORDER BY b LIMIT 3) WHERE explain ILIKE '%LazilyReadFromMergeTree%';
+SELECT count() FROM (EXPLAIN SELECT a, b FROM t_proj PREWHERE _part_offset % 2 = 1 AND b + _part_offset > 5000 ORDER BY b LIMIT 3) WHERE explain ILIKE '%LazilyReadFromMergeTree%';
 
 DROP TABLE t_proj;
 DROP TABLE t_proj2;
