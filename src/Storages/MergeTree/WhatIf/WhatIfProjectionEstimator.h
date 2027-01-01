@@ -9,7 +9,6 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <functional>
-#include <optional>
 
 namespace DB
 {
@@ -18,17 +17,10 @@ class MergeTreeData;
 struct ProjectionDescription;
 struct WhatIfSettings;
 struct HypotheticalProjection;
+struct WhatIfScanBudget;
 
 /// plans the query again with this hypothetical projection and records its outcome
 using WeighHypotheticalProjection = std::function<void(const std::shared_ptr<HypotheticalProjection> &)>;
-
-/// the stored definition, or empty with a reason when a column or setting that it binds to changed
-std::optional<ProjectionDescription> refreshHypotheticalProjection(
-    const HypotheticalObjectStore::ProjectionEntry & hypothetical,
-    const MergeTreeData & data,
-    const StorageMetadataPtr & metadata,
-    const ContextPtr & context,
-    String & reason);
 
 /// like evaluateIndex, for a hypothetical projection
 WhatIfCandidateResult evaluateProjection(
@@ -38,6 +30,7 @@ WhatIfCandidateResult evaluateProjection(
     const RangesInDataParts & baseline_parts,
     const WhatIfSettings & settings,
     const WeighHypotheticalProjection & weigh,
+    WhatIfScanBudget & budget,
     ContextPtr context);
 
 }

@@ -3,10 +3,13 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
+#include <DataTypes/Serializations/SerializationTuple.h>
+#include <Common/typeid_cast.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadBufferFromString.h>
@@ -30,6 +33,14 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+SerializationArray::SerializationArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_)
+    : nested(nested_), nested_type(nested_type_), nested_supports_pooling(nested->supportsPooling())
+    , nested_has_fast_binary_range(nested->hasFastSerializeBinaryRange())
+{
+    const auto * tuple = typeid_cast<const SerializationTuple *>(nested.get());
+    elements_are_empty_tuples = tuple && tuple->elementsAreEmptyTuples();
+}
+
 UInt128 SerializationArray::getHash(const SerializationPtr & nested_)
 {
     SipHash hash;
@@ -48,6 +59,15 @@ SerializationPtr SerializationArray::create(const SerializationPtr & nested_, co
 bool SerializationArray::isArraySizesSubcolumn(const SubstreamPath & path)
 {
     return !path.empty() && path.back().type == Substream::ArraySizes;
+}
+
+bool SerializationArray::isTopLevelArraySizesSubcolumn(const NameAndTypePair & column)
+{
+    if (column.getSubcolumnName() != "size0")
+        return false;
+
+    auto info = column.getTypeInStorage()->tryGetSubcolumnInfo(column.getSubcolumnName());
+    return info && isArraySizesSubcolumn(info->substreams_path);
 }
 
 static constexpr size_t MAX_ARRAY_SIZE = 1ULL << 30;
@@ -96,7 +116,16 @@ void SerializationArray::serializeBinary(const IColumn & column, size_t row_num,
 
     writeVarUInt(size, ostr);
 
+    if (size > 1 && nested_has_fast_binary_range)
+    {
+        nested->serializeBinaryRange(column_array.getData(), offset, next_offset, ostr, settings);
+        return;
+    }
+
     const IColumn & nested_column = column_array.getData();
+    if (elements_are_empty_tuples)
+        return;
+
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeBinary(nested_column, i, ostr, settings);
 }
@@ -119,11 +148,17 @@ void SerializationArray::deserializeBinary(IColumn & column, ReadBuffer & istr, 
 
     IColumn & nested_column = column_array.getData();
 
+    /// Empty tuples take no bytes in the input, so the input does not bound their number.
+    const size_t elements_to_read = elements_are_empty_tuples ? std::min<size_t>(size, 1) : size;
+
     size_t i = 0;
     try
     {
-        for (; i < size; ++i)
+        for (; i < elements_to_read; ++i)
             nested->deserializeBinary(nested_column, istr, settings);
+
+        if (i < size)
+            nested_column.insertManyFrom(nested_column, nested_column.size() - 1, size - i);
     }
     catch (...)
     {
@@ -147,6 +182,9 @@ void SerializationArray::serializeForHashCalculation(const IColumn & column, siz
     writeVarUInt(size, ostr);
 
     const IColumn & nested_column = column_array.getData();
+    if (elements_are_empty_tuples)
+        return;
+
     for (size_t i = offset; i < next_offset; ++i)
         nested->serializeForHashCalculation(nested_column, i, ostr);
 }
@@ -240,7 +278,7 @@ ColumnPtr arrayOffsetsToSizes(const IColumn & column)
 
 DataTypePtr SerializationArray::SubcolumnCreator::create(const DataTypePtr & prev) const
 {
-    return std::make_shared<DataTypeArray>(prev);
+    return make_intrusive<DataTypeArray>(prev);
 }
 
 SerializationPtr SerializationArray::SubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr & prev_type) const
@@ -262,7 +300,8 @@ void SerializationArray::enumerateStreams(
     const auto * column_array = data.column ? &assert_cast<const ColumnArray &>(*data.column) : nullptr;
     auto offsets = column_array ? column_array->getOffsetsPtr() : nullptr;
 
-    auto subcolumn_name = "size" + std::to_string(settings.array_level);
+    /// The name only describes the substream: its stream is named by the path it is read at.
+    auto subcolumn_name = "size" + std::to_string(getArrayLevel(settings.path));
     auto offsets_serialization = SerializationNamed::create(
         SerializationNumber<UInt64>::create(),
         subcolumn_name, SubstreamType::NamedOffsets);
@@ -273,7 +312,7 @@ void SerializationArray::enumerateStreams(
 
     settings.path.push_back(Substream::ArraySizes);
     settings.path.back().data = SubstreamData(offsets_serialization)
-        .withType(type_array ? std::make_shared<DataTypeUInt64>() : nullptr)
+        .withType(type_array ? make_intrusive<DataTypeUInt64>() : nullptr)
         .withColumn(std::move(offsets_column))
         .withSerializationInfo(data.serialization_info);
 
@@ -282,7 +321,6 @@ void SerializationArray::enumerateStreams(
     settings.path.back() = Substream::ArrayElements;
     settings.path.back().data = data;
     settings.path.back().creator = std::make_shared<SubcolumnCreator>(offsets);
-    ++settings.array_level;
 
     auto next_data = SubstreamData(nested)
         .withType(type_array ? type_array->getNestedType() : nullptr)
@@ -291,7 +329,6 @@ void SerializationArray::enumerateStreams(
         .withDeserializeState(data.deserialize_state);
 
     nested->enumerateStreams(settings, callback, next_data);
-    --settings.array_level;
     settings.path.pop_back();
 }
 
@@ -642,31 +679,20 @@ static ReturnType deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reade
     return ReturnType(true);
 }
 
-void SerializationArray::readArraySafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
+void SerializationArray::restoreArrayAfterFailedRead(IColumn & column, size_t initial_size)
 {
-    size_t initial_size = column.size();
+    ColumnArray & column_array = assert_cast<ColumnArray &>(column);
+    ColumnArray::Offsets & offsets = column_array.getOffsets();
+    IColumn & nested_column = column_array.getData();
 
-    try
+    if (offsets.size() > initial_size)
     {
-        read_func();
+        chassert(offsets.size() - initial_size == 1);
+        offsets.pop_back();
     }
-    catch (...)
-    {
-        ColumnArray & column_array = assert_cast<ColumnArray &>(column);
-        ColumnArray::Offsets & offsets = column_array.getOffsets();
-        IColumn & nested_column = column_array.getData();
 
-        if (offsets.size() > initial_size)
-        {
-            chassert(offsets.size() - initial_size == 1);
-            offsets.pop_back();
-        }
-
-        if (nested_column.size() > offsets.back())
-            nested_column.popBack(nested_column.size() - offsets.back());
-
-        throw;
-    }
+    if (nested_column.size() > offsets.back())
+        nested_column.popBack(nested_column.size() - offsets.back());
 }
 
 void SerializationArray::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const

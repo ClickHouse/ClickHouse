@@ -85,12 +85,12 @@ public:
             ? Strings{"min_lon", "min_lat", "max_lon", "max_lat"}
             : Strings{"min_x", "min_y", "max_x", "max_y"};
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             DataTypes{
-                std::make_shared<DataTypeFloat64>(),
-                std::make_shared<DataTypeFloat64>(),
-                std::make_shared<DataTypeFloat64>(),
-                std::make_shared<DataTypeFloat64>()},
+                make_intrusive<DataTypeFloat64>(),
+                make_intrusive<DataTypeFloat64>(),
+                make_intrusive<DataTypeFloat64>(),
+                make_intrusive<DataTypeFloat64>()},
             element_names);
     }
 

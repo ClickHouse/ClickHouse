@@ -28,6 +28,14 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
+类型为 `Map` 的设置 (例如 [additional&#95;table&#95;filters](/zh/reference/settings/session-settings/additional#additional_table_filters)) 的值，既可以写在花括号中，也可以写成对 [map](/zh/reference/functions/regular-functions/tuple-map-functions#map) 函数的调用。无论采用哪种写法，键和值都是字符串字面量。
+
+```sql
+-- These are equivalent:
+SET additional_table_filters = {'table_1': 'x != 2'}
+SET additional_table_filters = map('table_1', 'x != 2')
+```
+
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql

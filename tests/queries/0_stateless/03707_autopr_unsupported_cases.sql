@@ -85,7 +85,7 @@ WITH collected AS
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] AS input_bytes,
         ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= now() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= now() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (type = 'QueryFinish')
 )
 SELECT * FROM
 (

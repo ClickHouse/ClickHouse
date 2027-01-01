@@ -33,15 +33,15 @@ namespace ErrorCodes
 template <ObjectStorageType type>
 ColumnsDescription StorageSystemObjectStorageQueueMetadata<type>::getColumnsDescription()
 {
-    auto map_string_string = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+    auto map_string_string = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
     return ColumnsDescription
     {
-        {"zookeeper_path", std::make_shared<DataTypeString>(),
+        {"zookeeper_path", make_intrusive<DataTypeString>(),
             "Path in zookeeper to metadata. For a queue on an auxiliary zookeeper this is the factory key `<zookeeper_name>:<path>`, not the raw keeper path."},
-        {"processed_nodes_count", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"processed_nodes_count", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Number of nodes in the `processed` directory in keeper. Only set for `unordered` mode: in `ordered` mode there are no per-file processed nodes (see `processed_path` instead), so the value is NULL."},
-        {"processing_nodes_count", std::make_shared<DataTypeUInt64>(), "Number of nodes in the `processing` directory in keeper"},
-        {"failed_nodes_count", std::make_shared<DataTypeUInt64>(), "Number of nodes in the `failed` directory in keeper"},
+        {"processing_nodes_count", make_intrusive<DataTypeUInt64>(), "Number of nodes in the `processing` directory in keeper"},
+        {"failed_nodes_count", make_intrusive<DataTypeUInt64>(), "Number of nodes in the `failed` directory in keeper"},
         {"processed_nodes", map_string_string,
             "Contents (node name -> node data) of the `processed` directory in keeper. Only filled for `unordered` mode. Fetched only when this column is selected."},
         {"processing_nodes", map_string_string, "Contents (node name -> node data) of the `processing` directory in keeper. Fetched only when this column is selected."},
@@ -60,7 +60,7 @@ StorageSystemObjectStorageQueueMetadata<type>::StorageSystemObjectStorageQueueMe
 template <ObjectStorageType type>
 Block StorageSystemObjectStorageQueueMetadata<type>::getFilterSampleBlock() const
 {
-    return {{{}, std::make_shared<DataTypeString>(), "zookeeper_path"}};
+    return {{{}, make_intrusive<DataTypeString>(), "zookeeper_path"}};
 }
 
 namespace
@@ -308,7 +308,7 @@ void StorageSystemObjectStorageQueueMetadata<type>::fillData(
             zookeeper_path_col->insert(zookeeper_path);
     }
 
-    Block filtered_block{{std::move(zookeeper_path_col), std::make_shared<DataTypeString>(), "zookeeper_path"}};
+    Block filtered_block{{std::move(zookeeper_path_col), make_intrusive<DataTypeString>(), "zookeeper_path"}};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);
     if (!filtered_block.rows())
         return;
@@ -374,31 +374,66 @@ void StorageSystemObjectStorageQueueMetadata<type>::fillData(
         size_t src_index = 0;
         size_t res_index = 0;
 
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(zookeeper_path);
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(zookeeper_path);
+            ++res_index;
+        }
+        ++src_index;
 
         /// processed_nodes_count is only meaningful in unordered mode.
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             if (unordered)
-                res_columns[res_index++]->insert(processed_count);
+            {
+                res_columns[res_index]->insert(processed_count);
+                ++res_index;
+            }
             else
-                res_columns[res_index++]->insertDefault();
+            {
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(processing_count);
-        if (columns_mask[src_index++])
-            res_columns[res_index++]->insert(failed_count);
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(processing_count);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            res_columns[res_index]->insert(failed_count);
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            insertMap(*res_columns[res_index++], processed_contents);
-        if (columns_mask[src_index++])
-            insertMap(*res_columns[res_index++], processing_contents);
-        if (columns_mask[src_index++])
-            insertMap(*res_columns[res_index++], failed_contents);
+        if (columns_mask[src_index])
+        {
+            insertMap(*res_columns[res_index], processed_contents);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            insertMap(*res_columns[res_index], processing_contents);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            insertMap(*res_columns[res_index], failed_contents);
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            insertMap(*res_columns[res_index++], processed_path);
+        if (columns_mask[src_index])
+        {
+            insertMap(*res_columns[res_index], processed_path);
+            ++res_index;
+        }
+        ++src_index;
     }
 }
 

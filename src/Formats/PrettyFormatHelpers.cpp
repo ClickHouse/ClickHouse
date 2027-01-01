@@ -131,8 +131,7 @@ size_t trailingWhitespaceStart(const String & source)
 }
 
 
-String replaceControlCharactersWithPictures(
-    String source, bool highlight_trailing_whitespace, bool replace_line_feeds, bool sanitize_for_terminal)
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace, bool replace_line_feeds)
 {
     /// The trailing whitespace is detected on the original bytes: after the replacement, a trailing
     /// carriage return, form feed or vertical tab is a Control Picture that `highlightTrailingSpaces`
@@ -142,9 +141,9 @@ String replaceControlCharactersWithPictures(
     if (!needsSanitizingForTerminal(source) && !(replace_line_feeds && source.contains('\n')))
         return highlight_start_pos < source.size() ? highlightTrailingSpaces(std::move(source)) : source;
 
-    const auto sanitized = [replace_line_feeds, sanitize_for_terminal](std::string_view part)
+    const auto sanitized = [replace_line_feeds](std::string_view part)
     {
-        String result = sanitizeTerminalOutput(part, /*keep_sgr=*/ !sanitize_for_terminal);
+        String result = sanitizeTerminalOutput(part);
         if (replace_line_feeds && result.contains('\n'))
         {
             String without_line_feeds;

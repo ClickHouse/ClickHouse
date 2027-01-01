@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 Storage Read API (`bigquery_use_storage_read_api`) 経由で BigQuery から読み取る際に、`WHERE` の条件のうち BigQuery が ClickHouse と同じ方法で評価するものを、読み取りセッションの行制限として BigQuery に送信します。これにより、BigQuery は条件を満たす行のみを返し、該当する行を含まないパーティションやクラスター化されたブロックはスキップされます。
 
-対象となるのは、`INT64`、`FLOAT64`、`BOOL`、`STRING` (照合順序なし) 、`DATE`、`DATETIME`、`TIMESTAMP`、`NUMERIC`、`BIGNUMERIC` 型のカラムと定数との比較 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) 、およびそれらを `AND`、`OR`、`NOT` で組み合わせたものです。条件全体は引き続き ClickHouse 側でも評価されるため、送信されない条件があっても、読み取る行が増えるだけで結果には影響しません。クエリの行制限は `EXPLAIN actions = 1` で確認できます。
+対象となるのは、`INT64`、`FLOAT64`、`BOOL`、`STRING` (照合順序なし) 、`DATE`、`DATETIME` (`UTC` などの固定オフセットを持つタイムゾーンで宣言されたもの) 、`TIMESTAMP`、`NUMERIC`、`BIGNUMERIC` 型のカラムと定数との比較 (`=`、`!=`、`<`、`<=`、`>`、`>=`、`IN`、`NOT IN`、`IS NULL`、`IS NOT NULL`) 、およびそれらを `AND`、`OR`、`NOT` で組み合わせたものです。条件全体は引き続き ClickHouse 側でも評価されるため、送信されない条件があっても、読み取る行が増えるだけで結果には影響しません。クエリの行制限は `EXPLAIN actions = 1` で確認できます。
 
 ## bigquery_use_storage_read_api {#bigquery_use_storage_read_api}
 

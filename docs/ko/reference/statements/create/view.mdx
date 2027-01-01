@@ -431,6 +431,7 @@ SYSTEM REFRESH VIEW current_batch_v;
 * `refresh_retry_max_backoff_ms` - 갱신 시도 사이의 지연 시간이 지수적으로 증가할 때의 상한입니다. 기본값: 60000 ms(1분).
 * `all_replicas` - `APPEND`를 사용하는 [복제된 데이터베이스](/ko/reference/engines/database-engines/replicated)에서 모든 레플리카가 각각 독립적으로 갱신할지, 아니면 예약된 각 시각마다 하나의 레플리카만 갱신할지를 제어합니다. 이 설정은 뷰를 생성한 후에는 변경할 수 없습니다. 기본값: `false`.
 * `refresh_coordination_jitter_ms` - 레플리카 간에 갱신이 조정되는 경우, 각 레플리카는 예정된 갱신을 시작하기 전에 이 값 이내의 무작위 시간만큼 대기합니다. 따라서 `RANDOMIZE FOR`를 지정하지 않아도 갱신 시점이 레플리카마다 분산됩니다. 이 지연 시간은 `next_refresh_time`에 반영되지 않습니다. 0으로 설정하면 지연이 비활성화됩니다. 기본값: 1000 ms.
+* `allow_refresh` - 이 레플리카가 갱신을 시작할지 여부입니다. `false`이면 해당 레플리카는 새 갱신을 시작하지 않으며, 이미 실행 중인 갱신은 끝까지 완료되고 [`system.view_refreshes`](/ko/reference/system-tables/view_refreshes)에는 `RefreshNotAllowed` 상태가 표시됩니다. ClickHouse Cloud에서는 [`MODIFY SETTING ... ON LOCAL GROUP`](/ko/reference/statements/alter/setting#on-local-group)을 사용하여 특정 서비스 하나에 대해서만 이 값을 변경할 수 있으며, 예를 들어 웨어하우스(warehouse) 내 한 서비스에서만 뷰를 갱신하도록 할 때 활용할 수 있습니다. 기본값: `true`.
 
 ### 갱신 매개변수 변경 {#changing-refresh-parameters}
 

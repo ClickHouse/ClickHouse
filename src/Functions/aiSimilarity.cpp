@@ -94,7 +94,7 @@ public:
     void checkAccessOnBuild() const override
     {
         access_check.check(AccessType::aiSimilarity);
-        FunctionBaseAI::throwIfNotAllowed(context);
+        FunctionBaseAI::throwIfNotAllowed(context, name);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
@@ -115,6 +115,10 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
+    /// The dictionary of a `LowCardinality` argument also holds values of filtered, hidden and deleted rows.
+    /// Run only on the values that the rows use, the others must not be sent to the provider.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
@@ -128,7 +132,7 @@ public:
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
         /// Always Nullable. The score is NULL when an operand is NULL/empty, or its embedding could not be computed.
-        return makeNullable(std::make_shared<DataTypeFloat32>());
+        return makeNullable(make_intrusive<DataTypeFloat32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -146,10 +150,15 @@ public:
         /// Shared with the submitted requests so each one is self-contained and nothing dangles
         /// even if this call stops waiting for a future it handed out.
         std::shared_ptr<IAIProvider> provider = createAIProvider(
-            getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+            getContext(),
+            params.collection.provider,
+            params.collection.endpoint,
+            params.collection.api_key,
+            params.collection.api_version,
+            params.collection.headers);
         if (!provider->supportsEmbeddings())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "AI provider '{}' does not support embeddings", params.collection.provider);
+                "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);
 
         if (input_rows_count == 0)
             return result_type->createColumn();

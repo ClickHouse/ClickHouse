@@ -1,0 +1,12 @@
+same signed zero	0
+same signed zero	1
+bool	0
+bool	1
+nan	0
+nan	1
+key same signed zero	(0,-0)
+key same signed zero	(1,-0)
+key bool	(0,true)
+key bool	(1,true)
+key nan	(0,nan)
+key nan	(1,nan)

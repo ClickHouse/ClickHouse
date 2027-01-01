@@ -62,9 +62,9 @@
 #include <Functions/FunctionGenerateRandomStructure.h>
 
 #include <pcg_random.hpp>
-#include <Common/re2.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <base/arithmeticOverflow.h>
 
@@ -279,6 +279,15 @@ void fillRandomDecimals(char * __restrict data, size_t count, T range, pcg64 & r
     }
 }
 
+/// Random bits are practically never a short decimal like 0.29, which the rounding functions treat in a special way.
+template <typename T>
+void replaceSomeWithShortDecimals(PaddedPODArray<T> & values, pcg64 & rng)
+{
+    for (auto & value : values)
+        if (rng() % 4 == 0)
+            value = static_cast<T>(static_cast<Float64>(fuzzyRandomInteger<Int32>(rng)) / static_cast<Float64>(intExp10(static_cast<int>(rng() % 7))));
+}
+
 void appendFuzzyRandomString(ColumnString::Chars & out, size_t max_length, pcg64 & rng)
 {
     const size_t initial_size = out.size();
@@ -333,6 +342,17 @@ void appendFuzzyRandomString(ColumnString::Chars & out, size_t max_length, pcg64
             out.insert(out.end(), s.begin(), s.end());
             break;
         }
+        case 6: // URL
+        {
+            String s = rng() % 2 ? "http://" : "//";
+            for (size_t num_labels = rng() % 4; num_labels > 0; --num_labels)
+                s += rng() % 2 ? "www." : "a.";
+            s += "com";
+            if (rng() % 2)
+                s += ":80/path?query=value#fragment";
+            out.insert(out.end(), s.begin(), s.end());
+            break;
+        }
         default: break;
     }
 
@@ -358,7 +378,7 @@ void appendFuzzyRandomString(ColumnString::Chars & out, size_t max_length, pcg64
         if (size == 0)
             return;
         /// Pick from a few alphabets.
-        switch (rng() % 3)
+        switch (rng() % 4)
         {
             case 0: // arbitrary bytes
                 fillBufferWithRandomBytes(reinterpret_cast<char *>(out.data() + initial_size), size, rng);
@@ -395,6 +415,21 @@ void appendFuzzyRandomString(ColumnString::Chars & out, size_t max_length, pcg64
                 if (r % 4 == 0)
                     out[initial_size + (r >> 2) % size] = '.';
 
+                break;
+            }
+            case 3: // valid UTF-8, with letters that change the number of bytes or characters when the case changes
+            {
+                static constexpr std::array<std::string_view, 16> characters
+                    = {"a", "Z", " ", "0", ".", "\u00DF", "\u00E9", "\u0130", "\u0131", "\u0149", "\u03A3", "\u03C2", "\u0301", "\u1E9E", "\u4E2D", "\U00010400"};
+
+                for (size_t i = 0; i < size;)
+                {
+                    const auto character = characters[rng() % characters.size()];
+                    if (i + character.size() > size)
+                        continue;
+                    memcpy(out.data() + initial_size + i, character.data(), character.size());
+                    i += character.size();
+                }
                 break;
             }
             default: chassert(false);
@@ -525,13 +560,13 @@ bool drawChance(pcg64 & rng, double probability)
 const std::vector<std::pair<DataTypePtr, UInt32>> & scalarTypePool()
 {
     static const std::vector<std::pair<DataTypePtr, UInt32>> pool = {
-        {std::make_shared<DataTypeString>(), 35},
-        {std::make_shared<DataTypeInt64>(), 30},
-        {std::make_shared<DataTypeFloat64>(), 10},
+        {make_intrusive<DataTypeString>(), 35},
+        {make_intrusive<DataTypeInt64>(), 30},
+        {make_intrusive<DataTypeFloat64>(), 10},
         {DataTypeFactory::instance().get("Bool"), 10},
-        {std::make_shared<DataTypeDateTime>(), 5},
-        {std::make_shared<DataTypeDate>(), 5},
-        {std::make_shared<DataTypeUInt64>(), 5},
+        {make_intrusive<DataTypeDateTime>(), 5},
+        {make_intrusive<DataTypeDate>(), 5},
+        {make_intrusive<DataTypeUInt64>(), 5},
     };
     return pool;
 }
@@ -571,7 +606,7 @@ DataTypes pickScalarTypes(pcg64 & rng, size_t count, bool wrap_into_arrays)
         remaining_weight -= pool[*chosen].second;
         const auto & scalar = pool[*chosen].first;
         result.push_back(
-            wrap_into_arrays && drawChance(rng, ARRAY_PROBABILITY) ? std::make_shared<DataTypeArray>(makeNullable(scalar))
+            wrap_into_arrays && drawChance(rng, ARRAY_PROBABILITY) ? make_intrusive<DataTypeArray>(makeNullable(scalar))
                                                                    : scalar);
     }
     return result;
@@ -603,7 +638,7 @@ DynamicSchema makeDynamicSchema(DataTypes types, size_t max_dynamic_types)
 
     DataTypes variants(schema.types.begin(), schema.types.begin() + schema.num_dedicated);
     variants.push_back(ColumnDynamic::getSharedVariantDataType());
-    schema.variant_type = std::make_shared<DataTypeVariant>(variants);
+    schema.variant_type = make_intrusive<DataTypeVariant>(variants);
 
     /// `DataTypeVariant` sorts its variants by name, so never rely on the order the types were
     /// chosen in: resolve every one of them by name.
@@ -635,9 +670,9 @@ DynamicSchema buildDynamicSchema(UInt64 seed, size_t max_dynamic_types, bool arr
         /// A heterogeneous JSON array is inferred as `Array(Dynamic)` whose elements are strings
         /// mixed with one number type - the parser never produces a wider element set.
         types = {
-            std::make_shared<DataTypeString>(),
-            drawChance(schema_rng, 0.5) ? DataTypePtr(std::make_shared<DataTypeInt64>())
-                                        : DataTypePtr(std::make_shared<DataTypeFloat64>())};
+            make_intrusive<DataTypeString>(),
+            drawChance(schema_rng, 0.5) ? DataTypePtr(make_intrusive<DataTypeInt64>())
+                                        : DataTypePtr(make_intrusive<DataTypeFloat64>())};
     }
     else
     {
@@ -776,9 +811,6 @@ public:
         const DataTypeObject & object_type_, UInt64 seed, const GenerateRandomOptions & options_, size_t & remaining_paths_)
         : object_type(object_type_), options(options_), rng(seed), remaining_paths(remaining_paths_)
     {
-        /// The type has already validated them.
-        for (const auto & regexp : object_type.getPathRegexpsToSkip())
-            skip_regexps.push_back(std::make_unique<re2::RE2>(regexp));
     }
 
     JSONSchema generate()
@@ -858,14 +890,14 @@ private:
         if (drawChance(rng, ARRAY_PROBABILITY))
         {
             if (can_nest && drawChance(rng, ARRAY_OF_OBJECTS_SHARE))
-                return {std::make_shared<DataTypeArray>(object_type.getTypeOfNestedObjects())};
+                return {make_intrusive<DataTypeArray>(object_type.getTypeOfNestedObjects())};
 
             /// A heterogeneous array is inferred with the default `Dynamic` as its element type,
             /// whatever the limits of the object holding it are.
             if (drawChance(rng, MIXED_ARRAY_SHARE))
-                return {std::make_shared<DataTypeArray>(std::make_shared<DataTypeDynamic>())};
+                return {make_intrusive<DataTypeArray>(make_intrusive<DataTypeDynamic>())};
 
-            return {std::make_shared<DataTypeArray>(makeNullable(pickScalarTypes(rng, 1, /*wrap_into_arrays=*/false).front()))};
+            return {make_intrusive<DataTypeArray>(makeNullable(pickScalarTypes(rng, 1, /*wrap_into_arrays=*/false).front()))};
         }
 
         /// A key drifts whatever `max_dynamic_types` of the object is: a type its path column has no
@@ -911,26 +943,14 @@ private:
         return static_cast<UInt32>(std::min(base * factor, cap));
     }
 
-    /// Repeats `SerializationObject::shouldSkipPath`: a path that the serialization of the type would
-    /// drop must not be generated at all, otherwise its values would silently disappear on insertion.
+    /// A path that the type would drop must not be generated at all, otherwise its values would silently
+    /// disappear on insertion. Partial match of regexps drops a superset of full match.
     [[nodiscard]] bool shouldSkipPath(const String & path) const
     {
         if (object_type.getTypedPaths().contains(path))
             return true;
 
-        for (const auto & skip : object_type.getPathsToSkip())
-        {
-            if (path.starts_with(skip))
-                return true;
-        }
-
-        for (const auto & regexp : skip_regexps)
-        {
-            if (re2::RE2::FullMatch(path, *regexp))
-                return true;
-        }
-
-        return false;
+        return object_type.getPathsToSkip()->shouldSkip(path, /*partial_match_regexps=*/ true);
     }
 
     [[nodiscard]] bool hasTypedChildren(const String & path) const
@@ -948,7 +968,6 @@ private:
     const GenerateRandomOptions & options;
     pcg64 rng;
     size_t & remaining_paths;  /// The budget of the whole column, shared with its nested schemas.
-    std::vector<std::unique_ptr<re2::RE2>> skip_regexps;
     std::vector<JSONSchema::Leaf> leaves;
 };
 
@@ -1567,6 +1586,8 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             auto column = ColumnFloat32::create();
             column->getData().resize(limit);
             fillBufferWithRandomNumbers<UInt32>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
+            if (fuzzy)
+                replaceSomeWithShortDecimals(column->getData(), rng);
             return column;
         }
         case TypeIndex::Float64:
@@ -1574,6 +1595,8 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             auto column = ColumnFloat64::create();
             column->getData().resize(limit);
             fillBufferWithRandomNumbers<UInt64>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
+            if (fuzzy)
+                replaceSomeWithShortDecimals(column->getData(), rng);
             return column;
         }
 
@@ -1985,8 +2008,8 @@ StorageGenerateRandom::StorageGenerateRandom(
 VirtualColumnsDescription StorageGenerateRandom::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -2038,6 +2061,7 @@ void registerStorageGenerateRandom(StorageFactory & factory)
     {
         .supports_settings = true,
         .has_builtin_setting_fn = GenerateRandomSettings::hasBuiltin,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(

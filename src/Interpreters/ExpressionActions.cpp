@@ -1,12 +1,12 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/Context.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
@@ -25,6 +25,7 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/ColumnSize.h>
 
@@ -184,7 +185,8 @@ namespace
     struct LazyExecutionInfo
     {
         bool can_be_lazy_executed{};
-        /// For each node we need to know all it's ancestors that are short-circuit functions.
+        /// For each node we need to know its ancestors that are short-circuit functions, except the ones that reach it
+        /// only through a lazily executed argument of another short-circuit function.
         /// Also we need to know which arguments of this short-circuit functions are ancestors for the node
         /// (we will store the set of indexes of arguments), because for some short-circuit function we shouldn't
         /// enable lazy execution for nodes that are common descendants of different function arguments.
@@ -210,7 +212,9 @@ static void setLazyExecutionInfo(
     const ActionsDAGReverseInfo::NodeInfo & node_info = reverse_info.nodes_info[reverse_info.reverse_index.at(node)];
 
     /// If node is used in result or it doesn't have parents, we can't enable lazy execution.
-    if (node_info.used_in_result || node_info.parents.empty() || (node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ALIAS))
+    /// arrayJoin is never lazy: a mask cannot go through a change of the number of rows
+    if (node_info.used_in_result || node_info.parents.empty() || node->isArrayJoin()
+        || (node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ALIAS))
     {
         lazy_execution_info.can_be_lazy_executed = false;
         return;
@@ -220,6 +224,7 @@ static void setLazyExecutionInfo(
     for (const auto & parent : node_info.parents)
     {
         setLazyExecutionInfo(parent, reverse_info, short_circuit_nodes, lazy_execution_infos);
+        bool is_executed_on_all_rows_of_parent = true;
         /// Update current node info according to parent info.
         if (short_circuit_nodes.contains(parent))
         {
@@ -232,10 +237,13 @@ static void setLazyExecutionInfo(
                     indexes.insert(i);
             }
 
+            /// Only the arguments with disabled lazy execution are executed on all rows of the function.
+            is_executed_on_all_rows_of_parent = false;
             for (auto idx : short_circuit_nodes.at(parent).arguments_with_disabled_lazy_execution)
             {
                 if (idx < parent->children.size() && node == parent->children[idx])
                 {
+                    is_executed_on_all_rows_of_parent = true;
                     /// We shouldn't add this index in node info in this case.
                     indexes.erase(idx);
                     /// Disable lazy execution for current node only if it's disabled for short-circuit node,
@@ -250,6 +258,10 @@ static void setLazyExecutionInfo(
         else
             /// If lazy execution is disabled for one of parents, we should disable it for current node.
             lazy_execution_info.can_be_lazy_executed &= lazy_execution_infos[parent].can_be_lazy_executed;
+
+        /// Example: if(cond1, expr, if(cond2, expr, 0)), expr is not a common descendant of the outer if arguments.
+        if (!is_executed_on_all_rows_of_parent)
+            continue;
 
         /// Update info about short-circuit ancestors according to parent info.
         for (const auto & [short_circuit_node, indexes] : lazy_execution_infos[parent].short_circuit_ancestors_info)
@@ -360,7 +372,8 @@ static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node, std:
             res = isCheapForShortCircuitEvaluation(node->children.front(), cache);
             break;
         case ActionsDAG::ActionType::FUNCTION:
-            res = !node->function_base->isSuitableForShortCircuitArgumentsExecution(getDataTypesWithConstInfoFromNodes(node->children))
+            res = !node->isArrayJoin()
+                && !node->function_base->isSuitableForShortCircuitArgumentsExecution(getDataTypesWithConstInfoFromNodes(node->children))
                 && std::ranges::all_of(node->children, [&](const auto * child) { return isCheapForShortCircuitEvaluation(child, cache); });
             break;
         default:
@@ -380,7 +393,7 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * node, std::unord
         return it->second;
 
     bool res = false;
-    if (node->type == ActionsDAG::ActionType::FUNCTION
+    if (node->type == ActionsDAG::ActionType::FUNCTION && !node->isArrayJoin()
         && (node->function_base->isStateful()
             || node->function_base->hasObservableSideEffects()
             || !node->function_base->isDeterministicInScopeOfQuery()))
@@ -399,6 +412,49 @@ static size_t countConsumers(const ActionsDAG::Node * node, const ActionsDAGReve
     for (const auto * parent : reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents)
         res += parent->type == ActionsDAG::ActionType::ALIAS ? countConsumers(parent, reverse_info) : 1;
     return res;
+}
+
+static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return lazy_executed_nodes.contains(node);
+}
+
+static bool hasLazilyExecutedNodesUsedOutside(
+    const ActionsDAG::Node * argument,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
+    const ActionsDAGReverseInfo & reverse_info)
+{
+    auto get_parents = [&](const ActionsDAG::Node * node) -> const auto &
+    {
+        return reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents;
+    };
+
+    if (!isLazilyExecuted(argument, lazy_executed_nodes))
+        return false;
+    if (get_parents(argument).size() != 1)
+        return true;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> part;
+    part.insert(argument);
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    nodes.push(argument);
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+        for (const auto * child : node->children)
+            if (isLazilyExecuted(child, lazy_executed_nodes) && part.insert(child).second)
+                nodes.push(child);
+    }
+
+    for (const auto * node : part)
+        if (node != argument)
+            for (const auto * parent : get_parents(node))
+                if (!part.contains(parent))
+                    return true;
+    return false;
 }
 
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCircuitFunctions(
@@ -466,24 +522,47 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
 
     auto reverse_info = getActionsDAGReverseInfo(nodes, actions_dag.getOutputs());
 
-    /// For each node we fill LazyExecutionInfo.
-    std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
-    for (const auto & node : nodes)
-        setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
-
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
-    for (const auto & [node, settings] : short_circuit_nodes)
+    auto find_lazy_executed_nodes = [&]
     {
-        /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
-        /// Recursively find nodes that should be lazy executed.
-        findLazyExecutedNodes(
-            node->children,
-            lazy_execution_infos,
-            settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
-            lazy_executed_nodes,
-            not_lazy_executed_nodes);
+        /// For each node we fill LazyExecutionInfo.
+        std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
+        for (const auto & node : nodes)
+            setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
+        for (const auto & [node, settings] : short_circuit_nodes)
+        {
+            /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
+            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
+            /// Recursively find nodes that should be lazy executed.
+            findLazyExecutedNodes(
+                node->children,
+                lazy_execution_infos,
+                settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
+                lazy_executed_nodes,
+                not_lazy_executed_nodes);
+        }
+        return lazy_executed_nodes;
+    };
+
+    auto lazy_executed_nodes = find_lazy_executed_nodes();
+
+    /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
+    /// is executed first again. This only shrinks the lazy set.
+    /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
+    bool order_restored = false;
+    for (const auto & [node, _] : short_circuit_eager_arguments)
+    {
+        if (hasLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info))
+        {
+            short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
+            order_restored = true;
+        }
     }
+
+    if (order_restored)
+        lazy_executed_nodes = find_lazy_executed_nodes();
+
     return lazy_executed_nodes;
 }
 
@@ -511,7 +590,7 @@ static bool canBeExecutedOnMoreRows(
             break;
         case ActionsDAG::ActionType::FUNCTION:
             if (!lazy_executed_nodes.contains(node))
-                res = true;
+                res = !node->isArrayJoin();
             else
                 res = !node->function_base->isStateful()
                     && !node->function_base->hasObservableSideEffects()
@@ -558,6 +637,35 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> findReorderableS
             if (lazy_executed_nodes.contains(child) && canBeExecutedOnMoreRows(child, lazy_executed_nodes, cache))
                 res.insert(child);
         }
+    }
+
+    return res;
+}
+
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+    const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings)
+{
+    std::unordered_map<const ActionsDAG::Node *, size_t> short_circuit_eager_arguments;
+    auto lazy_executed_nodes = processShortCircuitFunctions(
+        actions_dag,
+        settings.short_circuit_function_evaluation,
+        settings.short_circuit_function_evaluation_reorder_arguments,
+        short_circuit_eager_arguments);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> res;
+    if (lazy_executed_nodes.empty())
+        return res;
+
+    std::unordered_map<const ActionsDAG::Node *, bool> cache;
+    for (const auto & node : actions_dag.getNodes())
+    {
+        /// The column of a lazily executed function is passed through aliases as is.
+        const auto * function = &node;
+        while (function->type == ActionsDAG::ActionType::ALIAS)
+            function = function->children.front();
+
+        if (lazy_executed_nodes.contains(function) && !canBeExecutedOnMoreRows(function, lazy_executed_nodes, cache))
+            res.insert(&node);
     }
 
     return res;
@@ -727,13 +835,22 @@ std::string ExpressionActions::Action::toString() const
 {
     WriteBufferFromOwnString out;
 
-    auto display_preview = [&](auto && name)
+    auto display_preview = [&](std::string_view name)
     {
         static constexpr size_t max_length_to_display = 100;
         if (name.size() <= max_length_to_display)
+        {
             out << name;
+            return;
+        }
+        /// Masked before it is cut: the masking of the whole message does not find a cut secret.
+        String masked(name);
+        maskMessageText(masked);
+        std::string_view shown = masked;
+        if (shown.size() <= max_length_to_display)
+            out << shown;
         else
-            out << std::string_view(name).substr(0, max_length_to_display) << "...";
+            out << shown.substr(0, max_length_to_display) << "...";
         /// Note: it will cut UTF-8 strings incorrectly, but it's acceptable here.
     };
 
@@ -1206,6 +1323,37 @@ VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(const Blo
     return inputs_pos;
 }
 
+VectorWithMemoryTracking<ssize_t> ExpressionActions::getInputPositions(
+    const Block & header, const ActionsDAG::InputPositions & bound_positions) const
+{
+    /// `required_columns` are the inputs of the DAG, in their order.
+    if (bound_positions.size() != required_columns.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "There are {} positions for the {} inputs of the expression", bound_positions.size(), required_columns.size());
+
+    /// The execution moves a column to the input that reads it, so two inputs cannot read one column.
+    VectorWithMemoryTracking<bool> is_read(header.columns(), false);
+    VectorWithMemoryTracking<ssize_t> inputs_pos;
+    inputs_pos.reserve(bound_positions.size());
+    auto required_column = required_columns.begin();
+    for (const auto & position : bound_positions)
+    {
+        if (position)
+        {
+            if (*position >= header.columns() || is_read[*position])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Input {} of the expression cannot read position {} of the header [{}]",
+                    required_column->name, *position, header.dumpNames());
+            is_read[*position] = true;
+        }
+
+        inputs_pos.push_back(position ? static_cast<ssize_t>(*position) : -1);
+        ++required_column;
+    }
+
+    return inputs_pos;
+}
+
 Columns ExpressionActions::executeOnColumns(
     Columns columns,
     const Block & header,
@@ -1304,7 +1452,7 @@ void ExpressionActions::execute(
     execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
-        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), make_intrusive<DataTypeUInt8>(), "_dummy"});
 }
 
 Names ExpressionActions::getRequiredColumns() const
@@ -1469,7 +1617,7 @@ JSONBuilder::ItemPtr ExpressionActions::toTree() const
 }
 
 
-void ExpressionActionsChain::addStep(NameSet non_constant_inputs)
+void ExpressionActionsChain::addStep(const NameSet & non_constant_inputs)
 {
     if (steps.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot add action to empty ExpressionActionsChain");
@@ -1585,56 +1733,6 @@ void ExpressionActionsChainSteps::ArrayJoinStep::finalize(const NameSet & requir
     {
         if (array_join_columns.contains(column.name) || required_output_.contains(column.name))
             new_required_columns.emplace_back(column);
-    }
-
-    std::swap(required_columns, new_required_columns);
-    std::swap(result_columns, new_result_columns);
-}
-
-ExpressionActionsChainSteps::JoinStep::JoinStep(
-    std::shared_ptr<TableJoin> analyzed_join_,
-    JoinPtr join_,
-    const ColumnsWithTypeAndName & required_columns_)
-    : Step({})
-    , analyzed_join(std::move(analyzed_join_))
-    , join(std::move(join_))
-{
-    for (const auto & column : required_columns_)
-        required_columns.emplace_back(column.name, column.type);
-
-    result_columns = required_columns_;
-    analyzed_join->addJoinedColumnsAndCorrectTypes(result_columns, true);
-}
-
-void ExpressionActionsChainSteps::JoinStep::finalize(const NameSet & required_output_)
-{
-    /// We need to update required and result columns by removing unused ones.
-    NamesAndTypesList new_required_columns;
-    ColumnsWithTypeAndName new_result_columns;
-
-    /// That's an input columns we need.
-    NameSet required_names = required_output_;
-    for (const auto & name : analyzed_join->getAllNames(JoinTableSide::Left))
-        required_names.emplace(name);
-
-    for (const auto & onexpr : analyzed_join->getClauses())
-        if (const auto & cond_name = onexpr.condColumnNames().first; !cond_name.empty())
-            required_names.emplace(cond_name);
-
-    for (const auto & column : required_columns)
-    {
-        if (required_names.contains(column.name))
-            new_required_columns.emplace_back(column);
-    }
-
-    /// Result will also contain joined columns.
-    for (const auto & column : analyzed_join->columnsAddedByJoin())
-        required_names.emplace(column.name);
-
-    for (const auto & column : result_columns)
-    {
-        if (required_names.contains(column.name))
-            new_result_columns.emplace_back(column);
     }
 
     std::swap(required_columns, new_required_columns);

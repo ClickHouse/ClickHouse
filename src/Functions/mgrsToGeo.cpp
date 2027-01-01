@@ -44,8 +44,8 @@ public:
             {"mgrs", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isStringOrFixedString), nullptr, "String or FixedString"}};
         validateFunctionArguments(*this, arguments, args);
 
-        return std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()},
+        return make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()},
             Strings{"longitude", "latitude"});
     }
 

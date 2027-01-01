@@ -95,11 +95,11 @@ struct NodeBase
         buf.write(data(), size);
 
         if (full_timestamp)
-            writeBinary(event_time, buf);
+            writeBinaryLittleEndian(event_time, buf);
         else
-            writeBinary(static_cast<UInt32>(event_time), buf);
+            writeBinaryLittleEndian(static_cast<UInt32>(event_time), buf);
         UInt64 ulong_bitset = events_bitset.to_ulong();
-        writeBinary(ulong_bitset, buf);
+        writeBinaryLittleEndian(ulong_bitset, buf);
         writeBinary(can_be_base, buf);
     }
 
@@ -116,16 +116,16 @@ struct NodeBase
 
         if (full_timestamp)
         {
-            readBinary(node->event_time, buf);
+            readBinaryLittleEndian(node->event_time, buf);
         }
         else
         {
             UInt32 event_time = 0;
-            readBinary(event_time, buf);
+            readBinaryLittleEndian(event_time, buf);
             node->event_time = event_time;
         }
         UInt64 ulong_bitset = 0;
-        readBinary(ulong_bitset, buf);
+        readBinaryLittleEndian(ulong_bitset, buf);
         node->events_bitset = ulong_bitset;
         readBinary(node->can_be_base, buf);
 
@@ -157,7 +157,7 @@ struct NodeString : public NodeBase<NodeString<MaxEventsSize>, MaxEventsSize>
 
     bool compare(const Node * rhs) const
     {
-        auto cmp = strncmp(this->data(), rhs->data(), std::min(this->size, rhs->size));
+        auto cmp = memcmp(this->data(), rhs->data(), std::min(this->size, rhs->size));
         return (cmp == 0) ? this->size < rhs->size : cmp < 0;
     }
 };
@@ -261,7 +261,7 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         if constexpr (versioned)
-            return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
+            return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), this->argument_types, this->parameters, 1);
         else
             return IAggregateFunction::getStateType();
     }
@@ -595,7 +595,7 @@ public:
 
 template <typename T>
 inline AggregateFunctionPtr createAggregateFunctionSequenceNodeImpl(
-    const DataTypePtr data_type, const DataTypes & argument_types, const Array & parameters, SequenceDirection direction, SequenceBase base)
+    const DataTypePtr & data_type, const DataTypes & argument_types, const Array & parameters, SequenceDirection direction, SequenceBase base)
 {
     return std::make_shared<SequenceNextNodeImpl<T, NodeString<max_events_size>>>(
         data_type, argument_types, parameters, base, direction, min_required_args);
@@ -656,14 +656,14 @@ createAggregateFunctionSequenceNode(const std::string & name, const DataTypes & 
             "Aggregate function '{}' requires at most {} (timestamp, value_column, ...{} events) arguments.",
                 name, max_events_size + min_required_args, max_events_size);
 
-    if (const auto * cond_arg = argument_types[2].get(); cond_arg && !isUInt8(cond_arg))
+    if (const auto * cond_arg = argument_types[2].get(); cond_arg && !isUInt8(*cond_arg))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of third argument of aggregate function {}, "
                         "must be UInt8", cond_arg->getName(), name);
 
     for (const auto i : collections::range(min_required_args, argument_types.size()))
     {
         const auto * cond_arg = argument_types[i].get();
-        if (!isUInt8(cond_arg))
+        if (!isUInt8(*cond_arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Illegal type '{}' of {} argument of aggregate function '{}', must be UInt8", cond_arg->getName(), i + 1, name);
     }

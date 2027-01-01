@@ -122,6 +122,7 @@ struct FormatSettings : FormatSettingsEnums
     bool with_names_use_header = false;
     bool with_types_use_header = false;
     bool write_statistics = true;
+    bool write_utf8_bom = false;
     bool into_outfile_create_parent_directories = false;
     bool import_nested_json = false;
     bool null_as_default = true;
@@ -133,18 +134,11 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
-    /// The data that is written to the terminal is not trusted: what is selected was not chosen
-    /// by the user who looks at the terminal. The client sets it for the queries that its AI agent
-    /// runs without asking the user: the model chooses them, and the data that it reads can
-    /// prompt-inject it. A format that is marked with
-    /// `FormatFactory::markOutputFormatSanitizesDataForTerminal` then writes no byte of a value or
-    /// of a name that a terminal could take for a control (`ESC`, the other C0 controls except the
-    /// line feed and the tab, DEL, the C1 controls, the bytes that are not UTF-8) but its visible
-    /// replacement, and keeps the escape sequences of its own, such as the colors. The other
-    /// formats do not look at it: their output has to be sanitized as a whole.
-    bool sanitize_data_for_terminal = false;
     bool try_infer_variant = false;
+    bool detect_utf_bom = true;
+    bool utf_replace_invalid_sequences = true;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
     /// settings built by hand, which then keep the zone of the parsed type.
@@ -205,6 +199,12 @@ struct FormatSettings : FormatSettingsEnums
 
     [[nodiscard]] bool throwOnDateTimeOverflow() const { return date_time_overflow_behavior == DateTimeOverflowBehavior::Throw; }
 
+    /// Sets the settings that change the text a value is written as (`bool_true_representation`, `float_precision`,
+    /// `date_time_output_format`, the `json` settings an object is written with and a few more) to the values of `FormatSettings{}`.
+    void useDefaultValueOutputSettings();
+    /// Whether these settings have the values of `FormatSettings{}`.
+    [[nodiscard]] bool hasDefaultValueOutputSettings() const;
+
     bool input_format_ipv4_default_on_conversion_error = false;
     bool input_format_ipv6_default_on_conversion_error = false;
     bool check_conversion_from_numbers_to_enum = true;
@@ -245,6 +245,8 @@ struct FormatSettings : FormatSettingsEnums
         bool read_json_as_string = false;
         bool write_json_as_string = false;
         bool read_bool_field_as_int = false;
+        /// Map a Bool byte other than 0 and 1 to 1 in the row-wise decode. Set by RowBinary input only.
+        bool read_nonzero_bool_as_true = false;
         UInt64 max_object_size = 100000;
         /// Max number of type nodes when decoding binary types. 0 == unlimited. The guard applies only to
         /// untrusted input: FormatFactory populates this from input_format_binary_max_type_complexity for real
@@ -323,6 +325,10 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
+    bool * time_overflow_saturated = nullptr;
+    /// If true, a Variant tries its variants in the fallback order of SerializationVariant.
+    bool variant_text_fallback_order = false;
 
     using CSV = CSVFormatSettings;
     CSV csv{};
@@ -387,6 +393,7 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         size_t local_read_min_bytes_for_seek = 8192;
+        bool adaptive_remote_min_bytes_for_seek = true;
         size_t filesystem_cache_min_bytes_for_seek = 8192;
         size_t filesystem_cache_min_column_chunk_bytes_for_page_read = 4ul << 20;
         size_t memory_low_watermark = 2ul << 20;
@@ -423,6 +430,11 @@ struct FormatSettings : FormatSettingsEnums
         bool write_file_logical_type = false;
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
+
+    struct MCAP
+    {
+        bool allow_truncated_file = false;
+    } mcap{};
 
     struct PCAP
     {
@@ -558,6 +570,9 @@ struct FormatSettings : FormatSettingsEnums
         bool accurate_types_of_literals = true;
         bool allow_data_after_semicolon = false;
         bool escape_quote_with_quote = false;
+        /// Not a setting: `StorageMySQL` sets it for the values it sends to MySQL. Strings are written as
+        /// MySQL string literals (`writeQuotedStringMySQL`), whatever `escape_quote_with_quote` is.
+        bool mysql_string_literals = false;
     } values{};
 
     struct
@@ -585,6 +600,7 @@ struct FormatSettings : FormatSettingsEnums
         size_t max_block_size = DEFAULT_BLOCK_SIZE;
         bool output_string_as_string = true;
         VortexCompression output_compression = VortexCompression::DEFAULT;
+        bool parallel_encoding = true;
         /// The presets of single columns, which replace `output_compression` for them. The output format
         /// parses their names, because `getFormatSettings` runs for every query and must not throw on them.
         VectorWithMemoryTracking<std::pair<String, String>> output_compression_by_column;
@@ -619,6 +635,25 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 time_divisor_seconds = 60;
         bool streaming_animation = false;
     } image{};
+
+    struct
+    {
+        ChartType type = ChartType::Auto;
+        ChartOutput output = ChartOutput::Auto;
+        String x;
+        String y;
+        String series;
+        String value;
+        String title;
+        /// In characters and lines, for the text.
+        UInt64 text_width = 0;
+        UInt64 text_height = 0;
+        /// In pixels, for the image.
+        UInt64 image_width = 0;
+        UInt64 image_height = 0;
+        UInt64 grid_size = 0;
+        UInt64 max_rows = 1000000;
+    } chart{};
 
     struct
     {
@@ -659,6 +694,7 @@ struct FormatSettings : FormatSettingsEnums
         bool decode_types_in_binary_format = false;
         bool write_json_as_string = false;
         bool use_flattened_dynamic_and_json_serialization = false;
+        bool write_header_for_empty_result = true;
     } native{};
 
     struct

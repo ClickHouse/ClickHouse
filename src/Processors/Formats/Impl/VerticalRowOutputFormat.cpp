@@ -41,15 +41,10 @@ VerticalRowOutputFormat::VerticalRowOutputFormat(
         /// A column name can also contain control characters (e.g. `SELECT 1 AS `a<CR>b``), so it gets
         /// the same treatment as the values: the replacement happens before truncation, because a
         /// Control Picture takes one visible position while the raw control character takes none.
-        /// The data that is not trusted to be written to the terminal as it is has them replaced whatever
-        /// the setting is, see `FormatSettings::sanitize_data_for_terminal`.
         String name = sample.getByPosition(i).name;
-        if (format_settings.pretty.display_control_characters || format_settings.sanitize_data_for_terminal)
+        if (format_settings.pretty.display_control_characters)
             name = replaceControlCharactersWithPictures(
-                std::move(name),
-                /*highlight_trailing_whitespace=*/ false,
-                /*replace_line_feeds=*/ true,
-                format_settings.sanitize_data_for_terminal);
+                std::move(name), /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ true);
 
         auto [name_cut, width] = truncateName(name,
           format_settings.pretty.max_column_name_width_cut_to,
@@ -90,42 +85,13 @@ void VerticalRowOutputFormat::writeField(const IColumn & column, const ISerializ
 
 void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerialization & serialization, const size_t row_num) const
 {
-    if (format_settings.sanitize_data_for_terminal)
-    {
-        /// The data is not trusted to be written to the terminal as it is: the value is materialized,
-        /// to have every byte that a terminal could take for a control replaced, a value of JSON as
-        /// well (its strings have the C0 controls escaped, but not the C1 controls, and not the
-        /// bytes that are not UTF-8). It gets the highlighting that it gets below: none for JSON.
-        const bool is_json_value = is_json[field_number];
-
-        String serialized_value;
-        {
-            WriteBufferFromString buf(serialized_value);
-            if (is_json_value)
-                serialization.serializeTextJSONPretty(column, row_num, buf, format_settings, /*indent=*/ 0);
-            else
-                serialization.serializeText(column, row_num, buf, format_settings);
-        }
-
-        const bool highlight = color && !is_json_value;
-        serialized_value = replaceControlCharactersWithPictures(
-            std::move(serialized_value),
-            /*highlight_trailing_whitespace=*/ highlight && format_settings.pretty.highlight_trailing_spaces,
-            /*replace_line_feeds=*/ false,
-            /*sanitize_for_terminal=*/ true);
-
-        if (highlight && format_settings.pretty.highlight_digit_groups && is_number[field_number])
-            serialized_value = highlightDigitGroups(serialized_value);
-
-        out.write(serialized_value.data(), serialized_value.size());
-    }
-    else if (is_json[field_number])
+    if (is_json[field_number])
     {
         constexpr size_t indent = 0;
         if (format_settings.pretty.display_control_characters)
         {
             /// JSON escapes the C0 controls, but not the C1 controls and the bytes that are not UTF-8.
-            WriteBufferSanitizingTerminalOutput buf(out, /*keep_sgr=*/ true, /*flush_out=*/ false);
+            WriteBufferSanitizingTerminalOutput buf(out);
             serialization.serializeTextJSONPretty(column, row_num, buf, format_settings, indent);
             buf.finalize();
         }
@@ -152,8 +118,7 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
             serialized_value = replaceControlCharactersWithPictures(
                 std::move(serialized_value),
                 /*highlight_trailing_whitespace=*/ format_settings.pretty.highlight_trailing_spaces,
-                /*replace_line_feeds=*/ false,
-                /*sanitize_for_terminal=*/ false);
+                /*replace_line_feeds=*/ false);
 
         /// Highlight groups of thousands.
         if (format_settings.pretty.highlight_digit_groups && is_number[field_number])
@@ -169,7 +134,7 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
     {
         /// Make non-printable control characters visible instead of being silently swallowed.
         /// Stream through a decorator so large values are not fully buffered in memory.
-        WriteBufferSanitizingTerminalOutput buf(out, /*keep_sgr=*/ true, /*flush_out=*/ false);
+        WriteBufferSanitizingTerminalOutput buf(out);
         serialization.serializeText(column, row_num, buf, format_settings);
         buf.finalize();
     }
@@ -284,9 +249,6 @@ void registerOutputFormatVertical(FormatFactory & factory)
     });
 
     factory.markOutputFormatSupportsParallelFormatting("Vertical");
-
-    /// The values and the names of the columns go through `replaceControlCharactersWithPictures`.
-    factory.markOutputFormatSanitizesDataForTerminal("Vertical");
 
     /// Each field is labelled with its column name, written verbatim, so a name that is not valid UTF-8
     /// makes the output not valid UTF-8 either. The values are written through the plain

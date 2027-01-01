@@ -41,7 +41,6 @@
 #include <map>
 #include <memory>
 #include <new>
-#include <numeric>
 #include <set>
 #include <thread>
 #include <utility>
@@ -2619,7 +2618,8 @@ TEST(KafkaClientGroupConsumer, AnAssignmentThatDoesNotFitIntoTheMemoryLimitIsNot
     /// as much in memory, where every partition has its state.
     constexpr Int32 many = 200'000;
     VectorWithMemoryTracking<Int32> all(many);
-    std::iota(all.begin(), all.end(), 0);
+    for (size_t i = 0; i < all.size(); ++i)
+        all[i] = static_cast<Int32>(i);
     rig.expectJoin(1, {{"t", all}});
 
     /// The one who polls has a limit of the memory that the answers fit into, and the partitions do not: the

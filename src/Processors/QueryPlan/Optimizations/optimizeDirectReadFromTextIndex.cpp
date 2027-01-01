@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -51,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <base/defines.h>
 
 namespace DB::ErrorCodes
@@ -64,7 +66,7 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-using NodesReplacementMap = absl::flat_hash_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+using NodesReplacementMap = AbslFlatHashMap<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 struct TextIndexReadInfo
 {
@@ -76,35 +78,33 @@ struct TextIndexReadInfo
     bool is_fully_materialized = false;
 };
 
-using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
+using TextIndexReadInfos = AbslFlatHashMap<String, TextIndexReadInfo>;
 
-const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, const NodesReplacementMap & replacements)
+/// A rebuilt node keeps its name, because the steps above look it up by name.
+const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, NodesReplacementMap & replacements)
 {
     if (auto it = replacements.find(node); it != replacements.end())
-    {
         return it->second;
-    }
-    else if (node->type == ActionsDAG::ActionType::ALIAS)
-    {
-        const auto * old_child = node->children[0];
-        const auto * new_child = replaceNodes(dag, old_child, replacements);
 
-        if (old_child != new_child)
-            return &dag.addAlias(*new_child, node->result_name);
+    const ActionsDAG::Node * result = node;
+    if (node->type == ActionsDAG::ActionType::ALIAS)
+    {
+        const auto * new_child = replaceNodes(dag, node->children[0], replacements);
+        if (new_child != node->children[0])
+            result = &dag.addAlias(*new_child, node->result_name);
     }
     else if (node->type == ActionsDAG::ActionType::FUNCTION)
     {
-        auto old_children = node->children;
         ActionsDAG::NodeRawConstPtrs new_children;
-
-        for (const auto & child : old_children)
+        for (const auto * child : node->children)
             new_children.push_back(replaceNodes(dag, child, replacements));
 
-        if (new_children != old_children)
-            return &dag.addFunction(node->function_base, new_children, "");
+        if (new_children != node->children)
+            result = &dag.addFunction(node->function_base, std::move(new_children), node->result_name);
     }
 
-    return node;
+    replacements.emplace(node, result);
+    return result;
 }
 
 /// Returns the inputs that the outputs depend on. Expects the unused actions to be removed.
@@ -134,7 +134,8 @@ String optimizationInfoToString(const IndexReadTasks & index_read_tasks, const N
     {
         for (const auto & added_virtual_column : index_read_task.columns)
         {
-            if (++idx > 1)
+            ++idx;
+            if (idx > 1)
                 result += ", ";
             result += added_virtual_column.name;
         }
@@ -264,16 +265,15 @@ void collectTextIndexReadInfos(
 
 /// Adds an inject-only condition (from the index definition, null predicate) for every text index not already
 /// collected as a direct-read entry, so the rewrite covers all text indexes even without skip-index analysis.
-void collectTextIndexInjectInfos(const ReadFromMergeTree * read_from_merge_tree_step, TextIndexReadInfos & text_index_infos)
+void collectTextIndexInjectInfos(
+    const StorageMetadataPtr & metadata_snapshot,
+    const MergeTreeSettings & merge_tree_settings,
+    const ContextPtr & context,
+    TextIndexReadInfos & text_index_infos)
 {
-    auto metadata_snapshot = read_from_merge_tree_step->getStorageMetadata();
     const auto & all_indexes = metadata_snapshot->getSecondaryIndices();
     if (all_indexes.empty())
         return;
-
-    const auto & data = read_from_merge_tree_step->getMergeTreeData();
-    auto context = read_from_merge_tree_step->getContext();
-    const auto & merge_tree_settings = *data.getSettings();
 
     for (const auto & index_description : all_indexes)
     {
@@ -296,6 +296,11 @@ void collectTextIndexInjectInfos(const ReadFromMergeTree * read_from_merge_tree_
             .index_helper = std::move(index_helper),
         };
     }
+}
+
+void collectTextIndexInjectInfos(const SourceStepWithFilter & read_step, const MergeTreeData & data, TextIndexReadInfos & text_index_infos)
+{
+    collectTextIndexInjectInfos(read_step.getStorageSnapshot()->metadata, *data.getSettings(), read_step.getContext(), text_index_infos);
 }
 
 ASTPtr convertSetColumnToAST(const IColumn & column)
@@ -586,6 +591,11 @@ public:
         return result;
     }
 
+    static bool needTransformFunction(const String & function_name)
+    {
+        return MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
+    }
+
 private:
     /// A text index selected to process a text-search function.
     struct SelectedCondition
@@ -604,28 +614,6 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
-
-    /// has/hasAll/hasAny operate on array elements directly, bypassing the tokenizer, preprocessor, and postprocessor.
-    static bool needApplyTokenizer(const String & function_name)
-    {
-        return function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
-    }
-
-    /// Returns true for functions that require applying the preprocessor to the haystack.
-    /// has/hasAll/hasAny bypass both transforms.
-    static bool needApplyPreprocessor(const String & function_name)
-    {
-        return function_name == "hasToken"
-            || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
-    }
-
-    /// Returns true for functions that require applying the postprocessor to the haystack and needle.
-    static bool needApplyPostprocessor(const String & function_name)
-    {
-        return function_name == "hasToken"
-            || function_name == "hasAllTokens" || function_name == "hasAnyTokens"
-            || function_name == "hasPhrase";
-    }
 
     VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
     {
@@ -682,7 +670,7 @@ private:
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
             {
                 if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
-                    condition.virtual_column = {*virtual_column_name, std::make_shared<DataTypeUInt8>(), search_query, nullptr};
+                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
             }
 
             selected_conditions.push_back(std::move(condition));
@@ -703,7 +691,7 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function = needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
+        bool need_transform_function = needTransformFunction(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
@@ -722,6 +710,19 @@ private:
             node = replaceFunctionsToVirtualColumns(*node, std::move(selected_conditions), context);
 
         return node;
+    }
+
+    /// Binds the transform's inputs to `haystack` itself: the DAG may hold several nodes with its name.
+    const ActionsDAG::Node * mergeTransform(ActionsDAG transform, const ActionsDAG::Node * haystack)
+    {
+        ActionsDAG::NodeMapping inputs_map;
+        for (const auto * input : transform.getInputs())
+            inputs_map.emplace(input, haystack);
+
+        ActionsDAG::NodeRawConstPtrs merged_outputs;
+        actions_dag.mergeNodes(std::move(transform), &merged_outputs, &inputs_map);
+        chassert(merged_outputs.size() == 1);
+        return merged_outputs.front();
     }
 
     /// Applies preprocessor, tokenizer and postprocessor for text-search functions.
@@ -755,9 +756,9 @@ private:
         auto function_name = function_node.function_base->getName();
 
         /// All three transforms follow the index definition, so they apply to every occurrence of the function.
-        const bool apply_preprocessor = needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
-        const bool apply_tokenizer = needApplyTokenizer(function_name) && tokenizer;
-        const bool apply_postprocessor = needApplyPostprocessor(function_name) && has_postprocessor;
+        const bool apply_preprocessor = MergeTreeIndexConditionText::needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
+        const bool apply_tokenizer = MergeTreeIndexConditionText::needApplyTokenizer(function_name) && tokenizer;
+        const bool apply_postprocessor = MergeTreeIndexConditionText::needApplyPostprocessor(function_name) && has_postprocessor;
 
         if (!apply_preprocessor && !apply_tokenizer && !apply_postprocessor)
             return &function_node;
@@ -778,20 +779,16 @@ private:
                 }
                 else
                 {
-                    ActionsDAG::NodeRawConstPtrs merged_outputs;
-                    actions_dag.mergeNodes(
+                    new_children[0] = mergeTransform(
                         preprocessor->getActionsDAGForColumn(new_children[0]->result_name, new_children[0]->result_type),
-                        &merged_outputs);
-
-                    chassert(merged_outputs.size() == 1);
-                    new_children[0] = merged_outputs.front();
+                        new_children[0]);
                 }
 
                 /// Needles in array are not processed and passed as is.
                 if (needles_field.getType() == Field::Types::String)
                 {
                     needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
-                    needles_type = std::make_shared<DataTypeString>();
+                    needles_type = make_intrusive<DataTypeString>();
                 }
             }
         }
@@ -802,7 +799,7 @@ private:
 
             /// Set the argument with the tokenizer definition. Assign when one is already present, so
             /// the argument count stays the same however often this runs over the same node.
-            DataTypePtr arg_type = std::make_shared<DataTypeString>();
+            DataTypePtr arg_type = make_intrusive<DataTypeString>();
             MutableColumnConstPtr arg_column = arg_type->createColumnConst(0, Field(tokenizer_description));
             String name = quoteString(tokenizer_description);
             const ActionsDAG::Node & new_child = actions_dag.addColumn(std::move(arg_column), std::move(arg_type), std::move(name));
@@ -823,7 +820,7 @@ private:
                 if (function_name == "hasAllTokens" && !apply_postprocessor)
                     needles_array = tokenizer->compactTokens(needles_array);
                 needles_field = Array(needles_array.begin(), needles_array.end());
-                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             }
         }
 
@@ -835,16 +832,11 @@ private:
         /// parts). getOriginalActionsDAG yields an Array(String) of postprocessed tokens.
         if (apply_postprocessor && !match_phrase_per_element)
         {
-            /// Name the postprocessor's haystack input after the haystack node's actual result_name so
-            /// mergeNodes reuses that node (it matches by result_name). A reconstructed name can diverge for
-            /// an ALIAS/expression haystack (e.g. `ifNull(str, 'default')`), leaving a dangling input.
+            /// Named after the haystack, so the node names match an earlier transform of the same haystack.
             const auto & haystack_name = new_children[0]->result_name;
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
+            new_children[0] = mergeTransform(
                 postprocessor->getOriginalActionsDAG(haystack_name, new_children[0]->result_type, tokenizer->getDescription(), preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
-            new_children[0] = merged_outputs.front();
+                new_children[0]);
         }
 
         if (apply_postprocessor)
@@ -854,7 +846,7 @@ private:
             if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
             {
                 chassert(new_children.size() == 3);
-                DataTypePtr arg_type = std::make_shared<DataTypeString>();
+                DataTypePtr arg_type = make_intrusive<DataTypeString>();
                 const String array_tokenizer_desc = ArrayTokenizer::getName();
                 MutableColumnConstPtr arg_column = arg_type->createColumnConst(0, Field(array_tokenizer_desc));
                 new_children[2] = &actions_dag.addColumn(std::move(arg_column), arg_type, quoteString(array_tokenizer_desc));
@@ -865,7 +857,7 @@ private:
             /// tokenizer is always splitByNonAlpha, which splits on this space.
             if (function_name == "hasToken")
             {
-                DataTypePtr separator_type = std::make_shared<DataTypeString>();
+                DataTypePtr separator_type = make_intrusive<DataTypeString>();
                 MutableColumnConstPtr separator_column = separator_type->createColumnConst(0, Field(String(" ")));
                 const ActionsDAG::Node & separator = actions_dag.addColumn(std::move(separator_column), separator_type, "' '");
                 FunctionOverloadResolverPtr concat = FunctionFactory::instance().get("arrayStringConcat", context);
@@ -882,7 +874,7 @@ private:
                 tokens = postprocessor->processTokens(std::move(tokens));
 
                 needles_field = Array(tokens.begin(), tokens.end());
-                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             }
             else if (needles_field.getType() == Field::Types::String)
             {
@@ -918,24 +910,21 @@ private:
                 /// Compaction is unsound after a postprocessor, and `hasPhrase` needs every duplicate, in order.
                 tokens = postprocessor->processTokens(std::move(tokens));
                 needles_field = Array(tokens.begin(), tokens.end());
-                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
             }
         }
 
         if (match_phrase_per_element)
         {
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
+            const ActionsDAG::Node * phrase_node = mergeTransform(
                 postprocessor->getPhraseActionsDAG(
                     new_children[0]->result_name,
                     new_children[0]->result_type,
                     tokenizer->getDescription(),
                     needles_field.safeGet<Array>(),
                     preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
+                new_children[0]);
 
-            const ActionsDAG::Node * phrase_node = merged_outputs.front();
             if (!phrase_node->result_type->equals(*function_node.result_type))
                 phrase_node = &actions_dag.addCast(*phrase_node, function_node.result_type, "", context);
 
@@ -1007,6 +996,10 @@ private:
                     function_node.result_name);
                 return &function_node;
             }
+
+            /// The index reader fills 0 for the rows where the predicate is NULL.
+            if (canContainNull(*function_node.result_type))
+                exact_default_expression = makeASTFunction("ifNull", exact_default_expression, make_intrusive<ASTLiteral>(Field(0)));
         }
 
         auto add_condition_to_input = [&](SelectedCondition & condition)
@@ -1054,7 +1047,7 @@ private:
             const ActionsDAG::Node * zero = nullptr;
             if (!has_exact_search && canContainNull(*function_node.result_type))
             {
-                auto zero_type = std::make_shared<DataTypeUInt8>();
+                auto zero_type = make_intrusive<DataTypeUInt8>();
                 zero = &actions_dag.addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
             }
 
@@ -1149,7 +1142,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
 /// Applies the tokenizer/preprocessor/postprocessor rewrite to text-search functions in an arbitrary DAG,
 /// without any direct read from the text index. Returns true if the DAG was modified.
 static bool applyTextIndexInject(
-    ReadFromMergeTree & read_from_merge_tree_step,
+    const ContextPtr & context,
     ActionsDAG & dag,
     const TextIndexReadInfos & text_index_infos,
     const NameToNameMap & source_columns)
@@ -1184,7 +1177,7 @@ static bool applyTextIndexInject(
     }
 
     TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
-    bool is_rewritten = replacer.replace(read_from_merge_tree_step.getContext(), /*filter_column_name=*/ String{}).has_value();
+    bool is_rewritten = replacer.replace(context, /*filter_column_name=*/ String{}).has_value();
 
     for (const auto * input : dag.getInputs())
         if (auto it = renamed_inputs.find(input); it != renamed_inputs.end())
@@ -1247,22 +1240,34 @@ void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
-    const Optimization::ExtraSettings & settings)
+    const Optimization::ExtraSettings & settings,
+    bool stream_reads)
 {
     const auto & frame = stack.back();
-    ReadFromMergeTree * read_from_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
-    if (!read_from_merge_tree_step)
+    /// The read rounds of a stream read analyze the text index on its PREWHERE and rewrite it over their own `ReadFromMergeTree`,
+    /// so the steps above a stream read are rewritten only after PREWHERE optimization, without direct read.
+    ReadFromMergeTree * read_from_merge_tree_step = stream_reads ? nullptr : typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
+    const auto * stream_step = stream_reads ? typeid_cast<const StreamFromMergeTree *>(frame.node->step.get()) : nullptr;
+    if (!read_from_merge_tree_step && !stream_step)
         return;
 
     /// Text index conditions used to rewrite text-search functions. Direct-read-eligible entries come from the
     /// analyzed skip indexes; the rest are filled in from the index definitions, so the rewrite also covers the
     /// SELECT list, steps above the scan, and queries that did not run skip-index analysis.
     TextIndexReadInfos text_index_infos;
-    collectTextIndexReadInfos(read_from_merge_tree_step, find_single_node_read, text_index_infos);
-    collectTextIndexInjectInfos(read_from_merge_tree_step, text_index_infos);
+    if (read_from_merge_tree_step)
+    {
+        collectTextIndexReadInfos(read_from_merge_tree_step, find_single_node_read, text_index_infos);
+        collectTextIndexInjectInfos(*read_from_merge_tree_step, read_from_merge_tree_step->getMergeTreeData(), text_index_infos);
+    }
+    else
+        collectTextIndexInjectInfos(*stream_step, stream_step->getMergeTreeData(), text_index_infos);
     if (text_index_infos.empty())
         return;
+
+    const ContextPtr scan_context = read_from_merge_tree_step ? read_from_merge_tree_step->getContext() : stream_step->getContext();
 
     /// This step can be visited by the pass more than once, because a Merge child plan is optimized
     /// again after ReadFromMerge pushes a filter down into it (StorageMerge), and because the same
@@ -1275,11 +1280,15 @@ void processAndOptimizeTextIndexFunctions(
     /// The tokenizer/preprocessor rewrite below still runs regardless: it is needed for correctness
     /// (row-level evaluation when direct read is off or a part is not fully materialized) and does not
     /// register any read column.
-    bool already_has_direct_read = !read_from_merge_tree_step->getIndexReadTasks().empty();
+    bool already_has_direct_read = read_from_merge_tree_step && !read_from_merge_tree_step->getIndexReadTasks().empty();
+
+    /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. They are
+    /// left as written unless `rewrite_read_filters`.
 
     /// --- PREWHERE ---
     bool prewhere_optimized = false;
-    if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo())
+    if (auto prewhere_info = read_from_merge_tree_step ? read_from_merge_tree_step->getPrewhereInfo() : nullptr;
+        prewhere_info && rewrite_read_filters)
     {
         /// virtual-column/direct-read rewrite is pointless for a deferred PREWHERE (the filter never runs during reading)
         bool direct_read_allowed = direct_read_from_text_index && !already_has_direct_read && !read_from_merge_tree_step->isPrewhereDeferredAfterFinal();
@@ -1289,7 +1298,7 @@ void processAndOptimizeTextIndexFunctions(
     /// A first-pass optimization can leave an `ExpressionStep` on top of the read step and hide the
     /// filter. Merge it into the filter above so direct read stays possible.
     auto walk_begin = stack.rbegin() + 1;
-    if (stack.size() >= 3 && typeid_cast<ExpressionStep *>(walk_begin->node->step.get()))
+    if (read_from_merge_tree_step && stack.size() >= 3 && typeid_cast<ExpressionStep *>(walk_begin->node->step.get()))
     {
         QueryPlan::Node * node_above = (stack.rbegin() + 2)->node;
         if (typeid_cast<FilterStep *>(node_above->step.get()) && tryMergeExpressions(node_above, nodes, settings))
@@ -1329,6 +1338,10 @@ void processAndOptimizeTextIndexFunctions(
         source_columns = std::move(updated);
     };
 
+    /// The filters and expressions right above the read, up to the first other step, are the read's filters too: like the
+    /// PREWHERE, they are left as written unless `rewrite_read_filters`. The steps from the first other step on are rewritten.
+    bool skipping_read_filters = !rewrite_read_filters;
+
     /// Walk the steps above the scan; traverse row-preserving pass-throughs (liftUpFunctions may hoist a projection above a sort) and stop where the column set changes (aggregation, join).
     for (auto it = walk_begin; it != stack.rend(); ++it)
     {
@@ -1339,7 +1352,7 @@ void processAndOptimizeTextIndexFunctions(
         auto * expression_step = typeid_cast<ExpressionStep *>(step);
 
         /// Only a filter directly above the scan can carry the virtual column; otherwise the whole text column is read.
-        if (it == walk_begin && !filter_step)
+        if (read_from_merge_tree_step && it == walk_begin && !filter_step)
             LOG_TRACE(
                 getLogger("optimizeDirectReadFromTextIndex"),
                 "Cannot use direct reading from text index. Reason: the parent of ReadFromMergeTree is a '{}' step, not a filter",
@@ -1347,15 +1360,29 @@ void processAndOptimizeTextIndexFunctions(
 
         if (!filter_step && !expression_step)
         {
+            skipping_read_filters = false;
             if (isRowScanPassThroughStep(step))
                 continue;
             break;
         }
 
-        /// Direct read only for the WHERE filter directly above the scan (its rebuild uses the scan's header).
-        if (filter_step && it == walk_begin)
+        if (skipping_read_filters)
         {
-            ActionsDAG & filter_dag = filter_step->getExpression();
+            update_source_columns(filter_step ? filter_step->getExpression() : expression_step->getExpression());
+            continue;
+        }
+
+        /// The read step builds its new header from names, so the names connect the filter to that header.
+        if (read_from_merge_tree_step && filter_step && it == walk_begin && !filter_step->readsByNames())
+        {
+            update_source_columns(filter_step->getExpression());
+            continue;
+        }
+
+        if (read_from_merge_tree_step && filter_step && it == walk_begin)
+        {
+            /// The rewrite edits a copy: the step gets it only when something changed.
+            ActionsDAG filter_dag = filter_step->getExpression().clone();
             bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
             const auto * result_filter_node = processAndOptimizeTextIndexDAG(
                 *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
@@ -1366,7 +1393,7 @@ void processAndOptimizeTextIndexFunctions(
 
             bool removes_filter_column = filter_step->removesFilterColumn();
             auto new_filter_column_name = result_filter_node->result_name;
-            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), new_filter_column_name, removes_filter_column);
+            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), std::move(filter_dag), new_filter_column_name, removes_filter_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_filter_step->setStepDescription(*step);
             node->step = std::move(new_filter_step);
@@ -1374,25 +1401,57 @@ void processAndOptimizeTextIndexFunctions(
         }
 
         /// Inject-only rewrite: a merged postprocessor DAG reads only the indexed column, so inputs and output names are unchanged -- reuse the step's input header.
-        ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
-        bool is_rewritten = applyTextIndexInject(*read_from_merge_tree_step, dag, text_index_infos, source_columns);
+        ActionsDAG dag = (filter_step ? filter_step->getExpression() : expression_step->getExpression()).clone();
+        bool is_rewritten = applyTextIndexInject(scan_context, dag, text_index_infos, source_columns);
         update_source_columns(dag);
         if (!is_rewritten)
             continue;
 
+        /// The rewrite keeps the inputs and the places of the outputs, so each input reads the same column.
         const SharedHeader & input_header = step->getInputHeaders().front();
         QueryPlanStepPtr new_step;
         if (filter_step)
         {
-            auto new_filter_step = std::make_unique<FilterStep>(input_header, dag.clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
+            auto new_filter_step = std::make_unique<FilterStep>(
+                input_header, BoundActions{std::move(dag), filter_step->getInputPositions()}, filter_step->getFilterOutput(), filter_step->removesFilterColumn());
             new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
             new_step = std::move(new_filter_step);
         }
         else
-            new_step = std::make_unique<ExpressionStep>(input_header, dag.clone());
+            new_step = std::make_unique<ExpressionStep>(input_header, BoundActions{std::move(dag), expression_step->getInputPositions()});
         new_step->setStepDescription(*step);
         node->step = std::move(new_step);
     }
+}
+
+void applyTextIndexTransforms(
+    ActionsDAG & dag, const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettings & merge_tree_settings, const ContextPtr & context)
+{
+    if (!std::ranges::any_of(dag.getNodes(), [](const auto & node)
+        {
+            return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+                && TextIndexDAGReplacer::needTransformFunction(node.function_base->getName());
+        }))
+        return;
+
+    TextIndexReadInfos text_index_infos;
+    collectTextIndexInjectInfos(metadata_snapshot, merge_tree_settings, context, text_index_infos);
+    if (text_index_infos.empty())
+        return;
+
+    Names output_names;
+    for (const auto * output : dag.getOutputs())
+        output_names.push_back(output->result_name);
+
+    TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
+    if (!replacer.replace(context, /*filter_column_name=*/ {}))
+        return;
+
+    /// `replace` gives a rewritten function output a new name.
+    auto & outputs = dag.getOutputs();
+    for (size_t i = 0; i < outputs.size(); ++i)
+        if (outputs[i]->result_name != output_names[i])
+            outputs[i] = &dag.addAlias(*outputs[i], output_names[i]);
 }
 
 }

@@ -58,7 +58,7 @@ public:
     /// arguments would wrap the result into `LowCardinality(UInt64)`.
     bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return std::make_shared<DataTypeUInt64>(); }
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return make_intrusive<DataTypeUInt64>(); }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {

@@ -154,7 +154,7 @@ private:
         checkTypes(key_argument_series_type, value_argument_series_type, max_key_argument_type);
 
         if (key_argument_data_type.isArray())
-            return std::make_shared<DataTypeTuple>(DataTypes{arguments[0], arguments[1]});
+            return make_intrusive<DataTypeTuple>(DataTypes{arguments[0], arguments[1]});
         return arguments[0];
     }
 

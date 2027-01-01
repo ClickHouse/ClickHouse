@@ -1,8 +1,14 @@
 #include <Backups/BackupCoordinationFileInfos.h>
+#include <Backups/BackupUtils.h>
 #include <Backups/getBackupDataFileName.h>
 #include <IO/PackedFilesWriter.h>
+#include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <tuple>
 
 
 namespace DB
@@ -12,9 +18,13 @@ namespace ErrorCodes
 {
     extern const int BACKUP_ENTRY_ALREADY_EXISTS;
     extern const int LOGICAL_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
-using SizeAndChecksum = std::pair<UInt64, UInt128>;
+namespace FailPoints
+{
+    extern const char backup_coordination_prepare_memory_limit_exceeded[];
+}
 
 
 void BackupCoordinationFileInfos::addFileInfos(BackupFileInfos && file_infos_, const String & host_id_)
@@ -58,12 +68,70 @@ void copyFileInfoToReference(const BackupFileInfo & target, BackupFileInfo & ref
     reference.encrypted_by_disk = target.encrypted_by_disk;
 }
 
+/// The names of the data files that `prepare` makes grow with the number of files.
+void checkMemoryLimitInPrepare(size_t num_processed_infos)
+{
+    /// Fails at the first file info, where the check below checks the limit too, and is suppressed where the memory tracker
+    /// would not throw either.
+    fiu_do_on(FailPoints::backup_coordination_prepare_memory_limit_exceeded,
+    {
+        if (!LockMemoryExceptionInThread::isBlocked(VariableContext::Global, true) && !std::uncaught_exceptions())
+            throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Injecting memory limit exceeded while preparing the file infos of a backup");
+    });
+
+    BackupUtils::checkMemoryLimitPeriodically(num_processed_infos);
+}
+
+/// Sets `data_file_index` of every file of a non-plain backup that has data of its own (it is not a reference, not empty,
+/// and not taken from the base backup as a whole) to the position of the first such file with the same size and
+/// checksum in `file_infos_sorted_by_name`. The positions are sorted rather than mapped from the size and checksum, so it
+/// holds only 8 bytes per such file, and only until it returns.
+void assignDataFileIndices(const std::vector<BackupFileInfo *> & file_infos_sorted_by_name)
+{
+    const auto has_own_data = [](const BackupFileInfo & info) { return !info.isReference() && info.size != info.base_size; };
+
+    size_t num_files_with_own_data = 0;
+    for (const auto * info : file_infos_sorted_by_name)
+        num_files_with_own_data += has_own_data(*info);
+
+    /// May throw on the memory limit, so it is filled and sorted before anything is written to the file infos.
+    VectorWithMemoryTracking<size_t> positions;
+    positions.reserve(num_files_with_own_data);
+    for (size_t i = 0; i != file_infos_sorted_by_name.size(); ++i)
+    {
+        if (has_own_data(*file_infos_sorted_by_name[i]))
+            positions.push_back(i);
+    }
+
+    std::sort(positions.begin(), positions.end(), [&](size_t lhs, size_t rhs)
+    {
+        const auto & lhs_info = *file_infos_sorted_by_name[lhs];
+        const auto & rhs_info = *file_infos_sorted_by_name[rhs];
+        return std::tie(lhs_info.size, lhs_info.checksum, lhs) < std::tie(rhs_info.size, rhs_info.checksum, rhs);
+    });
+
+    /// Now the files with the same size and checksum are adjacent, and the first of them has the smallest position.
+    size_t run_begin = 0;
+    for (size_t k = 0; k != positions.size(); ++k)
+    {
+        auto & info = *file_infos_sorted_by_name[positions[k]];
+        const auto & first_info = *file_infos_sorted_by_name[positions[run_begin]];
+        if (info.size != first_info.size || info.checksum != first_info.checksum)
+            run_begin = k;
+        info.data_file_index = positions[run_begin];
+    }
+}
+
 }
 
 void BackupCoordinationFileInfos::prepare() const
 {
     if (prepared)
         return;
+
+    /// After a failure `prepare` runs again: the cleanup of the backup lists the files to remove through it
+    /// (see `BackupImpl::tryRemoveAllFiles`). So it starts from scratch, and every field of the infos it sets is set again.
+    file_infos_for_all_hosts.clear();
 
     /// Make a list of all file infos from all hosts.
     size_t total_num_infos = 0;
@@ -96,8 +164,8 @@ void BackupCoordinationFileInfos::prepare() const
     std::unordered_set<std::string_view> reference_targets;
     for (const auto * info : file_infos_for_all_hosts)
     {
-        if (!info->reference_target.empty())
-            reference_targets.emplace(info->reference_target);
+        if (info->isReference())
+            reference_targets.emplace(info->referenceTarget());
     }
     std::unordered_map<std::string_view, BackupFileInfo *> file_name_to_info;
     file_name_to_info.reserve(reference_targets.size());
@@ -111,7 +179,7 @@ void BackupCoordinationFileInfos::prepare() const
                     ErrorCodes::LOGICAL_ERROR,
                     "Couldn't resolve reference {} with target {}",
                     reference->file_name,
-                    reference->reference_target);
+                    reference->referenceTarget());
         }
     };
 
@@ -119,13 +187,13 @@ void BackupCoordinationFileInfos::prepare() const
     {
         const auto try_resolve_reference = [&](BackupFileInfo & reference)
         {
-            auto it = file_name_to_info.find(reference.reference_target);
+            auto it = file_name_to_info.find(reference.referenceTarget());
 
             if (it == file_name_to_info.end())
                 return false;
 
             auto & target_info = it->second;
-            target_info->data_file_copies.push_back(reference.file_name);
+            target_info->addDataFileCopy(reference.file_name);
             copyFileInfoToReference(*target_info, reference);
             size_of_entries += reference.size;
             return true;
@@ -134,13 +202,16 @@ void BackupCoordinationFileInfos::prepare() const
         /// For plain backup all file infos are stored as is, without checking for duplicates or skipping empty files.
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
+            checkMemoryLimitInPrepare(i);
+
             auto & info = *(file_infos_for_all_hosts[i]);
             info.data_file_name = info.file_name;
             info.data_file_index = i;
             info.base_size = 0; /// Base backup must not be used while creating a plain backup.
             info.base_checksum = 0;
+            info.clearDataFileCopies(); /// `try_resolve_reference` fills it only after this iteration of the target.
 
-            if (info.reference_target.empty())
+            if (!info.isReference())
             {
                 if (reference_targets.contains(info.file_name))
                     file_name_to_info.emplace(info.file_name, &info);
@@ -160,7 +231,7 @@ void BackupCoordinationFileInfos::prepare() const
     {
         const auto try_resolve_reference = [&](BackupFileInfo & reference)
         {
-            auto it = file_name_to_info.find(reference.reference_target);
+            auto it = file_name_to_info.find(reference.referenceTarget());
 
             if (it == file_name_to_info.end())
                 return false;
@@ -172,15 +243,16 @@ void BackupCoordinationFileInfos::prepare() const
             return true;
         };
 
-        /// For non-plain backups files with the same size and checksum are stored only once,
-        /// in order to find those files we'll use this map.
-        std::map<SizeAndChecksum, size_t> data_file_index_by_checksum;
+        /// For non-plain backups files with the same size and checksum are stored only once.
+        assignDataFileIndices(file_infos_for_all_hosts);
 
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
         {
+            checkMemoryLimitInPrepare(i);
+
             auto & info = *(file_infos_for_all_hosts[i]);
 
-            if (!info.reference_target.empty())
+            if (info.isReference())
             {
                 if (!try_resolve_reference(info))
                     unresolved_references.push_back(&info);
@@ -194,28 +266,22 @@ void BackupCoordinationFileInfos::prepare() const
                 info.data_file_name.clear();
                 info.data_file_index = static_cast<size_t>(-1);
             }
+            else if (info.data_file_index == i)
+            {
+                /// Found a new file.
+                info.data_file_name = getBackupDataFileName(info, config.data_file_name_generator, config.data_file_name_prefix_length);
+                ++num_entries;
+                size_of_entries += info.size - info.base_size;
+            }
             else
             {
-                SizeAndChecksum size_and_checksum{info.size, info.checksum};
-                auto [it, inserted] = data_file_index_by_checksum.emplace(size_and_checksum, i);
-                if (inserted)
-                {
-                    /// Found a new file.
-                    info.data_file_name = getBackupDataFileName(info, config.data_file_name_generator, config.data_file_name_prefix_length);
-                    info.data_file_index = i;
-                    ++num_entries;
-                    size_of_entries += info.size - info.base_size;
-                }
-                else
-                {
-                    /// Found a file with the same size and checksum as some file before, reuse old `data_file_index` and `data_file_name`.
-                    const auto & first_info = *file_infos_for_all_hosts[it->second];
-                    info.data_file_index = it->second;
-                    info.data_file_name = first_info.data_file_name;
-                    /// Restore reads all files with this size and checksum through the first one, and any of them can write the data file.
-                    info.base_size = first_info.base_size;
-                    info.base_checksum = first_info.base_checksum;
-                }
+                /// Found a file with the same size and checksum as some file before, reuse its `data_file_name`.
+                chassert(info.data_file_index < i);
+                const auto & first_info = *file_infos_for_all_hosts[info.data_file_index];
+                info.data_file_name = first_info.data_file_name;
+                /// Restore reads all files with this size and checksum through the first one, and any of them can write the data file.
+                info.base_size = first_info.base_size;
+                info.base_checksum = first_info.base_checksum;
             }
 
             if (reference_targets.contains(info.file_name))
@@ -244,7 +310,7 @@ void BackupCoordinationFileInfos::assignPacks() const
     {
         auto & info = *(file_infos_for_all_hosts[i]);
         /// References keep pack_id -1: they carry no bytes, and restore reads them through the target's data_file_name.
-        if (!info.reference_target.empty() || info.data_file_index == static_cast<size_t>(-1))
+        if (info.isReference() || info.data_file_index == static_cast<size_t>(-1))
             continue;
 
         /// A duplicate is written with its representative, which comes first.

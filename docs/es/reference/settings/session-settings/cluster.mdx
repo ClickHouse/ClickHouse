@@ -15,9 +15,11 @@ Estos ajustes están disponibles en [system.settings](/es/reference/system-table
 
 ## cluster_for_parallel_replicas {#cluster_for_parallel_replicas}
 
-Clúster del segmento en el que se encuentra el servidor actual
+Cluster del segmento en el que se encuentra el servidor actual
 
-Valor predeterminado de Cloud: `default`.
+Con [parallel&#95;replicas&#95;plan&#95;based](/es/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based), el cluster necesita un `secret`, idéntico en todos sus servidores: las réplicas solo aceptan los fragmentos del plan del initiator a través de una conexión autenticada con él, salvo que tengan activado el ajuste del servidor `process_query_plan_packet`. En el caso de una tabla `Distributed` o de las funciones de tabla `cluster` y `remote` sobre un cluster con nombre, las réplicas paralelas utilizan en su lugar las réplicas de ese cluster, y es ese cluster el que necesita el `secret`.
+
+Valor predeterminado en Cloud: `default`.
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}
 
@@ -25,7 +27,7 @@ Valor predeterminado de Cloud: `default`.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "Nueva configuración"}]}]} />
 
-Si se establece en `true`, aumenta el rendimiento al procesar archivos en funciones de clúster. Debe establecerse en `false` por compatibilidad y para evitar errores durante la actualización a 25.7+ si se usan funciones de clúster con archivos en versiones anteriores.
+Si se establece en `true`, aumenta el rendimiento al procesar archivos en funciones de clúster. Debe establecerse en `false` por compatibilidad y para evitar errores durante la actualización a 25.7+ si se usan funciones de clúster con archivos en versiones anteriores. No tiene efecto sobre `fileCluster`, que lee todos los archivos de un archivo comprimido en el mismo nodo.
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 

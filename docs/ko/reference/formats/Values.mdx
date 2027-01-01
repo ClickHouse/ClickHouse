@@ -87,16 +87,27 @@ SELECT * FROM prices ORDER BY total;
 쿼리 자체에 직접 작성된 것과 동일하게 처리됩니다. 예를 들어 데이터 안의 서브쿼리는
 해당 사용자가 읽을 수 있는 테이블만 읽을 수 있습니다.
 
-스트리밍 테이블 엔진([Kafka](/ko/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/ko/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/ko/reference/engines/table-engines/integrations/nats),
-[S3Queue](/ko/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/ko/reference/engines/table-engines/special/filelog) 등)은 materialized view에 데이터를 공급할 때
-데이터를 자체적으로 소비하므로, 접근 권한을 적용할 사용자가 존재하지 않습니다.
-[딕셔너리](/ko/reference/statements/create/dictionary)의 소스(파일, HTTP 서버의 응답, 명령의 출력)도
-마찬가지입니다. 이러한 데이터에서는 설정과 관계없이 표현식이 해석되지
-않습니다. 리터럴만 허용되며, 리터럴이 아닌
-값은 파싱 오류로 처리됩니다.
+서버는 데이터를 읽을 때 사용자의 접근 권한이 적용되는 경우에만
+표현식을 해석합니다. 적용되는 접근 권한이 없으면 설정과 관계없이 리터럴만 허용되며,
+리터럴이 아닌 값은 파싱 오류로 처리됩니다.
+
+예를 들어 다음이 읽는 데이터에는 어떤 사용자의 접근 권한도 적용되지 않습니다.
+
+* materialized view에 데이터를 공급하는 스트리밍 테이블 엔진([Kafka](/ko/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/ko/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/ko/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/ko/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/ko/reference/engines/table-engines/special/filelog) 등);
+* [딕셔너리](/ko/reference/statements/create/dictionary)의 소스(파일,
+  HTTP 서버의 응답, 명령의 출력);
+* 뮤테이션;
+* initiator로 실행되지 않는 분산 DDL 쿼리(distributed DDL query)(서버 설정
+  `distributed_ddl_use_initial_user_and_roles` 참고);
+* 사용자가 지정되지 않은 시작 스크립트;
+* `SQL SECURITY NONE`이 지정된 뷰(view) 또는 기타 객체.
+
+`clickhouse-client`와 `clickhouse-local`은 직접 파싱하는 데이터(예: 인라인 `INSERT ... VALUES`)에
+포함된 표현식을 해석합니다.
 
 ### 데이터 선택 {#selecting-data}
 

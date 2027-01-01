@@ -962,13 +962,13 @@ public:
         switch (result_type)
         {
             case ResultType::Date:
-                return std::make_shared<DataTypeDate>();
+                return make_intrusive<DataTypeDate>();
             case ResultType::Date32:
-                return std::make_shared<DataTypeDate32>();
+                return make_intrusive<DataTypeDate32>();
             case ResultType::DateTime:
             {
                 const size_t time_zone_arg_num = (overload == ToStartOfIntervalOverload::Default) ? 2 : 3;
-                return std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
+                return make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
             }
             case ResultType::DateTime64:
             {
@@ -995,7 +995,7 @@ public:
                     scale = unit_scale;
 
                 const size_t time_zone_arg_num = (overload == ToStartOfIntervalOverload::Default) ? 2 : 3;
-                return std::make_shared<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
+                return make_intrusive<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, time_zone_arg_num, 0, false));
             }
         }
 

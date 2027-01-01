@@ -185,11 +185,7 @@ static std::string getEndpoint(
 /// host[:port]/bucket of an S3 endpoint, as in an <s3_bucket> entry.
 static std::string getS3BucketEntry(const S3::URI & uri)
 {
-    Poco::URI endpoint_uri(uri.endpoint);
-    std::string host_and_port = endpoint_uri.getAuthority();
-    if (auto at = host_and_port.rfind('@'); at != std::string::npos)
-        host_and_port.erase(0, at + 1);
-    return host_and_port + "/" + uri.bucket;
+    return Poco::URI(uri.endpoint).getAuthority() + "/" + uri.bucket;
 }
 
 static void registerS3ObjectStorage(ObjectStorageFactory & factory)
@@ -208,6 +204,13 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         auto settings = std::make_unique<S3Settings>();
         settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), parseURI(endpoint).getScheme(), true);
         auto uri = getS3URI(config, config_prefix, context, settings->auth_settings[S3AuthSetting::uri_style]);
+        /// A new custom disk with such an endpoint is rejected in `getOrCreateCustomDisk`.
+        if (uri.user_info_ignored)
+            LOG_WARNING(
+                getLogger("ObjectStorageFactory"),
+                "The endpoint of disk `{}` has user information. User information is not supported in an S3 URL, so it is "
+                "ignored. Remove it from the disk definition.",
+                name);
         /// The endpoint of a disk created in SQL is user input, so it is subject to `remote_url_allow_hosts`
         /// like the URL of an `s3` table; checked before the client is built, which already talks to the endpoint.
         /// For a disk loaded from existing metadata a rejection is only reported: throwing here would fail
@@ -268,7 +271,10 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
             std::unique_ptr<HDFSObjectStorageSettings> settings = std::make_unique<HDFSObjectStorageSettings>(
                 config.getUInt64(config_prefix + ".min_bytes_for_seek", 1024 * 1024), context->getSettingsRef()[Setting::hdfs_replication]);
 
-            return std::make_shared<HDFSObjectStorage>(uri, std::move(settings), config, /* lazy_initialize */false, name);
+            /// The datanodes, which the namenode returns, are checked for a disk whose endpoint is checked, while the list allows it.
+            const auto datanode_check = remote_host_filter_check == RemoteHostFilterCheck::None
+                ? HDFSDatanodeCheck::Never : HDFSDatanodeCheck::WhileEndpointIsAllowed;
+            return std::make_shared<HDFSObjectStorage>(uri, std::move(settings), config, /* lazy_initialize */false, name, datanode_check);
         });
 }
 #endif
@@ -301,6 +307,7 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
             .endpoint = AzureBlobStorage::processEndpoint(config, config_prefix),
             .auth_method = AzureBlobStorage::getAuthMethod(config, config_prefix),
             .client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *azure_settings, /*for_disk=*/ true),
+            .blob_metadata = {},
             /// Only a custom disk, `disk(...)` in user SQL, is checked; a disk from the server config may use the server's identity.
             .forbid_implicit_credentials = remote_host_filter_check != RemoteHostFilterCheck::None
                 && !server_credentials_allowed && context->shouldRestrictUserQueryS3Credentials(),

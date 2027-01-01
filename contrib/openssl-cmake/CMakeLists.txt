@@ -1,15 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
 
-# Actually, so many 3rd party libraries + unit tests need SSL that we cannot disable it
-# without breaking the build ...
-set(ENABLE_SSL 1 CACHE INTERNAL "")
-# TODO: Making SSL dependent on ENABLE_LIBRARIES is desirable but needs fixing dependent libs + tests.
-# option(ENABLE_SSL "Enable ssl" ${ENABLE_LIBRARIES})
-if(NOT ENABLE_SSL)
-  message(STATUS "Not using openssl")
-  return()
-endif()
-
 # Below build description was generated from these steps:
 # - Checkout OpenSSL in the desired version (e.g. 3.2)
 # - Take a brief look (but not too long to save your mental sanity) at the supported build options (*)
@@ -1457,6 +1447,16 @@ else()
     add_library(crypto ${CRYPTO_SRC})
     add_library(ssl ${SSL_SRC})
 endif()
+
+# `ossl_safe_getenv`, the function through which OpenSSL reads `OPENSSL_CONF` (documented: the configuration file,
+# which is loaded only when this variable is set) and `SSL_CERT_FILE` / `SSL_CERT_DIR` (documented: the default
+# certificate authorities), along with the variables that a configuration file refers to (`$ENV::name`).
+# The same function serves the rest of what OpenSSL reads this way: `OPENSSL_CONF_INCLUDE`, `OPENSSL_MODULES`
+# (there is no dynamic loading in a static binary), `CTLOG_FILE`, `RANDFILE`, `QLOGDIR`, and the proxy variables of its
+# own HTTP client, which we do not use. `SSLKEYLOGFILE` is not compiled in (`OPENSSL_NO_SSLKEYLOG`).
+# What OpenSSL reads directly with `getenv` (the `OPENSSL_ia32cap` and `OPENSSL_armcap` overrides of the CPU
+# capabilities, `OPENSSL_MALLOC_FAILURES`) is not read anymore.
+clickhouse_allow_getenv(${OPENSSL_SOURCE_DIR}/crypto/getenv.c)
 # Enable legacy crypto support for OpenSSL 3.+
 # to avoid runtime `dlopen(legacy.so)` in both static and dynamic builds.
 add_definitions(-DSTATIC_LEGACY)

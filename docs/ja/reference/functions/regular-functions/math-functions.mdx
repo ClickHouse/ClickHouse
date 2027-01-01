@@ -719,12 +719,12 @@ SELECT intExp2(3);
 
 導入バージョン: v26.5.0
 
-引数が素数であれば `1`、そうでなければ `0` を返します。
+引数が素数であれば `1`、そうでなければ `0` を返します。負の数は素数ではありません。
 
 小さい値には正確なルックアップ用ビットマップを使用し、より大きい値には決定論的な [Miller-Rabin テスト](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test)
 を使用します。結果は、サポートされているすべての入力型に対して正確です。
 
-より広いビット幅の符号なし整数型 (`UInt128`、`UInt256`) については、代わりに [`isProbablePrime`](/ja/reference/functions/regular-functions/math-functions#isProbablePrime) を使用してください。
+より広いビット幅の整数型 (`Int128`、`UInt128`、`Int256`、`UInt256`) については、代わりに [`isProbablePrime`](/ja/reference/functions/regular-functions/math-functions#isProbablePrime) を使用してください。
 
 **構文**
 
@@ -734,7 +734,7 @@ isPrime(n)
 
 **引数**
 
-* `n` — 素数かどうかを判定する符号なし整数。[`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint) または [`UInt32`](/ja/reference/data-types/int-uint) または [`UInt64`](/ja/reference/data-types/int-uint)
+* `n` — 素数かどうかを判定する整数。[`Int8`](/ja/reference/data-types/int-uint) または [`Int16`](/ja/reference/data-types/int-uint) または [`Int32`](/ja/reference/data-types/int-uint) または [`Int64`](/ja/reference/data-types/int-uint) または [`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint) または [`UInt32`](/ja/reference/data-types/int-uint) または [`UInt64`](/ja/reference/data-types/int-uint)
 
 **戻り値**
 
@@ -782,16 +782,36 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
+**負の数**
+
+```sql title=Query
+SELECT isPrime(-7)
+```
+
+```response title=Response
+0
+```
+
+**減算の結果 (`Int64`)**
+
+```sql title=Query
+SELECT isPrime(toUInt64(10) - toUInt64(3))
+```
+
+```response title=Response
+1
+```
+
 ## isProbablePrime {#isProbablePrime}
 
 導入バージョン: v26.5.0
 
-引数がおそらく素数であれば `1`、確実に合成数であれば `0` を返します。
+引数がおそらく素数であれば `1`、確実に合成数であれば `0` を返します。負の数は素数ではありません。
 
-`UInt8`、`UInt16`、`UInt32`、`UInt64` では、結果は厳密で、
+8 ビットから 64 ビットの整数では、結果は厳密で、
 [`isPrime`](/ja/reference/functions/regular-functions/math-functions#isPrime) と一致します。`rounds` 引数は無視されます。
 
-`UInt128` と `UInt256` では、戻り値 `1` は確率的なものです。省略可能な `rounds` 引数で、
+128 ビットおよび 256 ビットの整数では、戻り値 `1` は確率的なものです。省略可能な `rounds` 引数で、
 何回 [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) のラウンドを実行するかを指定します。
 ラウンド数を増やすほど偽陽性の確率は下がりますが、その分実行時間は長くなります。一様ランダムな
 witness を用いる場合、固定された合成数に対する偽陽性率は `4^(-rounds)` 以下に抑えられます。デフォルトの `25`
@@ -810,8 +830,8 @@ isProbablePrime(n[, rounds])
 
 **引数**
 
-* `n` — 素数かどうかを判定する符号なし整数。[`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint) または [`UInt32`](/ja/reference/data-types/int-uint) または [`UInt64`](/ja/reference/data-types/int-uint) または [`UInt128`](/ja/reference/data-types/int-uint) または [`UInt256`](/ja/reference/data-types/int-uint)
-* `rounds` — `[1, 256]` の範囲の省略可能な正の整数定数。`UInt128`/`UInt256` に対する Miller-Rabin のラウンド数です (より小さい型では無視されます) 。デフォルトは `25` です。[`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint) または [`UInt32`](/ja/reference/data-types/int-uint) または [`UInt64`](/ja/reference/data-types/int-uint)
+* `n` — 素数かどうかを判定する整数。[`Int8`](/ja/reference/data-types/int-uint) または [`Int16`](/ja/reference/data-types/int-uint) または [`Int32`](/ja/reference/data-types/int-uint) または [`Int64`](/ja/reference/data-types/int-uint) または [`Int128`](/ja/reference/data-types/int-uint) または [`Int256`](/ja/reference/data-types/int-uint) または [`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint) または [`UInt32`](/ja/reference/data-types/int-uint) または [`UInt64`](/ja/reference/data-types/int-uint) または [`UInt128`](/ja/reference/data-types/int-uint) または [`UInt256`](/ja/reference/data-types/int-uint)
+* `rounds` — `[1, 256]` の範囲の省略可能な正の整数定数。128 ビットおよび 256 ビット整数に対する Miller-Rabin のラウンド数です (より小さい型では無視されます) 。デフォルトは `25` です。[`UInt8`](/ja/reference/data-types/int-uint) または [`UInt16`](/ja/reference/data-types/int-uint) または [`UInt32`](/ja/reference/data-types/int-uint) または [`UInt64`](/ja/reference/data-types/int-uint)
 
 **戻り値**
 
@@ -877,6 +897,16 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
+```
+
+**負の数**
+
+```sql title=Query
+SELECT isProbablePrime(-7)
+```
+
+```response title=Response
+0
 ```
 
 ## lgamma {#lgamma}

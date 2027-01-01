@@ -402,6 +402,12 @@ def test_pushdown(started_cluster):
     assert node.query(f"SELECT count() FROM {passed_query}") == "7\n"
     assert node.query(f"SELECT count() FROM {numbers_table} WHERE ID > 29990") == "10\n"
 
+    # A query that ends with a comment, and a query that declares a function in its `WITH` clause.
+    commented_query = oracle("query('SELECT id FROM numbers_table WHERE id <= 2 -- the first rows')")
+    assert node.query(f"SELECT ID FROM {commented_query} ORDER BY ID") == "1\n2\n"
+    plsql_query = oracle("query('WITH FUNCTION twice(x NUMBER) RETURN NUMBER IS BEGIN RETURN 2 * x; END; SELECT twice(id) AS d FROM numbers_table WHERE id <= 2')")
+    assert node.query(f"SELECT D FROM {plsql_query} ORDER BY D") == "2\n4\n"
+
 
 def test_insert_and_named_collection(started_cluster):
     node.query("DROP TABLE IF EXISTS oracle_insert")

@@ -117,9 +117,9 @@ public:
 
         /// Return type is the array of the depth as the maximum effective depth of arguments, containing UInt32.
 
-        DataTypePtr type = std::make_shared<DataTypeUInt32>();
+        DataTypePtr type = make_intrusive<DataTypeUInt32>();
         for (DepthType i = 0; i < arrays_depths.max_array_depth; ++i)
-            type = std::make_shared<DataTypeArray>(type);
+            type = make_intrusive<DataTypeArray>(type);
 
         return type;
     }
@@ -378,7 +378,8 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
 
             if constexpr (std::is_same_v<Derived, FunctionArrayEnumerateUniqRanked>)
             {
-                auto idx = ++indices[hash];
+                auto & idx = indices[hash];
+                ++idx;
                 res_values[j] = idx;
             }
             else // FunctionArrayEnumerateDenseRanked
@@ -386,7 +387,8 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
                 auto idx = indices[hash];
                 if (!idx)
                 {
-                    idx = ++rank;
+                    ++rank;
+                    idx = rank;
                     indices[hash] = idx;
                 }
                 res_values[j] = idx;

@@ -47,13 +47,13 @@ struct AggregateFunctionRetentionData
     void serialize(WriteBuffer & buf) const
     {
         UInt32 event_value = static_cast<UInt32>(events.to_ulong());
-        writeBinary(event_value, buf);
+        writeBinaryLittleEndian(event_value, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
         UInt32 event_value = 0;
-        readBinary(event_value, buf);
+        readBinaryLittleEndian(event_value, buf);
         events = event_value;
     }
 };
@@ -78,12 +78,12 @@ public:
     }
 
     explicit AggregateFunctionRetention(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<AggregateFunctionRetentionData, AggregateFunctionRetention>(arguments, {}, std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt8>()))
+        : IAggregateFunctionDataHelper<AggregateFunctionRetentionData, AggregateFunctionRetention>(arguments, {}, make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt8>()))
     {
         for (const auto i : collections::range(0, arguments.size()))
         {
             const auto * cond_arg = arguments[i].get();
-            if (!isUInt8(cond_arg))
+            if (!isUInt8(*cond_arg))
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                                 "Illegal type {} of argument {} of aggregate function {}, must be UInt8",
                                 cond_arg->getName(), i, getName());
@@ -93,6 +93,11 @@ public:
     }
 
     bool allocatesMemoryInArena() const override { return false; }
+
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, const size_t row_num, Arena *) const override
     {

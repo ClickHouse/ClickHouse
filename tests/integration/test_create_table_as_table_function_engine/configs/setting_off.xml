@@ -1,0 +1,3 @@
+<clickhouse>
+    <create_table_as_table_function_with_engine>0</create_table_as_table_function_with_engine>
+</clickhouse>

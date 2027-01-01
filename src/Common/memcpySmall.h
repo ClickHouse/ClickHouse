@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/MemorySanitizer.h>
+#include <base/simd.h>
 
 #include <cstring>
 #include <sys/types.h> /// ssize_t
@@ -9,7 +10,7 @@
 #    include <emmintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
 
@@ -63,7 +64,7 @@ inline void memcpySmallAllowReadWriteOverflow15(void * __restrict dst, const voi
     detail::memcpySmallAllowReadWriteOverflow15Impl(reinterpret_cast<char *>(dst), reinterpret_cast<const char *>(src), n);
 }
 
-#elif defined(__aarch64__) && defined(__ARM_NEON) /// Implementation for arm platform, similar to x86
+#elif CH_SIMD_ARM /// Implementation for arm platform, similar to x86
 
 namespace detail
 {
