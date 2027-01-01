@@ -694,8 +694,11 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         NamesAndTypesList columns;
         for (const auto & name : names)
         {
+            /// In a default, `j.a.b` means the path `b` of a stored column `j.a`, as on insert, not a path of an `ALIAS` column `j`.
             const bool is_only_injected = injected_names.contains(name) && !requested_names.contains(name);
-            columns.push_back(storage_snapshot->getColumn(is_only_injected ? injected_options : requested_options, name));
+            const bool is_alias = is_only_injected
+                && (storage_snapshot->metadata->getColumns().hasAlias(name) || !storage_snapshot->tryGetColumn(requested_options, name));
+            columns.push_back(storage_snapshot->getColumn(is_alias ? injected_options : requested_options, name));
         }
         return columns;
     };

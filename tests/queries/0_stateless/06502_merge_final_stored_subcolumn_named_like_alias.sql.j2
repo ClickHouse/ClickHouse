@@ -44,6 +44,19 @@ SELECT 'is_deleted_{{ layout }}: FINAL', id, public, s FROM is_deleted_{{ layout
 OPTIMIZE TABLE is_deleted_{{ layout }} FINAL CLEANUP;
 SELECT 'is_deleted_{{ layout }}: merged', id, public, s FROM is_deleted_{{ layout }} ORDER BY id;
 
+-- In a DEFAULT, a path of the ALIAS column `j` and of the stored column `j.a` means the stored one. An old part gives the value that INSERT stores.
+CREATE TABLE path_default_{{ layout }} (id UInt64, j JSON ALIAS '{"a": {"b": 5}}'::JSON, `j.a` JSON)
+ENGINE = ReplacingMergeTree ORDER BY (id, j.a.b.:Int64) SETTINGS {{ layout_settings }}, allow_nullable_key = 1;
+INSERT INTO path_default_{{ layout }} (id, `j.a`) VALUES (1, '{"b": 1000}');
+ALTER TABLE path_default_{{ layout }} ADD COLUMN d Int64 DEFAULT ifNull(j.a.b.:Int64, 7);
+INSERT INTO path_default_{{ layout }} (id, `j.a`) VALUES (2, '{"b": 1000}');
+SELECT 'path_default_{{ layout }}', id, d FROM path_default_{{ layout }} ORDER BY id;
+SELECT 'path_default_{{ layout }}: with the stored column', id, d, `j.a` FROM path_default_{{ layout }} ORDER BY id;
+SELECT 'path_default_{{ layout }}: FINAL', id, d FROM path_default_{{ layout }} FINAL ORDER BY id;
+SELECT 'path_default_{{ layout }}: FINAL PREWHERE', id, d FROM path_default_{{ layout }} FINAL PREWHERE d = 1000 ORDER BY id;
+OPTIMIZE TABLE path_default_{{ layout }} FINAL;
+SELECT 'path_default_{{ layout }}: merged', id, d FROM path_default_{{ layout }} ORDER BY id;
+
 {% endfor -%}
 
 {% set compact = "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000" -%}
@@ -137,4 +150,4 @@ DROP TABLE destination_{{ engine }};
 {% endfor -%}
 
 DROP TABLE version_uint64_compact, version_uint64_wide, version_string_compact, version_string_wide, sign_compact, sign_wide,
-    is_deleted_compact, is_deleted_wide, sorting_and_sampling_key, added_key, path_key, only_alias, size_alias, size_alias_ttl, version_default;
+    is_deleted_compact, is_deleted_wide, path_default_compact, path_default_wide, sorting_and_sampling_key, added_key, path_key, only_alias, size_alias, size_alias_ttl, version_default;

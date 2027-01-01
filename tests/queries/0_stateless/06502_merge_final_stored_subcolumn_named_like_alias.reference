@@ -22,6 +22,16 @@ sign_compact: FINAL	2	1	kept
 sign_compact: merged	2	1	kept
 is_deleted_compact: FINAL	2	1	new
 is_deleted_compact: merged	2	1	new
+path_default_compact	1	1000
+path_default_compact	2	1000
+path_default_compact: with the stored column	1	1000	{"b":1000}
+path_default_compact: with the stored column	2	1000	{"b":1000}
+path_default_compact: FINAL	1	1000
+path_default_compact: FINAL	2	1000
+path_default_compact: FINAL PREWHERE	1	1000
+path_default_compact: FINAL PREWHERE	2	1000
+path_default_compact: merged	1	1000
+path_default_compact: merged	2	1000
 version_uint64_wide: FINAL	1	new
 version_uint64_wide: FINAL	2	new
 version_uint64_wide: FINAL with the ALIAS	1	new	22	(1000)
@@ -46,6 +56,16 @@ sign_wide: FINAL	2	1	kept
 sign_wide: merged	2	1	kept
 is_deleted_wide: FINAL	2	1	new
 is_deleted_wide: merged	2	1	new
+path_default_wide	1	1000
+path_default_wide	2	1000
+path_default_wide: with the stored column	1	1000	{"b":1000}
+path_default_wide: with the stored column	2	1000	{"b":1000}
+path_default_wide: FINAL	1	1000
+path_default_wide: FINAL	2	1000
+path_default_wide: FINAL PREWHERE	1	1000
+path_default_wide: FINAL PREWHERE	2	1000
+path_default_wide: merged	1	1000
+path_default_wide: merged	2	1000
 sorting_key	256	2
 sampling_key	128	127
 sampling_key: PREWHERE	128	127
