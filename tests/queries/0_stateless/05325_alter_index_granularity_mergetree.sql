@@ -4,7 +4,7 @@
 -- index_granularity and index_granularity_bytes are alterable on a non-replicated, fully adaptive
 -- MergeTree: the change only sets the write-time granule size of newly written parts, while existing
 -- parts keep reading their own granularity from their marks. They stay readonly when the change would
--- switch the table away from adaptive granularity, and on ReplicatedMergeTree (see 06572).
+-- switch the table away from adaptive granularity, and on `ReplicatedMergeTree`. See 06572.
 
 DROP TABLE IF EXISTS t_alter_granularity;
 
