@@ -4,3 +4,12 @@ serialized plan	10
 view	10
 global	10
 typed	10
+tuple	10
+index	0
+map index	0
+rollup	0	0	1
+rollup	0	\N	1
+rollup	1	0	1
+rollup	1	\N	1
+rollup	\N	\N	2
+elements	0	5

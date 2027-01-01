@@ -1123,11 +1123,22 @@ static void flattenArraySubqueryOnRightOfIn(
     /// Wrap the subquery in `SELECT arrayJoin(<column>) FROM (<subquery>)`.
     QueryTreeNodePtr array_node = std::make_shared<ColumnNode>(subquery_projection_columns.front(), static_pointer_cast<ITableExpressionNode>(in_second_argument));
 
-    /// A projection column cannot have the type `Nothing`, which is the element type of an untyped `[]`.
-    /// `Nullable(Nothing)`, the type of `NULL`, can be one.
+    /// A projection column cannot have the type `Nothing`, the element type of an untyped `[]`: take the type of the left argument.
     if (isNothing(rhs_array_type->getNestedType()))
-        array_node = createCastFunction(
-            std::move(array_node), make_intrusive<DataTypeArray>(makeNullable(rhs_array_type->getNestedType())), context);
+    {
+        /// `group_by_use_nulls` can add `Nullable` to the left argument in one clause and not in another, so leave it out.
+        /// In a composite type it can be nested: use the type of `NULL` there (`Tuple()` has no subtypes), and for a `NULL` on the left.
+        auto set_element_type = removeLowCardinalityAndNullable(lhs_type);
+        if (isNothing(set_element_type) || isTuple(set_element_type) || set_element_type->haveSubtypes())
+            set_element_type = makeNullable(rhs_array_type->getNestedType());
+
+        /// An element of type `Nothing` is equal to no value, but the cast would make a default value from it: remove the elements.
+        auto array_resize_function = std::make_shared<FunctionNode>("arrayResize");
+        array_resize_function->getArguments().getNodes() = {std::move(array_node), std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
+        resolveOrdinaryFunctionNodeByName(*array_resize_function, "arrayResize", context);
+
+        array_node = createCastFunction(std::move(array_resize_function), make_intrusive<DataTypeArray>(set_element_type), context);
+    }
 
     auto array_join_function = std::make_shared<FunctionNode>("arrayJoin");
     array_join_function->getArguments().getNodes().push_back(std::move(array_node));
