@@ -35,11 +35,9 @@ using PostingsBlocksMap = AbslFlatHashMap<std::string_view, AbslBTreeMap<size_t,
 ///
 /// E.g. `__text_index_<name>_hasToken` column created for `hasToken` function.
 ///
-/// It also fills the BM25 score virtual columns (`__text_index_<name>_bm25_<hash>`, `Float32`) of the
-/// scoring predicates of a query computing `bm25()`: the BM25 score of the predicate's tokens for the
-/// rows the predicate matches and 0 elsewhere. The planner assembles `bm25()` from these columns.
-/// The match column of a scoring predicate is filled in the same pass over the scoring cursors as its
-/// score column, so the postings of the predicate are decoded once.
+/// For `bm25()` it also fills the score columns (`__text_index_<name>_bm25_<hash>`) of the scoring predicates:
+/// the BM25 score for the matching rows and 0 for the others. The score and match columns of a predicate
+/// are filled in one pass over its postings.
 class MergeTreeReaderTextIndex : public IMergeTreeReader
 {
 public:
