@@ -51,6 +51,40 @@ bool LineAsStringRowInputFormat::readRow(MutableColumns & columns, RowReadExtens
     return true;
 }
 
+IRowInputFormat::ReadRowsResult LineAsStringRowInputFormat::readRows(
+    MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues &)
+{
+    /// Read complete lines in the current buffer without dispatching to `readRow` and checking
+    /// the size of the column for every line. Leave lines spanning buffers and the last
+    /// unterminated line to `readRow`.
+    auto & column = assert_cast<ColumnString &>(*columns.front());
+    char * pos = in->position();
+    char * end = in->buffer().end();
+    max_rows = std::min(max_rows, CANCELLATION_CHECK_PERIOD_ROWS);
+    size_t rows = 0;
+    while (rows < max_rows && pos != end)
+    {
+        char * newline = find_first_symbols<'\n'>(pos, end);
+        if (newline == end)
+            break;
+
+        size_t length = newline - pos;
+        size_t bytes = length + sizeof(IColumn::Offset);
+        if (bytes >= max_bytes)
+            break;
+
+        column.insertData(pos, length);
+        max_bytes -= bytes;
+        pos = newline + 1;
+        ++rows;
+    }
+
+    in->position() = pos;
+    /// If the batch stopped at a partial line or the byte limit, avoid scanning the same line again
+    /// in the next batch. For an empty batch the caller already uses `readRow`.
+    return {.rows = rows, .rows_to_read_one_by_one = rows && rows < max_rows ? 1u : 0u};
+}
+
 size_t LineAsStringRowInputFormat::countRows(size_t max_block_size)
 {
     size_t num_rows = 0;

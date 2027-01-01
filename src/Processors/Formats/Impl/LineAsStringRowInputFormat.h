@@ -23,6 +23,8 @@ public:
 
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
+    bool supportsReadRows() const override { return true; }
+    ReadRowsResult readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues &) override;
 
     void readLineObject(IColumn & column);
 
