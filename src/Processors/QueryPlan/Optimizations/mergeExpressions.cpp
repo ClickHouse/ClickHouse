@@ -130,10 +130,11 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
 
     if (parent_filter && child_filter)
     {
-        /// A stateful function of the parent filter must see only the rows that passed the child filter.
-        /// A filter with a stateful function is not split, so the parent's expressions would run on the rows the child filter removes.
-        if (child_filter->getExpression().hasArrayJoin() || child_filter->getExpression().hasStatefulFunctions()
-            || parent_filter->getExpression().hasStatefulFunctions())
+        /// A block-dependent function of the parent filter (a stateful one, `blockSize`, `isConstant`) must see only the rows
+        /// that passed the child filter. A filter with a block-dependent function is not split, so the parent's expressions
+        /// would run on the rows the child filter removes.
+        if (child_filter->getExpression().hasArrayJoin() || child_filter->getExpression().hasBlockDependentFunctions()
+            || parent_filter->getExpression().hasBlockDependentFunctions())
             return 0;
 
         const auto input_header = child_filter->getInputHeaders().front();
