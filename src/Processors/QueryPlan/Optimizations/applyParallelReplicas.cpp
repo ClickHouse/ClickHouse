@@ -274,7 +274,9 @@ static bool isTableNameBoundToSet(const StorageID & table_id, const SetPtr & set
 ///   different set, and an `IN` is supposed to compare against a single set - wrong rows, no exception.
 ///   `rand()` is the example: unlike `now()`, it is not constant-folded (folding needs a `ColumnConst`
 ///   result), so it reaches the replicas as a live function and each evaluates it itself.
-/// The set of an `ENGINE = Set` table is shipped as the name the query resolved, which each replica looks up on its own.
+/// The set of an `ENGINE = Set` table is shipped as the name the query resolved, which each replica looks up on its own,
+/// so it is checked that the name still leads to that table. `context` is null when a split is only lifted: the name is not
+/// checked then, because `ConvertToDistributedVisitor` checks it on the final fragment and keeps the fragment local.
 /// `visited` holds the sets already checked: a set can be referenced from several places, and the sets nested in
 /// a set's plan are checked recursively.
 static bool dagReferencesUnshippableSubquerySet(
@@ -293,7 +295,7 @@ static bool dagReferencesUnshippableSubquerySet(
         const auto future_set = column_set->getData();
 
         if (const auto * from_storage = typeid_cast<const FutureSetFromStorage *>(future_set.get());
-            from_storage && from_storage->getStorageID() && !isTableNameBoundToSet(*from_storage->getStorageID(), from_storage->get(), context))
+            context && from_storage && from_storage->getStorageID() && !isTableNameBoundToSet(*from_storage->getStorageID(), from_storage->get(), context))
         {
             LOG_DEBUG(
                 getLogger("ApplyParallelReplicas"),
@@ -544,7 +546,7 @@ public:
 
         /// A set that cannot be shipped would make the whole fragment local, see `ConvertToDistributedVisitor`, so the join
         /// stays local and the coordinated read is distributed.
-        if (fragmentHasUnshippableSubquerySet(broadcast_child, optimization_settings.network_transfer_limits))
+        if (fragmentHasUnshippableSubquerySet(broadcast_child, optimization_settings.network_transfer_limits, /*context=*/ nullptr))
             return;
 
         auto & join_node = nodes.emplace_back();
@@ -628,7 +630,7 @@ public:
         /// replica builds its own from the plans that the fragment carries, see `QueryPlan::serializeSets`. A fragment with a set
         /// that cannot be shipped stays local, see `ConvertToDistributedVisitor`, so the split is not lifted then.
         if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step)
-            && !fragmentHasUnshippableSubquerySet(current_node->children.front(), optimization_settings.network_transfer_limits))
+            && !fragmentHasUnshippableSubquerySet(current_node->children.front(), optimization_settings.network_transfer_limits, /*context=*/ nullptr))
         {
             std::swap(current_node->step, parent_node->step);
             parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
