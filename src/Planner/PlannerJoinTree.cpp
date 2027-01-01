@@ -2617,8 +2617,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     /// executes the plan. For a storage whose PREWHERE support depends on the columns
                     /// (e.g. `Memory`), and for a table function, whose step does not carry it, keep the
                     /// policy as an explicit filter step of the plan, ahead of the PREWHERE filter step,
-                    /// so that the user's conditions never see the excluded rows. When the step carries
-                    /// PREWHERE, it must carry the policy too, for the same reason.
+                    /// so that the user's conditions never see the excluded rows.
+                    /// For the same reason, a step that carries PREWHERE carries the policy too.
                     if (select_query_options.build_logical_plan && !is_prewhere_in_logical_read
                         && (storage->supportedPrewhereColumns().has_value() || (table_function_node && can_push_down_filter)))
                         where_filters.emplace(where_filters.begin(), std::move(*row_policy_filter_info), makeDescription("Row-level security filter"));
@@ -3147,8 +3147,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
 
                 if (select_query_options.build_logical_plan)
                 {
-                    /// The storage applies `row_level_filter` and `prewhere_info` inside the read, so the read returns the header
-                    /// after them.
+                    /// The storage applies both filters inside the read, so the read returns the header after them.
                     auto sample_block = std::make_shared<const Block>(SourceStepWithFilter::applyPrewhereActions(
                         storage_snapshot->getSampleBlockForColumns(columns_names), table_expression_query_info.row_level_filter, prewhere_info));
 

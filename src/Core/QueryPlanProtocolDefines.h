@@ -166,8 +166,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// coordinator stream of a parallel replicas read (`SelectQueryInfo::parallel_replicas_read_suffix`). A read with the
 /// suffix cannot be written below it.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
-/// First query-plan serialization version that writes version 2 of `ReadFromTable`, which carries the `PREWHERE` of a read
-/// with `FINAL`. Such a read is not sent to a peer below this version.
+/// First query-plan serialization version that writes version 2 of `ReadFromTable`, with the `PREWHERE` of a read with `FINAL`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_PREWHERE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `read_in_order_use_buffering` and
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and

@@ -59,7 +59,6 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
     }
     if (prewhere_info)
     {
-        /// An older peer ignores `PREWHERE` and returns the rows that it excludes.
         if (ctx.step_version < 2)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The peer cannot apply PREWHERE of table {} before FINAL: upgrade all nodes", table_name);
@@ -134,7 +133,7 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the row policy filter (bit 16 of the flags byte), version 2 carries `PREWHERE` (bit 32).
+    /// Version 1 carries the row policy filter (bit 16 of the flags byte).
     registry.registerStep(
         "ReadFromTable",
         &ReadFromTableStep::deserialize,
