@@ -649,48 +649,50 @@ bool hasWindowFunctionWithoutOrderBy(const ASTPtr & ast)
 /// regular alias, such a name is visible in WHERE (ClickHouse makes SELECT
 /// aliases visible there), so NoREC's `countIf` rewrite — which drops the
 /// SELECT list and thus the REPLACE — would bind the WHERE reference to the
-/// original column instead, a false mismatch.
+/// original column instead, a false mismatch. The names are lower-cased for `referencesAnyAlias`.
 void collectAliases(const ASTPtr & ast, std::unordered_set<String> & out)
 {
     if (!ast)
         return;
     const String & alias = ast->tryGetAlias();
     if (!alias.empty())
-        out.insert(alias);
+        out.insert(Poco::toLower(alias));
     if (const auto * replacement = ast->as<ASTColumnsReplaceTransformer::Replacement>())
-        out.insert(replacement->name);
+        out.insert(Poco::toLower(replacement->name));
     forEachChild(ast, [&](const ASTPtr & child) { collectAliases(child, out); });
 }
 
 /// True if the subtree references any of the given names, as an identifier or as a function:
 /// an alias of a lambda is callable. A `{name:Identifier}` placeholder with an unknown value counts as a reference.
+/// `aliases` are lower-case and the case is ignored: `enable_case_insensitive_syntax` binds `A` to the alias `a`.
 bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & aliases, const NameToNameMap & query_parameters)
 {
     if (!ast)
         return false;
+    const auto is_alias = [&](const String & name) { return aliases.contains(Poco::toLower(name)); };
     if (const auto * ident = ast->as<ASTIdentifier>())
     {
         if (!ident->isParam())
         {
-            if (aliases.contains(ident->name()) || aliases.contains(ident->name_parts.front()) || aliases.contains(ident->shortName()))
+            if (is_alias(ident->name()) || is_alias(ident->name_parts.front()) || is_alias(ident->shortName()))
                 return true;
         }
         else
         {
             const auto parts = substitutedNameParts(ast, query_parameters);
-            if (!parts || aliases.contains(Poco::cat(String("."), parts->begin(), parts->end())) || aliases.contains(parts->front())
-                || aliases.contains(parts->back()))
+            if (!parts || is_alias(Poco::cat(String("."), parts->begin(), parts->end())) || is_alias(parts->front())
+                || is_alias(parts->back()))
                 return true;
         }
     }
     else if (const auto * func = ast->as<ASTFunction>())
     {
-        if (aliases.contains(func->name))
+        if (is_alias(func->name))
             return true;
     }
     else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
     {
-        if (aliases.contains(apply->func_name))
+        if (is_alias(apply->func_name))
             return true;
     }
     return anyChild(ast, [&](const ASTPtr & child) { return referencesAnyAlias(child, aliases, query_parameters); });
