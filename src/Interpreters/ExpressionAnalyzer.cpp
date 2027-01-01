@@ -3,7 +3,6 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/parseAggregateFunctionParameters.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <Core/Block.h>

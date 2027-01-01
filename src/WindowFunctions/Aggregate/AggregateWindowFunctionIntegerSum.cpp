@@ -124,7 +124,7 @@ private:
 
 }
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionIntegerSum(const AggregateFunctionPtr & function, const WindowDescription & window)
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionIntegerSum(const AggregateFunctionPtr & function, const WindowFrame & frame)
 {
     const auto & types = function->getArgumentTypes();
     if (types.size() != 1 || !isNativeInteger(types.front()))
@@ -134,7 +134,7 @@ AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionIntegerSum(const Aggr
     if (name != "sum" && name != "avg")
         return nullptr;
 
-    const bool unbounded_start = window.frame.begin_type == WindowFrame::BoundaryType::Unbounded;
+    const bool unbounded_start = frame.begin_type == WindowFrame::BoundaryType::Unbounded;
     auto create = [&]<typename T>() -> AggregateWindowFunctionPtr
     {
         if (name == "avg")

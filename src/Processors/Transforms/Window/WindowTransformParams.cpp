@@ -20,31 +20,21 @@ namespace ErrorCodes
 namespace
 {
 
-/// The position of the bound column of a RANGE OFFSET frame that the functions read, which has exactly one ORDER BY key. Zero for any other bound.
-size_t findRangeBound(const Block & header, const WindowDescription & description, const WindowFunctionRequirements & requirements, WindowFrame::BoundaryType bound_type, const String & bound_column_name)
+/// Zero for a bound without a column: it is not read.
+size_t checkRangeBound(const Block & header, const PositionalWindowDescription & description, std::optional<size_t> bound_position)
 {
-    const bool is_frame_read = requirements.frame_start || requirements.frame_end;
-    if (!is_frame_read || description.frame.type != WindowFrame::FrameType::RANGE || bound_type != WindowFrame::BoundaryType::Offset)
+    if (!bound_position)
         return 0;
 
-    const ColumnWithTypeAndName & key = header.getByName(description.order_by[0].column_name);
-    const ColumnWithTypeAndName & bound = header.getByName(bound_column_name);
+    /// A RANGE OFFSET frame has exactly one ORDER BY key.
+    const ColumnWithTypeAndName & key = header.getByPosition(description.order_by.columns[0].column_number);
+    const ColumnWithTypeAndName & bound = header.getByPosition(*bound_position);
     if (!key.column->structureEquals(*bound.column))
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "The bound column '{}' of type {} cannot be compared with the ORDER BY column '{}' of type {}",
             bound.name, bound.type->getName(), key.name, key.type->getName());
 
-    return header.getPositionByName(bound_column_name);
-}
-
-VectorWithMemoryTracking<size_t> findPassthroughPositions(const Block & input_header, const Block & output_header)
-{
-    VectorWithMemoryTracking<size_t> positions;
-    for (size_t position = 0; position < input_header.columns(); ++position)
-        if (output_header.has(input_header.getByPosition(position).name))
-            positions.push_back(position);
-
-    return positions;
+    return *bound_position;
 }
 
 Block materializeHeader(Block header)
@@ -57,50 +47,46 @@ Block materializeHeader(Block header)
     return header;
 }
 
-VectorWithMemoryTracking<size_t> findPositions(const Block & header, const SortDescription & description)
+VectorWithMemoryTracking<size_t> getPositions(const PositionalSortDescription & description)
 {
     return description
-        | std::views::transform([&](const SortColumnDescription & column) { return header.getPositionByName(column.column_name); })
+        | std::views::transform([](const PositionalSortColumnDescription & column) { return column.column_number; })
         | std::ranges::to<VectorWithMemoryTracking<size_t>>();
 }
 
 VectorWithMemoryTracking<bool> markColumnsToMaterialize(
-    const Block & header,
-    const SortDescription & partition_by,
-    const SortDescription & order_by,
-    const VectorWithMemoryTracking<WindowFunctionDescription> & functions,
-    const Names & range_bound_columns)
+    const Block & header, const PositionalWindowDescription & description, const RangeBoundPositions & range_bounds)
 {
     VectorWithMemoryTracking<bool> should_materialize(header.columns(), false);
 
     /// Compared across blocks to find the partition end.
-    for (const auto & column : partition_by)
-        should_materialize[header.getPositionByName(column.column_name)] = true;
+    for (const auto & column : description.partition_by)
+        should_materialize[column.column_number] = true;
 
     /// Compared across blocks for peer groups and with the bounds of a RANGE OFFSET frame.
-    for (const auto & column : order_by)
-        should_materialize[header.getPositionByName(column.column_name)] = true;
+    for (const auto & column : description.order_by.columns)
+        should_materialize[column.column_number] = true;
 
     /// Compared across blocks with the ORDER BY key.
-    for (const auto & column_name : range_bound_columns)
-        if (header.has(column_name))
-            should_materialize[header.getPositionByName(column_name)] = true;
+    for (const auto & position : {range_bounds.begin, range_bounds.end})
+        if (position)
+            should_materialize[*position] = true;
 
     /// Fed to aggregate functions, which cannot take wrapped columns.
-    for (const auto & f : functions)
-        for (const auto & argument_name : f.argument_names)
-            should_materialize[header.getPositionByName(argument_name)] = true;
+    for (const auto & function : description.functions)
+        for (const size_t argument : function.arguments)
+            should_materialize[argument] = true;
 
     return should_materialize;
 }
 
-WindowFunctionRequirements collectRequirements(const WindowDescription & description, const VectorWithMemoryTracking<WindowFunctionDescription> & functions)
+WindowFunctionRequirements collectRequirements(const PositionalWindowDescription & description)
 {
     WindowFunctionRequirements requirements;
-    for (const auto & function : functions)
+    for (const auto & function : description.functions)
     {
         if (function.general_function)
-            requirements = unionOf(requirements, function.general_function->getRequirements(description));
+            requirements = unionOf(requirements, function.general_function->getRequirements(description.frame));
         else
             requirements = unionOf(requirements, WindowFunctionRequirements{.frame_start = true, .frame_end = true});
     }
@@ -108,7 +94,7 @@ WindowFunctionRequirements collectRequirements(const WindowDescription & descrip
     return requirements;
 }
 
-bool needsPeerGroupIndexes(const WindowDescription & description, const WindowFunctionRequirements & requirements)
+bool needsPeerGroupIndexes(const PositionalWindowDescription & description, const WindowFunctionRequirements & requirements)
 {
     const bool functions_read_peer_groups = requirements.peers_start || requirements.peers_end;
     const bool frame_reads_peer_groups = (requirements.frame_start || requirements.frame_end) && description.frame.type != WindowFrame::FrameType::ROWS;
@@ -119,36 +105,31 @@ bool needsPeerGroupIndexes(const WindowDescription & description, const WindowFu
 
 WindowTransformParams WindowTransformParams::create(
     const Block & input_header,
-    const Block & output_header,
-    WindowDescription window_description,
-    VectorWithMemoryTracking<WindowFunctionDescription> functions,
+    PositionalWindowDescription window_description,
+    const RangeBoundPositions & range_bounds,
+    size_t passthrough_columns,
     WindowFunctionSettings settings)
 {
-    auto header = materializeHeader(input_header);
-    auto partition_by_indices = findPositions(header, window_description.partition_by);
-    auto order_by_indices = findPositions(header, window_description.order_by);
-    auto passthrough_indices = findPassthroughPositions(header, output_header);
-    auto range_begin_bound_column = window_description.getRangeBeginBoundColumnName();
-    auto range_end_bound_column = window_description.getRangeEndBoundColumnName();
-    auto should_materialize = markColumnsToMaterialize(header, window_description.partition_by, window_description.order_by, functions, {range_begin_bound_column, range_end_bound_column});
-    auto requirements = collectRequirements(window_description, functions);
-    auto range_begin_bound_index = findRangeBound(header, window_description, requirements, window_description.frame.begin_type, range_begin_bound_column);
-    auto range_end_bound_index = findRangeBound(header, window_description, requirements, window_description.frame.end_type, range_end_bound_column);
+    const auto header = materializeHeader(input_header);
+    auto partition_by_indices = getPositions(window_description.partition_by);
+    auto order_by_indices = getPositions(window_description.order_by.columns);
+    auto should_materialize = markColumnsToMaterialize(header, window_description, range_bounds);
+    auto requirements = collectRequirements(window_description);
     auto needs_peer_group_indexes = needsPeerGroupIndexes(window_description, requirements);
+    auto range_begin_bound_index = checkRangeBound(header, window_description, range_bounds.begin);
+    auto range_end_bound_index = checkRangeBound(header, window_description, range_bounds.end);
 
     return WindowTransformParams{
-        std::move(header),
-        std::move(window_description),
-        std::move(functions),
-        std::move(settings),
-        std::move(partition_by_indices),
-        std::move(order_by_indices),
-        std::move(passthrough_indices),
-        std::move(should_materialize),
-        std::move(requirements),
-        std::move(needs_peer_group_indexes),
-        std::move(range_begin_bound_index),
-        std::move(range_end_bound_index),
+        .window_description = std::move(window_description),
+        .function_settings = std::move(settings),
+        .partition_by_indices = std::move(partition_by_indices),
+        .order_by_indices = std::move(order_by_indices),
+        .passthrough_columns = passthrough_columns,
+        .should_materialize = std::move(should_materialize),
+        .requirements = requirements,
+        .needs_peer_group_indexes = needs_peer_group_indexes,
+        .range_begin_bound_index = range_begin_bound_index,
+        .range_end_bound_index = range_end_bound_index,
     };
 }
 

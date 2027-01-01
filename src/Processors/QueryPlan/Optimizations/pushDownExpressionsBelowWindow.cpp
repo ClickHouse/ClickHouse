@@ -226,16 +226,10 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
     {
         if (const auto * window = typeid_cast<const WindowStep *>(node->step.get()))
         {
-            for (const auto & window_function : window->getWindowFunctions())
-                columns_read_by_chain.insert(window_function.argument_names.begin(), window_function.argument_names.end());
-
-            const auto & window_description = window->getWindowDescription();
+            const auto window_description = window->getWindowDescription();
             addColumnNames(window_description.full_sort_description, columns_read_by_chain);
-            for (const auto * window_actions : {&window_description.partition_by_actions, &window_description.order_by_actions})
-                for (const auto & actions : *window_actions)
-                    if (actions)
-                        for (const auto & name : actions->getRequiredColumnsNames())
-                            columns_read_by_chain.insert(name);
+            for (const auto & window_function : window_description.window_functions)
+                columns_read_by_chain.insert(window_function.argument_names.begin(), window_function.argument_names.end());
         }
         else if (const auto * sorting = typeid_cast<const SortingStep *>(node->step.get()); sorting && !sorting->getLimit())
         {

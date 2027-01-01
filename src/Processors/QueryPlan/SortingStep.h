@@ -1,6 +1,5 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
-#include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -262,33 +261,14 @@ private:
         QueryPipelineProcessorsCollector & collector,
         bool skip_partial_sort = false);
 
-    /// A sort description with positions in the input header. The sort does not use `WITH FILL`, which `FillingStep` does,
-    /// but `EXPLAIN` and the serialized plan have it.
-    struct Description
-    {
-        struct Fill
-        {
-            String alias;
-            FillColumnDescription description;
-        };
-
-        PositionalSortDescription columns;
-        /// Indexes in `columns` of the columns with `WITH FILL`.
-        MapWithMemoryTracking<size_t, Fill> fills;
-
-        Description() = default;
-        Description(const SortDescription & description, const Block & header);
-
-        [[nodiscard]] SortDescription getNamed(const Block & header) const;
-    };
-
     [[nodiscard]] const Block & getHeader() const { return *input_headers.front(); }
 
     Type type;
 
-    Description prefix_description;
-    Description result_description;
-    Description partition_by_description;
+    /// The positions are in the input header. The sort does not use `WITH FILL`, but `EXPLAIN` and the serialized plan have it.
+    SortDescriptionWithFill prefix_description;
+    SortDescriptionWithFill result_description;
+    SortDescriptionWithFill partition_by_description;
     /// When > 0, `scatterByPartitionIfNeeded` scatters into exactly this many partitions (instead of the
     /// pipeline's thread count), so both sides of a hash-sharded merge join get the same shard count.
     size_t scatter_partitions = 0;

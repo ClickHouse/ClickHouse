@@ -1472,7 +1472,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
     if (!has_fill)
         return;
 
-    InterpolateDescriptionPtr interpolate_description;
+    std::optional<InterpolateDescription> interpolate_description;
 
     if (query_node.hasInterpolate())
     {
@@ -1568,8 +1568,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
 
         appendSetsFromActionsDAG(interpolate_actions_dag, useful_sets);
 
-        Aliases empty_aliases;
-        interpolate_description = std::make_shared<InterpolateDescription>(std::move(interpolate_actions_dag), empty_aliases);
+        interpolate_description.emplace(std::move(interpolate_actions_dag), *query_plan.getCurrentHeader());
     }
 
     const auto & query_context = planner_context->getQueryContext();
@@ -1577,7 +1576,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
     auto filling_step = std::make_unique<FillingStep>(
         query_plan.getCurrentHeader(),
         query_analysis_result.sort_description,
-        interpolate_description,
+        std::move(interpolate_description),
         settings[Setting::use_with_fill_by_sorting_prefix]);
     query_plan.addStep(std::move(filling_step));
 }
@@ -1968,7 +1967,7 @@ void addWindowSteps(QueryPlan & query_plan,
             = settings[Setting::query_plan_enable_multithreading_after_window_functions] && ((i + 1) == window_descriptions_size);
 
         auto window_step
-            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, window_description.window_functions, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings), query_context);
+            = std::make_unique<WindowStep>(query_plan.getCurrentHeader(), window_description, streams_fan_out, sort_settings, WindowFunctionSettings::create(settings), query_context);
         window_step->setStepDescription("Window step for window '" + window_description.window_name + "'", max_step_description_length);
         query_plan.addStep(std::move(window_step));
     }

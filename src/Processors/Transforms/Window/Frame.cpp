@@ -85,8 +85,8 @@ bool advanceToPeerGroup(const SlidingBlocks & blocks, const PartitionBounds & pa
 /// The first row whose ORDER BY key is at the bound of the current row, or past it when `past`.
 bool advanceToRangeBound(const WindowTransformParams & params, const SlidingBlocks & blocks, const PartitionBounds & partition, const RowPoint & current, size_t bound_position, bool frame_preceding, bool past, RowPoint & bound)
 {
-    int direction = params.window_description.order_by[0].direction;
-    int nulls_direction = params.window_description.order_by[0].nulls_direction;
+    int direction = params.window_description.order_by.columns[0].direction;
+    int nulls_direction = params.window_description.order_by.columns[0].nulls_direction;
     const size_t key_position = params.order_by_indices[0];
     const SlidingBlock & current_block = blocks.blockAt(current.location.block);
     const IColumn * current_key_column = current_block.materialized_columns[key_position].get();

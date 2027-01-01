@@ -1,10 +1,13 @@
 #pragma once
 
+#include <Core/ColumnNumbers.h>
 #include <Core/InterpolateDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/FillingRow.h>
 #include <Processors/ISimpleTransform.h>
+
+#include <optional>
 
 
 namespace DB
@@ -25,9 +28,8 @@ class FillingTransform final : public ISimpleTransform
 public:
     FillingTransform(
         SharedHeader header_,
-        const SortDescription & sort_description_,
-        const SortDescription & fill_description_,
-        InterpolateDescriptionPtr interpolate_description_,
+        const SortDescriptionWithFill & sort_description,
+        std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_,
         QueryStatusPtr process_list_element_);
 
@@ -35,7 +37,8 @@ public:
 
     Status prepare() override;
 
-    static Block transformHeader(Block header, const SortDescription & sort_description);
+    /// Only the columns at `constant_positions` can stay constant.
+    static Block transformHeader(Block header, const ColumnNumbers & constant_positions);
 
 protected:
     void onCancel() noexcept override;
@@ -92,22 +95,26 @@ private:
         const MutableColumnRawPtrs & other_columns,
         const Block & interpolate_block);
 
-    const SortDescription sort_description;
-    const SortDescription fill_description; /// Contains only columns with WITH FILL.
-    SortDescription sort_prefix;
-    const InterpolateDescriptionPtr interpolate_description; /// Contains INTERPOLATE columns
+    FillingTransform(
+        SharedHeader header_,
+        const SortDescriptionWithFill & sort_description,
+        const FillingColumns & fill_columns,
+        std::optional<InterpolateDescription> interpolate_description_,
+        bool use_with_fill_by_sorting_prefix_,
+        QueryStatusPtr process_list_element_);
+
+    /// The `ORDER BY` columns before the first `WITH FILL`.
+    PositionalSortDescription sort_prefix;
+    const std::optional<InterpolateDescription> interpolate_description;
 
     bool running_with_staleness = false; /// True if STALENESS clause was used.
     FillingRow filling_row; /// Current row, which is used to fill gaps.
     FillingRow next_row; /// Row to which we need to generate filling rows.
     bool filling_row_inserted = false;
 
-    using Positions = VectorWithMemoryTracking<size_t>;
-    Positions fill_column_positions;
-    Positions interpolate_column_positions;
-    Positions other_column_positions;
-    Positions sort_prefix_positions;
-    VectorWithMemoryTracking<std::pair<size_t, NameAndTypePair>> input_positions; /// positions in result columns required for actions
+    ColumnNumbers fill_column_positions;
+    ColumnNumbers other_column_positions;
+    ColumnNumbers sort_prefix_positions;
     ExpressionActionsPtr interpolate_actions;
     Columns last_row;
     Columns last_range_sort_prefix;
@@ -127,8 +134,11 @@ private:
 class FillingNoopTransform final : public ISimpleTransform
 {
 public:
-    FillingNoopTransform(SharedHeader header, const SortDescription & sort_description_)
-        : ISimpleTransform(header, std::make_shared<const Block>(FillingTransform::transformHeader(*header, sort_description_)), true)
+    FillingNoopTransform(SharedHeader header, const SortDescriptionWithFill & sort_description)
+        : ISimpleTransform(
+            header,
+            std::make_shared<const Block>(FillingTransform::transformHeader(*header, sort_description.getFillPositions())),
+            true)
     {
     }
 

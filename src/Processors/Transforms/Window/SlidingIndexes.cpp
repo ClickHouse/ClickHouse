@@ -27,7 +27,7 @@ bool haveSamePartitionKeys(const Columns & lhs, size_t lhs_row, const Columns & 
 
 bool haveSamePeerGroupKeys(const Columns & lhs, size_t lhs_row, const Columns & rhs, size_t rhs_row, const WindowTransformParams & params)
 {
-    for (auto && [key, description] : std::views::zip(params.order_by_indices, params.window_description.order_by))
+    for (auto && [key, description] : std::views::zip(params.order_by_indices, params.window_description.order_by.columns))
     {
         const int order = description.collator
             ? lhs[key]->compareAtWithCollation(lhs_row, rhs_row, *rhs[key], /*nan_direction_hint=*/1, *description.collator)
@@ -68,7 +68,7 @@ VectorWithMemoryTracking<int64_t> assignPeerGroupIndexes(
     if (order_by_indices.empty())
         return peer_group_indexes;
 
-    const bool has_collation = std::ranges::any_of(params.window_description.order_by, [](const SortColumnDescription & key) { return key.collator != nullptr; });
+    const bool has_collation = std::ranges::any_of(params.window_description.order_by.columns, [](const PositionalSortColumnDescription & key) { return key.collator != nullptr; });
     const bool first_row_continues_last_group = previous_order_key && haveSamePeerGroupKeys(*previous_order_key, 0, columns, 0, params);
     int64_t group = partition_starts[0] ? 0 : (first_row_continues_last_group ? last_peer_group_index : last_peer_group_index + 1);
 

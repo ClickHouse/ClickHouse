@@ -49,19 +49,16 @@ inline static void logDebug(const char * key, const T & value, const char * sepa
 namespace ErrorCodes
 {
     extern const int INVALID_WITH_FILL_EXPRESSION;
-    extern const int LOGICAL_ERROR;
 }
 
-Block FillingTransform::transformHeader(Block header, const SortDescription & sort_description/*, const InterpolateDescription & interpolate_description*/)
+Block FillingTransform::transformHeader(Block header, const ColumnNumbers & constant_positions)
 {
-    NameSet sort_keys;
-    for (const auto & key : sort_description)
-        sort_keys.insert(key.column_name);
-
-    /// Columns which are not from sorting key may not be constant anymore.
-    for (auto & column : header)
-        if (column.column && isColumnConst(*column.column) && !sort_keys.contains(column.name))
+    for (size_t position = 0; position < header.columns(); ++position)
+    {
+        auto & column = header.getByPosition(position);
+        if (column.column && isColumnConst(*column.column) && !std::ranges::contains(constant_positions, position))
             column.column = column.column->convertToFullColumnIfConst();
+    }
 
     return header;
 }
@@ -703,61 +700,82 @@ static void checkFillBoundsFitColumnType(const FillColumnDescription & descr, co
     }
 }
 
-static SortDescription deduplicateSortDescription(const SortDescription & sort_description, const Block & header)
+static FillingColumns getFillingColumns(const SortDescriptionWithFill & sort_description, const Block & header)
 {
-    SortDescription result;
-    UnorderedSetWithMemoryTracking<std::string> unique_columns;
-    for (const auto & desc : sort_description)
+    FillingColumns fill_columns;
+    fill_columns.reserve(sort_description.fills.size());
+    for (const auto & [index, fill] : sort_description.fills)
     {
-        if (header.findByName(desc.column_name) == nullptr)
-            continue;
-        const auto & [_, inserted] = unique_columns.insert(desc.column_name);
-        if (!inserted)
-            continue;
-        result.push_back(desc);
+        const auto & column = sort_description.columns[index];
+        fill_columns.push_back(
+            {column.column_number, header.getByPosition(column.column_number).name, column.direction, column.nulls_direction, fill});
     }
-    return result;
+    return fill_columns;
 }
 
 FillingTransform::FillingTransform(
     SharedHeader header_,
-    const SortDescription & sort_description_,
-    const SortDescription & fill_description_,
-    InterpolateDescriptionPtr interpolate_description_,
+    const SortDescriptionWithFill & sort_description,
+    std::optional<InterpolateDescription> interpolate_description_,
     const bool use_with_fill_by_sorting_prefix_,
     QueryStatusPtr process_list_element_)
-    : ISimpleTransform(header_, std::make_shared<const Block>(transformHeader(*header_, fill_description_)), true)
-    , sort_description(deduplicateSortDescription(sort_description_, *header_))
-    , fill_description(fill_description_)
-    , interpolate_description(interpolate_description_)
-    , filling_row(fill_description_)
-    , next_row(fill_description_)
+    : FillingTransform(
+        header_,
+        sort_description,
+        getFillingColumns(sort_description, *header_),
+        std::move(interpolate_description_),
+        use_with_fill_by_sorting_prefix_,
+        std::move(process_list_element_))
+{
+}
+
+FillingTransform::FillingTransform(
+    SharedHeader header_,
+    const SortDescriptionWithFill & sort_description,
+    const FillingColumns & fill_columns,
+    std::optional<InterpolateDescription> interpolate_description_,
+    const bool use_with_fill_by_sorting_prefix_,
+    QueryStatusPtr process_list_element_)
+    : ISimpleTransform(header_, std::make_shared<const Block>(transformHeader(*header_, sort_description.getFillPositions())), true)
+    , interpolate_description(std::move(interpolate_description_))
+    , filling_row(fill_columns)
+    , next_row(fill_columns)
     , use_with_fill_by_sorting_prefix(use_with_fill_by_sorting_prefix_)
     , process_list_element(std::move(process_list_element_))
 {
     if (interpolate_description)
     {
-        interpolate_actions = std::make_shared<ExpressionActions>(interpolate_description->actions.clone());
+        interpolate_actions = std::make_shared<ExpressionActions>(interpolate_description->actions->clone());
 
-        for (const auto & description : sort_description_)
+        NameSet result_names;
+        for (size_t position : interpolate_description->result_positions)
+            result_names.insert(header_->getByPosition(position).name);
+
+        auto check_is_not_interpolated = [&](const String & name)
         {
-            /// A column participating in ORDER BY ... WITH FILL must not also be an INTERPOLATE output.
-            /// For a constant ORDER BY expression the sort description carries no alias, so the column name
-            /// (which holds the resolved name of the constant) has to be checked as well. Otherwise the
-            /// conflict slips through here and later trips the chunk row-count check in `transform` once
-            /// WITH FILL generates extra rows for the fill column while the interpolated column does not.
-            for (const auto & name : {description.alias, description.column_name})
-                if (!name.empty() && interpolate_description->result_columns_set.contains(name))
-                    throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                        "Column '{}' is participating in ORDER BY expression and can't be INTERPOLATE output",
-                        name);
+            if (result_names.contains(name))
+                throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+                    "Column '{}' is participating in ORDER BY expression and can't be INTERPOLATE output",
+                    name);
+        };
+
+        /// A column participating in ORDER BY ... WITH FILL must not also be an INTERPOLATE output.
+        /// For a constant ORDER BY expression the sort description carries no alias, so the column name
+        /// (which holds the resolved name of the constant) has to be checked as well. Otherwise the
+        /// conflict slips through here and later trips the chunk row-count check in `transform` once
+        /// WITH FILL generates extra rows for the fill column while the interpolated column does not.
+        for (size_t i = 0; i < sort_description.columns.size(); ++i)
+        {
+            if (const auto alias = sort_description.aliases.find(i); alias != sort_description.aliases.end())
+                check_is_not_interpolated(alias->second);
+            check_is_not_interpolated(header_->getByPosition(sort_description.columns[i].column_number).name);
         }
     }
 
     VectorWithMemoryTracking<bool> is_fill_column(header_->columns());
-    for (size_t i = 0, size = fill_description.size(); i < size; ++i)
+    for (size_t i = 0, size = fill_columns.size(); i < size; ++i)
     {
-        size_t block_position = header_->getPositionByName(fill_description[i].column_name);
+        size_t block_position = fill_columns[i].position;
         is_fill_column[block_position] = true;
         fill_column_positions.push_back(block_position);
 
@@ -779,15 +797,17 @@ FillingTransform::FillingTransform(
                 "WITH FILL bound values cannot be negative for unsigned type {}", type->getName());
         }
 
-        checkFillBoundsFitColumnType(descr, type, fill_description[i].direction);
+        checkFillBoundsFitColumnType(descr, type, fill_columns[i].direction);
     }
-    logDebug("fill description", dumpSortDescription(fill_description));
 
+    /// The first occurrence of a column in ORDER BY decides: `ORDER BY a WITH FILL, a` is the same as `ORDER BY a WITH FILL`.
+    UnorderedSetWithMemoryTracking<size_t> sort_positions;
     UnorderedSetWithMemoryTracking<size_t> ordinary_sort_positions;
-    for (const auto & desc : sort_description)
+    for (size_t i = 0; i < sort_description.columns.size(); ++i)
     {
-        if (!desc.with_fill)
-            ordinary_sort_positions.insert(header_->getPositionByName(desc.column_name));
+        size_t position = sort_description.columns[i].column_number;
+        if (sort_positions.insert(position).second && !sort_description.fills.contains(i))
+            ordinary_sort_positions.insert(position);
     }
 
     UnorderedSetWithMemoryTracking<size_t> unique_positions;
@@ -802,46 +822,26 @@ FillingTransform::FillingTransform(
     if (use_with_fill_by_sorting_prefix)
     {
         /// build sorting prefix for first fill column
-        for (const auto & desc : sort_description)
+        for (const auto & desc : sort_description.columns)
         {
-            if (desc.column_name == fill_description[0].column_name)
+            if (desc.column_number == fill_columns[0].position)
                 break;
 
-            size_t pos = header_->getPositionByName(desc.column_name);
-            sort_prefix_positions.push_back(pos);
+            if (std::ranges::contains(sort_prefix_positions, desc.column_number))
+                continue;
 
+            sort_prefix_positions.push_back(desc.column_number);
             sort_prefix.push_back(desc);
         }
-        logDebug("sort prefix", dumpSortDescription(sort_prefix));
         last_range_sort_prefix.reserve(sort_prefix.size());
     }
 
-    size_t idx = 0;
-    for (const ColumnWithTypeAndName & column : header_->getColumnsWithTypeAndName())
+    const ColumnNumbers interpolate_column_positions = interpolate_description ? interpolate_description->result_positions : ColumnNumbers{};
+    for (size_t position = 0; position < header_->columns(); ++position)
     {
-        if (interpolate_description)
-            if (const auto & p = interpolate_description->required_columns_map.find(column.name);
-                p != interpolate_description->required_columns_map.end())
-                input_positions.emplace_back(idx, p->second);
-
-        if (!is_fill_column[idx] && !(interpolate_description && interpolate_description->result_columns_set.contains(column.name))
-            && sort_prefix_positions.end() == std::find(sort_prefix_positions.begin(), sort_prefix_positions.end(), idx))
-            other_column_positions.push_back(idx);
-
-        ++idx;
-    }
-
-    if (interpolate_description)
-    {
-        for (const auto & name : interpolate_description->result_columns_order)
-            interpolate_column_positions.push_back(header_->getPositionByName(name));
-
-        /// `insertFromFillingRow` pairs the executed expression's output columns with these positions by
-        /// index, so one position per output is what keeps that pairing in range.
-        if (interpolate_column_positions.size() != interpolate_description->actions.getResultColumns().size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Interpolate description has {} result columns, but its expression produces {}",
-                interpolate_column_positions.size(), interpolate_description->actions.getResultColumns().size());
+        if (!is_fill_column[position] && !std::ranges::contains(interpolate_column_positions, position)
+            && !std::ranges::contains(sort_prefix_positions, position))
+            other_column_positions.push_back(position);
     }
 
     /// check conflict in positions between interpolate and sorting prefix columns
@@ -946,12 +946,15 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
         if (isCancelled())
             return;
 
-        if (!input_positions.empty())
+        const auto & inputs = interpolate_description->actions->getInputs();
+        if (!inputs.empty())
         {
             /// populate calculation block with required columns with values from previous row
-            for (const auto & [col_pos, name_type] : input_positions)
+            for (size_t i = 0; i < inputs.size(); ++i)
             {
-                MutableColumnPtr column = name_type.type->createColumn();
+                const size_t col_pos = interpolate_description->input_positions[i];
+                const auto & type = inputs[i]->result_type;
+                MutableColumnPtr column = type->createColumn();
                 const auto * res_column = result_columns[col_pos].get();
                 size_t size = res_column->size();
                 if (size == 0) /// this is the first row in current chunk
@@ -960,12 +963,12 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
                     if (last_row.size() > col_pos && !last_row[col_pos]->empty())
                         column->insertFrom(*last_row[col_pos], 0);
                     else
-                        name_type.type->insertDefaultInto(*column);
+                        type->insertDefaultInto(*column);
                 }
                 else /// take value from previous row of current chunk
                     column->insertFrom(*res_column, size - 1);
 
-                interpolate_block.insert({std::move(column), name_type.type, name_type.name});
+                interpolate_block.insert({std::move(column), type, inputs[i]->result_name});
             }
             interpolate_actions->execute(interpolate_block, false, false, &getCancellationFlag());
         }
@@ -984,7 +987,7 @@ void FillingTransform::interpolate(const MutableColumns & result_columns, Block 
 
 using MutableColumnRawPtrs = VectorWithMemoryTracking<IColumn*>;
 
-static void insertTypeDefaults(const MutableColumnRawPtrs & dest, const VectorWithMemoryTracking<size_t> & positions, const Block & header)
+static void insertTypeDefaults(const MutableColumnRawPtrs & dest, const ColumnNumbers & positions, const Block & header)
 {
     chassert(dest.size() == positions.size());
     for (size_t i = 0, size = dest.size(); i < size; ++i)
@@ -1037,7 +1040,7 @@ static void initColumnsByPositions(
     Columns & input_columns_by_positions,
     const MutableColumns & output_columns,
     MutableColumnRawPtrs & output_columns_by_position,
-    const VectorWithMemoryTracking<size_t> & positions)
+    const ColumnNumbers & positions)
 {
     for (const size_t pos : positions)
     {
@@ -1068,8 +1071,9 @@ void FillingTransform::initColumns(
         output_columns.push_back(column->cloneEmpty());
 
     initColumnsByPositions(non_const_columns, input_fill_columns, output_columns, output_fill_columns, fill_column_positions);
-    initColumnsByPositions(
-        non_const_columns, input_interpolate_columns, output_columns, output_interpolate_columns, interpolate_column_positions);
+    if (interpolate_description)
+        initColumnsByPositions(
+            non_const_columns, input_interpolate_columns, output_columns, output_interpolate_columns, interpolate_description->result_positions);
     initColumnsByPositions(non_const_columns, input_sort_prefix_columns, output_columns, output_sort_prefix_columns, sort_prefix_positions);
     initColumnsByPositions(non_const_columns, input_other_columns, output_columns, output_other_columns, other_column_positions);
 }
@@ -1177,7 +1181,7 @@ static bool sortPrefixEqualAt(
     size_t lhs_row,
     const RhsColumns & rhs_columns,
     size_t rhs_row,
-    const SortDescription & sort_prefix)
+    const PositionalSortDescription & sort_prefix)
 {
     for (size_t i = 0, size = sort_prefix.size(); i < size; ++i)
     {

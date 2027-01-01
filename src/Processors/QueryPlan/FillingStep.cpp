@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/FillingStep.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -27,12 +28,9 @@ namespace ErrorCodes
 }
 
 /// Fill values are computed in `Float64`, so a generated value of a narrower float key can round onto an original one.
-static bool fillValueMayRound(const Block & header, const String & column_name)
+static bool fillValueMayRound(const Block & header, size_t position)
 {
-    const auto * column = header.findByName(column_name);
-    if (!column)
-        return true;
-    WhichDataType which(removeNullable(column->type));
+    WhichDataType which(removeNullable(header.getByPosition(position).type));
     return which.isFloat32() || which.isBFloat16();
 }
 
@@ -40,35 +38,36 @@ static bool fillValueMayRound(const Block & header, const String & column_name)
 /// filled key loses its order: past the last filled key, a generated row already differs from its neighbours on a filled key.
 /// A filled key whose generated value may round onto an original one does not separate the rows, so the prefix ends at it.
 static size_t preservedSortPrefixSize(
-    const Block & header, const SortDescription & sort_description, bool use_with_fill_by_sorting_prefix)
+    const Block & header, const SortDescriptionWithFill & sort_description, bool use_with_fill_by_sorting_prefix)
 {
     size_t begin = 0;
     if (use_with_fill_by_sorting_prefix)
-        while (begin < sort_description.size() && !sort_description[begin].with_fill)
+        while (begin < sort_description.columns.size() && !sort_description.fills.contains(begin))
             ++begin;
 
     size_t last_with_fill = begin;
-    for (size_t i = begin; i < sort_description.size(); ++i)
-        if (sort_description[i].with_fill)
+    for (size_t i = begin; i < sort_description.columns.size(); ++i)
+        if (sort_description.fills.contains(i))
             last_with_fill = i;
 
-    for (size_t i = begin; i < sort_description.size(); ++i)
+    for (size_t i = begin; i < sort_description.columns.size(); ++i)
     {
-        if (!sort_description[i].with_fill)
+        if (!sort_description.fills.contains(i))
         {
             if (i < last_with_fill)
                 return i;
         }
-        else if (fillValueMayRound(header, sort_description[i].column_name))
+        else if (fillValueMayRound(header, sort_description.columns[i].column_number))
             return i + 1;
     }
 
-    return sort_description.size();
+    return sort_description.columns.size();
 }
 
-static bool sortingIsPreserved(const Block & header, const SortDescription & sort_description, bool use_with_fill_by_sorting_prefix)
+static bool sortingIsPreserved(
+    const Block & header, const SortDescriptionWithFill & sort_description, bool use_with_fill_by_sorting_prefix)
 {
-    return preservedSortPrefixSize(header, sort_description, use_with_fill_by_sorting_prefix) == sort_description.size();
+    return preservedSortPrefixSize(header, sort_description, use_with_fill_by_sorting_prefix) == sort_description.columns.size();
 }
 
 static ITransformingStep::Traits getTraits(bool preserves_sorting)
@@ -86,32 +85,40 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
     };
 }
 
-namespace
+/// A constant `ORDER BY` column stays constant.
+static ColumnNumbers getSortPositions(const SortDescriptionWithFill & sort_description)
 {
-
-/// The columns to fill are exactly the `WITH FILL` elements of the `ORDER BY`, in the same order.
-SortDescription extractWithFillColumns(const SortDescription & sort_description)
-{
-    SortDescription fill_description;
-    for (const auto & description : sort_description)
-        if (description.with_fill)
-            fill_description.push_back(description);
-    return fill_description;
-}
-
+    ColumnNumbers positions;
+    positions.reserve(sort_description.columns.size());
+    for (const auto & column : sort_description.columns)
+        positions.push_back(column.column_number);
+    return positions;
 }
 
 FillingStep::FillingStep(
     SharedHeader input_header_,
     SortDescription sort_description_,
-    InterpolateDescriptionPtr interpolate_description_,
+    std::optional<InterpolateDescription> interpolate_description_,
+    bool use_with_fill_by_sorting_prefix_)
+    : FillingStep(
+          input_header_,
+          SortDescriptionWithFill(sort_description_, *input_header_),
+          std::move(interpolate_description_),
+          use_with_fill_by_sorting_prefix_)
+{
+}
+
+FillingStep::FillingStep(
+    SharedHeader input_header_,
+    SortDescriptionWithFill sort_description_,
+    std::optional<InterpolateDescription> interpolate_description_,
     bool use_with_fill_by_sorting_prefix_)
     : ITransformingStep(
           input_header_,
-          std::make_shared<const Block>(FillingTransform::transformHeader(*input_header_, sort_description_)),
+          std::make_shared<const Block>(FillingTransform::transformHeader(*input_header_, getSortPositions(sort_description_))),
           getTraits(sortingIsPreserved(*input_header_, sort_description_, use_with_fill_by_sorting_prefix_)))
     , sort_description(std::move(sort_description_))
-    , interpolate_description(interpolate_description_)
+    , interpolate_description(std::move(interpolate_description_))
     , use_with_fill_by_sorting_prefix(use_with_fill_by_sorting_prefix_)
 {
 }
@@ -126,15 +133,15 @@ void FillingStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
     if (pipeline.getNumStreams() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FillingStep expects single input");
 
-    const auto fill_description = extractWithFillColumns(sort_description);
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before FillingStep");
 
-    pipeline.addSimpleTransform([&, fill_description](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
+    pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
     {
         if (stream_type == QueryPipelineBuilder::StreamType::Totals)
-            return std::make_shared<FillingNoopTransform>(header, fill_description);
+            return std::make_shared<FillingNoopTransform>(header, sort_description);
 
         return std::make_shared<FillingTransform>(
-            header, sort_description, fill_description, std::move(interpolate_description),
+            header, sort_description, interpolate_description,
             use_with_fill_by_sorting_prefix, settings.process_list_element);
     });
 
@@ -147,11 +154,11 @@ void FillingStep::describeActions(FormatSettings & settings) const
 {
     const String & prefix = settings.detail_prefix;
     settings.out << prefix;
-    dumpSortDescription(sort_description, settings);
+    dumpSortDescription(getSortDescription(), settings);
     settings.out << '\n';
     if (interpolate_description)
     {
-        auto expression = std::make_shared<ExpressionActions>(interpolate_description->actions.clone());
+        auto expression = std::make_shared<ExpressionActions>(interpolate_description->actions->clone());
         if (!settings.compact)
             expression->describeActions(settings.out, prefix);
     }
@@ -159,31 +166,34 @@ void FillingStep::describeActions(FormatSettings & settings) const
 
 void FillingStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    map.add("Sort Description", explainSortDescription(sort_description));
+    map.add("Sort Description", explainSortDescription(getSortDescription()));
     if (interpolate_description)
     {
-        auto expression = std::make_shared<ExpressionActions>(interpolate_description->actions.clone());
+        auto expression = std::make_shared<ExpressionActions>(interpolate_description->actions->clone());
         map.add("Expression", expression->toTree());
     }
 }
 
 void FillingStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(FillingTransform::transformHeader(*input_headers.front(), sort_description));
+    const auto & input_header = *input_headers.front();
+    sort_description.rebind(*output_header, input_header);
+    if (interpolate_description)
+        interpolate_description->rebind(*output_header, input_header);
+
+    output_header = std::make_shared<const Block>(FillingTransform::transformHeader(input_header, getSortPositions(sort_description)));
 }
 
 QueryPlanStepPtr FillingStep::clone() const
 {
-    /// `interpolate_description` is shared: `transformPipeline` moves it out of the instance it runs on, so
-    /// the clone and the original cannot both build a transform, and they never do - only one of the two
-    /// ends up in the executed plan.
+    /// The `INTERPOLATE` expression is shared: it is immutable, and each transform makes its own copy.
     return std::make_unique<FillingStep>(*this);
 }
 
 void FillingStep::serialize(Serialization & ctx) const
 {
     /// The fill columns are derived from the sort description, so only the latter travels.
-    serializeSortDescription(sort_description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    serializeSortDescription(getSortDescription(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
     UInt8 flags = 0;
     if (use_with_fill_by_sorting_prefix)
@@ -195,40 +205,38 @@ void FillingStep::serialize(Serialization & ctx) const
     if (!interpolate_description)
         return;
 
-    interpolate_description->actions.serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
+    interpolate_description->actions->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
 
-    /// The reader rebuilds `result_columns_order` from the DAG's outputs, which is exactly how
-    /// `InterpolateDescription` built it - unless the query's aliases renamed an output. Only the analyzer
-    /// path is ever serialized and it builds the description with no aliases, so the two agree; refuse to
-    /// ship a renamed description rather than let the reader rebuild a different one.
-    const auto result_columns = interpolate_description->actions.getResultColumns();
-    const auto & result_columns_order = interpolate_description->result_columns_order;
-    bool derivable_from_actions = result_columns.size() == result_columns_order.size();
-    for (size_t i = 0; derivable_from_actions && i < result_columns.size(); ++i)
-        derivable_from_actions = result_columns[i].name == result_columns_order[i];
+    /// The reader finds the result columns by the names of the DAG's outputs. They are the same columns
+    /// unless the query's aliases renamed an output. Only the analyzer path is ever serialized and it builds
+    /// the description with no aliases, so the two agree; refuse to ship a renamed description rather than
+    /// let the reader rebuild a different one.
+    const auto & header = *input_headers.front();
+    const auto & outputs = interpolate_description->actions->getOutputs();
+    bool derivable_from_actions = true;
+    for (size_t i = 0; derivable_from_actions && i < outputs.size(); ++i)
+        derivable_from_actions = outputs[i]->result_name == header.getByPosition(interpolate_description->result_positions[i]).name;
 
     if (!derivable_from_actions)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Serialization of an INTERPOLATE description whose result columns do not match its expression "
             "outputs (for example renamed by query aliases) is not supported");
 
-    /// Only what the reader cannot derive from the DAG travels: the `required_columns_map` keys, which are
-    /// the query's aliases (not part of the plan) that `FillingTransform` matches against header columns.
-    /// Everything else - each entry's type, and `result_columns_order`/`result_columns_set` - is rebuilt
-    /// from `actions` on the other side, so a stream cannot describe a fill that disagrees with its own DAG.
-    /// The pairs are sorted because the map has no stable order and these bytes are also a plan cache key.
-    /// Keys are unique, so ordering the pairs orders them by key.
+    /// Only what the reader cannot derive from the DAG travels: the name of the header column that each input
+    /// reads. Everything else - the types and the result columns - is rebuilt from `actions` on the other
+    /// side, so a stream cannot describe a fill that disagrees with its own DAG.
+    /// The pairs are sorted because these bytes are also a plan cache key, and the order of the inputs is not significant.
     VectorWithMemoryTracking<std::pair<std::string_view, std::string_view>> required_columns;
-    required_columns.reserve(interpolate_description->required_columns_map.size());
-    for (const auto & [key, name_and_type] : interpolate_description->required_columns_map)
-        required_columns.emplace_back(key, name_and_type.name);
+    const auto & inputs = interpolate_description->actions->getInputs();
+    required_columns.reserve(inputs.size());
+    for (size_t i = 0; i < inputs.size(); ++i)
+        required_columns.emplace_back(header.getByPosition(interpolate_description->input_positions[i]).name, inputs[i]->result_name);
     std::sort(required_columns.begin(), required_columns.end());
 
     writeVarUInt(required_columns.size(), ctx.out);
     for (const auto & [key, name] : required_columns)
     {
-        /// With no alias, `InterpolateDescription` fills this map straight from
-        /// `actions.getRequiredColumns()`, so both halves can be planner-composed names.
+        /// Both halves can be planner-composed names.
         ctx.writeColumnName(String{key});
         ctx.writeColumnName(String{name});
     }
@@ -254,7 +262,7 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "FillingStep: unsupported flags {0:#04x}", UInt64(flags));
 
-    InterpolateDescriptionPtr interpolate_description;
+    std::optional<InterpolateDescription> interpolate_description;
     if (flags & 2)
     {
         auto actions = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
@@ -267,14 +275,14 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
 
         /// The plan may come from an untrusted client (`TCPHandler::receiveQueryPlan`), so the description
         /// is rebuilt from the DAG rather than taken from the wire. `FillingTransform` pairs the executed
-        /// DAG's output columns with `result_columns_order` by position and stages each required column in
-        /// a column of the type stored here, so a description that disagrees with its DAG would index past
-        /// `interpolate_column_positions` or insert into a column of another type.
+        /// DAG's output columns with the result columns by position and stages each required column in
+        /// a column of the type that the DAG expects, so a description that disagrees with its DAG would
+        /// insert into a column of another type.
         const auto & input_header = *ctx.input_headers.front();
         const auto dag_required_columns = actions.getRequiredColumns();
 
-        UnorderedMapWithMemoryTracking<std::string, NameAndTypePair> required_columns_map;
-        NameSet sourced_required_columns;
+        NameSet source_columns;
+        UnorderedMapWithMemoryTracking<String, size_t> source_position_by_required_column;
         size_t num_required_columns = 0;
         readVarUInt(num_required_columns, ctx.in);
 
@@ -292,7 +300,7 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
             readStringBinary(key, ctx.in);
             readStringBinary(name, ctx.in);
 
-            /// The key is the alias under which the transform looks the column up in its input header.
+            /// The key is the name of the column in the input header.
             if (!input_header.has(key))
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "FillingStep: INTERPOLATE source column '{}' is not present in the input header", key);
@@ -317,17 +325,23 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
             /// The number of the pairs is checked above, so it is enough to refuse a repeated key and a repeated
             /// required column: either of them would leave a required column without a source, which
             /// the expression would find out only when `FillingTransform` executes it.
-            if (!required_columns_map.emplace(key, *name_and_type).second)
+            if (!source_columns.insert(key).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "FillingStep: INTERPOLATE source column '{}' occurs more than once", key);
 
-            if (!sourced_required_columns.insert(name).second)
+            if (!source_position_by_required_column.emplace(name, input_header.getPositionByName(key)).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "FillingStep: column '{}' required by the interpolate expression has more than one source", name);
         }
 
+        /// The checks above leave exactly one source for every input.
+        ColumnNumbers input_positions;
+        input_positions.reserve(actions.getInputs().size());
+        for (const auto * input : actions.getInputs())
+            input_positions.push_back(source_position_by_required_column.at(input->result_name));
+
         /// One entry per DAG output, in output order - the pairing `FillingTransform` relies on.
-        VectorWithMemoryTracking<std::string> result_columns_order;
+        ColumnNumbers result_positions;
         NameSet result_column_names;
         for (const auto & column : actions.getResultColumns())
         {
@@ -350,11 +364,10 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
                     "FillingStep: INTERPOLATE column '{}' has type {} in the input header, but the "
                     "interpolate expression produces {}", column.name, header_type->getName(), column.type->getName());
 
-            result_columns_order.push_back(column.name);
+            result_positions.push_back(input_header.getPositionByName(column.name));
         }
 
-        interpolate_description = std::make_shared<InterpolateDescription>(
-            std::move(actions), std::move(required_columns_map), std::move(result_columns_order));
+        interpolate_description.emplace(std::move(actions), std::move(input_positions), std::move(result_positions));
     }
 
     return std::make_unique<FillingStep>(

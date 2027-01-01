@@ -55,9 +55,9 @@ private:
 
 }
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionPrefix(const AggregateFunctionPtr & function, const WindowDescription & window)
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionPrefix(const AggregateFunctionPtr & function, const WindowFrame & frame)
 {
-    if (window.frame.begin_type == WindowFrame::BoundaryType::Unbounded)
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded)
         return std::make_shared<AggregateWindowFunctionPrefix>(function);
 
     return nullptr;

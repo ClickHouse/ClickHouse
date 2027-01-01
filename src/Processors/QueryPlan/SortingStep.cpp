@@ -237,26 +237,6 @@ static ITransformingStep::Traits getTraits(size_t limit)
     };
 }
 
-SortingStep::Description::Description(const SortDescription & description, const Block & header)
-    : columns(bindSortDescription(description, header))
-{
-    for (size_t i = 0; i < description.size(); ++i)
-        if (description[i].with_fill)
-            fills.emplace(i, Fill{.alias = description[i].alias, .description = description[i].fill_description});
-}
-
-SortDescription SortingStep::Description::getNamed(const Block & header) const
-{
-    auto description = getNamedSortDescription(columns, header);
-    for (const auto & [index, fill] : fills)
-    {
-        description[index].with_fill = true;
-        description[index].alias = fill.alias;
-        description[index].fill_description = fill.description;
-    }
-    return description;
-}
-
 SortingStep::SortingStep(
     const SharedHeader & input_header, const SortDescription & description_, UInt64 limit_, const Settings & settings_, bool is_sorting_for_merge_join_)
     : ITransformingStep(input_header, input_header, getTraits(limit_))
@@ -313,7 +293,7 @@ void SortingStep::updateOutputHeader()
 {
     /// The output header is still the previous input header here.
     for (auto * description : {&prefix_description, &result_description, &partition_by_description})
-        *description = Description(description->getNamed(*output_header), getHeader());
+        description->rebind(*output_header, getHeader());
     limit_by_columns = rebindColumnPositions(limit_by_columns, *output_header, getHeader());
 
     output_header = input_headers.front();
@@ -331,7 +311,7 @@ SortDescription SortingStep::getPartitionByDescription() const
 
 void SortingStep::setPartitionByDescription(const SortDescription & partition_by_description_)
 {
-    partition_by_description = Description(partition_by_description_, getHeader());
+    partition_by_description = SortDescriptionWithFill(partition_by_description_, getHeader());
 }
 
 VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
@@ -439,7 +419,7 @@ void SortingStep::setLimitWithTies(UInt64 limit_with_ties_)
 void SortingStep::convertToFinishSorting(const SortDescription & prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
 {
     type = Type::FinishSorting;
-    prefix_description = Description(prefix_description_, getHeader());
+    prefix_description = SortDescriptionWithFill(prefix_description_, getHeader());
     use_buffering = use_buffering_;
     apply_virtual_row_conversions = apply_virtual_row_conversions_;
 }

@@ -254,10 +254,10 @@ bool hasArgumentWithInternalNulls(const IAggregateFunction & function)
 
 }
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionCrossTab(const AggregateFunctionPtr & function, const WindowDescription & window)
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionCrossTab(const AggregateFunctionPtr & function, const WindowFrame & frame)
 {
     const String name = getNameWithoutIf(*function);
-    if (window.frame.begin_type == WindowFrame::BoundaryType::Unbounded && !hasArgumentWithInternalNulls(*function))
+    if (frame.begin_type == WindowFrame::BoundaryType::Unbounded && !hasArgumentWithInternalNulls(*function))
     {
         const bool filters_rows = name != function->getName() || hasNullableArgument(*function);
         if (name == "cramersV")

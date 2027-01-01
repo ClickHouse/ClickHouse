@@ -1,39 +1,33 @@
 #pragma once
 
-#include <unordered_map>
+#include <Core/ColumnNumbers.h>
+
 #include <memory>
-#include <string>
-#include <Parsers/IAST_fwd.h>
-#include <Interpreters/ActionsDAG.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
 {
 
-using Aliases = std::unordered_map<String, ASTPtr>;
+class ActionsDAG;
+class Block;
 
-/// Interpolate description
+/// The `INTERPOLATE` expression of `ORDER BY ... WITH FILL`, for the columns of one header, which are found by their positions.
 struct InterpolateDescription
 {
-    explicit InterpolateDescription(ActionsDAG actions, const Aliases & aliases);
+    std::shared_ptr<const ActionsDAG> actions;
+    /// The column that each input of `actions` reads.
+    ColumnNumbers input_positions;
+    /// The column that each output of `actions` fills.
+    ColumnNumbers result_positions;
 
-    /// Rebuilds a description whose derived members are already known (deserialization): the aliases
-    /// that mapped a result column to its own name are gone by then, so they cannot be reapplied.
-    InterpolateDescription(
-        ActionsDAG actions,
-        UnorderedMapWithMemoryTracking<std::string, NameAndTypePair> required_columns_map_,
-        VectorWithMemoryTracking<std::string> result_columns_order_);
+    /// Each input and output of `actions_` is the column of `header` with the same name. Throws if there is no such column.
+    /// A name that several columns have is the first of them.
+    InterpolateDescription(ActionsDAG actions_, const Block & header);
 
-    ActionsDAG actions;
+    InterpolateDescription(ActionsDAG actions_, ColumnNumbers input_positions_, ColumnNumbers result_positions_);
 
-    UnorderedMapWithMemoryTracking<std::string, NameAndTypePair> required_columns_map; /// input column name -> {alias, type}
-    UnorderedSetWithMemoryTracking<std::string> result_columns_set; /// result block columns
-    VectorWithMemoryTracking<std::string> result_columns_order; /// result block columns order
+    /// Takes the names from `old_header`, and finds them in `new_header`.
+    void rebind(const Block & old_header, const Block & new_header);
 };
-
-using InterpolateDescriptionPtr = std::shared_ptr<InterpolateDescription>;
 
 }

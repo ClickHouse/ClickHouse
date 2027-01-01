@@ -50,7 +50,7 @@ GeneralWindowFunctionSlot createGeneralSlot(GeneralWindowFunctionPtr general, si
 AggregateWindowFunctionSlot createAggregateSlot(AggregateFunctionPtr function, const WindowTransformParams & params, size_t function_index)
 {
     return AggregateWindowFunctionSlot{
-        .function = createAggregateWindowFunction(function, params.window_description, params.function_settings),
+        .function = createAggregateWindowFunction(function, params.window_description.frame, params.function_settings),
         .result_type = function->getResultType(),
         .function_index = function_index,
     };
@@ -104,12 +104,11 @@ Int64 evaluateFunctions(
     return first_row;
 }
 
-Chunk packBlock(const SlidingBlock & block, MutableColumns results, const VectorWithMemoryTracking<size_t> & passthrough_indices)
+Chunk packBlock(const SlidingBlock & block, MutableColumns results, size_t passthrough_columns)
 {
     Columns columns;
-    columns.reserve(passthrough_indices.size() + results.size());
-    for (size_t index : passthrough_indices)
-        columns.push_back(block.input_columns[index]);
+    columns.reserve(passthrough_columns + results.size());
+    columns.insert(columns.end(), block.input_columns.begin(), block.input_columns.begin() + passthrough_columns);
     columns.insert(columns.end(), std::make_move_iterator(results.begin()), std::make_move_iterator(results.end()));
 
     Chunk chunk;
@@ -132,16 +131,17 @@ WindowTransform::WindowTransform(SharedHeader input_header_, SharedHeader output
     : IProcessor({input_header_}, {std::move(output_header_)})
     , params(params_)
     , indexes(params)
-    , arguments(params.input_header, params.functions)
+    , arguments(params.window_description.functions)
     , frame(params)
 {
     try
     {
-        general_functions.reserve(params.functions.size());
-        aggregate_functions.reserve(params.functions.size());
-        for (size_t function_index = 0; function_index < params.functions.size(); ++function_index)
+        const auto & functions = params.window_description.functions;
+        general_functions.reserve(functions.size());
+        aggregate_functions.reserve(functions.size());
+        for (size_t function_index = 0; function_index < functions.size(); ++function_index)
         {
-            const WindowFunctionDescription & function = params.functions[function_index];
+            const PositionalWindowFunctionDescription & function = functions[function_index];
             if (function.general_function)
                 general_functions.push_back(createGeneralSlot(function.general_function, function_index));
             else
@@ -237,7 +237,7 @@ void WindowTransform::evaluateRowsBatch()
 
     const bool block_complete = batch_start.row + bounds.rows == block.rows_count;
     if (block_complete)
-        pending_outputs.push_back(packBlock(block, std::exchange(current_results, {}), params.passthrough_indices));
+        pending_outputs.push_back(packBlock(block, std::exchange(current_results, {}), params.passthrough_columns));
 
     clearBounds(bounds);
 }

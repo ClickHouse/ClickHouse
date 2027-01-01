@@ -607,26 +607,19 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
 }
 
 /// Hashes the expressions of `INTERPOLATE`.
-void hashInterpolate(const InterpolateDescription & interpolate, const Block * header, SipHash & hash)
+void hashInterpolate(const InterpolateDescription & interpolate, const Block & header, SipHash & hash)
 {
     Block actions_header;
-    for (const auto * input : interpolate.actions.getInputs())
+    for (const auto * input : interpolate.actions->getInputs())
         actions_header.insert({nullptr, input->result_type, input->result_name});
-    hashActionsDAG(interpolate.actions, &actions_header, hash);
+    hashActionsDAG(*interpolate.actions, &actions_header, hash);
 
-    for (const auto * input : interpolate.actions.getInputs())
-    {
-        const auto it = std::ranges::find_if(
-            interpolate.required_columns_map, [&](const auto & column) { return column.second.name == input->result_name; });
-        if (it != interpolate.required_columns_map.end())
-            hashColumn(it->first, header, hash);
-        else
-            hashColumn(input->result_name, header, hash);
-    }
+    for (size_t position : interpolate.input_positions)
+        hashColumn(header.getByPosition(position).name, &header, hash);
 
-    hash.update(interpolate.result_columns_order.size());
-    for (const auto & result : interpolate.result_columns_order)
-        hashColumn(result, header, hash);
+    hash.update(interpolate.result_positions.size());
+    for (size_t position : interpolate.result_positions)
+        hashColumn(header.getByPosition(position).name, &header, hash);
 }
 
 void hashOutputNames(const IQueryPlanStep & step, SipHash & hash)
@@ -723,7 +716,7 @@ void hashStep(const FillingStep & filling, SipHash & hash)
     if (const auto & interpolate = filling.getInterpolateDescription())
     {
         hash.update(1);
-        hashInterpolate(*interpolate, header, hash);
+        hashInterpolate(*interpolate, *header, hash);
     }
     else
         hash.update(0);
@@ -754,7 +747,7 @@ void hashStep(const DistinctStep & distinct, SipHash & hash)
 void hashStep(const WindowStep & window, SipHash & hash)
 {
     const Block * header = firstInputHeader(window);
-    const auto & description = window.getWindowDescription();
+    const auto description = window.getWindowDescription();
     hashSortDescription(description.partition_by, header, hash);
     hashSortDescription(description.order_by, header, hash);
     /// The boundaries' offsets are literals; their kinds are not.
@@ -764,8 +757,8 @@ void hashStep(const WindowStep & window, SipHash & hash)
     hash.update(description.frame.end_type);
     hash.update(description.frame.end_preceding);
 
-    hash.update(window.getWindowFunctions().size());
-    for (const auto & function : window.getWindowFunctions())
+    hash.update(description.window_functions.size());
+    for (const auto & function : description.window_functions)
     {
         hashString(function.getFunctionName(), hash);
         hashColumns(function.argument_names, header, hash);

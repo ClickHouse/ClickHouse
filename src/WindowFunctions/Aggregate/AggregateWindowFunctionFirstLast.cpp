@@ -55,14 +55,14 @@ private:
 
 }
 
-AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionFirstLast(const AggregateFunctionPtr & function, const WindowDescription & window)
+AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionFirstLast(const AggregateFunctionPtr & function, const WindowFrame & frame)
 {
     const DataTypes & argument_types = function->getArgumentTypes();
     if (argument_types.size() != 1 || !isNumber(argument_types.front()))
         return nullptr;
 
     const String name = function->getName();
-    if (name == "any" && window.frame.begin_type != WindowFrame::BoundaryType::Unbounded)
+    if (name == "any" && frame.begin_type != WindowFrame::BoundaryType::Unbounded)
         return std::make_shared<AggregateWindowFunctionFirstLast>(false);
     if (name == "anyLast")
         return std::make_shared<AggregateWindowFunctionFirstLast>(true);

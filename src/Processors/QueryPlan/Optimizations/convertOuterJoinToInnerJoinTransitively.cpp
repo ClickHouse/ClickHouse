@@ -585,8 +585,8 @@ bool visit(QueryPlan::Node & root)
         if (const auto * window = typeid_cast<const WindowStep *>(&step))
         {
             Names partition_keys;
-            for (const auto & sort_column : window->getWindowDescription().partition_by)
-                partition_keys.push_back(sort_column.column_name);
+            for (const auto & sort_column : window->getDescription().partition_by)
+                partition_keys.push_back(window->getInputHeaders().front()->getByPosition(sort_column.column_number).name);
             stack.push_back({node.children.front(), filterNullRejectedColumnsBy(partition_keys), std::move(representation_read_columns)});
             continue;
         }

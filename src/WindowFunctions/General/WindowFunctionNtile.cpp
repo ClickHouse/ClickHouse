@@ -48,7 +48,7 @@ public:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' argument type must be an unsigned integer (not larger than 64-bit), got {}", name_, argument_types[0]->getName());
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.partition_end = true, .order_by = true};
     }

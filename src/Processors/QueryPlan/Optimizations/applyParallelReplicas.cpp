@@ -395,7 +395,7 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
     {
         /// The `INTERPOLATE` expressions of `WITH FILL` are serialized with the step.
         if (const auto & interpolate = filling->getInterpolateDescription())
-            if (predicate(interpolate->actions))
+            if (predicate(*interpolate->actions))
                 return true;
     }
     else if (const auto * source_with_filter = dynamic_cast<const SourceStepWithFilter *>(step))

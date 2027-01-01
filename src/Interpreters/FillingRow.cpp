@@ -143,21 +143,21 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
 }
 
 
-FillingRow::FillingRow(const SortDescription & sort_description_)
-    : sort_description(sort_description_)
+FillingRow::FillingRow(FillingColumns fill_columns_)
+    : fill_columns(std::move(fill_columns_))
 {
-    row.resize(sort_description.size());
-    checked_walk_cursor.resize(sort_description.size());
-    checked_walk_constraint.resize(sort_description.size());
+    row.resize(fill_columns.size());
+    checked_walk_cursor.resize(fill_columns.size());
+    checked_walk_constraint.resize(fill_columns.size());
 
-    constraints.reserve(sort_description.size());
+    constraints.reserve(fill_columns.size());
     for (size_t i = 0; i < size(); ++i)
         constraints.push_back(getFillDescription(i).fill_to);
 }
 
 bool FillingRow::operator<(const FillingRow & other) const
 {
-    for (size_t i = 0; i < sort_description.size(); ++i)
+    for (size_t i = 0; i < fill_columns.size(); ++i)
     {
         if ((*this)[i].isNull() || other.row[i].isNull() || equals(row[i], other.row[i]))
             continue;
@@ -168,7 +168,7 @@ bool FillingRow::operator<(const FillingRow & other) const
 
 bool FillingRow::operator==(const FillingRow & other) const
 {
-    for (size_t i = 0; i < sort_description.size(); ++i)
+    for (size_t i = 0; i < fill_columns.size(); ++i)
         if (!equals(row[i], other.row[i]))
             return false;
     return true;
@@ -267,7 +267,7 @@ void FillingRow::checkGeneratedValueFitsColumnType(const Field & value, size_t c
             ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
             "WITH FILL generates the value {} which is out of range of the ORDER BY column {} of type {}",
             applyVisitor(FieldVisitorToString(), value),
-            sort_description[column_ind].column_name,
+            fill_columns[column_ind].name,
             descr.fill_column_type->getName());
 }
 
@@ -364,7 +364,7 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         return false;
 
     /// `less` orders NaN above every value, which is its sort position only for `nulls_direction == 1`.
-    if (next_original_row[pos].isNaN() && sort_description[pos].nulls_direction != 1)
+    if (next_original_row[pos].isNaN() && fill_columns[pos].nulls_direction != 1)
         return false;
 
     if (!next_original_row[pos].isNull() && less(next_original_row[pos], row[pos], getDirection(pos)))
@@ -554,13 +554,13 @@ bool FillingRow::isConstraintsSatisfied() const
 
 void FillingRow::initUsingFrom(size_t from_pos)
 {
-    for (size_t i = from_pos; i < sort_description.size(); ++i)
+    for (size_t i = from_pos; i < fill_columns.size(); ++i)
         row[i] = getFillDescription(i).fill_from;
 }
 
 void FillingRow::initUsingTo(size_t from_pos)
 {
-    for (size_t i = from_pos; i < sort_description.size(); ++i)
+    for (size_t i = from_pos; i < fill_columns.size(); ++i)
         row[i] = getFillDescription(i).fill_to;
 }
 

@@ -9,18 +9,28 @@
 
 #include <Core/Block.h>
 
+#include <optional>
+
 namespace DB
 {
 
+/// The positions of the columns with the bounds of a RANGE OFFSET frame. A bound that is not an offset, or that no function
+/// reads, has no column.
+struct RangeBoundPositions
+{
+    std::optional<size_t> begin;
+    std::optional<size_t> end;
+};
+
 struct WindowTransformParams
 {
-    const Block input_header;
-    const WindowDescription window_description;
-    const VectorWithMemoryTracking<WindowFunctionDescription> functions;
+    /// The positions are in the input header.
+    const PositionalWindowDescription window_description;
     const WindowFunctionSettings function_settings;
     const VectorWithMemoryTracking<size_t> partition_by_indices;
     const VectorWithMemoryTracking<size_t> order_by_indices;
-    const VectorWithMemoryTracking<size_t> passthrough_indices;
+    /// The first columns of the input that the output has too. The columns after them are the bounds of a RANGE OFFSET frame.
+    const size_t passthrough_columns;
     const VectorWithMemoryTracking<bool> should_materialize;
     const WindowFunctionRequirements requirements;
     const bool needs_peer_group_indexes;
@@ -30,9 +40,9 @@ struct WindowTransformParams
 public:
     static WindowTransformParams create(
         const Block & input_header,
-        const Block & output_header,
-        WindowDescription window_description,
-        VectorWithMemoryTracking<WindowFunctionDescription> functions,
+        PositionalWindowDescription window_description,
+        const RangeBoundPositions & range_bounds,
+        size_t passthrough_columns,
         WindowFunctionSettings settings);
 };
 

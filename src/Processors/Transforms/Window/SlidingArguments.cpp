@@ -2,20 +2,17 @@
 
 #include <Columns/IColumn.h>
 
-#include <Core/Block.h>
-
 #include <ranges>
 
 namespace DB
 {
 
-SlidingArguments::SlidingArguments(const Block & input_header, const VectorWithMemoryTracking<WindowFunctionDescription> & functions)
+SlidingArguments::SlidingArguments(const VectorWithMemoryTracking<PositionalWindowFunctionDescription> & functions)
     : argument_positions(functions.size())
     , function_blocks(functions.size())
 {
     for (auto && [function, positions] : std::views::zip(functions, argument_positions))
-        for (const String & argument_name : function.argument_names)
-            positions.push_back(input_header.getPositionByName(argument_name));
+        positions.assign(function.arguments.begin(), function.arguments.end());
 
     for (const auto & positions : argument_positions)
         views.emplace_back(positions.size());

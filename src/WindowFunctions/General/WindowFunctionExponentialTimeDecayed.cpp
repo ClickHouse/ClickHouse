@@ -169,7 +169,7 @@ public:
         checkValueAndTimeArguments(name_, argument_types);
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }
@@ -242,7 +242,7 @@ public:
         checkValueAndTimeArguments(name_, argument_types);
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }
@@ -299,7 +299,7 @@ public:
         checkTimeArgument(argument_types, 0);
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }
@@ -372,7 +372,7 @@ public:
         checkValueAndTimeArguments(name_, argument_types);
     }
 
-    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowDescription &) const override
+    [[nodiscard]] WindowFunctionRequirements getRequirements(const WindowFrame &) const override
     {
         return WindowFunctionRequirements{.frame_start = true, .frame_end = true};
     }

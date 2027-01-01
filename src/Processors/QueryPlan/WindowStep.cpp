@@ -19,6 +19,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/NullsAction.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -61,8 +62,8 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
     };
 }
 
-static Block addWindowFunctionResultColumns(const Block & block,
-    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
+static Block addWindowFunctionResultColumns(
+    const Block & block, const VectorWithMemoryTracking<PositionalWindowFunctionDescription> & window_functions)
 {
     auto result = block;
 
@@ -135,28 +136,32 @@ static const ActionsDAG::Node * addRangeBound(
     return &actions.addAlias(*bound, bound_name);
 }
 
-static void addRangeBoundColumns(
+/// Adds the columns after the columns of the pipeline.
+static RangeBoundPositions addRangeBoundColumns(
     QueryPipelineBuilder & pipeline,
-    const WindowDescription & window_description,
+    const PositionalWindowDescription & window_description,
     const ExpressionActionsSettings & actions_settings,
     const ContextPtr & context)
 {
     ActionsDAG actions(pipeline.getHeader().getColumnsWithTypeAndName());
     const WindowFrame & frame = window_description.frame;
-    const SortColumnDescription & order = window_description.order_by.front();
-    const ActionsDAG::Node * key = &actions.findInOutputs(order.column_name);
+    const PositionalSortColumnDescription & order = window_description.order_by.columns.front();
+    const ActionsDAG::Node * key = actions.getOutputs().at(order.column_number);
 
+    RangeBoundPositions positions;
     if (frame.begin_type == WindowFrame::BoundaryType::Offset)
     {
         const bool is_before_key = frame.begin_preceding == (order.direction > 0);
-        const String bound_name = window_description.getRangeBeginBoundColumnName();
+        const String bound_name = "__window_range_begin_bound(" + window_description.window_name + ")";
+        positions.begin = actions.getOutputs().size();
         actions.getOutputs().push_back(addRangeBound(actions, key, frame.begin_offset, frame.begin_offset_interval_kind, is_before_key, bound_name, context));
     }
 
     if (frame.end_type == WindowFrame::BoundaryType::Offset)
     {
         const bool is_before_key = frame.end_preceding == (order.direction > 0);
-        const String bound_name = window_description.getRangeEndBoundColumnName();
+        const String bound_name = "__window_range_end_bound(" + window_description.window_name + ")";
+        positions.end = actions.getOutputs().size();
         actions.getOutputs().push_back(addRangeBound(actions, key, frame.end_offset, frame.end_offset_interval_kind, is_before_key, bound_name, context));
     }
 
@@ -165,15 +170,16 @@ static void addRangeBoundColumns(
     {
         return std::make_shared<ExpressionTransform>(header, expression);
     });
+    return positions;
 }
 
-static bool isFrameRead(const WindowDescription & window_description, const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
+static bool isFrameRead(const PositionalWindowDescription & window_description)
 {
-    for (const auto & function : window_functions)
+    for (const auto & function : window_description.functions)
     {
         if (function.general_function)
         {
-            const WindowFunctionRequirements requirements = function.general_function->getRequirements(window_description);
+            const WindowFunctionRequirements requirements = function.general_function->getRequirements(window_description.frame);
             if (requirements.frame_start || requirements.frame_end)
                 return true;
         }
@@ -187,61 +193,62 @@ static bool isFrameRead(const WindowDescription & window_description, const Vect
     return false;
 }
 
-static bool needsRangeBoundColumns(const WindowDescription & window_description, const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
+static bool needsRangeBoundColumns(const PositionalWindowDescription & window_description)
 {
     const WindowFrame & frame = window_description.frame;
     const bool is_range = frame.type == WindowFrame::FrameType::RANGE;
     const bool has_offset = frame.begin_type == WindowFrame::BoundaryType::Offset || frame.end_type == WindowFrame::BoundaryType::Offset;
-    const bool is_frame_read = isFrameRead(window_description, window_functions);
-    return is_range && has_offset && is_frame_read;
+    return is_range && has_offset && isFrameRead(window_description);
 }
 
 WindowStep::WindowStep(
     const SharedHeader & input_header_,
     const WindowDescription & window_description_,
-    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions_,
     bool streams_fan_out_,
     const SortingStep::Settings & sort_settings_,
     const WindowFunctionSettings & function_settings_,
     ContextPtr context_)
-    : ITransformingStep(input_header_, std::make_shared<const Block>(addWindowFunctionResultColumns(*input_header_, window_functions_)), getTraits(!streams_fan_out_))
-    , window_description(window_description_)
-    , window_functions(window_functions_)
+    : ITransformingStep(input_header_, input_header_, getTraits(!streams_fan_out_))
+    , window_description(window_description_, *input_header_)
     , streams_fan_out(streams_fan_out_)
     , sort_settings(sort_settings_)
     , function_settings(function_settings_)
     , context(std::move(context_))
 {
+    window_description_.checkValid();
+
     // We don't remove any columns, only add, so probably we don't have to update
     // the output DataStream::distinct_columns.
-
-    window_description.checkValid();
-
+    output_header = std::make_shared<const Block>(addWindowFunctionResultColumns(*input_header_, window_description.functions));
 }
 
 void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before WindowStep");
+
     auto num_threads = pipeline.getNumThreads();
 
     // This resize is needed for cases such as `over ()` when we don't have a
     // sort node, and the input might have multiple streams. The sort node would
     // have resized it.
-    if (window_description.full_sort_description.empty())
+    if (!window_description.hasSortDescription())
         pipeline.resize(1);
 
     /// The sorting step before the window sorts only the main stream, but `WindowTransform` also processes the totals,
     /// which an `arrayJoin` can expand into several unsorted rows.
-    if (!window_description.full_sort_description.empty())
+    if (window_description.hasSortDescription())
         SortingStep::fullSortStreams(
-            pipeline, sort_settings, bindSortDescription(window_description.full_sort_description, pipeline.getHeader()), /*limit_=*/0,
+            pipeline, sort_settings, window_description.getFullSortDescription(), /*limit_=*/0,
             /*skip_partial_sort=*/false, /*threshold_tracker=*/nullptr, /*sort_totals=*/true);
 
-    if (needsRangeBoundColumns(window_description, window_functions))
-        addRangeBoundColumns(pipeline, window_description, settings.getActionsSettings(), context);
+    RangeBoundPositions range_bounds;
+    if (needsRangeBoundColumns(window_description))
+        range_bounds = addRangeBoundColumns(pipeline, window_description, settings.getActionsSettings(), context);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<WindowTransform>(header, output_header, WindowTransformParams::create(*header, *output_header, window_description, window_functions, function_settings));
+        return std::make_shared<WindowTransform>(header, output_header, WindowTransformParams::create(
+            *header, window_description, range_bounds, /*passthrough_columns=*/input_headers.front()->columns(), function_settings));
     });
 
     if (streams_fan_out)
@@ -260,58 +267,60 @@ void WindowStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
 void WindowStep::describeActions(FormatSettings & settings) const
 {
+    const auto description = getWindowDescription();
     const String & prefix = settings.detail_prefix;
     settings.out << prefix << "Window: (";
-    if (!window_description.partition_by.empty())
+    if (!description.partition_by.empty())
     {
         settings.out << "PARTITION BY ";
-        for (size_t i = 0; i < window_description.partition_by.size(); ++i)
+        for (size_t i = 0; i < description.partition_by.size(); ++i)
         {
             if (i > 0)
             {
                 settings.out << ", ";
             }
-            const auto & column_name = window_description.partition_by[i].column_name;
+            const auto & column_name = description.partition_by[i].column_name;
             settings.out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(column_name, settings.pretty_names) : column_name);
         }
     }
-    if (!window_description.partition_by.empty()
-        && !window_description.order_by.empty())
+    if (!description.partition_by.empty()
+        && !description.order_by.empty())
     {
         settings.out << " ";
     }
-    if (!window_description.order_by.empty())
+    if (!description.order_by.empty())
     {
         settings.out << "ORDER BY ";
-        dumpSortDescription(window_description.order_by, settings);
+        dumpSortDescription(description.order_by, settings);
     }
     settings.out << ")\n";
 
-    for (size_t i = 0; i < window_functions.size(); ++i)
+    for (size_t i = 0; i < description.window_functions.size(); ++i)
     {
         settings.out << prefix << (i == 0 ? "Functions: "
                                           : "           ");
-        const auto & column_name = window_functions[i].column_name;
+        const auto & column_name = description.window_functions[i].column_name;
         settings.out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(column_name, settings.pretty_names) : column_name) << "\n";
     }
 }
 
 void WindowStep::describeActions(JSONBuilder::JSONMap & map) const
 {
-    if (!window_description.partition_by.empty())
+    const auto description = getWindowDescription();
+    if (!description.partition_by.empty())
     {
         auto partion_columns_array = std::make_unique<JSONBuilder::JSONArray>();
-        for (const auto & descr : window_description.partition_by)
+        for (const auto & descr : description.partition_by)
             partion_columns_array->add(descr.column_name);
 
         map.add("Partition By", std::move(partion_columns_array));
     }
 
-    if (!window_description.order_by.empty())
-        map.add("Sort Description", explainSortDescription(window_description.order_by));
+    if (!description.order_by.empty())
+        map.add("Sort Description", explainSortDescription(description.order_by));
 
     auto functions_array = std::make_unique<JSONBuilder::JSONArray>();
-    for (const auto & func : window_functions)
+    for (const auto & func : description.window_functions)
         functions_array->add(func.column_name);
 
     map.add("Functions", std::move(functions_array));
@@ -319,14 +328,14 @@ void WindowStep::describeActions(JSONBuilder::JSONMap & map) const
 
 void WindowStep::updateOutputHeader()
 {
-    output_header = std::make_shared<const Block>(addWindowFunctionResultColumns(*input_headers.front(), window_functions));
-
-    window_description.checkValid();
+    /// The previous output header starts with the columns of the previous input header.
+    window_description.rebind(*output_header, *input_headers.front());
+    output_header = std::make_shared<const Block>(addWindowFunctionResultColumns(*input_headers.front(), window_description.functions));
 }
 
-const WindowDescription & WindowStep::getWindowDescription() const
+WindowDescription WindowStep::getWindowDescription() const
 {
-    return window_description;
+    return window_description.getNamed(*input_headers.front());
 }
 
 QueryPlanStepPtr WindowStep::clone() const
@@ -546,6 +555,8 @@ void WindowStep::serializeSettings(QueryPlanSerializationSettings & settings, UI
 
 void WindowStep::serialize(Serialization & ctx) const
 {
+    const auto description = getWindowDescription();
+
     UInt8 flags = 0;
     if (streams_fan_out)
         flags |= 1;
@@ -558,14 +569,14 @@ void WindowStep::serialize(Serialization & ctx) const
     if (ctx.for_cache_key)
         writeStringBinary(String{}, ctx.out);
     else
-        writeStringBinary(window_description.window_name, ctx.out);
+        writeStringBinary(description.window_name, ctx.out);
 
-    serializeSortDescription(window_description.partition_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
-    serializeSortDescription(window_description.order_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    serializeSortDescription(description.partition_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+    serializeSortDescription(description.order_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    serializeWindowFrame(window_description.frame, ctx.out, ctx.step_version, ctx.version);
+    serializeWindowFrame(description.frame, ctx.out, ctx.step_version, ctx.version);
 
-    serializeWindowFunctions(window_functions, ctx);
+    serializeWindowFunctions(description.window_functions, ctx);
 }
 
 QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
@@ -585,20 +596,12 @@ QueryPlanStepPtr WindowStep::deserialize(Deserialization & ctx)
 
     window_description.frame = deserializeWindowFrame(ctx.in, ctx.step_version);
 
-    /// `full_sort_description` is not serialized: it is the concatenation of PARTITION BY and
-    /// ORDER BY, reconstructed here exactly as the planner builds it (see PlannerWindowFunctions).
-    window_description.full_sort_description = window_description.partition_by;
-    window_description.full_sort_description.insert(
-        window_description.full_sort_description.end(),
-        window_description.order_by.begin(),
-        window_description.order_by.end());
-
+    /// `full_sort_description` is not serialized: it is PARTITION BY and then ORDER BY, and the step does not take it.
     window_description.window_functions = deserializeWindowFunctions(ctx.in, *ctx.input_headers.front());
 
     return std::make_unique<WindowStep>(
         ctx.input_headers.front(),
         window_description,
-        window_description.window_functions,
         streams_fan_out,
         SortingStep::Settings(ctx.settings),
         WindowFunctionSettings::create(ctx.settings),
