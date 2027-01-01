@@ -85,3 +85,5 @@ SELECT c, count() FROM r GROUP BY c WITH ROLLUP ORDER BY c;
 -- The query sent to a shard has the constant itself instead of the column, so the shard returns no columns here.
 -- Only check that the initiator expects the same.
 SELECT r.c, count() OVER () FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS l LEFT JOIN r ON l.k = r.k FORMAT Null;
+
+DROP TABLE l, r, r_memory, r_join, s, r_key, u;
