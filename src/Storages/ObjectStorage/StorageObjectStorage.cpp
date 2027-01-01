@@ -1701,6 +1701,12 @@ void StorageObjectStorage::checkAlterIsPossible(const AlterCommands & commands, 
     configuration->checkAlterIsPossible(object_storage, context, commands);
 }
 
+void StorageObjectStorage::renameInMemory(const StorageID & new_table_id)
+{
+    IStorage::renameInMemory(new_table_id);
+    background_operations_assignee.updateStorageID(new_table_id);
+}
+
 void StorageObjectStorage::startup()
 {
     if (configuration->isBackgroundExecutable())

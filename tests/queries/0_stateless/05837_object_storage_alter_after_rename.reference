@@ -7,3 +7,11 @@ exchanged
 c0	Int32					
 c1	Nullable(Int32)					
 1
+t_x	y	100
+t_y	x	200
+t_x	1
+t_y	2
+t_x	2
+t_x	3
+t_y	1
+t_y	4

@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS t_alias;
 DROP TABLE IF EXISTS t_target;
 DROP TABLE IF EXISTS t_ice;
 DROP TABLE IF EXISTS t_ice2;
+DROP TABLE IF EXISTS t_x;
+DROP TABLE IF EXISTS t_y;
 
 CREATE TABLE t_a (c0 Int32) ENGINE = S3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05837/a.native', format = Native);
 INSERT INTO t_a SETTINGS s3_truncate_on_insert = 1 VALUES (1);
@@ -40,8 +42,26 @@ DESCRIBE t_ice2;
 ALTER TABLE t_ice2 MODIFY SETTING iceberg_use_version_hint = 1;
 SELECT engine_full LIKE '%iceberg_use_version_hint = 1%' FROM system.tables WHERE database = currentDatabase() AND name = 't_ice2';
 
+CREATE TABLE t_x (c0 Int32) ENGINE = IcebergS3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05837/x/');
+CREATE TABLE t_y (c0 Int32) ENGINE = IcebergS3(s3_conn, filename = {CLICKHOUSE_DATABASE:String} || '/05837/y/');
+INSERT INTO t_x VALUES (1);
+INSERT INTO t_y VALUES (2);
+EXCHANGE TABLES t_x AND t_y;
+ALTER TABLE t_x MODIFY SETTING iceberg_compaction_delay_bias = 100;
+ALTER TABLE t_y MODIFY SETTING iceberg_compaction_delay_bias = 200;
+SELECT name, extract(create_table_query, '/05837/(.)/'), extract(create_table_query, 'iceberg_compaction_delay_bias = (\\d+)')
+FROM system.tables WHERE database = currentDatabase() AND name IN ('t_x', 't_y') ORDER BY name;
+INSERT INTO t_x VALUES (3);
+INSERT INTO t_y VALUES (4);
+ALTER TABLE t_x EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1) SETTINGS allow_expire_snapshots = 1 FORMAT Null;
+SELECT table, count() FROM system.iceberg_history WHERE database = currentDatabase() AND table IN ('t_x', 't_y') GROUP BY table ORDER BY table;
+SELECT _table, c0 FROM t_x ORDER BY c0;
+DROP TABLE t_x;
+SELECT _table, c0 FROM t_y ORDER BY c0;
+
 DROP TABLE t_a2;
 DROP TABLE t_alias;
 DROP TABLE t_c;
 DROP TABLE t_target;
 DROP TABLE t_ice2;
+DROP TABLE t_y;
