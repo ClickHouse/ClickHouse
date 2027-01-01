@@ -1236,7 +1236,7 @@ void StorageMergeTree::alter(
             return command.type == AlterCommand::MODIFY_SETTING || command.type == AlterCommand::RESET_SETTING;
         }))
     {
-        MergeTreeSettings new_storage_settings = *settings_defaults;
+        MergeTreeSettings new_storage_settings = *default_storage_settings;
         if (new_metadata.hasSettingsChanges())
             new_storage_settings.applyChangesLeavingDiskUnresolved(new_metadata.getSettingsChanges()->as<const ASTSetQuery &>().changes);
 
