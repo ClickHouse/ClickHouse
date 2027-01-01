@@ -257,7 +257,10 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     /// source bounds and let `execute` pass the block through. Only set for a merge of a single
     /// source part whose entry for this rule is finished and which carries no patch parts.
     if (already_aggregated)
+    {
         new_ttl_info = old_ttl_info;
+        new_ttl_info.ttl_finished = true;
+    }
 
     /// Retired until a row says otherwise: taking this from the pre-merge `old_ttl_info.max`
     /// instead would retire the rule on rows a patch applied by this merge moved past the TTL.
@@ -706,12 +709,19 @@ void TTLAggregationAlgorithm::finalize(const MutableDataPartPtr & data_part) con
     /// The recomputed info covers exactly the rows this merge writes, zero bounds included; when the
     /// rule saw none, the merge writes none. Keeping the pre-merge info instead would leave a part
     /// emptied by an earlier rows TTL looking due for this rollup rule forever.
-    data_part->ttl_infos.group_by_ttl[description.result_column] = new_ttl_info;
-    data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
+    data_part->ttl_infos.group_by_ttl[description.result_column] = has_final_ttl_info ? final_ttl_info : new_ttl_info;
+    data_part->ttl_infos.recalculatePartMinMaxTTL();
 }
 
 void TTLAggregationAlgorithm::updateTTLInfoFromBlock(const Block & block)
 {
+    if (!has_final_ttl_info)
+    {
+        final_ttl_info = TTLInfo();
+        final_ttl_info.ttl_finished = true;
+        has_final_ttl_info = true;
+    }
+
     /// A later rule's `SET`, or its implicit `any()` over the group, rewrites the column this rule
     /// measures. Read the expression back from the block as it will be written, so the persisted
     /// bounds cover the final rows and not only this rule's intermediate output.
@@ -728,11 +738,11 @@ void TTLAggregationAlgorithm::updateTTLInfoFromBlock(const Block & block)
         if (!where_filter_passed)
             continue;
 
-        new_ttl_info.update(timestamps[i]);
+        final_ttl_info.update(timestamps[i]);
         /// A final row that is not expired keeps the rule schedulable even when this rule's own output
         /// had already moved its TTL past the expiry. A zero TTL never expires and contributes no bound.
         if (timestamps[i] != 0 && !isTTLExpired(timestamps[i]))
-            new_ttl_info.ttl_finished = false;
+            final_ttl_info.ttl_finished = false;
     }
 }
 

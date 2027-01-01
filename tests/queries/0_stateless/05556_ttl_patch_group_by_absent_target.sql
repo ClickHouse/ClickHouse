@@ -8,7 +8,8 @@ DROP TABLE IF EXISTS t_ttl_patch_rollup SYNC;
 
 CREATE TABLE t_ttl_patch_rollup (k UInt64, x UInt64, v UInt64, d DateTime)
 ENGINE = MergeTree ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1,
+         max_number_of_merges_with_ttl_in_pool = 0;
 
 INSERT INTO t_ttl_patch_rollup SELECT number % 10, 1, 0, now() + INTERVAL 1 HOUR FROM numbers(100);
 
@@ -24,5 +25,8 @@ ALTER TABLE t_ttl_patch_rollup MODIFY TTL d + INTERVAL 1 DAY GROUP BY k SET v = 
 OPTIMIZE TABLE t_ttl_patch_rollup FINAL;
 
 SELECT count(), sum(v) FROM t_ttl_patch_rollup;
+SELECT group_by_ttl_info.max > now() + INTERVAL 30 MINUTE
+FROM system.parts
+WHERE database = currentDatabase() AND table = 't_ttl_patch_rollup' AND active;
 
 DROP TABLE t_ttl_patch_rollup;

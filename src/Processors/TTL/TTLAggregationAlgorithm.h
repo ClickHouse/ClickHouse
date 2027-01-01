@@ -82,6 +82,9 @@ private:
     bool deleted_row_precedes_aggregated_row = false;
     /// Its run had no live rows, so it waits for the next run or for the next row written as is.
     bool deleted_row_is_held = false;
+    /// Final after all algorithms have run, rather than intermediate aggregation output.
+    TTLInfo final_ttl_info;
+    bool has_final_ttl_info = false;
     ColumnRawPtrs key_columns;
     Aggregator::AggregateColumns columns_for_aggregator;
     bool no_more_keys = false;
