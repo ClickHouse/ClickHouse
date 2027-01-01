@@ -34,7 +34,7 @@ Poco::URI https_list_proxy_server = Poco::URI("http://https_list_proxy:3128");
 TEST_F(ProxyConfigurationResolverProviderTests, EnvironmentResolverShouldBeUsedIfNoSettings)
 {
     EnvironmentProxySetter setter;
-    const auto & config = getContext().context->getConfigRef();
+    const auto & config = getContext().context->getConfigRefSlow();
 
     auto http_resolver = DB::ProxyConfigurationResolverProvider::get(DB::ProxyConfiguration::Protocol::HTTP, config);
     auto https_resolver = DB::ProxyConfigurationResolverProvider::get(DB::ProxyConfiguration::Protocol::HTTPS, config);

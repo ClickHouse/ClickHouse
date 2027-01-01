@@ -82,6 +82,8 @@ TLS/SSL パラメータは `libpq` に渡され、名前付きコレクション
 * `sslrootcert` (CA 証明書、または特別な値 `system`) 、`sslcert` (クライアント証明書) 、`sslkey` (クライアント秘密鍵) は、サーバー上のローカルファイルへのパスです。これらはサーバー設定ファイルで定義された 名前付きコレクション でのみ指定でき、クエリでオーバーライドすることはできません。サーバー自身の権限でファイルを開くためです。
 * `sslrootcert_pem`、`sslcert_pem`、`sslkey_pem` には、パスの代わりに対応するファイルの内容をリテラルとして指定します。これらはクエリ、SQL で作成した 名前付きコレクション、または 名前付きコレクション のオーバーライドとしてなど、どこでも指定でき、パスワードと同様にログおよび `SHOW` クエリではマスクされます。
 
+クライアント証明書 (`sslcert` または `sslcert_pem`) とクライアント秘密鍵 (`sslkey` または `sslkey_pem`) の両方が設定されていない限り、ClickHouse は `sslcertmode=disable` を送信します。そのため、`libpq` が service account の実行環境由来のデフォルト証明書や秘密鍵 (`~/.postgresql/postgresql.{crt,key}`) で認証を行うことはありません。エンドポイントとユーザーを SQL で指定する接続で、service account のデフォルトの認証情報が再利用されてはならないためです。
+
 たとえば、暗号化された接続を必須とし、サーバー証明書を検証するには:
 
 ```xml
@@ -109,7 +111,7 @@ ENGINE = PostgreSQL('localhost:5432', 'database', 'table', 'user', 'password',
 
 ## 設定 {#settings}
 
-`PostgreSQL` テーブルエンジン (および [`postgresql`](/ja/reference/functions/table-functions/postgresql) テーブル関数) で使用される接続プールは、`SETTINGS` 句を使ってテーブルごとに設定できます。設定を指定しない場合は、対応するクエリレベルの `postgresql_*` 設定の値がデフォルトで使用されます。
+`PostgreSQL` テーブルエンジン (および [`postgresql`](/ja/reference/functions/table-functions/postgresql) テーブル関数) で使用される接続プールは、`SETTINGS` 句を使ってテーブルごとに設定できます。設定を指定しない場合は、対応するクエリレベルの `postgresql_*` 設定の値がデフォルトで使用されます。新しいテーブル (バックアップから復元されたものを除く) は、この方法で取得した値のうち、サーバーの値 (例: `SET` やユーザーの設定プロファイルで設定された値) と異なるものを自身の `SETTINGS` に追加します。これにより、サーバーの再起動後もそれらの値が保持されます。サーバーの値と同じ値は保存されないため、そのようなテーブルでは、後でサーバーの値が変更されると変更後の値が使われます。名前付きコレクションで指定された設定はクエリレベルの設定から取得されないため、その設定については何も保存されません。保存済みの値はテーブルの `SETTINGS` の一部となるため、後から名前付きコレクションに追加された同じキーをオーバーライドします。そのキーが `NOT OVERRIDABLE` の場合、テーブルの読み込みは `Override not allowed` エラーで失敗します。テーブルの `SETTINGS` 句で `name = DEFAULT` によりリセットされた設定は、クエリレベルの設定から取得されません。
 
 ### `postgresql_connection_pool_size` {#postgresql-connection-pool-size}
 

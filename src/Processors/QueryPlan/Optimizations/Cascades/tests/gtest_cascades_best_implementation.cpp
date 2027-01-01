@@ -81,7 +81,7 @@ SharedHeader makeHeader()
 {
     ColumnWithTypeAndName column;
     column.name = "x";
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = DB::make_intrusive<DataTypeUInt64>();
     column.column = column.type->createColumn();
     return std::make_shared<const Block>(Block{{column}});
 }
@@ -97,7 +97,7 @@ public:
     using IOptimizationRule::addPhysicalToMemo;
 
 protected:
-    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr, const ExpressionProperties &, Memo &) const override { return {}; }
+    GroupExpressions applyImpl(GroupExpressionPtr, const ExpressionProperties &, Memo &) const override { return {}; }
 };
 
 }

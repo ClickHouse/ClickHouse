@@ -1,4 +1,5 @@
 #include <Common/SSHAgent.h>
+#include <base/clickhouseGetEnv.h>
 
 #if USE_SSH
 
@@ -66,7 +67,9 @@ public:
     UInt8 readUInt8()
     {
         check(sizeof(UInt8));
-        return static_cast<UInt8>(message[pos++]);
+        const UInt8 res = static_cast<UInt8>(message[pos]);
+        ++pos;
+        return res;
     }
 
     UInt32 readUInt32()
@@ -74,7 +77,10 @@ public:
         check(sizeof(UInt32));
         UInt32 value = 0;
         for (size_t i = 0; i < sizeof(value); ++i)
-            value = (value << 8) | static_cast<UInt8>(message[pos++]);
+        {
+            value = (value << 8) | static_cast<UInt8>(message[pos]);
+            ++pos;
+        }
         return value;
     }
 
@@ -192,7 +198,7 @@ String SSHAgent::getKeyType(const String & key_blob)
 
 String SSHAgent::getSocketPath()
 {
-    const char * socket_path = std::getenv("SSH_AUTH_SOCK"); // NOLINT(concurrency-mt-unsafe)
+    const char * socket_path = clickhouseGetEnv("SSH_AUTH_SOCK");
     return socket_path ? socket_path : "";
 }
 

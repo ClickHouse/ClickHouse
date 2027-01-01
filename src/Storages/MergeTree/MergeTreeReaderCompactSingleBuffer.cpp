@@ -4,8 +4,16 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
 #include <Compression/CachedCompressedReadBuffer.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/iota.h>
 
 #include <algorithm>
+#include <limits>
+
+namespace ProfileEvents
+{
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
+}
 
 namespace DB
 {
@@ -42,10 +50,19 @@ catch (...)
     throw;
 }
 
+void MergeTreeReaderCompactSingleBuffer::registerReadRanges()
+{
+    if (!read_ranges_registry || ranges_read.ranges.empty())
+        return;
+
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    ReadRangesRegistry::FileRanges * const files[] = {&ranges_read};
+    read_ranges_registry->registerRanges(files);
+}
+
 void MergeTreeReaderCompactSingleBuffer::readGranule(
     size_t mark, size_t rows_to_read, MutableColumns & res_columns, const std::vector<bool> * columns_mask)
 {
-    const size_t num_columns = columns_to_read.size();
     auto is_selected = [&](size_t pos) { return res_columns[pos] && (!columns_mask || (*columns_mask)[pos]); };
 
     deserialize_binary_bulk_state_map.clear();
@@ -54,7 +71,6 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     /// Use cache to avoid reading the column with the same name twice.
     /// It may happen if there are empty array Nested in the part.
     std::unordered_map<String, ColumnPtr> columns_cache;
-    std::unordered_map<String, ISerialization::SubstreamsDeserializeStatesCache> deserialize_states_caches;
 
     /// If we don't have substream marks and we need to read multiple subcolumns from a single column in storage,
     /// we will read the whole column only once and then reuse to extract all subcolumns.
@@ -62,7 +78,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     /// and it might be not empty inside res_columns (and SubstreamsCache contains the whole columns).
     std::unordered_map<String, ColumnPtr> columns_cache_for_subcolumns;
 
-    for (size_t pos = 0; pos < num_columns; ++pos)
+    for (size_t pos : read_order)
     {
         if (!is_selected(pos))
             continue;
@@ -75,8 +91,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
         stream->seekToMarkAndColumn(mark, has_substream_marks ? columns_substreams.getFirstSubstreamPosition(*column_positions[pos]) : *column_positions[pos]);
 
         auto * cache_for_subcolumns = columns_for_offsets[pos] ? nullptr : &columns_cache_for_subcolumns;
-        auto & deserialize_states_cache = deserialize_states_caches[columns_to_read[pos].getNameInStorage()];
-        readPrefix(pos, mark, *stream, &deserialize_states_cache);
+        readPrefix(pos, mark, *stream, nullptr);
         readData(pos, *res_columns[pos], rows_to_read, mark, res_columns[pos]->size(), *stream, columns_cache, cache_for_subcolumns, nullptr);
     }
 
@@ -108,6 +123,18 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     }
 }
 
+void MergeTreeReaderCompactSingleBuffer::fillReadOrder()
+{
+    read_order.resize(columns_to_read.size());
+    iota(read_order.data(), read_order.size(), size_t{0});
+
+    /// Stable, since the columns with the same position share the caches of a granule.
+    std::ranges::stable_sort(read_order, {}, [&](size_t pos)
+    {
+        return column_positions[pos].value_or(std::numeric_limits<size_t>::max());
+    });
+}
+
 void MergeTreeReaderCompactSingleBuffer::init()
 try
 {
@@ -121,6 +148,12 @@ try
         data_part_info_for_read->getFileSizeOrZero(MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION),
         marks_loader, profile_callback, clock_type);
     stream->updateReadRequestMap(read_request_map);
+    if (read_ranges_registry)
+    {
+        ranges_read.file = ReadRangesRegistry::getFileKey(
+            getReadRangesPartHash(), MergeTreeDataPartCompact::DATA_FILE_NAME_WITH_EXTENSION);
+        stream->setRangesReadSink(&ranges_read.ranges);
+    }
 
     initialized = true;
 }

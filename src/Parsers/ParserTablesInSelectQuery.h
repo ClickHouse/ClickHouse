@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,7 +17,7 @@ public:
     explicit ParserTablesInSelectQuery(bool allow_alias_without_as_keyword_ = true)
         : allow_alias_without_as_keyword(allow_alias_without_as_keyword_) {}
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "table, table function, subquery or list of joined tables"; }

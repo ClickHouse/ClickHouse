@@ -1,0 +1,23 @@
+-- hdfs
+Unexpected key `foo_bar` in named collection
+Unexpected key `formt` in named collection
+Unexpected key `Structure` in named collection
+Unexpected key `foo_bar` in named collection
+Unexpected key `formt` in named collection
+Unexpected key `foo_bar` in named collection
+-- local
+Unexpected key `foo_bar` in named collection
+Unexpected key `filename` in named collection
+Unexpected key `foo_bar` in named collection
+-- the keys the configurations read are accepted, a key stored in the collection is not checked
+x	UInt32					
+y	UInt8					
+x	UInt32					
+y	Int32					
+-- throw_on_unknown_storage_setting = 0 ignores an unknown key, also through compatibility
+Set `throw_on_unknown_storage_setting = 0` to ignore it. (BAD_ARGUMENTS)
+x	UInt32					
+Ignoring unknown key `foo_bar` passed over named collection
+x	Int32					
+-- a stored definition keeps loading with such a key, also from a table function
+x	UInt32					

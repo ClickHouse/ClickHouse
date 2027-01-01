@@ -41,6 +41,8 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName &) const override { return true; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// `FunctionReverse` covers String/FixedString/Tuple inputs — the
@@ -73,10 +75,10 @@ public:
                 Names reversed_names;
                 reversed_names.reserve(element_count);
                 reversed_names.assign(original_names.rbegin(), original_names.rend());
-                return std::make_shared<DataTypeTuple>(reversed_types, reversed_names);
+                return make_intrusive<DataTypeTuple>(reversed_types, reversed_names);
             }
 
-            return std::make_shared<DataTypeTuple>(reversed_types);
+            return make_intrusive<DataTypeTuple>(reversed_types);
         }
 
         return arguments[0];

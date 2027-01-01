@@ -23,7 +23,7 @@ public:
     static constexpr auto name = "timeSeriesIdToGroup";
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesIdToGroup>(context); }
-    explicit FunctionTimeSeriesIdToGroup(ContextPtr context) : tags_collector(context->getQueryContext()->getTimeSeriesTagsCollector()) {}
+    explicit FunctionTimeSeriesIdToGroup(ContextPtr context) : tags_collector(TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context)) {}
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -44,6 +44,9 @@ public:
     /// whole dictionary, and a shared dictionary can contain identifiers whose rows were all
     /// filtered out and which are therefore unknown to the collector.
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+
+    /// `timeSeriesStoreTags` skips NULL identifiers, so the value behind a NULL is unknown to the collector.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -72,7 +75,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -123,9 +126,9 @@ SELECT 8374283493092 AS id,
        timeSeriesGroupToTags(group)
         )",
         R"(
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)───────────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴───────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)─────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴───────┴──────────────────────────────────────────────────────────────┘
         )"
     }
     };

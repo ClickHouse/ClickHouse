@@ -1,0 +1,139 @@
+---
+title: 'لماذا لا يؤثر إعداد الاستعلام في CREATE TABLE ... SETTINGS على عمليات الإدراج اللاحقة'
+sidebarTitle: 'إعدادات الاستعلام في CREATE TABLE'
+slug: /resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored
+description: 'ينطبق إعداد الاستعلام المحدد في عبارة SETTINGS ضمن CREATE TABLE على عبارة CREATE وحدها، ولا يُخزَّن في الجدول. تعرّف على المكان الصحيح لتعيينه حتى تستخدمه عمليات الإدراج.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Troubleshooting']
+keywords: ['CREATE TABLE', 'SETTINGS', 'query settings', 'MergeTree settings', 'type_json_skip_duplicated_paths', 'UNKNOWN_SETTING']
+---
+
+تقبل عبارة `SETTINGS` في `CREATE TABLE` نوعين من الإعدادات: إعدادات محرك الجدول، وهي تُخزَّن في تعريف الجدول، وإعدادات الاستعلام، وهي تنطبق على عبارة `CREATE` نفسها ثم تُهمَل بعد ذلك. فإعداد الاستعلام المكتوب في هذه العبارة لا يصبح خاصية من خصائص الجدول، ولذلك لا تراه استعلامات `INSERT` و`SELECT` اللاحقة. لذا عيّنه بدلًا من ذلك على مستوى الاستعلام أو الـ session أو المستخدم أو ملف تعريف الإعدادات.
+
+## مثال {#example}
+
+يُنشأ الجدول أدناه بإعداد `MergeTree` واحد (`index_granularity`) وإعداد استعلام واحد (`type_json_skip_duplicated_paths`)، بحيث تتخطى عمليات الإدراج في هذا الجدول مسارات JSON المكررة:
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    payload JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096, type_json_skip_duplicated_paths = 1;
+
+SHOW CREATE TABLE events;
+```
+
+تُنفَّذ العبارة بنجاح، ولكن لا يُحتفَظ إلا بإعداد المحرك:
+
+```text
+CREATE TABLE default.events
+(
+    `id` UInt64,
+    `payload` JSON
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 4096
+```
+
+لا تزال عملية الإدراج التي تتضمن مسارًا مكررًا تفشل:
+
+```sql
+INSERT INTO events VALUES (1, '{"color": "red", "color": "blue"}');
+```
+
+```text
+Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path found during parsing JSON object: color. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert: ... (INCORRECT_DATA)
+```
+
+## سبب حدوث ذلك {#why-this-happens}
+
+عندما ينفّذ ClickHouse عبارة `CREATE TABLE`، فإنه يفحص كل اسم في عبارة `SETTINGS`:
+
+* إعداد محرك الجدول يُخزَّن مع الجدول ويظهر في ناتج `SHOW CREATE TABLE`.
+* إعداد الاستعلام يُطبَّق على عبارة `CREATE` ويُحذف من تعريف الجدول. وهذا ما يتيح لك، على سبيل المثال، كتابة `SETTINGS allow_suspicious_low_cardinality_types = 1` للسماح بنوع عمود كانت عبارة `CREATE` سترفضه في الحالة العادية.
+* أما الاسم الذي لا ينتمي إلى أيٍّ منهما فيُرفَض. وفي حالة جدول `MergeTree` يكون الخطأ `UNKNOWN_SETTING`.
+
+لا يتوفر في الجدول مكان لتخزين إعدادات الاستعلام، ولذلك لا يُنقَل الإعداد إلى الاستعلامات اللاحقة.
+
+ويُرفَض الاسم نفسه أيضًا في `ALTER TABLE ... MODIFY SETTING`، لأن هذه العبارة لا تقبل سوى إعدادات المحرك:
+
+```sql
+ALTER TABLE events MODIFY SETTING type_json_skip_duplicated_paths = 1;
+```
+
+```text
+Code: 115. DB::Exception: Unknown setting 'type_json_skip_duplicated_paths'. (UNKNOWN_SETTING)
+```
+
+## كيفية معرفة نوع الإعداد {#how-to-tell-which-kind-a-setting-is}
+
+تُدرَج إعدادات الاستعلام في `system.settings`، وإعدادات `MergeTree` في `system.merge_tree_settings`:
+
+```sql
+SELECT 'query setting' AS kind, name
+FROM system.settings
+WHERE name = 'type_json_skip_duplicated_paths'
+UNION ALL
+SELECT 'MergeTree setting' AS kind, name
+FROM system.merge_tree_settings
+WHERE name = 'type_json_skip_duplicated_paths';
+```
+
+```text
+   ┌─kind──────────┬─name────────────────────────────┐
+1. │ query setting │ type_json_skip_duplicated_paths │
+   └───────────────┴─────────────────────────────────┘
+```
+
+توجد بعض الأسماء، مثل `parts_to_throw_insert`، في كلا الجدولين. وعند استخدامها في `CREATE TABLE ... SETTINGS` تُعامَل على أنها إعدادات محرك وتُخزَّن.
+
+لمعرفة ما خُزِّن لجدول معيّن، نفِّذ `SHOW CREATE TABLE` أو اقرأ `create_table_query` من `system.tables`.
+
+## أين يُوضع إعداد الاستعلام {#where-to-put-a-query-setting}
+
+في عبارة `INSERT`، إذ تأتي عبارة `SETTINGS` قبل `VALUES` أو `FORMAT` أو `SELECT`:
+
+```sql
+INSERT INTO events SETTINGS type_json_skip_duplicated_paths = 1 VALUES (1, '{"color": "red", "color": "blue"}');
+
+SELECT id, payload FROM events;
+```
+
+```text
+   ┌─id─┬─payload─────────┐
+1. │  1 │ {"color":"red"} │
+   └────┴─────────────────┘
+```
+
+كل ما يأتي بعد `VALUES` يُعامَل على أنه بيانات. لذلك تُقرأ عبارة `SETTINGS` المكتوبة بعد القيم على أنها بيانات أيضًا، فيفشل الاستعلام بالخطأ 27، `CANNOT_PARSE_INPUT_ASSERTION_FAILED` (`Cannot parse input: expected '(' before: 'SETTINGS ...`).
+
+على مستوى المستخدم الذي يُدرج البيانات، أو على ملف تعريف الإعدادات المُسنَد إلى ذلك المستخدم، بحيث يُطبَّق الإعداد على كل استعلامات المستخدم. وتكفي أيٌّ من العبارتين التاليتين:
+
+```sql
+ALTER USER etl_user MODIFY SETTING type_json_skip_duplicated_paths = 1;
+
+CREATE SETTINGS PROFILE etl_profile SETTINGS type_json_skip_duplicated_paths = 1 TO etl_user;
+```
+
+يغيّر `ALTER USER ... MODIFY SETTING` إعدادًا واحدًا ويُبقي على الإعدادات الأخرى. أما `ALTER USER ... SETTINGS` فيستبدل قائمة إعدادات المستخدم بأكملها.
+
+لا يؤثر ملف تعريف الإعدادات إلا في المستخدمين والأدوار المُسنَد إليهم، وهذه هي وظيفة عبارة `TO`. أما ملف التعريف الذي يُنشأ دون `TO` فلا يُحدث أي تغيير إلى أن تُسنده، على سبيل المثال باستخدام `ALTER SETTINGS PROFILE etl_profile TO etl_user`. وفي كلتا الحالتين، لا يسري الإعداد على المستخدم إلا في الجلسات الجديدة، إذ تحتفظ الجلسة المفتوحة مسبقًا بالقيمة القديمة، لذا أعد الاتصال قبل التحقق باستخدام `SELECT getSetting('type_json_skip_duplicated_paths')`.
+
+على مستوى الجلسة أو الاتصال: نفّذ `SET type_json_skip_duplicated_paths = 1`، أو مرّر `--type_json_skip_duplicated_paths 1` إلى `clickhouse-client`، أو أضف `type_json_skip_duplicated_paths=1` إلى معلمات URL في واجهة HTTP.
+
+<Note>
+  يحتفظ `type_json_skip_duplicated_paths` بالقيمة الأولى للمسار المكرر ويحذف القيم الأخرى دون أي تحذير، كما يتضح من الإخراج أعلاه. تحقّق من أن هذه هي القيمة التي تريدها قبل تمكينه لجميع عمليات الإدراج.
+</Note>
+
+## صفحات ذات صلة {#related-pages}
+
+* [إعدادات الجلسة على مستوى الاستعلام](/ar/concepts/features/configuration/settings/settings-query-level)
+* [إعدادات جداول `MergeTree`](/ar/reference/settings/merge-tree-settings)
+* [`type_json_skip_duplicated_paths`](/ar/reference/settings/formats/type-json#type_json_skip_duplicated_paths)
+* [كيفية تهيئة الإعدادات لمستخدم في ClickHouse](/ar/resources/support-center/knowledge-base/configuration-settings/configure-a-user-setting)

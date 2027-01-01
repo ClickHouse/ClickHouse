@@ -27,3 +27,32 @@ SELECT finalizeAggregation(1 * (SELECT medianState(number) FROM numbers(100000))
 -- operand orders: saturated + small and small + saturated.
 SELECT length(toString(finalizeAggregation((18446744073709551615 * (SELECT medianState(number) FROM numbers(100000))) + (SELECT medianState(number) FROM numbers(1)))));
 SELECT length(toString(finalizeAggregation((SELECT medianState(number) FROM numbers(1)) + (18446744073709551615 * (SELECT medianState(number) FROM numbers(100000))))));
+
+-- `quantileDeterministic` states whose value counts add up past the UInt64 maximum must still merge into a readable state.
+SELECT finalizeAggregation(s), hex(s) FROM (SELECT
+    CAST(unhex('0100000000000000FFFFFFFFFFFFFFFF0700000000000000DDD168E400000000'), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)')
+  + CAST(unhex('010000000000000001000000000000000700000000000000DDD168E400000000'), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)') AS s);
+-- The same state after a `groupArray` round trip.
+SELECT finalizeAggregation(arrayJoin(states)), hex(arrayJoin(states)) FROM (SELECT groupArray(s) AS states FROM (SELECT
+    CAST(unhex('0100000000000000FFFFFFFFFFFFFFFF0700000000000000DDD168E400000000'), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)')
+  + CAST(unhex('010000000000000001000000000000000700000000000000DDD168E400000000'), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)') AS s));
+-- The other operand order.
+SELECT finalizeAggregation(CAST(unhex(hex(s)), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)')) FROM (SELECT
+    CAST(unhex('010000000000000001000000000000000700000000000000DDD168E400000000'), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)')
+  + CAST(unhex('0100000000000000FFFFFFFFFFFFFFFF0700000000000000DDD168E400000000'), 'AggregateFunction(quantileDeterministic, UInt64, UInt64)') AS s);
+-- State version 1, which has a trailing skip degree byte.
+SELECT finalizeAggregation(s), hex(s), finalizeAggregation(CAST(unhex(hex(s)), 'AggregateFunction(1, quantileDeterministic, UInt64, UInt64)')) FROM (SELECT
+    CAST(unhex('0100000000000000FFFFFFFFFFFFFFFF0700000000000000DDD168E40000000000'), 'AggregateFunction(1, quantileDeterministic, UInt64, UInt64)')
+  + CAST(unhex('010000000000000001000000000000000700000000000000DDD168E40000000000'), 'AggregateFunction(1, quantileDeterministic, UInt64, UInt64)') AS s);
+-- The same overflow from plain SQL: the multiplication thins the samples out but keeps the count at the UInt64 maximum.
+SELECT finalizeAggregation(s), hex(s) FROM (SELECT
+    (18446744073709551615 * (SELECT quantileDeterministicState(number, number + 1) FROM numbers(1)))
+  + (SELECT quantileDeterministicState(number + 7, number) FROM numbers(1)) AS s);
+SELECT finalizeAggregation(arrayJoin(states)) FROM (SELECT groupArray(s) AS states FROM (SELECT
+    (SELECT quantileDeterministicState(number + 7, number) FROM numbers(1))
+  + (18446744073709551615 * (SELECT quantileDeterministicState(number, number + 1) FROM numbers(1))) AS s));
+
+-- Multiplying a `quantileDeterministic` state by N gives the state of the data repeated N times.
+SELECT finalizeAggregation(10 * (SELECT medianDeterministicState(number, number) FROM numbers(100000)))
+     = (SELECT medianDeterministic(number % 100000, number % 100000) FROM numbers(1000000));
+SELECT finalizeAggregation(10 * (SELECT medianDeterministicState(number, number) FROM numbers(100000)));

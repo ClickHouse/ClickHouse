@@ -13,7 +13,7 @@ import json
 import urllib.request
 from pathlib import Path
 
-DEFAULT_COMMIT = "3da2514eff5ce503de2e8f355cae8ca58a2a35ed"
+DEFAULT_COMMIT = "e2e28adeee2c5883d000fc82aca6008cfbf7e96d"
 REPO = "prometheus/prometheus"
 UPSTREAM_DIR = "promql/promqltest/testdata"
 INCLUDED = [
@@ -21,9 +21,11 @@ INCLUDED = [
     "at_modifier.test",
     "collision.test",
     "functions.test",
+    "histograms.test",
     "limit.test",
     "literals.test",
     "name_label_dropping.test",
+    "native_histograms.test",
     "operators.test",
     "range_queries.test",
     "selectors.test",
@@ -33,13 +35,12 @@ INCLUDED = [
     "trig_functions.test",
 ]
 EXCLUDED = [
-    "histograms.test",
-    "native_histograms.test",
     "info.test",
     "type_and_unit.test",
     "fill-modifier.test",
     "extended_vectors.test",
     "duration_expression.test",
+    "unquoted_utf8_names.test",
 ]
 
 

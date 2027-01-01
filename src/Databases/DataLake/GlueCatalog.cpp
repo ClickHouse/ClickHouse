@@ -45,9 +45,11 @@
 
 
 #include <Databases/DataLake/Common.h>
+#include <Databases/DataLake/StorageCredentialsArguments.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/parseURI.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3Settings.h>
@@ -66,6 +68,8 @@ namespace DB::ErrorCodes
 {
     extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int ICEBERG_COMMIT_REJECTED;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
     extern const int FAULT_INJECTED;
 }
 
@@ -131,6 +135,7 @@ GlueCatalog::GlueCatalog(
     DB::ContextPtr context_,
     const CatalogSettings & settings_,
     const DB::SecretString & table_engine_definition_,
+    DB::LoadingStrictnessLevel table_definition_mode_,
     bool allow_server_credentials_in_user_queries_)
     : ICatalog("")
     , DB::WithContext(context_)
@@ -138,6 +143,7 @@ GlueCatalog::GlueCatalog(
     , region(settings_.region)
     , settings(settings_)
     , table_engine_definition(table_engine_definition_)
+    , table_definition_mode(table_definition_mode_)
 {
     DB::S3::CredentialsConfiguration creds_config;
     creds_config.use_environment_credentials = true;
@@ -202,7 +208,7 @@ GlueCatalog::GlueCatalog(
             credentials.SetAWSSecretKey("testing");
         }
 
-        Poco::URI uri(endpoint);
+        Poco::URI uri = DB::parseURI(endpoint);
         if (uri.getScheme() == "http")
             poco_config.scheme = Aws::Http::Scheme::HTTP;
     }
@@ -521,37 +527,17 @@ void GlueCatalog::setCredentials(TableMetadata & metadata) const
 
     if (storage_type == StorageType::S3)
     {
-        auto credentials = credentials_provider->GetAWSCredentials();
-        auto s3_creds = std::make_shared<S3Credentials>(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken());
-        metadata.setStorageCredentials(s3_creds);
+        /// The credentials of the chain (instance profile, STS assume-role, web-identity, etc.) are temporary, and these are
+        /// only a copy of the current ones. So when they expire in a long query, the same chain is asked for new ones.
+        metadata.setStorageCredentials(
+            DB::S3::toStorageCredentials(credentials_provider->GetAWSCredentials()),
+            std::make_shared<DB::S3::AWSCredentialsSource>(credentials_provider));
     }
     else
     {
         throw DB::Exception(
             DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Glue catalog support S3 backend for data storage only");
     }
-}
-
-ICatalog::CredentialsRefreshCallback GlueCatalog::getCredentialsConfigurationCallback(
-    const DB::StorageID & storage_id, const TableMetadata & /* table_metadata */)
-{
-    /// The AWS SDK credentials provider chain (instance profile, STS assume-role,
-    /// web-identity, etc.) refreshes its cached credentials internally before
-    /// expiry. The bug we are fixing is that `setCredentials` captures the result
-    /// of `GetAWSCredentials` once at table-load time and embeds the access key,
-    /// secret, and session token as static literals in the storage args, so the
-    /// S3 client is pinned to a snapshot that goes stale on long reads. This
-    /// callback re-asks the same provider for current credentials each time
-    /// `ReadBufferFromS3` reports an `ExpiredToken`, letting the read recover.
-    return [this, storage_id]() -> std::shared_ptr<IStorageCredentials>
-    {
-        LOG_DEBUG(log, "Refreshing AWS credentials for {} after expired token", storage_id.getNameForLogs());
-        auto credentials = credentials_provider->GetAWSCredentials();
-        return std::make_shared<S3Credentials>(
-            credentials.GetAWSAccessKeyId(),
-            credentials.GetAWSSecretKey(),
-            credentials.GetSessionToken());
-    };
 }
 
 bool GlueCatalog::empty() const
@@ -572,6 +558,7 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     DB::ASTs args;
     if (storage->engine->arguments)
         args = storage->engine->arguments->children;
+    DataLake::rewriteS3CredentialArguments(args);
 
     String storage_endpoint = !settings.storage_endpoint.empty() ? settings.storage_endpoint : encodeLocationForURI(s3_location);
     if (args.empty())
@@ -582,20 +569,19 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     if (args.size() == 1)
     {
         if (table_metadata.hasStorageCredentials())
-        {
-            table_metadata.getStorageCredentials()->addCredentialsToEngineArgs(args);
-        }
+            addCredentialsToEngineArgs(args, *table_metadata.getStorageCredentials());
         else
-        {
-            auto credentials = credentials_provider->GetAWSCredentials();
-            DataLake::S3Credentials(credentials.GetAWSAccessKeyId(), credentials.GetAWSSecretKey(), credentials.GetSessionToken()).addCredentialsToEngineArgs(args);
-        }
+            addCredentialsToEngineArgs(args, DB::S3::toStorageCredentials(credentials_provider->GetAWSCredentials()));
     }
 
     auto storage_settings = std::make_shared<DB::DataLakeStorageSettings>();
     storage_settings->loadFromSettingsChanges(settings.allChanged());
     auto configuration = std::make_shared<DB::StorageS3IcebergConfiguration>(storage_settings);
-    DB::StorageObjectStorageConfiguration::initialize(*configuration, args, getContext(), false);
+    /// The engine arguments are the `CREATE DATABASE` arguments passed through verbatim, so the
+    /// fresh-definition validations apply only when the user supplied the database definition
+    /// in this server run (see `DatabaseDataLake::table_definition_mode`).
+    DB::StorageObjectStorageConfiguration::initialize(
+        *configuration, args, getContext(), /* with_table_structure */ false, /* table_id */ nullptr, table_definition_mode);
 
     auto object_storage = configuration->createObjectStorage(getContext(), true, {});
 
@@ -773,7 +759,7 @@ Poco::JSON::Object::Ptr GlueCatalog::getCurrentSchema(const Poco::JSON::Object::
 
     /// Format version 1 metadata may carry a single top-level `schema` instead.
     if (metadata_object->has(DB::Iceberg::f_schema))
-        return metadata_object->getObject(DB::Iceberg::f_schema);
+        return DB::Iceberg::parseTableSchemaV1Method(metadata_object).first;
 
     return nullptr;
 }
@@ -895,7 +881,7 @@ bool GlueCatalog::commitTableUpdate(
         auto get_outcome = glue_client->GetTable(get_request);
         if (!get_outcome.IsSuccess())
             throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                update_may_have_landed ? DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN : DB::ErrorCodes::ICEBERG_COMMIT_REJECTED,
                 "Exception calling GetTable for table {}.{}: {}",
                 namespace_name, table_name, get_outcome.GetError().GetMessage());
 
@@ -930,7 +916,7 @@ bool GlueCatalog::commitTableUpdate(
                 return true;
 
             throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
                 "Unknown outcome of commit of {} to Glue table {}.{}: it now points to {}",
                 new_metadata_path, namespace_name, table_name, current_metadata_path);
         }
@@ -941,8 +927,12 @@ bool GlueCatalog::commitTableUpdate(
         request.SetDatabaseName(namespace_name);
         request.SetTableInput(buildUpdatedTableInput(existing, new_metadata_path, new_schema, new_metadata));
         /// Without it, a delayed retry could move the pointer back and drop the columns of a newer commit.
-        if (existing.VersionIdHasBeenSet())
-            request.SetVersionId(existing.GetVersionId());
+        if (!existing.VersionIdHasBeenSet())
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "Glue did not return the version of table {}.{}, so the commit of {} cannot be conditional",
+                namespace_name, table_name, new_metadata_path);
+        request.SetVersionId(existing.GetVersionId());
         bool request_retried = false;
         request.SetRequestRetryHandler([&request_retried](const Aws::AmazonWebServiceRequest &) { request_retried = true; });
 
@@ -951,10 +941,19 @@ bool GlueCatalog::commitTableUpdate(
             return true;
 
         if (response.GetError().GetErrorType() != Aws::Glue::GlueErrors::CONCURRENT_MODIFICATION)
+        {
+            const auto error = response.GetError().GetErrorType();
+            const bool rejected = !update_may_have_landed && !request_retried
+                && (error == Aws::Glue::GlueErrors::ACCESS_DENIED
+                    || error == Aws::Glue::GlueErrors::INVALID_INPUT
+                    || error == Aws::Glue::GlueErrors::VALIDATION
+                    || error == Aws::Glue::GlueErrors::ENTITY_NOT_FOUND);
+            /// Explicit rejections are safe to clean up only when no earlier request may have landed.
             throw DB::Exception(
-                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
-                "Can not update metadata of table {}.{} in Glue catalog: {}",
+                rejected ? DB::ErrorCodes::ICEBERG_COMMIT_REJECTED : DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
+                "Iceberg Glue commit failed for table {}.{}: {}",
                 namespace_name, table_name, response.GetError().GetMessage());
+        }
 
         /// A rejected single attempt did not land; after an SDK retry the rejection may come from our own landed attempt.
         update_may_have_landed = update_may_have_landed || request_retried;
@@ -962,7 +961,7 @@ bool GlueCatalog::commitTableUpdate(
     }
 
     throw DB::Exception(
-        DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+        update_may_have_landed ? DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN : DB::ErrorCodes::ICEBERG_COMMIT_REJECTED,
         "Can not update metadata of table {}.{} in Glue catalog: it was modified concurrently {} times",
         namespace_name, table_name, MAX_UPDATE_TABLE_ATTEMPTS);
 }
@@ -975,7 +974,22 @@ bool GlueCatalog::updateMetadata(
     Poco::JSON::Object::Ptr /*new_snapshot*/,
     Poco::JSON::Object::Ptr new_metadata) const
 {
-    return commitTableUpdate(namespace_name, table_name, new_metadata_path, base_catalog_metadata_location, nullptr, new_metadata);
+    try
+    {
+        return commitTableUpdate(namespace_name, table_name, new_metadata_path, base_catalog_metadata_location, nullptr, new_metadata);
+    }
+    catch (...)
+    {
+        const int code = DB::getCurrentExceptionCode();
+        if (code == DB::ErrorCodes::ICEBERG_COMMIT_REJECTED || code == DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
+            throw;
+
+        /// The SDK may throw while reading a response after `UpdateTable` committed.
+        throw DB::Exception(
+            DB::ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN,
+            "Iceberg Glue commit outcome is unknown for table {}.{}, the data may have been committed: {}",
+            namespace_name, table_name, DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+    }
 }
 
 bool GlueCatalog::updateSchema(

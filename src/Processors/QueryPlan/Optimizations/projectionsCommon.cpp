@@ -4,35 +4,49 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/FieldAccurateComparison.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 #include <Common/assert_cast.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/FieldToDataType.h>
+#include <DataTypes/Utils.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/IAST.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <functional>
 
 namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool aggregate_functions_null_for_empty;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_index_by_date;
     extern const SettingsBool force_primary_key;
     extern const SettingsMaxThreads max_threads;
@@ -67,12 +81,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getDistributedReadBucketCount() > 0)
         return std::unexpected("the read is part of a distributed plan");
 
-    /// A streaming read resolves which rows it returns at runtime, from the subscription bounds and
-    /// the cursor; plan-time part selection is skipped for it. A projection describes the whole
-    /// table, so an answer derived from one ignores those bounds.
-    if (reading->getQueryInfo().isStream())
-        return std::unexpected("the query uses STREAM");
-
     if (reading->isQueryWithFinal())
         return std::unexpected("the query uses FINAL");
 
@@ -94,10 +102,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
             return std::unexpected("parallel replicas are enabled without projection support");
     }
 
-    // Currently projection don't support settings which implicitly modify aggregate functions.
-    if (query_settings[Setting::aggregate_functions_null_for_empty])
-        return std::unexpected("setting aggregate_functions_null_for_empty is enabled");
-
     auto mutations_snapshot = reading->getMutationsSnapshot();
 
     /// Don't use projections if have mutations to apply
@@ -110,6 +114,11 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
         return std::unexpected("setting apply_deleted_mask is disabled and the table has lightweight-deleted rows");
 
     return {};
+}
+
+bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
+{
+    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
 }
 
 void rejectProjections(
@@ -145,6 +154,263 @@ PartitionIdToMaxBlockPtr getMaxAddedBlocks(ReadFromMergeTree * reading)
     return {};
 }
 
+/// Whether `node` of a query filter is the constant that the literal `literal` of a projection `WHERE` gives.
+static bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
+{
+    if (node.type != ActionsDAG::ActionType::COLUMN || !node.column)
+        return false;
+    const auto * const_col = typeid_cast<const ColumnConst *>(node.column.get());
+    if (!const_col)
+        return false;
+
+    /// The same value of another type is another argument: `a + 1.0` is not `a + 1`.
+    /// `IDataType::equals` does not tell `Bool` from `UInt8`, the names do.
+    const auto literal_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal);
+    if (literal_type->getName() != node.result_type->getName())
+        return false;
+    /// Nor does the name tell a `UInt64` literal that fits `Int64` from a `UInt64` cast:
+    /// `if(c, a, 5607475129431807682)` is `Int64` only for the literal.
+    if (isUInt64ThatCanBeInt64(literal_type) != isUInt64ThatCanBeInt64(node.result_type))
+        return false;
+
+    const Field value = const_col->getField();
+    /// `-0.` equals `0.`, but `divide` tells them apart.
+    if (value.getType() == Field::Types::Float64 && literal.getType() == Field::Types::Float64
+        && std::signbit(value.safeGet<Float64>()) != std::signbit(literal.safeGet<Float64>()))
+        return false;
+
+    return accurateEquals(value, literal);
+}
+
+/// Whether resolving the functions of `node` with `context` in the time zone of merges gives the types that `node` has.
+static bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context)
+{
+    if (node.type == ActionsDAG::ActionType::ALIAS)
+        return hasTypesOfContext(*node.children.front(), context);
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return true;
+    if (!node.function_base)
+        return false;
+
+    for (const auto * child : node.children)
+        if (!hasTypesOfContext(*child, context))
+            return false;
+
+    try
+    {
+        /// The rows of a projection are filtered in the time zone of merges.
+        SessionTimezoneBlockerInThread session_timezone_blocker;
+        auto resolver = FunctionFactory::instance().tryGet(node.function_base->getName(), context);
+        if (!resolver)
+            return false;
+        const auto result_type = resolver->build(getFunctionArgumentColumns(node))->getResultType();
+        return result_type->equals(*node.result_type) && haveSameImplicitTimeZones(*result_type, *node.result_type);
+    }
+    catch (const Exception &)
+    {
+        /// the settings of `context` can forbid what the query that resolved `node` allows, e.g. a `CAST` to `Time`
+        return false;
+    }
+}
+
+static void extractConjunctsFromAST(const ASTPtr & expr, VectorWithMemoryTracking<ASTPtr> & result)
+{
+    if (const auto * func = expr->as<ASTFunction>(); func && func->name == "and" && func->arguments)
+    {
+        for (const auto & child : func->arguments->children)
+            extractConjunctsFromAST(child, result);
+    }
+    else
+    {
+        result.push_back(expr);
+    }
+}
+
+/// The analyzer qualifies query inputs with `__tableN.`, while the projection's `WHERE` uses unqualified names.
+static std::string_view stripTableQualifier(std::string_view name)
+{
+    static constexpr std::string_view prefix = "__table";
+    if (!name.starts_with(prefix))
+        return name;
+
+    size_t pos = prefix.size();
+    while (pos < name.size() && std::isdigit(static_cast<unsigned char>(name[pos])))
+        ++pos;
+
+    if (pos > prefix.size() && pos < name.size() && name[pos] == '.')
+        return name.substr(pos + 1);
+
+    return name;
+}
+
+/// Compare the structure because the analyzer adds table qualifiers and literal type suffixes to query column names.
+static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
+        node = node->children.front();
+
+    if (const auto * func = ast->as<ASTFunction>())
+    {
+        if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
+            return false;
+        if (node->function_base->getName() != func->name)
+            return false;
+
+        const ASTs empty;
+        const auto & ast_args = func->arguments ? func->arguments->children : empty;
+        if (node->children.size() != ast_args.size())
+            return false;
+
+        for (size_t i = 0; i < ast_args.size(); ++i)
+            if (!matchDAGNodeToAST(node->children[i], ast_args[i]))
+                return false;
+
+        return true;
+    }
+
+    if (const auto * ident = ast->as<ASTIdentifier>())
+    {
+        if (node->type != ActionsDAG::ActionType::INPUT)
+            return false;
+        return stripTableQualifier(node->result_name) == ident->name();
+    }
+
+    if (const auto * literal = ast->as<ASTLiteral>())
+        return isConstantOfLiteral(*node, literal->value);
+
+    return false;
+}
+
+static bool containsAliases(const ASTPtr & expr)
+{
+    if (!expr)
+        return false;
+    if (!expr->tryGetAlias().empty())
+        return true;
+    for (const auto & child : expr->children)
+        if (containsAliases(child))
+            return true;
+    return false;
+}
+
+static bool containsNonDeterministicFunctions(const ASTPtr & expr, const ContextPtr & context)
+{
+    if (!expr)
+        return false;
+    if (const auto * func = expr->as<ASTFunction>())
+    {
+        auto resolver = FunctionFactory::instance().tryGet(func->name, context);
+        if (!resolver || !resolver->isDeterministic() || !resolver->isDeterministicInScopeOfQuery())
+            return true;
+    }
+    for (const auto & child : expr->children)
+        if (containsNonDeterministicFunctions(child, context))
+            return true;
+    return false;
+}
+
+/// A filter from an enclosing query may have been resolved with different settings from those of the read.
+static bool matchesProjectionConjunct(const ActionsDAG::Node * atom, const ASTPtr & conjunct, const ContextPtr & context)
+{
+    return matchDAGNodeToAST(atom, conjunct) && hasTypesOfContext(*atom, context);
+}
+
+bool doesQueryFilterImplyProjectionWhere(
+    const ActionsDAG::Node * query_filter_node,
+    const ASTPtr & projection_where,
+    const ASTPtr & projection_query_ast,
+    const ContextPtr & context)
+{
+    if (!projection_where)
+        return true;
+
+    /// Projection rows were filtered with the server's `cast_keep_nullable`.
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
+    if (!query_filter_node)
+        return false;
+
+    if (containsAliases(projection_where))
+        return false;
+    if (containsNonDeterministicFunctions(projection_where, context))
+        return false;
+
+    /// A `WITH` alias may appear as a plain identifier in `WHERE`. Aliases in the `SELECT` list have already been resolved.
+    if (projection_query_ast)
+    {
+        const auto * projection_select = projection_query_ast->as<ASTSelectQuery>();
+        if (projection_select && projection_select->with())
+            return false;
+    }
+
+    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
+    extractConjunctsFromAST(projection_where, proj_conjuncts);
+
+    /// Unwrap the `_projection_filter` alias added by `QueryDAG::build` before splitting a top-level `and`.
+    const auto * filter_root = query_filter_node;
+    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
+        filter_root = filter_root->children.front();
+
+    auto query_atoms = ActionsDAG::extractConjunctionAtoms(filter_root);
+
+    for (const auto & proj_conj : proj_conjuncts)
+    {
+        bool found = std::any_of(
+            query_atoms.begin(),
+            query_atoms.end(),
+            [&](const auto * atom) { return matchesProjectionConjunct(atom, proj_conj, context); });
+        if (!found)
+            return false;
+    }
+
+    return true;
+}
+
+const ActionsDAG::Node * buildResidualFilterNode(
+    const ActionsDAG::Node * query_filter_node,
+    const ASTPtr & projection_where,
+    ActionsDAG & dag,
+    const ContextPtr & context)
+{
+    if (!query_filter_node || !projection_where)
+        return query_filter_node;
+
+    const auto * filter_root = query_filter_node;
+    while (filter_root->type == ActionsDAG::ActionType::ALIAS && !filter_root->children.empty())
+        filter_root = filter_root->children.front();
+
+    auto query_atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_root);
+
+    VectorWithMemoryTracking<ASTPtr> proj_conjuncts;
+    extractConjunctsFromAST(projection_where, proj_conjuncts);
+
+    ActionsDAG::NodeRawConstPtrs residual_atoms;
+    for (const auto * atom : query_atoms)
+    {
+        bool matched = std::any_of(
+            proj_conjuncts.begin(),
+            proj_conjuncts.end(),
+            [&](const ASTPtr & proj_conj) { return matchesProjectionConjunct(atom, proj_conj, context); });
+        if (!matched)
+            residual_atoms.push_back(atom);
+    }
+
+    if (residual_atoms.size() == query_atoms.size())
+        return query_filter_node; /// Nothing was stripped
+
+    if (residual_atoms.empty())
+        return nullptr; /// All conjuncts matched — no residual filter
+
+    if (residual_atoms.size() == 1)
+        return residual_atoms.front();
+
+    FunctionOverloadResolverPtr func_builder_and =
+        std::make_unique<FunctionToOverloadResolverAdaptor>(
+            std::make_shared<FunctionAnd>());
+
+    return &dag.addFunction(func_builder_and, std::move(residual_atoms), {});
+}
+
 void QueryDAG::appendExpression(const ActionsDAG & expression)
 {
     auto cloned = expression.clone();
@@ -153,6 +419,14 @@ void QueryDAG::appendExpression(const ActionsDAG & expression)
         dag->mergeInplace(std::move(cloned));
     else
         dag = std::move(cloned);
+}
+
+void QueryDAG::appendDescription(const IQueryPlanStep & step)
+{
+    const auto step_description = step.getStepDescription();
+    if (step_description.empty())
+        return;
+    description = description.empty() ? String(step_description) : fmt::format("({} + {})", step_description, description);
 }
 
 static const ActionsDAG::Node * findInOutputs(ActionsDAG & dag, const std::string & name, bool remove)
@@ -227,6 +501,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
+        appendDescription(*expression);
         return true;
     }
 
@@ -237,6 +512,12 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
+        appendDescription(*filter);
+
+        /// The projection read applies the filter in PREWHERE, so a stateful function below it would see fewer rows.
+        if (hasRowDependentFunctions(*dag))
+            return false;
+
         const auto * filter_expression = findInOutputs(*dag, filter->getFilterColumnName(), filter->removesFilterColumn());
         if (!filter_expression)
             return false;
@@ -357,10 +638,19 @@ static bool projectionPartHasRequiredColumns(
 {
     const auto & parent_table_columns = parent_metadata->getColumns();
 
+    /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
+    if (!std::ranges::all_of(projection.metadata->getColumnsRequiredForPrimaryKey(), [&](const auto & name) { return projection_part.tryGetColumn(name).has_value(); }))
+        return false;
+
+    /// A read that needs no column still reads one column of the part, so the projection must have that column now.
+    if (required_column_names.empty())
+        return std::ranges::all_of(
+            projection_part.getColumns(), [&](const auto & column) { return projection.metadata->getColumns().has(column.name); });
+
     for (const auto & name : required_column_names)
     {
         /// (1) Stored by the projection part.
-        if (projection_part.tryGetColumn(name))
+        if (projection_part.tryGetColumnForTable(name, parent_table_columns))
             continue;
 
         /// (2) Virtual column, provided by the reading step.
@@ -369,7 +659,7 @@ static bool projectionPartHasRequiredColumns(
 
         /// (3) Drift: the parent part still stores the column, or it is not a stored table column,
         /// so the projection part is stale for it and must not be read.
-        if (parent_part.tryGetColumn(name)
+        if (parent_part.tryGetColumnForTable(name, parent_table_columns)
             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
@@ -520,7 +810,7 @@ bool analyzeProjectionCandidate(
 
     /// Under `force_primary_key` a scan must be restricted by the primary key of whatever is read.
     /// Only check after filterPartsByProjection to still utilize parts pruning
-    if (context->getSettingsRef()[Setting::force_primary_key] && !projection_result_ptr->pk_condition_useful)
+    if (context->forcesPrimaryKey() && !projection_result_ptr->pk_condition_useful)
         return false;
 
     candidate.selected_parts = projection_result_ptr->selected_parts;
@@ -622,6 +912,17 @@ void filterPartsAndCollectProjectionCandidates(
 
     auto projection_marks_to_read = projection_parts.getMarksCountAllParts();
 
+    size_t max_projection_rows_to_use_projection_index = context->getSettingsRef()[Setting::max_projection_rows_to_use_projection_index];
+    size_t min_table_rows_to_use_projection_index = context->getSettingsRef()[Setting::min_table_rows_to_use_projection_index];
+
+    /// Otherwise the analysis below only decides which parent parts have no matching rows.
+    const bool may_use_projection_index = projection.sample_block.has("_parent_part_offset")
+        && max_projection_rows_to_use_projection_index > 0
+        && std::any_of(
+            projection_parts.begin(),
+            projection_parts.end(),
+            [&](const auto & part) { return part.parent_ranges.total_rows >= min_table_rows_to_use_projection_index; });
+
     /// Always request `_parent_part_offset` for projection analysis, even if the column does not exist. This does not
     /// affect the analysis itself. Later code will not use it as an index if the column is missing.
     static Names required_column_names = {"_parent_part_offset"};
@@ -637,7 +938,8 @@ void filterPartsAndCollectProjectionCandidates(
         /*max_block_numbers_to_read=*/nullptr,
         /// The result filters the parts of the actual read, so keep the read's own cache gate.
         reading.isQueryConditionCacheAllowed(),
-        reading.isTopKPrewhereQueryConditionCacheAllowed());
+        reading.isTopKPrewhereQueryConditionCacheAllowed(),
+        /*stop_at_first_match=*/ !may_use_projection_index);
 
     /// Projection has no filtering effect, skip it
     if (projection_result_ptr->selected_marks == projection_marks_to_read)
@@ -648,10 +950,8 @@ void filterPartsAndCollectProjectionCandidates(
     /// otherwise let a full-scan projection read in. Part-level pruning below stays: it only removes
     /// parent parts whose ranges are proven empty and reads nothing from the projection.
     bool projection_index_allowed
-        = !context->getSettingsRef()[Setting::force_primary_key] || projection_result_ptr->pk_condition_useful;
+        = !context->forcesPrimaryKey() || projection_result_ptr->pk_condition_useful;
 
-    size_t max_projection_rows_to_use_projection_index = context->getSettingsRef()[Setting::max_projection_rows_to_use_projection_index];
-    size_t min_table_rows_to_use_projection_index = context->getSettingsRef()[Setting::min_table_rows_to_use_projection_index];
     auto & desc = reading.getProjectionIndexReadDescription();
     bool in_use = false;
     for (auto & part : projection_result_ptr->parts_with_ranges)
@@ -694,7 +994,7 @@ void filterPartsAndCollectProjectionCandidates(
         }
 
         if (parent_part_offset_node == nullptr)
-            parent_part_offset_node = &prewhere_info->prewhere_actions.addInput("_parent_part_offset", std::make_shared<DataTypeUInt64>());
+            parent_part_offset_node = &prewhere_info->prewhere_actions.addInput("_parent_part_offset", make_intrusive<DataTypeUInt64>());
 
         prewhere_info->prewhere_actions.getOutputs().emplace_back(parent_part_offset_node);
         desc.read_infos.emplace_back(&projection, std::move(prewhere_info));

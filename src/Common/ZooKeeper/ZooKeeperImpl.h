@@ -132,7 +132,7 @@ public:
     ~ZooKeeper() override;
 
     /// If expired, you can only destroy the object. All other methods will throw exception.
-    bool isExpired() const override { return requests_queue.isFinished(); }
+    bool isExpired() const override { return finalization_started.test() || requests_queue.isFinished(); }
     silk::FiberEvent & getExpiredEvent() override;
 
     std::optional<int8_t> getConnectedNodeIdx() const override;
@@ -310,6 +310,8 @@ private:
 
     bool use_compression = false;
     bool use_xid_64 = false;
+    /// Set by `enablePipelinedRequests` while the send thread already runs.
+    std::atomic<bool> coalesce_sends = false;
     bool pass_opentelemetry_tracing_context = false;
     bool enforce_component_tracking = false;
 
@@ -421,10 +423,11 @@ private:
     /// Observes the operation in Aggregated ZooKeeper Log.
     void observeOperation(const ZooKeeperRequest * request, const Response * response, UInt64 elapsed_microseconds, StaticString component, bool is_subrequest = false);
 
-    std::optional<String> tryGetSystemZnode(const std::string & path, const std::string & description);
+    std::optional<String> tryGetSystemZnode(std::string_view path, const std::string & description);
 
     void initFeatureFlags();
     void initMaxRequestSize();
+    void enablePipelinedRequests();
 
     /// Whether a serialized request of this size fits getMaxRequestSize.
     bool checkRequestSize(size_t request_size) const { return request_size <= getMaxRequestSize(); }

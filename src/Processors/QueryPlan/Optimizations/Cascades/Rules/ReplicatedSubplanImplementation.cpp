@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
@@ -28,9 +29,9 @@ static bool isReplicationSafe(const IQueryPlanStep & step)
         /// can produce different rows from identical inputs.
         if (join.strictness == JoinStrictness::Any || join.strictness == JoinStrictness::RightAny)
             return false;
-        /// A hash join is otherwise deterministic; only a non-deterministic function in the
-        /// join condition or residual filter could make per-node results differ.
-        return !QueryPlanOptimizations::dagContainsNonDeterministicFunction(join_step->getActionsDAG());
+        /// A hash join is otherwise deterministic; only a function in the join condition or
+        /// residual filter could make per-node results differ.
+        return QueryPlanOptimizations::dagGivesSameValuesOnEachServer(join_step->getActionsDAG());
     }
     return false;
 }
@@ -58,7 +59,7 @@ public:
     [[nodiscard]] bool isTransformation() const override { return false; }
 
 protected:
-    std::vector<GroupExpressionPtr> applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
+    GroupExpressions applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const override
     {
         DistributionDescription replicated_distribution;
         replicated_distribution.node_count = required_properties.distribution.node_count;

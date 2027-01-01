@@ -83,8 +83,6 @@ public:
         bool sync,
         const NamesAndTypesList * total_columns_list = nullptr);
 
-    void finalizeIndexGranularity();
-
     /// Finish the files of the columns before the part, for a merge checkpoint. The finalization then only writes metadata.
     /// Once finished, returns the same columns.
     const FinishedColumns & finalizeDataFiles(const MergeTreeMutableDataPartPtr & part, bool sync);

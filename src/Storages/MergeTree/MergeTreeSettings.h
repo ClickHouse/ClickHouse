@@ -66,6 +66,7 @@ struct MutableColumnsAndConstraints;
     M(CLASS_NAME, MergeTreeObjectSharedDataSerializationVersion) \
     M(CLASS_NAME, MergeTreeDynamicSerializationVersion) \
     M(CLASS_NAME, MergeTreeObjectTypedSharedDataSerializationVersion) \
+    M(CLASS_NAME, MergeTreeSerializationSpillErrorMode) \
     M(CLASS_NAME, MergeTreePatchPartsVersion) \
     M(CLASS_NAME, MergeTreeMapBucketsStrategy) \
     M(CLASS_NAME, MergeTreeMapSerializationVersion) \
@@ -117,6 +118,9 @@ struct MergeTreeSettings
     void loadFromQuery(
         ASTStorage & storage_def, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database = false,
         bool stored_definition = false);
+    /// Adds the settings that are always stated in a table definition (`index_granularity`) with
+    /// their current values, unless `changes` already has them.
+    void addImmutableSettingsIfAbsent(SettingsChanges & changes) const;
     void loadFromConfig(const String & config_elem, const Poco::Util::AbstractConfiguration & config);
 
     [[nodiscard]] bool needSyncPart(size_t input_rows, size_t input_bytes) const;
@@ -144,6 +148,8 @@ struct MergeTreeSettings
     static void resolveDiskSetting(
         SettingChange & change, ContextPtr context, bool is_loading_from_existing_metadata, bool for_system_database = false,
         bool stored_definition = false);
+    /// Whether the tables of the database are server-internal, see `s3_allow_server_credentials_for_system_table_disks`.
+    static bool isSystemDatabaseForDisks(const String & database_name);
 
     /// Cloud only
     static bool isSMTReadonlySetting(const String & name);

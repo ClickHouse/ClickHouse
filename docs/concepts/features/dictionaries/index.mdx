@@ -1,5 +1,4 @@
 ---
-slug: /dictionary
 title: 'Dictionary'
 keywords: ['dictionary', 'dictionaries']
 description: 'A dictionary provides a key-value representation of data for fast lookups.'
@@ -42,6 +41,8 @@ The direct join algorithm requires that the right table is backed by a dictionar
 
 ### Example {#example}
 
+Try the queries on `datasets.stackoverflow_posts` and `datasets.stackoverflow_votes` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets). To create and use a dictionary on your own server, use the local `posts` and `votes` tables.
+
 Using the [Stack Overflow dataset](/get-started/sample-datasets/stackoverflow), let's answer the question:
 *What is the most controversial post concerning SQL on Hacker News?*
 
@@ -53,7 +54,7 @@ With our data normalized, this query currently requires a `JOIN` using the `post
 WITH PostIds AS
 (
          SELECT Id
-         FROM posts
+         FROM datasets.stackoverflow_posts
          WHERE Title ILIKE '%SQL%'
 )
 SELECT
@@ -62,14 +63,14 @@ SELECT
     UpVotes,
     DownVotes,
     abs(UpVotes - DownVotes) AS Controversial_ratio
-FROM posts
+FROM datasets.stackoverflow_posts AS posts
 INNER JOIN
 (
     SELECT
          PostId,
          countIf(VoteTypeId = 2) AS UpVotes,
          countIf(VoteTypeId = 3) AS DownVotes
-    FROM votes
+    FROM datasets.stackoverflow_votes
     WHERE PostId IN (PostIds)
     GROUP BY PostId
     HAVING (UpVotes > 10) AND (DownVotes > 10)
@@ -126,8 +127,9 @@ Our dictionary requires a primary key on which lookups will be performed. This i
 SELECT PostId,
    countIf(VoteTypeId = 2) AS UpVotes,
    countIf(VoteTypeId = 3) AS DownVotes
-FROM votes
+FROM datasets.stackoverflow_votes
 GROUP BY PostId
+LIMIT 10
 ```
 
 <Note title="ClickHouse Cloud">

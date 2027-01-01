@@ -20,22 +20,11 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "إعداد جديد لتمكين تجميع `GROUP BY` التكيفي، الذي يجمّد جدول التجزئة المحلي لكل خيط عند بلوغه `adaptive_aggregator_freeze_threshold` مفتاحًا، بحيث تستمر المفاتيح المتكررة في التجميع ضمن الجداول المحلية الصغيرة، بينما تُوجَّه المفاتيح النادرة وفق تجزئتها إلى قوائم انتظار لكل bucket وتُجمَّع مرة واحدة فقط ضمن الدمج المتوازي للـbucket؛ وبذلك تُخزَّن المفاتيح النادرة وتُعالج مرة واحدة بدلًا من مرة لكل خيط."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "إعداد جديد لتمكين تجميع `GROUP BY` التكيفي، الذي يجمّد جدول التجزئة المحلي لكل خيط عند بلوغه `adaptive_aggregator_freeze_threshold` مفتاحًا، بحيث تستمر المفاتيح المتكررة في التجميع ضمن الجداول المحلية الصغيرة، بينما تُوجَّه المفاتيح النادرة وفق تجزئتها إلى قوائم انتظار لكل bucket وتُجمَّع مرة واحدة فقط ضمن الدمج المتوازي للـbucket؛ وبذلك تُخزَّن المفاتيح النادرة وتُعالج مرة واحدة بدلًا من مرة لكل خيط."}]}]} />
 
-يُفعّل خوارزمية `GROUP BY` التكيفية: يُجمّع كل خيط البيانات في جدول التجزئة المحلي الخاص به حتى يبلغ `adaptive_aggregator_freeze_threshold` مفتاحًا (أو `adaptive_aggregator_freeze_threshold_bytes` من الذاكرة)، ثم يُجمَّد الجدول، بحيث تستمر صفوف المفاتيح المرصودة مسبقًا (المتكررة) في تحديثه مباشرةً، بينما تُوجَّه المفاتيح الجديدة (النادرة) وفق تجزئتها إلى قوائم انتظار لكل bucket وتُجمَّع مرة واحدة فقط ضمن الدمج المتوازي للـbucket. تبقى المفاتيح المتكررة في جداول صغيرة مقيمة في ذاكرة التخزين المؤقت، بينما تُخزَّن المفاتيح النادرة وتُعالج مرة واحدة بدلًا من مرة لكل خيط.
+يُفعّل خوارزمية `GROUP BY` التكيفية: يُجمّع كل خيط البيانات في جدول التجزئة المحلي الخاص به حتى يبلغ `adaptive_aggregator_freeze_threshold` مفتاحًا أو تبلغ الذاكرة المؤقتة لجدول التجزئة `adaptive_aggregator_freeze_threshold_bytes`، ثم يُجمَّد الجدول، بحيث تستمر صفوف المفاتيح المرصودة مسبقًا (المتكررة) في تحديثه مباشرةً، بينما تُرحَّل المفاتيح الجديدة (النادرة) مؤقتًا وفق تجزئتها إلى مخازن مؤقتة لكل قسم وتُجمَّع مرة واحدة فقط ضمن الدمج المتوازي للـbucket، الذي يعالج الأقسام بضعةً في كل مرة ضمن جداول بحجم ذاكرة التخزين المؤقت. تبقى المفاتيح المتكررة في جداول صغيرة مقيمة في ذاكرة التخزين المؤقت، بينما تُخزَّن المفاتيح النادرة وتُعالج مرة واحدة بدلًا من مرة لكل خيط.
 
-تُراعى إعدادات التجميع الخارجي (`max_bytes_before_external_group_by`، `max_bytes_ratio_before_external_group_by`): عند تجاوز العتبة، تُفرَّغ قوائم الانتظار مبكرًا في الجدول المشترك، وإذا لم يكن ذلك كافيًا للعودة إلى ما دون العتبة، يُرحَّل الجدول المشترك إلى القرص باستخدام التجميع الخارجي العادي.
-
-## enable_adaptive_memory_spill_scheduler {#enable_adaptive_memory_spill_scheduler}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.2"},{"label": "0"},{"label": "إعداد جديد. تمكين كتابة بيانات الذاكرة إلى التخزين الخارجي بشكل تكيّفي."}]}]} />
-
-يكتب بشكل تكيّفي معالجات التجميع والفرز و`DISTINCT` والربط بالتجزئة المؤهلة إلى التخزين الخارجي عند تعرّض الاستعلام لضغط الذاكرة.
-تشمل عمليات الربط بالتجزئة المدعومة `grace_hash` والمسار التكيّفي `hash` / `parallel_hash`.
+تُراعى إعدادات التجميع الخارجي (`max_bytes_before_external_group_by`، `max_bytes_ratio_before_external_group_by`): عند تجاوز العتبة، يكتب الخيط سجلاته المرحلية إلى القرص ويحرّرها، ثم يقرؤها الدمج مجددًا bucket تلو الآخر. أما الجدول الذي لم يُجمَّد بعد فيُكتب إلى القرص كما في التجميع الخارجي العادي بمجرد أن يشغل قدرًا كافيًا من الذاكرة، ويُكتب الجدول المجمّد بمجرد أن تكبر حالات التجميع فيه بما يكفي، مثل حالات `uniqExact` أو `groupArray`؛ ثم يبدأ الخيط في ملء جدول جديد.
 
 ## enable_add_distinct_to_in_subqueries {#enable_add_distinct_to_in_subqueries}
 
@@ -45,16 +34,6 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 فعِّل `DISTINCT` في الاستعلامات الفرعية `IN`. هذا إعداد للموازنة بين الفوائد والتكلفة: إذ يمكن أن يؤدي تفعيله إلى تقليل حجم الجداول المؤقتة المنقولة للاستعلامات الفرعية `IN` الموزعة بشكل كبير، وتسريع نقل البيانات بين المقاطع بشكل ملحوظ، من خلال ضمان إرسال القيم الفريدة فقط.
 ومع ذلك، فإن تفعيل هذا الإعداد يضيف عبئًا إضافيًا على عمليات الدمج في كل عقدة، إذ يجب تنفيذ إزالة التكرار (`DISTINCT`). استخدم هذا الإعداد عندما يكون نقل البيانات عبر الشبكة هو عنق الزجاجة وتكون الكلفة الإضافية للدمج مقبولة.
-
-## enable_alp_codec {#enable_alp_codec}
-
-<BetaBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "إعداد جديد لتمكين برنامج الترميز التجريبي للضغط `ALP` بشكل منفصل، من دون `allow_experimental_codecs`."}]}]} />
-
-يُمكّن برنامج الترميز لضغط `ALP`.
 
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
@@ -83,6 +62,60 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 فعّل مُحسِّن Cascades المعتمد على التكلفة لخطط الاستعلامات الموزعة.
 لا يسري مفعوله إلا عند استخدام `make_distributed_plan = 1`: فهذا الإعداد وحده لا يغيّر تخطيط الاستعلامات على عقدة واحدة.
 
+## enable_cleanup_old_data_files_compaction {#enable_cleanup_old_data_files_compaction}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_cleanup_old_data_files_compaction`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "0"},{"label": "إعداد جديد"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "أُضيف اسم بديل للإعداد `allow_experimental_cleanup_old_data_files_compaction`."}]}]} />
+
+يتيح تنظيف ملفات البيانات القديمة لجداول Iceberg عبر الدمج في الخلفية.
+
+تُنهي مهمة خلفية تابعة للجدول صلاحية اللقطات التي حلّت محلها لقطة أحدث منذ مدة تتجاوز `iceberg_compaction_data_cleanup`،
+باستثناء اللقطات التي تشير إليها الفروع والوسوم، وذلك على غرار `expire_snapshots`: إذ تزيلها من البيانات الوصفية للجدول وتحذف
+الملفات التي لا تشير إليها أي لقطة أخرى. كما تُسقط ملفات البيانات الوصفية المُستبدَلة منذ المدة نفسها من سجل البيانات الوصفية وتحذفها،
+ما لم يكن catalog معاملاتي هو الذي يكتب البيانات الوصفية للجدول. أما اللقطات التي يقرؤها استعلام على أي نسخة متماثلة فتبقى
+إلى أن يحين تشغيل لاحق. ولا يكون لهذا الإعداد أي أثر في الجداول ذات إصدار التنسيق 1.
+
+## enable_database_hms_catalog {#enable_database_hms_catalog}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_database_hms_catalog`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_database_hms_catalog`."}]}, {"id": "row-2","items": [{"label": "25.5"},{"label": "0"},{"label": "السماح باستخدام محرك قاعدة البيانات DataLakeCatalog التجريبي مع catalog_type = 'hive'"}]}]} />
+
+يتيح استخدام محرك قاعدة البيانات `DataLakeCatalog` مع `catalog_type = 'hms'`
+
+## enable_database_materialized_postgresql {#enable_database_materialized_postgresql}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_database_materialized_postgresql`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_database_materialized_postgresql`."}]}]} />
+
+يتيح إنشاء قواعد بيانات باستخدام `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_database_paimon_rest_catalog`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_database_paimon_rest_catalog`."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
+
+يتيح استخدام محرك قاعدة البيانات `DataLakeCatalog` مع `catalog_type = 'paimon_rest'`
+
 ## enable_early_constant_folding {#enable_early_constant_folding}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -95,9 +128,21 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد للتحكم في تفعيل التكامل التجريبي مع Elasticsearch (محرك الجدول `Elasticsearch` ودالة الجدول `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد للتحكم في تفعيل التكامل التجريبي مع Elasticsearch (محرك الجدول `Elasticsearch` ودالة الجدول `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "إعداد جديد للتحكم في تفعيل التكامل التجريبي مع Elasticsearch (محرك الجدول `Elasticsearch` ودالة الجدول `elasticsearch`)."}]}]} />
 
 يُمكّن التكامل التجريبي مع Elasticsearch، أي محرك الجدول `Elasticsearch` ودالة الجدول `elasticsearch`.
+
+## enable_eval_table_function {#enable_eval_table_function}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_eval_table_function`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "إعداد جديد لتمكين دالة الجدول التجريبية `eval`."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "أُضيف اسم بديل للإعداد `allow_experimental_eval_table_function`."}]}]} />
+
+يُمكّن دالة الجدول `eval`.
 
 ## enable_extended_results_for_datetime_functions {#enable_extended_results_for_datetime_functions}
 
@@ -131,6 +176,15 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 | `toStartOfMinute`         | يُرجع `DateTime`<br />*ملاحظة: تكون النتائج غير صحيحة للقيم خارج النطاق 1970-2149*                 | يعيد `DateTime` عند استخدام الإدخال `Date`/`DateTime`<br />يعيد `DateTime64` عند استخدام الإدخال `Date32`/`DateTime64`                   |
 | `timeSlot`                | يعيد `DateTime`<br />*ملاحظة: تكون النتائج غير صحيحة للقيم الواقعة خارج النطاق 1970-2149*          | يعيد `DateTime` عند إدخال `Date`/`DateTime`<br />يعيد `DateTime64` عند إدخال `Date32`/`DateTime64`                                       |
 
+## enable_fixed_and_packed_string_keys_in_aggregation {#enable_fixed_and_packed_string_keys_in_aggregation}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد لاستخدام جدول تجزئة مخصّص في عمليات `GROUP BY` التي تتضمن مفاتيح ثابتة العرض يصل حجمها الإجمالي إلى 16 بايت ومفتاح `String` واحدًا غير قابل لقبول قيم NULL. عند تعطيله، تُستخدم الطريقة المُسلسَلة."}]}]} />
+
+يستخدم جدول تجزئة مخصّصًا في عمليات `GROUP BY` التي تتضمن مفاتيح ثابتة العرض يصل حجمها الإجمالي إلى 16 بايت ومفتاح `String` واحدًا غير قابل لقبول قيم NULL. ويمكن أن يكون أيٌّ من هذه المفاتيح من النوع `LowCardinality`. يُخزَّن المفتاح الذي يحتوي على سلسلة فارغة بقيمه ثابتة العرض فقط، في خلايا لا يتجاوز عرضها عرض المفاتيح ثابتة العرض؛ أما المفاتيح الأخرى فتُخزَّن على هيئة القيم ثابتة العرض مع مرجع محزَّم إلى السلسلة النصية، وهو ما يتيح إبقاء السلاسل النصية التي يصل طولها إلى 11 بايت مضمّنة، أو إلى 15 بايت عندما لا تتجاوز القيم ثابتة العرض 4 بايت. أما عملية `GROUP BY` التي لا تتضمن دوال تجميعية فتخزّن المفاتيح وحدها دون حجز مساحة لحالات التجميع، ومن ثَمّ تستهلك ذاكرة أقل.
+عند تعطيله، تُستخدم الطريقة المُسلسَلة.
+
 ## enable_full_text_index {#enable_full_text_index}
 
 **الأسماء البديلة**: `allow_experimental_full_text_index`
@@ -160,7 +214,17 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "0"},{"label": "أُضيف اسم بديل للإعداد `allow_experimental_funnel_functions`."}]}]} />
 
-تمكين الدوال الخاصة بتحليل مسار التحويل.
+يفعّل الدالة التجميعية التجريبية `sequenceNextNode` المستخدمة في تحليل مسار التحويل. إذا كان هذا الإعداد معطّلًا، فإن استخدام `sequenceNextNode` يُطلق استثناءً.
+
+## enable_gdeflate_codec {#enable_gdeflate_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد لتمكين برنامج الترميز التجريبي للضغط `GDeflate`."}]}]} />
+
+يُمكّن برنامج الترميز للضغط `GDeflate`.
 
 ## enable_global_with_statement {#enable_global_with_statement}
 
@@ -176,7 +240,7 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "إعداد جديد: يُنشر الاستعلام `GROUP BY key [ORDER BY key] LIMIT n` حدود كومة top-K إلى خطوة القراءة في `MergeTree`، التي تستخدمها لتصفية الصفوف وتخطي حبيبات البيانات. ويُعطَّل هذا الإعداد عند ضبط `compatibility` على إصدار أقدم من 26.10."}]}]} />
 
-بالنسبة إلى [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/ar/reference/settings/session-settings/enable#enable_group_by_top_k_optimization): عندما يكون أول مفتاح ترتيب في `GROUP BY` عمودًا يُقرأ من جدول `MergeTree`، ينشر التجميع حدود كومة top-K الخاصة به إلى خطوة القراءة بمجرد أن تضم الكومة عددًا من المفاتيح يساوي `LIMIT`. عندئذٍ تحذف خطوة القراءة الصفوف التي يقع مفتاحها خارج هذه الحدود قبل قراءة الأعمدة الأخرى (`PREWHERE`)، وتتخطى حبيبات البيانات الواقعة بأكملها خارجها باستخدام المفتاح الأساسي أو فهرس تخطٍّ من نوع `minmax` على ذلك العمود.
+بالنسبة إلى [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/ar/reference/settings/session-settings/enable#enable_group_by_top_k_optimization): عندما يكون أول مفتاح ترتيب في `GROUP BY` عمودًا يُقرأ من جدول `MergeTree`، ينشر التجميع حدود كومة top-K الخاصة به إلى خطوة القراءة بمجرد أن تضم الكومة عددًا من المفاتيح يساوي `LIMIT`. عندئذٍ تحذف خطوة القراءة الصفوف التي يقع مفتاحها خارج هذه الحدود قبل قراءة الأعمدة الأخرى (`PREWHERE`)، وتتخطى حبيبات البيانات الواقعة بأكملها خارجها باستخدام المفتاح الأساسي أو فهرس تخطٍّ من نوع `minmax` على ذلك العمود. وعندما يُقرأ العمود من ملفات `Parquet` (عبر دوال الجداول والمحركات `file` و`s3` و`azureBlobStorage` و`hdfs` وتلك الخاصة ببحيرات البيانات)، يتولى القارئ نفسه حذف هذه الصفوف، ويتخطى مجموعات الصفوف الواقعة بأكملها خارج الحدود اعتمادًا على إحصاءاتها.
 
 ينطبق ذلك على `GROUP BY key ORDER BY key LIMIT n`، وكذلك على `GROUP BY key LIMIT n` من دون `ORDER BY`، إذ تُعدّ أي `n` مجموعات إجابةً صحيحة في هذه الحالة.
 
@@ -301,6 +365,30 @@ SET dialect = 'clickhouse_json';
 يكون عملية على البيانات الوصفية فقط: إذ تُطبَّق تلميحات النوع وقت الاستعلام على أجزاء البيانات الموجودة
 وتُجسَّد أثناء عمليات الإدراج وعمليات الدمج في الخلفية بدلاً من إعادة كتابة البيانات التاريخية.
 
+## enable_kusto_dialect {#enable_kusto_dialect}
+
+<BetaBadge />
+
+**الأسماء البديلة**: `allow_experimental_kusto_dialect`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "أُضيف اسم بديل للإعداد `allow_experimental_kusto_dialect`."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "نُقلت لهجة Kusto Query Language (KQL) إلى المرحلة التجريبية (Beta)."}]}, {"id": "row-3","items": [{"label": "25.1"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
+
+يُمكّن لهجة Kusto Query Language (KQL)، وهي بديل للغة SQL.
+
+## enable_lateral_join {#enable_lateral_join}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_lateral_join`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_lateral_join`."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "إعداد جديد للسماح بصيغة `LATERAL JOIN`."}]}]} />
+
+يتيح استخدام صيغة LATERAL JOIN. عند تفعيل هذا الإعداد، يصبح بإمكان الاستعلامات الفرعية في الجانب الأيمن من JOIN الإشارة إلى عمود من الجانب الأيسر، مما يتيح استخدام الاستعلامات الفرعية المترابطة في عبارة FROM (‏LATERAL JOIN وفق معيار SQL).
+
 ## enable_lazy_columns_replication {#enable_lazy_columns_replication}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -370,7 +458,39 @@ _time:1h error | stats by (host) count()
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-فعّل استراتيجية الدمج المقيّدة بالذاكرة لنتائج التجميع.
+يفعّل استراتيجية الدمج المقيّدة بالذاكرة لنتائج التجميع الجزئية في الاستعلامات الموزّعة والاستعلامات التي تستخدم النسخ المتماثلة المتوازية.
+
+إذا جرى التجميع على الخوادم البعيدة بترتيب مفاتيح `GROUP BY` (راجع `optimize_aggregation_in_order`)، فإن الخوادم البعيدة ترسل النتائج الجزئية مرتّبة حسب هذه المفاتيح، ويدمجها المُبادِر بالترتيب، فلا يحتفظ في الذاكرة إلا بجزء صغير من حالة التجميع في كل مرة.
+
+## enable_minlz_codec {#enable_minlz_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتمكين مرمّز الضغط التجريبي `MinLZ`."}]}]} />
+
+يفعّل مرمّز الضغط `MinLZ`.
+
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتمكين مرمّز الضغط التجريبي `MISA77`."}]}]} />
+
+يفعّل مرمّز الضغط `MISA77`.
+
+## enable_mssql {#enable_mssql}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
+
+يُفعّل محرك الجدول `MSSQL` ودالة الجدول `mssql` للتكامل مع Microsoft SQL Server.
 
 ## enable_multiple_prewhere_read_steps {#enable_multiple_prewhere_read_steps}
 
@@ -398,6 +518,28 @@ _time:1h error | stats by (host) count()
 
 لا يتحكم هذا الإعداد في إمكانية أن تكون subcolumns الـ tuple المستخرجة من النوع `Nullable` (على سبيل المثال، من columns من النوع Dynamic أو Variant أو JSON أو Tuple).
 استخدم `allow_nullable_tuple_in_extracted_subcolumns` للتحكم في إمكانية أن تكون subcolumns الـ tuple المستخرجة من النوع `Nullable`.
+
+## enable_object_storage_queue_hive_partitioning {#enable_object_storage_queue_hive_partitioning}
+
+<ExperimentalBadge />
+
+**اسم بديل**: `allow_experimental_object_storage_queue_hive_partitioning`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_object_storage_queue_hive_partitioning`."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
+
+يتيح استخدام التقسيم بنمط Hive مع المحرّكين `S3Queue`/`AzureQueue`
+
+## enable_oracle {#enable_oracle}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
+
+يُفعّل محرك الجدول `Oracle` ودالة الجدول `oracle` لتحقيق التكامل مع Oracle Database.
 
 ## enable_order_by_all {#enable_order_by_all}
 
@@ -446,6 +588,30 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 يجب أن تتفق جميع الخوادم المشاركة في استعلام موزّع على هذه القيمة. فعند استخدام `distributed_aggregation_memory_efficient`، تعتمد أرقام buckets ثنائية المستوى على تجزئة المفتاح، وهي تختلف بين الطريقتين؛ لذلك قد تقسم الخوادم التي تختلف في هذا الإعداد المفتاح نفسه إلى buckets مختلفة وتنتج نتيجة مدمجة بصورة غير صحيحة. ولضمان هذا الاتفاق، ترسل initiator دائمًا قيمتها الفعلية مع الاستعلامات الثانوية، حتى عندما تكون مستمدة فقط من الإعدادات الافتراضية للخادم/الملف الشخصي، متجاوزةً الإعدادات الافتراضية للخوادم البعيدة.
 
+## enable_packed_string_keys_in_hash_join {#enable_packed_string_keys_in_hash_join}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد يجعل عمليات الربط بالتجزئة على مفتاح `String` واحد أسرع وأقل استهلاكًا للذاكرة."}]}]} />
+
+يجعل عمليات الربط `hash` و`parallel_hash` و`grace_hash` على مفتاح واحد من النوع `String` أو `Nullable(String)` أسرع، ويقلل استهلاكها للذاكرة. وتستوفي عملية الربط التي تتضمن `OR` هذا الشرط إذا كان كل شرط من شروطها يحتوي على مفتاح واحد من هذا النوع.
+
+ونظرًا لصغر حجم جدول التجزئة، تبلغ عملية الربط الحدَّين `max_bytes_in_join` و`max_bytes_before_external_join` في وقت متأخر.
+
+لا ينطبق هذا الإعداد على المفاتيح من النوع `FixedString` أو `LowCardinality(Nullable(String))`، ولا على الجداول التي تستخدم المحرك `Join`، ولا على `joinGet`. أما عملية الربط على مفتاح من النوع `LowCardinality(String)` فقد تستخدم قاموس المفتاح بدلًا من ذلك. وتحتفظ عملية الربط بالمفاتيح الدقيقة عندما يتسع جدول التجزئة الخاص بها في ذاكرة التخزين المؤقت L2 الخاصة بوحدة CPU، وكذلك عندما يتعيّن عليها تجزئة كل مفتاح من الجانب الأيسر ويكون عدد صفوف الجانب الأيمن أقل من `min_rows_for_packed_string_keys_in_hash_join`. وعند ضبط ذلك الإعداد على 0، تُحزَّم مفاتيح جميع عمليات الربط، حتى تلك التي يتسع جدول التجزئة الخاص بها في ذاكرة التخزين المؤقت L2.
+
+## enable_paimon_storage_engine {#enable_paimon_storage_engine}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_paimon_storage_engine`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "0"},{"label": "إعداد جديد."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_paimon_storage_engine`."}]}]} />
+
+يتيح إنشاء جداول باستخدام محركات الجداول `Paimon*`.
+
 ## enable_parsing_to_custom_serialization {#enable_parsing_to_custom_serialization}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -464,6 +630,18 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 يفعّل مرمّز الضغط `PCO`.
 
+## enable_polyglot_dialect {#enable_polyglot_dialect}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_polyglot_dialect`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "0"},{"label": "إعداد جديد لتمكين لهجة مُحوِّل SQL المسمّى polyglot."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_polyglot_dialect`."}]}]} />
+
+يُمكِّن مُحوِّل SQL المسمّى polyglot، الذي يحوّل استعلامات SQL المكتوبة بأكثر من 30 لهجة (مثل MySQL وPostgreSQL وSQLite وSnowflake وDuckDB وغيرها) إلى ClickHouse SQL.
+
 ## enable_producing_buckets_out_of_order_in_aggregation {#enable_producing_buckets_out_of_order_in_aggregation}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -473,6 +651,31 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 السماح للتجميع الموفّر للذاكرة (راجع `distributed_aggregation_memory_efficient`) بإنتاج buckets بترتيب غير متسلسل.
 قد يحسّن ذلك الأداء عندما تكون أحجام buckets التجميع غير متوازنة، إذ يتيح للنسخة المتماثلة إرسال buckets ذات المعرّفات الأعلى إلى initiator بينما تواصل معالجة بعض buckets الكبيرة ذات المعرّفات الأقل.
 والجانب السلبي هو احتمال زيادة استخدام الذاكرة.
+
+## enable_prql_dialect {#enable_prql_dialect}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_prql_dialect`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_prql_dialect`."}]}, {"id": "row-2","items": [{"label": "25.1"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
+
+يُمكّن PRQL، وهي لغة بديلة عن SQL.
+
+## enable_pulsar {#enable_pulsar}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد للتحكم في إتاحة محرك الجدول التجريبي الجديد `Pulsar`."}]}]} />
+
+يتيح إنشاء جداول باستخدام محرك الجدول `Pulsar`. القيم الممكنة:
+
+* 0 — محرك الجدول `Pulsar` معطّل.
+* 1 — محرك الجدول `Pulsar` مفعّل.
 
 ## enable_quantized_codec {#enable_quantized_codec}
 
@@ -518,6 +721,28 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 * 0 - معطّل
 * 1 - مفعّل
 
+## enable_robin_hood_hash_for_joins {#enable_robin_hood_hash_for_joins}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد. لم يستخدم أي إصدار افتراضيًا وضع Robin Hood لجداول التجزئة في عمليات الربط، باستثناء الإصدار 26.10 قبل الإصدار 26.10.15."}]}]} />
+
+يجعل جداول التجزئة في الربط بالتجزئة الذي يقسّم جدول التجزئة إلى أجزاء (راجع `hash_join_layout`) تتحوّل إلى وضع Robin Hood عندما يكبر حجمها، على غرار جداول التجزئة المستخدمة في التجميع. وبذلك يستهلك جدول التجزئة الخاص بالجدول الأيمن الذي يضم أكثر من 8 ملايين مفتاح تقريبًا ذاكرةً أقل بما يصل إلى النصف، لكن عمليات البحث في الربط قد تصبح أبطأ بحسب طبيعة المفاتيح.
+
+عند تفعيل هذا الإعداد، لا يكون لـ `enable_robin_hood_hash_under_memory_pressure` أي تأثير. وعندئذٍ يكتب الربط ذو الجدول الأيمن الأصغر البيانات إلى القرص أو يفشل، كما كان سيحدث دون وضع Robin Hood.
+
+## enable_robin_hood_hash_under_memory_pressure {#enable_robin_hood_hash_under_memory_pressure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد. يحوّل الربط بالتجزئة جداول التجزئة الخاصة به إلى وضع Robin Hood عندما يؤدي توسيعها إلى الكتابة على القرص أو تجاوز الحد الأقصى للذاكرة. وعند بلوغ عتبة الكتابة، يعيد بناءها بهذا الوضع في نصف الذاكرة التي تشغلها."}]}]} />
+
+يتيح للربط بالتجزئة البقاء في الذاكرة في الحالات التي كان سيلجأ فيها إلى الكتابة على القرص أو يفشل بالخطأ `MEMORY_LIMIT_EXCEEDED`، مع إرجاع النتيجة نفسها. ينطبق ذلك على الربط بالتجزئة الذي يقسّم جدول التجزئة الخاص به إلى أجزاء (راجع `hash_join_layout`)، إذ يحوّل الربط هذه الأجزاء إلى وضع Robin Hood. ويستوعب الجزء في هذا الوضع ما يصل إلى نحو 1.8 ضعف عدد المفاتيح في الذاكرة نفسها، لكن عمليات البحث فيه قد تكون أبطأ.
+
+يتحوّل الجزء بدلاً من أن يتوسّع عندما يؤدي توسيعه إلى كتابة الربط على القرص (راجع `max_bytes_before_external_join` و`max_bytes_ratio_before_external_join`) أو إلى تجاوز الحد الأقصى للذاكرة الخاص بالاستعلام (`max_memory_usage`، أو الحد الخاص بالمستخدم أو بالخادم). وإذا بلغ الربط عتبة الكتابة رغم ذلك، فإنه يعيد أولاً بناء أجزائه بوضع Robin Hood في نصف الذاكرة التي تشغلها، إن كان ذلك كافياً للبقاء في الذاكرة. أما الأجزاء التي لم يُعَد بناؤها فتتحوّل عند توسّعها التالي.
+
+لا يكون لهذا الإعداد أي تأثير عندما يكون `enable_robin_hood_hash_for_joins` مفعّلاً. وعندما يكون كلا الإعدادين معطّلاً، لا تتحوّل الأجزاء إلى وضع Robin Hood أبداً.
+
 ## enable_s3_requests_logging {#enable_s3_requests_logging}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -550,6 +775,10 @@ SELECT * FROM TAB ORDER BY ALL SETTINGS enable_order_by_all = 0;
 
 إذا كان مُمكّنًا، فستشارك جميع الاستعلامات الفرعية ضمن استعلام واحد نفس `StorageSnapshot` لكل جدول.
 ويضمن ذلك عرضًا متسقًا للبيانات على مستوى الاستعلام بأكمله، حتى إذا جرى الوصول إلى الجدول نفسه عدة مرات.
+
+لا ينطبق هذا الإعداد إلا على جداول عائلة `MergeTree`.
+أما جداول المحركات الأخرى، مثل `Iceberg`، فلا تتشارك لقطة واحدة.
+لذا قد يرى الاستعلام الذي يقرأ جدولًا كهذا أكثر من مرة بيانات مختلفة في كل عملية قراءة.
 
 وهذا مطلوب للاستعلامات التي يكون فيها الاتساق الداخلي لأجزاء البيانات مهمًا. مثال:
 
@@ -612,6 +841,80 @@ WHERE (_part, _part_offset) IN (
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "إعداد جديد لتمكين برنامج الترميز للضغط التجريبي `SZ3` بشكل مستقل، دون `allow_experimental_codecs`."}]}]} />
 
 يُمكّن برنامج الترميز للضغط `SZ3`.
+
+## enable_t64_codec_mask_variants {#enable_t64_codec_mask_variants}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتمكين البديلين التجريبيين `byte_mask` و`bit_mask` لمرمّز الضغط `T64`."}]}]} />
+
+يتيح استخدام البديلين التجريبيين `byte_mask` و`bit_mask` لمرمّز الضغط `T64`.
+
+## enable_table_namespaces {#enable_table_namespaces}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد تجريبي جديد لتحليل معرّفات الجداول المفصولة بنقاط مع مراعاة مساحات الأسماء."}]}]} />
+
+يتيح تحليل معرّفات الجداول المفصولة بنقاط مع مراعاة مساحات الأسماء.
+
+عندما يكون الإعداد مفعّلاً، فإن مسار الجدول المفصول بنقاط مثل `db.ns.table` في تعبير جدول يشير إلى الجدول `ns.table`
+في قاعدة البيانات `db`، تماماً كالاسم المحاط بعلامات اقتباس ``db.`ns.table` ``. أما بدون هذا الإعداد، فيُرفض الاستعلام الذي يقرأ من
+تعبير جدول كهذا مع الخطأ `INVALID_IDENTIFIER`، ويتعيّن حينها استخدام الاسم المحاط بعلامات اقتباس. يُجري المحلّل هذا الفحص
+على تعبير الجدول كما هو مكتوب. أما العبارات التي تحدّد جدول الهدف الخاص بها مباشرةً (`INSERT`
+و`CREATE` و`DROP` و`ALTER` و`DESCRIBE` وما شابهها) فتقبل المسار بغض النظر عن الإعداد. وقد تقبل المسار أيضاً العبارات التي
+يعيد الخادم كتابتها قبل التحليل، مثل `SHOW ... WHERE` أو عمليات التعديل.
+ويُفحص التعريف المخزَّن (استعلام العرض أو العرض المُجسَّد، أو القيد، أو دالة SQL)
+كما يُفحص الاستعلام، في كل مرة يُحلَّل فيها ووفقاً للإعدادات السارية حينها: أي إعدادات المستخدم الذي يقرأ من العرض،
+أو يُدرج في الجدول، أو يستدعي الدالة. ويُحلَّل إعداد `TTL` للجدول باستخدام إعدادات الخادم، ولا يُحدَّث العرض المُجسَّد القابل للتحديث
+بإعدادات الجلسة التي أنشأته، لذا لا ينطبق إعداد الجلسة
+عليهما. ولجعل التعريف مستقلاً عن هذه الإعدادات، استخدم الاسم المحاط بعلامات اقتباس أو أضف
+`SETTINGS enable_table_namespaces = 1` إلى الاستعلام الموجود داخله؛ علماً بأن هذه العبارة تُتجاهل للمستخدم
+الذي لديه `readonly = 1`، في حين يعمل الاسم المحاط بعلامات اقتباس مع الجميع. ويُخزَّن التعريف بالاسم المحاط بعلامات اقتباس، لذا بمجرد
+تحميله من النص المخزَّن (بعد إعادة التشغيل أو `ATTACH`) لا يعود المسار الوارد في أي تعبير جدول ضمنه بحاجة إلى
+هذا الإعداد.
+عندما يكون الإعداد مفعّلاً، يقوم المحلّل أيضاً بما يلي:
+
+* يفسّر الاسم المكوّن من جزأين `a.b` في تعبير جدول على أنه الجدول `b` من قاعدة البيانات `a`، وكذلك على أنه الجدول `a.b`
+  من قاعدة البيانات الحالية إذا كانت قاعدة البيانات هذه تدعم مساحات أسماء الجداول (كتالوج بحيرة بيانات) ولم تكن `a` هي
+  `system`. ويفشل مع الخطأ `AMBIGUOUS_IDENTIFIER` عندما يوجد الجدولان معًا ويستطيع المستخدم الوصول إلى كليهما؛
+  أما إذا كان بإمكان المستخدم الوصول إلى أحدهما فقط، فيُستخدم ذلك الجدول. ويجب أن تكون قاعدة البيانات `a` موجودة؛
+  وإلا فشل الاستعلام مع الخطأ `UNKNOWN_DATABASE` حتى لو كان الجدول `a.b` موجودًا.
+  لا يُطبَّق التفسير المعتمد على قاعدة البيانات الحالية على SQL المخزَّن في التعريفات (متون العروض والعروض المُجسَّدة،
+  وشروط سياسات الصفوف، وعمليات التعديل، وتعبيرات `DEFAULT` / `MATERIALIZED` / `ALIAS` للأعمدة،
+  واستعلامات مصدر القاموس `ClickHouse` التي تُنفَّذ على الخادم نفسه، وأجسام دوال SQL، واستعلامات الإدخال
+  لجدول `Executable` أو `ExecutablePool`، ووسيطة الاستعلام لدالة الجدول عند
+  إنشاء جدول باستخدام `CREATE TABLE ... AS f(...)` وعند قراءته)، إذ يكون `a.b` فيها دائمًا
+  الجدول `b` من قاعدة البيانات `a`،
+  باستثناء وسيطة الاستعلام لدوال الجداول `view` و`viewIfPermitted` و`eval` و`obfuscate`
+  و`explain` و`executable` التي يستدعيها هذا SQL. ولا يُطبَّق كذلك على جدول يقرؤه محرك
+  باسمه المخزَّن: جدول ضمن جدول `Merge` أو ضمن دالة الجدول `merge`، والجدول الذي
+  تقرؤه دالة الجدول `loop` باسمه، والجدول الذي
+  يقرؤه جدول `Distributed` أو دالتا الجدول `remote` / `cluster` من مقطع يتولّى المُبادِر تخطيطه
+  بنفسه (نسخته المتماثلة المحلية مع `prefer_localhost_replica`، أو مقطع يتلقى خطة تنفيذ استعلام
+  مُسلسَلة). أما المقطع الذي يتلقى الاستعلام نصًّا فيقرؤه وفق قاعدة بياناته الحالية. كذلك يُقرأ عامل التصفية
+  الآتي من `additional_table_filters` والمطبَّق على مثل هذا الجدول كما هو مكتوب، وفي حالة `loop` ينطبق ذلك أيضًا على
+  عامل التصفية الآتي من `additional_result_filter`. ويقرأ جدول `Buffer` المبني فوق
+  مثل هذا الجدول (فوق جدول `Distributed` مثلًا) الصفوف التي لا يزال يحتفظ بها عبر استعلام
+  مُولَّد من الاستعلام المستدعي، وتُقرأ أسماء الجداول في ذلك الاستعلام كما هي مكتوبة أيضًا.
+  وتحسب دالة جدول العنقود (`s3Cluster` و`fileCluster` و`urlCluster` وما شابهها) ترويستها
+  من استعلام مُولَّد من الاستعلام المستدعي، وتُقرأ أسماء الجداول في ذلك الاستعلام كما هي مكتوبة أيضًا.
+  ويستمد الجدول المؤقت لاستعلام `GLOBAL IN` الفرعي المُرسَل إلى المقاطع مع عامل تصفية مدفوع إلى الأسفل بنيتَه
+  من استعلام مُولَّد من الاستعلام المستدعي، وتُقرأ أسماء الجداول في ذلك الاستعلام كما هي مكتوبة أيضًا.
+  وعندما يُشغِّل `parallel_distributed_insert_select` عملية `INSERT ... SELECT` من جدول `Distributed` (أو من
+  `remote` / `cluster` مع تسمية جدول) إلى جدول `Distributed` على المقاطع، يُقرأ جدول المقطع
+  عبر استعلام مُعاد كتابته. وعلى النسخة المتماثلة المحلية (مع `prefer_localhost_replica`) تُقرأ أسماء الجداول في ذلك
+  الاستعلام، بما فيها الأسماء الواردة في استعلاماته الفرعية، كما هي مكتوبة أيضًا.
+  وتُقرأ كذلك كما هي مكتوبة أجزاءُ الاستعلام المستدعي التي تُحَلّ داخل
+  جسم دالة SQL: لامبدا مُمرَّرة كوسيطة، ولامبدا `WITH` التي يستدعيها الجسم،
+  وتعبير الجدول الشائع الذي يشير إليه الجسم أو مثل هذه اللامبدا. ويظل تعبير الجدول الشائع هذا مقروءًا كما هو مكتوب في استخداماته
+  اللاحقة ضمن الاستعلام نفسه؛
+* يسمح لمؤهِّل العمود بأن يمتد عبر أجزاء اسم الجدول هذا، بحيث يشير كلٌّ من `ns.table.column` و
+  `db.ns.table.column` إلى عمود في الجدول `ns.table`.
 
 ## enable_time_series_aggregate_functions {#enable_time_series_aggregate_functions}
 
@@ -706,6 +1009,16 @@ ClickHouse. يظل استعلام `SET` محللًا بصيغة SQL عادية،
 
 عند التمكين، تُزال الصفوف المكررة أثناء FINAL عبر تمييز الصفوف على أنها محذوفة ثم ترشيحها لاحقًا بدلًا من دمج الصفوف
 
+## enable_wallaby_codec {#enable_wallaby_codec}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لتمكين مرمّز الضغط التجريبي `Wallaby` بشكل منفصل، دون الحاجة إلى `allow_experimental_codecs`."}]}]} />
+
+يتيح استخدام مرمّز الضغط التجريبي `Wallaby`.
+
 ## enable_writes_to_columns_cache {#enable_writes_to_columns_cache}
 
 <BetaBadge />
@@ -750,14 +1063,50 @@ ClickHouse. يظل استعلام `SET` محللًا بصيغة SQL عادية،
 
 فعّل التكامل التجريبي مع XGBoost، أي تخطيط القاموس `XGBOOST` والدالة `predictXGBoost`.
 
-## enable_zxc_codec {#enable_zxc_codec}
+## enable_ytsaurus_dictionary_source {#enable_ytsaurus_dictionary_source}
 
 <ExperimentalBadge />
 
+**الأسماء البديلة**: `allow_experimental_ytsaurus_dictionary_source`
+
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "إعداد جديد لتمكين استخدام برنامج الترميز التجريبي للضغط `ZXC` بشكل مستقل، دون `allow_experimental_codecs`."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_ytsaurus_dictionary_source`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
 
-يُمكّن برنامج الترميز للضغط `ZXC`.
+يُمكّن مصدر القاموس `ytsaurus` للتكامل مع YTsaurus.
+
+## enable_ytsaurus_table_engine {#enable_ytsaurus_table_engine}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_ytsaurus_table_engine`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_ytsaurus_table_engine`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
+
+يُمكّن محرك الجدول `YTsaurus` للتكامل مع YTsaurus.
+
+## enable_ytsaurus_table_function {#enable_ytsaurus_table_function}
+
+<ExperimentalBadge />
+
+**الأسماء البديلة**: `allow_experimental_ytsaurus_table_function`
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_ytsaurus_table_function`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "إعداد جديد."}]}]} />
+
+يُمكّن دالة الجدول `ytsaurus` للتكامل مع YTsaurus.
+
+## enable_zxc_codec {#enable_zxc_codec}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "إعداد جديد لتمكين استخدام مرمّز الضغط التجريبي `ZXC` بشكل مستقل، دون `allow_experimental_codecs`."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "نُقل مرمّز الضغط `ZXC` إلى المرحلة التجريبية (Beta)."}]}]} />
+
+يُمكّن مرمّز الضغط `ZXC`.
 
 {/*AUTOGENERATED_END*/}

@@ -81,7 +81,7 @@ class AggregateFunctionDistinctDynamicTypes final : public IAggregateFunctionDat
 {
 public:
     explicit AggregateFunctionDistinctDynamicTypes(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<AggregateFunctionDistinctDynamicTypesData, AggregateFunctionDistinctDynamicTypes>(argument_types_, {}, std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()))
+        : IAggregateFunctionDataHelper<AggregateFunctionDistinctDynamicTypesData, AggregateFunctionDistinctDynamicTypes>(argument_types_, {}, make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()))
     {
     }
 

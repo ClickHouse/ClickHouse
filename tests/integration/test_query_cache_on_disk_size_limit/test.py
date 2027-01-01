@@ -66,6 +66,16 @@ def set_max_entry_size_in_bytes(limit):
     node.query("SYSTEM RELOAD CONFIG")
 
 
+def set_max_entry_size_in_rows(limit):
+    """Sets `query_cache.max_entry_size_in_rows` to the given value, whatever the current value is."""
+    node.replace_in_config(
+        CONFIG_PATH,
+        "<max_entry_size_in_rows>[0-9]*</max_entry_size_in_rows>",
+        f"<max_entry_size_in_rows>{limit}</max_entry_size_in_rows>",
+    )
+    node.query("SYSTEM RELOAD CONFIG")
+
+
 def test_oversized_result_is_not_stored_on_disk(started_cluster):
     # The limit is 1 byte, so even this tiny result (a `ColumnConst`, which is stored in its compact representation) exceeds it.
     set_max_entry_size_in_bytes(1)
@@ -79,6 +89,43 @@ def test_oversized_result_is_not_stored_on_disk(started_cluster):
     hits_before = get_event("QueryCacheOnDiskHits")
     node.query(query)
     assert get_event("QueryCacheOnDiskHits") == hits_before
+
+
+def test_oversized_result_in_rows_is_not_stored_on_disk(started_cluster):
+    # The row limit `query_cache.max_entry_size_in_rows` applies to the on-disk backend too (it is checked upfront, before the
+    # entry is serialized) and is re-read from the config on `SYSTEM RELOAD CONFIG`, same as the byte limit. A large byte limit
+    # leaves the row limit as the only reason an entry can be rejected here.
+    set_max_entry_size_in_bytes(1073741824)
+
+    # The other tests of this shared cluster set only the byte limit and rely on the row limit being effectively unlimited, so
+    # restore it afterwards (even on failure) instead of leaking the small limit set below.
+    try:
+        # Limit of 5 rows, result of 1000 rows: the entry exceeds the row limit and must not be stored.
+        set_max_entry_size_in_rows(5)
+        query = f"SELECT number FROM numbers(1000) SETTINGS {SETTINGS}, query_cache_tag = 'rows_over_limit'"
+
+        written_before = get_event("QueryCacheOnDiskWrittenBytes")
+        node.query(query)
+        assert get_event("QueryCacheOnDiskWrittenBytes") == written_before
+
+        # Nothing was stored, so a repeated run cannot be served from disk.
+        hits_before = get_event("QueryCacheOnDiskHits")
+        node.query(query)
+        assert get_event("QueryCacheOnDiskHits") == hits_before
+
+        # Sanity check of the shape: a row limit the result satisfies, so the same result is now stored and served.
+        set_max_entry_size_in_rows(2000)
+        query = f"SELECT number FROM numbers(1000) SETTINGS {SETTINGS}, query_cache_tag = 'rows_within_limit'"
+
+        written_before = get_event("QueryCacheOnDiskWrittenBytes")
+        node.query(query)
+        assert get_event("QueryCacheOnDiskWrittenBytes") > written_before
+
+        hits_before = get_event("QueryCacheOnDiskHits")
+        node.query(query)
+        assert get_event("QueryCacheOnDiskHits") == hits_before + 1
+    finally:
+        set_max_entry_size_in_rows(30000000)
 
 
 def measure_entry_sizes(query, tag, query_settings=""):

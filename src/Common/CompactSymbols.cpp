@@ -1,11 +1,12 @@
 #include <Common/CompactSymbols.h>
+#include <Common/iota.h>
+#include <base/sanitizer_defs.h>
 
 #include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
 #include <new>
-#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -73,7 +74,8 @@ uint64_t readVarUInt(const char *& position, const char * end)
         if (position == end)
             throw std::runtime_error("Truncated compact symbols varint");
 
-        uint8_t byte = static_cast<uint8_t>(*position++);
+        uint8_t byte = static_cast<uint8_t>(*position);
+        ++position;
         if (shift == 63 && (byte & 0xfe))
             throw std::runtime_error("Overflowing compact symbols varint");
 
@@ -101,6 +103,8 @@ size_t maximumFrameContentSize(size_t compressed_size)
     return compressed_size * max_expansion_ratio;
 }
 
+/// `ZSTD_CONTENTSIZE_ERROR` is defined as `(0ULL - 2)`, which wraps around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW
 size_t frameContentSize(std::string_view input)
 {
     uint64_t decompressed_size = ZSTD_getFrameContentSize(input.data(), input.size());
@@ -232,7 +236,7 @@ std::vector<char> encode(std::span<const Symbol> symbols)
     }
 
     std::vector<size_t> address_order(symbols.size());
-    std::iota(address_order.begin(), address_order.end(), 0);
+    iota(address_order.data(), address_order.size(), size_t{0});
     std::stable_sort(
         address_order.begin(), address_order.end(), [&](size_t lhs, size_t rhs) { return symbols[lhs].address < symbols[rhs].address; });
 

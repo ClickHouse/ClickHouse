@@ -9,6 +9,9 @@ from pathlib import Path
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.check_style.check_server_settings_reloadability import (
+    parse_settings_text as parse_server_settings_text,
+)
 from ci.jobs.scripts.settings_history import (
     SETTINGS_DECLARATION_FILES,
     parse_declaration_changes,
@@ -47,6 +50,8 @@ def new_stateless_test_files(statuses):
 # chain it has instead of failing the whole hook.
 MASTER_TRACK_COMMITS = 50
 MASTER_TRACK_MAX_PAGES = 10
+# How many ancestors of a merge queue commit to record; `THINLTO_CACHE_ANCESTORS` in build_clickhouse.py reads as many.
+THINLTO_CACHE_COMMITS = 10
 
 
 def _list_master_commits_page(anchor_sha):
@@ -275,13 +280,79 @@ def store_settings_declaration_changes(info, changed_files):
         info.store_kv_data("settings_history_fetch_error", message)
 
 
+SERVER_SETTINGS_FILE = "src/Core/ServerSettings.cpp"
+
+
+def store_server_settings_added_names(info):
+    """Record the non-obsolete server settings THIS change adds to `src/Core/ServerSettings.cpp`
+    (`head_non_obsolete - base_declared`, the `<base>...<head>` diff; empty when the file is
+    untouched), so the reloadability style check (check_style.py) requires only those to be
+    classified. Both revisions are fetched through the GitHub API because the Style container has no
+    .git history and checks out the PR merge commit. Stores the names, or the reason under
+    `server_settings_base_fetch_error` on failure (the style check fails open on it). Never raises -
+    that would break the changed_files storage other merge-queue jobs depend on."""
+    try:
+        pr_number = info.pr_number
+        if pr_number <= 0 and info.is_merge_queue_event:
+            pr_number = info.linked_pr_number
+        if pr_number <= 0:
+            raise RuntimeError("could not resolve the PR number for the server-settings diff")
+        # Pin both sides to the triggering event so a later push or retarget cannot change the diff:
+        # head is this run's `info.sha`, base is `info.base_branch` (GITHUB_BASE_REF). The merge
+        # queue carries no GITHUB_BASE_REF, so fall back to the linked PR's base there.
+        head = info.sha
+        if not _is_commit_sha(head):
+            raise RuntimeError(f"the triggering revision is not a commit id: {head!r}")
+        base_ref = info.base_branch
+        if not base_ref:
+            base_ref = GH.get_output_with_retries(
+                f"gh api repos/{info.repo_name}/pulls/{pr_number} --jq .base.ref",
+                verbose=True,
+                strict=True,
+            ).strip()
+        if not base_ref:
+            raise RuntimeError(f"could not resolve the base ref of PR {pr_number}")
+        merge_base = GH.get_output_with_retries(
+            f"gh api 'repos/{info.repo_name}/compare/{base_ref}...{head}?per_page=1' "
+            "--jq .merge_base_commit.sha",
+            verbose=True,
+            strict=True,
+        ).strip()
+        if not _is_commit_sha(merge_base):
+            raise RuntimeError(
+                f"could not resolve the merge base of PR {pr_number} ({base_ref}...{head}): {merge_base!r}"
+            )
+        head_non_obsolete, head_obsolete = parse_server_settings_text(
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, head))
+        )
+        if not head_non_obsolete:
+            raise RuntimeError(
+                f"parsed zero server settings from {SERVER_SETTINGS_FILE} at head {head}"
+            )
+        base_non_obsolete, base_obsolete = parse_server_settings_text(
+            "\n".join(fetch_file_at(info.repo_name, SERVER_SETTINGS_FILE, merge_base))
+        )
+        base_declared = base_non_obsolete | base_obsolete
+        if not base_declared:
+            raise RuntimeError(
+                f"parsed zero server settings from {SERVER_SETTINGS_FILE} at base {merge_base}"
+            )
+        added = sorted(head_non_obsolete - base_declared)
+        info.store_kv_data("server_settings_added_names", added)
+        print(f"Stored {len(added)} added server settings ({merge_base}...{head}): {added}")
+    except Exception as e:
+        message = settings_history_fetch_error_message(e)
+        print(f"WARNING: failed to compute added server settings: {message}")
+        info.store_kv_data("server_settings_base_fetch_error", message)
+
+
 if __name__ == "__main__":
     info = Info()
 
     # store changed files
-    # Fail-close for PR and merge-queue runs: the merge-queue flaky check
-    # selects tests from this list, so an empty fallback would silently skip
-    # it. Do not fail for master/release CI workflows. For a push, unknown
+    # Fail-close for PR and merge-queue runs: the merge-queue targeted checks
+    # select tests from this list, so an empty fallback would silently skip
+    # them. Do not fail for master/release CI workflows. For a push, unknown
     # changed files stay `None`, so no job is filtered by them.
     changed_files = GH.get_changed_files(
         strict=bool(info.pr_number) or info.is_merge_queue_event
@@ -295,14 +366,13 @@ if __name__ == "__main__":
             new_stateless_test_files(GH.get_changed_file_statuses()),
         )
 
-    # The merge-queue flaky check (stateless) and targeted integration check also
-    # rerun the tests that `master` changed after the PR's last CI run. Computed
-    # here, because only this job has the commit history. Fail-close: those jobs
-    # require this key.
+    # The merge-queue stateless targeted check also reruns the tests `master`
+    # added or changed after the PR's last CI run that no coverage export has
+    # recorded yet. Computed here, because only this job has the commit history.
+    # Fail-close: that job requires this key.
     if info.is_merge_queue_event:
         info.store_kv_data(
-            "merge_queue_drift_tests",
-            Targeting.get_merge_queue_drift_tests(changed_files),
+            "merge_queue_master_tests", Targeting.get_merge_queue_master_tests()
         )
 
     # For the settings-history style check (check_style.py): when a settings declaration file
@@ -316,6 +386,12 @@ if __name__ == "__main__":
         path in changed_files for path in SETTINGS_DECLARATION_FILES
     ):
         store_settings_declaration_changes(info, changed_files)
+
+    # For the server-settings reloadability style check (check_style.py): record the settings this
+    # change adds. Run on every PR/merge-queue, not gated on the live changed-file list, which is
+    # keyed on the PR rather than this run's revision.
+    if info.pr_number or info.is_merge_queue_event:
+        store_server_settings_added_names(info)
 
     # hack to get build digest
     some_build_job = copy.deepcopy(JobConfigs.build_jobs[0])
@@ -354,6 +430,15 @@ if __name__ == "__main__":
             commits.pop(0)
 
         info.store_kv_data("master_track_commits_sha", commits)
+
+    if info.is_merge_queue_event:
+        # Read by `download_thinlto_cache` in build_clickhouse.py: the queue entries ahead of this one, then master.
+        info.store_kv_data(
+            "thinlto_cache_commits_sha",
+            Shell.get_output(
+                f"git rev-list --first-parent --max-count={THINLTO_CACHE_COMMITS} {info.sha}^1", verbose=True
+            ).split(),
+        )
 
     if info.pr_number > 0:
         # Store how many lines of product code the PR changes: `filter_job.py` skips
