@@ -207,7 +207,7 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
-ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
+ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr credentials_provider) /// NOLINT
 {
     assertInitialized();
 
@@ -215,21 +215,10 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
     auto client = getClient(
-        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
+        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, credentials_provider,
         is_loading_from_existing_metadata, force_anonymous_load_fallback,
         is_replayed_definition || arguments_from_stored_definition);
 
-    S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (refresh_credentials_callback)
-    {
-        client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
-        {
-            return getClient(
-                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback,
-                is_replayed_definition || arguments_from_stored_definition);
-        };
-    }
     return std::make_shared<S3ObjectStorage>(
         std::move(client),
         std::make_unique<S3Settings>(*s3_settings),
@@ -238,7 +227,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         /*key_generator=*/nullptr,
         "StorageS3",
         false,
-        client_refresher,
+        std::move(credentials_provider),
         /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials());
 }
 
