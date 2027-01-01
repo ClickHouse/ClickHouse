@@ -2507,37 +2507,44 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
         f"Baseline query returned {pre_failpoint}, expected {int(expected_sum)}"
     )
 
-    qid_select = uuid.uuid4().hex
-    node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
-    try:
-        result = node.query(
-            f"SELECT sum(value) FROM {db_name}.`{root_namespace}.{table_name}` "
-            "SETTINGS max_threads = 1",
-            query_id=qid_select,
+    # The failpoint is global to the server and fires once, so a background S3 read (e.g. of a table definition
+    # on the database disk) can take it before the query. Repeat until the query takes it.
+    failpoint_fired = 0
+    for _ in range(10):
+        qid_select = uuid.uuid4().hex
+        node.query("SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token")
+        try:
+            result = node.query(
+                f"SELECT sum(value) FROM {db_name}.`{root_namespace}.{table_name}` "
+                "SETTINGS max_threads = 1",
+                query_id=qid_select,
+            )
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
+
+        assert result.strip() == str(int(expected_sum)), (
+            f"Expected sum {int(expected_sum)} after refresh-driven retry, got: {result}"
         )
-    finally:
-        node.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
 
-    assert result.strip() == str(int(expected_sum)), (
-        f"Expected sum {int(expected_sum)} after refresh-driven retry, got: {result}"
-    )
+        node.query("SYSTEM FLUSH LOGS system.text_log")
 
-    node.query("SYSTEM FLUSH LOGS system.text_log")
+        failpoint_fired = int(
+            node.query(
+                "SELECT count() FROM system.text_log "
+                "WHERE message LIKE 'S3 rejected the credentials%' "
+                "AND message LIKE '%ExpiredToken%' "
+                f"AND query_id = '{qid_select}'"
+            ).strip()
+        )
+        if failpoint_fired:
+            break
 
     # Diagnostic: confirm the failpoint actually tripped. If this assertion fails,
     # the test environment did not reach the credential-refresh code path at all
     # (e.g. column chunks completed in a single `nextImpl` call); the refresh-log
     # assertion below would be vacuous.
-    failpoint_fired = int(
-        node.query(
-            "SELECT count() FROM system.text_log "
-            "WHERE message LIKE 'S3 rejected the credentials%' "
-            "AND message LIKE '%ExpiredToken%' "
-            "AND event_time >= now() - INTERVAL 5 MINUTE"
-        ).strip()
-    )
     assert failpoint_fired >= 1, (
-        "Failpoint `s3_send_request_throw_expired_token` did not fire — "
+        "Failpoint `s3_send_request_throw_expired_token` did not fire for the tested query in 10 attempts - "
         "the S3 client never saw `ExpiredToken`, so the credentials-refresh "
         "code path was not exercised."
     )
@@ -2548,7 +2555,7 @@ def test_sts_credential_refresh_on_expired_token(started_cluster):
         node.query(
             "SELECT count() FROM system.text_log "
             "WHERE message LIKE '%Refreshing AWS credentials%' "
-            "AND event_time >= now() - INTERVAL 5 MINUTE"
+            f"AND query_id = '{qid_select}'"
         ).strip()
     )
     assert refresh_log_count >= 1, (
