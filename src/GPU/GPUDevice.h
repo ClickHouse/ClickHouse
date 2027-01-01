@@ -49,6 +49,23 @@ struct GPUDeviceSettings
     static GPUDeviceSettings fromServerSettings(const ServerSettings & server_settings);
 };
 
+/// The memory the server holds on the device and of pinned host memory, in bytes, for the asynchronous metrics.
+struct GPUMemoryUsage
+{
+    /// Of the device's default memory pool, which all the device memory of the queries is from: what they hold, and
+    /// what the pool took from the driver, which is that and the freed memory it keeps, up to its release threshold.
+    uint64_t pool_used = 0;
+    uint64_t pool_reserved = 0;
+
+    /// Of the whole device, which other processes and the modules of the kernels take memory of as well.
+    uint64_t device_free = 0;
+    uint64_t device_total = 0;
+
+    /// Of the `PinnedMemoryPool`, as of the device's pool.
+    uint64_t pinned_used = 0;
+    uint64_t pinned_reserved = 0;
+};
+
 /// The GPU the server runs queries on and what is shared by all of them: the `GPUResources`, which are the device's memory
 /// pool that cuDF allocates from as well, the streams of the pool, and the pinned host memory. It is made at the start of
 /// the server when `enable_gpu` is set, from the `gpu_*` server settings, held in the global `Context`, and waits for
@@ -73,6 +90,8 @@ public:
     /// streams as the device has queues of work: more would not run at once. Several steps and queries may share one, and
     /// their work then runs in the order queued.
     std::shared_ptr<StreamPtr> nextStream();
+
+    GPUMemoryUsage memoryUsage() const;
 
 private:
     /// Its pool is taken first, which checks that there is a device.

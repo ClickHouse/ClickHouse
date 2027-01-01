@@ -18,7 +18,6 @@
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/PaimonRestCatalog.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -622,7 +621,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
                         }
                     }
 
-                    result.setStorageCredentials(std::make_shared<S3Credentials>(access_key_id, secret_access_key, ""));
+                    result.setStorageCredentials({DB::AWSKeys{
+                        .access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}}});
                     break;
                 }
                 default: {

@@ -1,3 +1,4 @@
+#include <Core/DistributedExecutionFormats.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -67,7 +68,7 @@ String makePartialBlob(UInt64 from, UInt64 to, bool track_key_range = false, con
     auto filter = makePartial(from, to, track_key_range, geometry);
 
     WriteBufferFromOwnString out;
-    filter.serialize(out);
+    filter.serialize(out, DistributedExecutionFormatsVersion{}.nativeRevision());
     return out.str();
 }
 
@@ -102,6 +103,7 @@ struct TestPipeline
             make_intrusive<DataTypeUInt64>(),
             geometry,
             lookup,
+            DistributedExecutionFormatsVersion{}.nativeRevision(),
             /*num_forward_destinations_=*/1,
             max_received_state_bytes);
         if (enable_index_analysis)
@@ -110,7 +112,8 @@ struct TestPipeline
         auto input = transform->getInputs().begin();
         for (auto & source : filter_inputs)
         {
-            connect(source->getOutputs().front(), *input++);
+            connect(source->getOutputs().front(), *input);
+            ++input;
             processors->emplace_back(std::move(source));
         }
 
@@ -293,13 +296,15 @@ std::vector<String> runForward(Processors sources, UInt64 max_received_state_byt
         make_intrusive<DataTypeUInt64>(),
         testGeometry(),
         /*filter_lookup_=*/nullptr,
+        DistributedExecutionFormatsVersion{}.nativeRevision(),
         /*num_forward_destinations_=*/1,
         max_received_state_bytes);
 
     auto input = transform->getInputs().begin();
     for (auto & source : sources)
     {
-        connect(source->getOutputs().front(), *input++);
+        connect(source->getOutputs().front(), *input);
+        ++input;
         processors->emplace_back(std::move(source));
     }
 
@@ -318,7 +323,7 @@ std::vector<String> runForward(Processors sources, UInt64 max_received_state_byt
 AdaptiveSetRuntimeFilter deserializeBlob(const String & blob)
 {
     ReadBufferFromString in(blob);
-    return AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), testGeometry());
+    return AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), testGeometry(), DistributedExecutionFormatsVersion{}.nativeRevision());
 }
 
 }

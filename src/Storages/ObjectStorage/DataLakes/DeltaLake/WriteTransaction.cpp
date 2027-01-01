@@ -171,11 +171,11 @@ const std::unordered_set<String> & WriteTransaction::getTimestampNtzPaths() cons
 
 void WriteTransaction::create(const DB::Names & partition_columns)
 {
-    auto * engine_builder = kernel_helper->createBuilder();
-    engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    /// Taken before the engine is built: if the credentials change between them, the commit builds a new engine.
+    engine_credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
+    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
 
     /// The transaction starts from the latest version of the table.
-    using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
     using KernelTransactionBuilder
         = DeltaLake::KernelPointerWrapper<::ExclusiveUpdateTableTransactionBuilder, ::free_update_table_txn_builder>;
 
@@ -185,7 +185,7 @@ void WriteTransaction::create(const DB::Names & partition_columns)
             engine.get()),
         "get_snapshot_builder");
     /// `snapshot_builder_build` consumes the builder on both success and failure.
-    KernelSnapshot snapshot(DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build"));
+    snapshot = DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build");
 
     KernelTransactionBuilder transaction_builder(DeltaLake::KernelUtils::unwrapResult(
         ::new_update_table_txn_builder(
@@ -253,10 +253,38 @@ void WriteTransaction::validateSchema(const DB::Block & header) const
     }
 }
 
+void WriteTransaction::createStatisticsWriter(const DB::Block & header, DB::ObjectStoragePtr object_storage, DB::ContextPtr context)
+{
+    assertTransactionCreated();
+    statistics_writer = TableStatisticsNdvWriter::create(
+        snapshot.get(), engine.get(), header, path_prefix, std::move(object_storage), std::move(context));
+}
+
 void WriteTransaction::commit(const std::vector<CommitFile> & files)
 {
     assertTransactionCreated();
 
+    std::optional<String> statistics_configuration;
+    if (statistics_writer)
+        statistics_configuration = statistics_writer->write();
+
+    try
+    {
+        commitImpl(files, statistics_configuration);
+    }
+    catch (...)
+    {
+        if (statistics_writer)
+            statistics_writer->onCommitFailed();
+        throw;
+    }
+
+    if (statistics_writer)
+        statistics_writer->onCommitted();
+}
+
+void WriteTransaction::commitImpl(const std::vector<CommitFile> & files, const std::optional<String> & statistics_configuration)
+{
     LOG_TEST(log, "Will commit {} files", files.size());
     auto write_metadata = getWriteMetadata(files, log);
 
@@ -309,9 +337,28 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
         ::update_table_txn_add_files(transaction.get(), engine_data.release());
     } while (begin < write_metadata.num_rows);
 
+    if (statistics_configuration)
+        transaction = DeltaLake::KernelUtils::unwrapResult(
+            ::update_table_txn_with_domain_metadata(
+                transaction.release(),
+                DeltaLake::KernelUtils::toDeltaString(TABLE_STATISTICS_DOMAIN),
+                DeltaLake::KernelUtils::toDeltaString(*statistics_configuration),
+                engine.get()),
+            "update_table_txn_with_domain_metadata");
+
     fiu_do_on(DB::FailPoints::delta_lake_commit_fail_before_log_write, {
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
+
+    /// The S3 client can refresh the credentials while it writes the data files, but the engine of `create` keeps
+    /// the old ones. The kernel takes the engine at commit, so the log is written with a new one.
+    const auto credentials_fingerprint = kernel_helper->getCredentialsFingerprint();
+    if (credentials_fingerprint != engine_credentials_fingerprint)
+    {
+        LOG_DEBUG(log, "The credentials changed after the transaction was created, building a new engine for the commit");
+        engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
+        engine_credentials_fingerprint = credentials_fingerprint;
+    }
 
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
@@ -332,15 +379,13 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
 
     try
     {
-        using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
-
         auto post_commit_snapshot = ::committed_transaction_post_commit_snapshot(&committed);
         if (post_commit_snapshot.tag != decltype(post_commit_snapshot)::Tag::Some)
             return;
-        KernelSnapshot snapshot(post_commit_snapshot.some._0);
+        KernelSnapshot committed_snapshot(post_commit_snapshot.some._0);
 
         UInt64 interval = default_checkpoint_interval;
-        ::visit_metadata_configuration(snapshot.get(), &interval, &visitCheckpointInterval);
+        ::visit_metadata_configuration(committed_snapshot.get(), &interval, &visitCheckpointInterval);
         if (version % interval != 0)
             return;
 
@@ -349,7 +394,7 @@ void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * co
         KernelExternEngine checkpoint_engine(DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build"));
 
         auto result = DeltaLake::KernelUtils::unwrapResult(
-            ::checkpoint_snapshot(snapshot.get(), checkpoint_engine.get(), /* spec */ nullptr), "checkpoint_snapshot");
+            ::checkpoint_snapshot(committed_snapshot.get(), checkpoint_engine.get(), /* spec */ nullptr), "checkpoint_snapshot");
         const bool written = result.tag == ::FfiCheckpointWriteResult::Tag::FfiCheckpointWriteResultWritten;
         KernelSnapshot checkpointed_snapshot(written ? result.written._0 : result.already_exists._0);
 
@@ -376,8 +421,7 @@ void WriteTransaction::createTable()
     /// The kernel needs the table location's root directory to exist; create it up front. No-op for object stores (S3/Azure).
     kernel_helper->prepareForTableCreation();
 
-    auto * engine_builder = kernel_helper->createBuilder();
-    engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = DeltaLake::buildEngine(kernel_helper->createBuilder());
 
     DeltaLake::KernelCreateSchemaState schema_state;
     schema_state.schema_list = &table_schema;

@@ -506,7 +506,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
-             static const DB::Strings choices = {"'basic'", "'allow_sparse'"};
+             static const DB::Strings choices = {"'basic'", "'allow_sparse'", "'compact_null_map'"};
              return rg.pickRandomly(choices);
          },
          {"'basic'", "'allow_sparse'"},
@@ -788,6 +788,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          {},
          false)},
     {"use_adaptive_write_buffer_for_dynamic_subcolumns", trueOrFalseSetting},
+    {"use_adaptive_write_buffer_for_skip_indexes", trueOrFalseSetting},
     {"use_compact_variant_discriminators_serialization", trueOrFalseSetting},
     {"use_const_adaptive_granularity", trueOrFalseSetting},
     {"use_object_shared_data_serialization_version_for_small_parts_on_insert", trueOrFalseSetting},
@@ -953,7 +954,7 @@ static const auto icebergSecondsSetting = CHSetting(
 /// The compaction, snapshot lease and metadata prefetch settings are the ones `ALTER TABLE ... MODIFY SETTING` can change
 static std::unordered_map<String, CHSetting> icebergTableOnlySettings
     = {{"allow_experimental_cleanup_old_data_files_compaction", trueOrFalseSetting},
-       {"allow_experimental_iceberg_compaction", trueOrFalseSetting},
+       {"allow_iceberg_compaction", trueOrFalseSetting},
        {"iceberg_compaction_data_cleanup", icebergSecondsSetting},
        {"iceberg_compaction_delay_bias", icebergSecondsSetting},
        {"iceberg_compaction_lock_lease_seconds", icebergSecondsSetting},

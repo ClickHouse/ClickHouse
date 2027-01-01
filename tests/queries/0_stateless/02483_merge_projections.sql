@@ -1,3 +1,5 @@
+-- A projection or a key with a function of the time zone is used only by a query in the time zone of the server.
+SET session_timezone = '';
 DROP TABLE IF EXISTS t_merge_projections;
 DROP TABLE IF EXISTS t_rng;
 
