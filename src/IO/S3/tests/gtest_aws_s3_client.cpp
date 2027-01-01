@@ -3733,6 +3733,7 @@ struct RefreshableCredentialsTest
             DB::readStringUntilEOF(body, *request.getStream());
             if (request.get("Authorization", "").starts_with(valid_authorization))
             {
+                std::lock_guard lock(accepted_body_mutex);
                 accepted_body = body;
                 sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
                 return;
@@ -3770,8 +3771,16 @@ struct RefreshableCredentialsTest
             std::move(credentials_configuration));
     }
 
+    std::string getAcceptedBody() const
+    {
+        std::lock_guard lock(accepted_body_mutex);
+        return accepted_body;
+    }
+
     std::atomic<size_t> requests = 0;
     std::atomic<size_t> fetches = 0;
+    /// Written by a server thread. The client receives the answer after the write, but TSan does not see an order through the socket.
+    mutable std::mutex accepted_body_mutex;
     std::string accepted_body;
     FunctionHTTPServer http;
     DB::S3::URI uri;
@@ -3824,7 +3833,7 @@ TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshed)
             return 0;
         }), 0);
         EXPECT_EQ(test.fetches, 3);
-        EXPECT_EQ(test.accepted_body, body);
+        EXPECT_EQ(test.getAcceptedBody(), body);
     }
 }
 
