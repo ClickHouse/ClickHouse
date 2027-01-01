@@ -870,8 +870,7 @@ struct PlainStringDecoder : public PageDecoder
             for (size_t k = 0; k < batch; ++k)
             {
                 requireRemainingBytes(4);
-                UInt32 x = 0;
-                memcpy(&x, data, 4);
+                const UInt32 x = unalignedLoadLittleEndian<UInt32>(data);
                 size_t len = 4 + size_t(x);
                 requireRemainingBytes(len);
                 data += len;
