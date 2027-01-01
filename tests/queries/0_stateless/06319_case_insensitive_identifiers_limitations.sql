@@ -81,8 +81,9 @@ SELECT Id FROM r1_o JOIN r1_t ON r1_o.id + 1 = r1_t.Id;    -- the unqualified Id
 SELECT Id FROM r1_o JOIN r1_t ON r1_o.id + 1 = r1_t.Id SETTINGS single_join_prefer_left_table = 0; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT r1_t.Id FROM r1_o JOIN r1_t ON r1_o.id + 1 = r1_t.Id; -- qualified, reads r1_t.Id (2)
 
-SELECT '-- aliases are folded everywhere: duplicates differing only in case are rejected';
-SELECT 1 AS a, 2 AS A; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT '-- aliases are folded everywhere: reading one of duplicates differing only in case is rejected';
+SELECT 1 AS a, 2 AS A;
+SELECT 1 AS a, 2 AS A, a; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 WITH t_dup (a, A) AS (SELECT 1, 2) SELECT * FROM t_dup; -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- a lambda bound to an alias takes over an aggregate function of the same name ignoring case';
@@ -104,14 +105,14 @@ SELECT '-- a subquery that lower-cases its identifiers does not reach a column o
 SELECT (SELECT count() FROM numbers(3) WHERE number = t_lim.Id SETTINGS enable_case_insensitive_syntax = 1) FROM t_lim SETTINGS enable_case_insensitive_syntax = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
 SELECT '-- name clashes on a shard';
--- The shard lower-cases result names, so two that differ only in case collide; `*` over columns that
--- differ only in case is ambiguous there.
+-- The shard lower-cases result names, so two that differ only in case become equal; they are read by position.
+-- `*` over columns that differ only in case is ambiguous there.
 CREATE TABLE lowt (id UInt32, name String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO lowt VALUES (1, 'a'), (2, 'A');
 CREATE TABLE t2 (id UInt32, Id UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t2 VALUES (1, 2);
 SELECT countIf(name = 'A'), countIf(name = 'a') FROM lowt;
-SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote('127.0.0.2', currentDatabase(), 'lowt'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote('127.0.0.2', currentDatabase(), 'lowt');
 SELECT * FROM remote('127.0.0.2', currentDatabase(), 't2'); -- { serverError AMBIGUOUS_IDENTIFIER }
 
 SELECT '-- a Dynamic typed subcolumn keeps its written type name through a shard';
@@ -121,14 +122,14 @@ INSERT INTO dyn VALUES (1, 5::UInt64), (2, 7::UInt64);
 SELECT sum(d.UInt64) FROM dyn;
 SELECT sum(d.UInt64) FROM remote('127.0.0.2', currentDatabase(), 'dyn');
 
-SELECT '-- two dynamic paths that differ only in case cannot be selected together through a shard';
--- Each reads as written on its own, but as two result columns their names collide once lower-cased on
--- the shard, the same name clash as two aggregates whose aliases differ only in case.
+SELECT '-- two dynamic paths that differ only in case are read through a shard';
+-- Each is read as written. As two result columns they have one name once lower-cased on the shard, as
+-- two aggregates whose aliases differ only in case.
 CREATE TABLE tjc (id UInt32, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS enable_json_type = 1;
 INSERT INTO tjc VALUES (1, '{"Abc" : 1, "abc" : 2}');
 SELECT j.Abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
 SELECT j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
-SELECT j.Abc, j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT j.Abc, j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
 
 SELECT '-- an unaliased function column with ORDER BY ... WITH FILL is read through a shard';
 SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1), number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)) ORDER BY ALL;

@@ -38,9 +38,9 @@ SELECT 1 AS x, 2 AS x, x + 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT 1 AS x, 2 AS x ORDER BY x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 WITH x -> x + 1 AS lambda, x -> x + 2 AS lambda SELECT lambda(1); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 
-SELECT 'Conflicting aliases that name projection columns are an error even if not referenced';
-SELECT 1 AS x, 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
-SELECT tuple(1 AS x), 2 AS x; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT 'Conflicting aliases that only name projection columns are allowed';
+SELECT 1 AS x, 2 AS x;
+SELECT tuple(1 AS x), 2 AS x;
 
 SELECT 'Identical duplicate definitions of a referenced alias are still allowed';
 SELECT 1 AS x, 1 AS x, x + 1;

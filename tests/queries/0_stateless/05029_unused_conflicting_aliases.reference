@@ -19,7 +19,9 @@ Unused conflicting aliases of nested expressions are allowed
 An alias defined inside a tuple can be referenced if it is defined once
 (1,2)	11	20
 Referencing an alias that has conflicting definitions is an error
-Conflicting aliases that name projection columns are an error even if not referenced
+Conflicting aliases that only name projection columns are allowed
+1	2
+(1)	2
 Identical duplicate definitions of a referenced alias are still allowed
 1	1	2
 Default expressions of different columns can repeat an alias of a nested expression

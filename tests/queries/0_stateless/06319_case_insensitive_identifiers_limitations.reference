@@ -26,7 +26,8 @@ j.abc
 -- a name of both joined tables ignoring case reads the left one (qualify to avoid it)
 1
 2
--- aliases are folded everywhere: duplicates differing only in case are rejected
+-- aliases are folded everywhere: reading one of duplicates differing only in case is rejected
+1	2
 -- a lambda bound to an alias takes over an aggregate function of the same name ignoring case
 2
 3
@@ -40,12 +41,14 @@ j.abc
 -- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not
 -- name clashes on a shard
 1	1
+1	1
 -- a Dynamic typed subcolumn keeps its written type name through a shard
 12
 12
--- two dynamic paths that differ only in case cannot be selected together through a shard
+-- two dynamic paths that differ only in case are read through a shard
 1
 2
+1	2
 -- an unaliased function column with ORDER BY ... WITH FILL is read through a shard
 1970-01-01	2
 1970-01-01	2

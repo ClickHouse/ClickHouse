@@ -18,7 +18,7 @@ SELECT * FROM (SELECT 1, * FROM (SELECT 2 AS x, 1) AS a RIGHT JOIN (SELECT 3 AS 
 SELECT * FROM (SELECT true AS x, 1 AS x);
 INSERT INTO t3 SELECT * FROM (SELECT number + 1 AS number, * FROM numbers(2));
 SELECT * FROM t3 ORDER BY ALL;
-SELECT * FROM (SELECT 1 AS a, * FROM (SELECT 7 AS a)); -- { serverError AMBIGUOUS_COLUMN_NAME }
+SELECT * FROM (SELECT 1 AS a, * FROM (SELECT 7 AS a));
 
 SELECT '-- forms of the matcher and of the subquery';
 SELECT * FROM (SELECT * FROM (SELECT number + 1 AS number, * FROM numbers(2))) ORDER BY ALL;
@@ -80,7 +80,7 @@ WITH s AS (SELECT c, * FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS
 SELECT id FROM {{ table }} WHERE ('A', 'b', 'A') IN (s) AND ('b', 'b', 'A') NOT IN (s) ORDER BY id;
 SELECT id FROM {{ table }} WHERE 'A' IN (SELECT c FROM (SELECT * FROM (SELECT DISTINCT *, 'A' AS c FROM (SELECT materialize('b') AS c)))) ORDER BY id;
 {% endfor -%}
-SELECT id FROM b4 WHERE 'b' IN (SELECT max(c) FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c))); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+SELECT id FROM b4 WHERE 'b' IN (SELECT max(c) FROM (SELECT *, 'A' AS c FROM (SELECT materialize('b') AS c))); -- { serverError AMBIGUOUS_IDENTIFIER }
 {% endfor -%}
 
 SELECT '-- parallel replicas';
