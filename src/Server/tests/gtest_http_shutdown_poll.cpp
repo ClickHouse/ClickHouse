@@ -20,7 +20,11 @@ TEST(HTTPServerSession, ShutdownPollInterval)
 
     /// Stop on the second check, after a single poll interval.
     size_t checks = 0;
-    session.setStopCallback([&] { return ++checks == 2; });
+    session.setStopCallback([&]
+    {
+        ++checks;
+        return checks == 2;
+    });
     EXPECT_FALSE(session.hasMoreRequests());
     EXPECT_EQ(checks, 2u);
 

@@ -24,7 +24,6 @@ ENG="${ENG}L"
 U="http://127.0.0.1:1/w/sub/p*.tsv"
 
 $CLICKHOUSE_CLIENT -q "
-SET allow_url_wildcard_from_index_pages = 1;
 SET use_hive_partitioning = 0;
 
 DROP NAMED COLLECTION IF EXISTS nc_05563_auto;

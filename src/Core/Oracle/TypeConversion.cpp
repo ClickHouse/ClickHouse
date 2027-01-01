@@ -195,10 +195,17 @@ Float64 convertToFloat(const DecodedNumber & number)
     char text[DecodedNumber::MAX_DIGITS + 16];
     size_t size = 0;
     if (number.negative)
-        text[size++] = '-';
+    {
+        text[size] = '-';
+        ++size;
+    }
     for (size_t i = 0; i < number.num_digits; ++i)
-        text[size++] = static_cast<char>('0' + number.digits[i]);
-    text[size++] = 'e';
+    {
+        text[size] = static_cast<char>('0' + number.digits[i]);
+        ++size;
+    }
+    text[size] = 'e';
+    ++size;
     size += static_cast<size_t>(itoa(number.exponent, text + size) - (text + size));
 
     Float64 res = 0;
