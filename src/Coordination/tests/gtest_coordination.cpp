@@ -137,6 +137,27 @@ TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
     EXPECT_THROW(load("999"), DB::Exception);
 }
 
+TEST(CoordinationSettingsValidation, SnapshotZstdWindowLog)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><snapshot_zstd_window_log>" + value
+            + "</snapshot_zstd_window_log></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// 0 is the window of the compression level. Keeper cannot read a snapshot with a window above 2^27 bytes.
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("10"));
+    EXPECT_NO_THROW(load("23"));
+    EXPECT_NO_THROW(load("27"));
+    EXPECT_THROW(load("1"), DB::Exception);
+    EXPECT_THROW(load("9"), DB::Exception);
+    EXPECT_THROW(load("28"), DB::Exception);
+}
+
 TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
 {
     auto load = [](const std::string & value)
@@ -891,6 +912,9 @@ static void testLogAndStateMachine(
             changelog.compact(i - (*settings)[DB::CoordinationSetting::reserved_log_items]);
     }
 
+    /// `compact` removes files in the background, so the original store is stopped before another one opens its directory.
+    changelog.flushChangelogAndShutdown();
+
     SnapshotsQueue snapshots_queue1{1};
     keeper_context = get_keeper_context();
     auto restore_machine = std::make_shared<KeeperStateMachine>(nullptr, snapshots_queue1, keeper_context, nullptr);
@@ -915,8 +939,8 @@ static void testLogAndStateMachine(
 
     for (size_t i = restore_machine->last_commit_index() + 1; i < restore_changelog.next_slot(); ++i)
     {
-        restore_machine->pre_commit(i, changelog.entry_at(i)->get_buf());
-        restore_machine->commit(i, changelog.entry_at(i)->get_buf());
+        restore_machine->pre_commit(i, restore_changelog.entry_at(i)->get_buf());
+        restore_machine->commit(i, restore_changelog.entry_at(i)->get_buf());
     }
 
     auto & source_storage = state_machine->getStorageUnsafe();
@@ -1082,7 +1106,8 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
     int64_t next_xid = 1;
     const auto make_request = [&](int64_t session_id, ZooKeeperRequestPtr request)
     {
-        request->xid = next_xid++;
+        request->xid = next_xid;
+        ++next_xid;
         return KeeperRequestForSession{.session_id = session_id, .request = std::move(request)};
     };
     const auto make_create = [&](int64_t session_id, const std::string & path, const std::string & data)
@@ -3350,6 +3375,47 @@ TEST(KeeperDispatcher, RequestQueueBytesUseCostStoredAtPush)
 
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
     EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), 0);
+}
+
+/// `clusterUpdateThread` retries an action that is not `Accepted` at the head of its queue, so a transfer
+/// to the server that already leads must be `Accepted`.
+TEST(KeeperServer, TransferLeadershipToCurrentLeaderIsAccepted)
+{
+    ChangelogDirTest dir{"./transfer_leadership_to_leader_logs"};
+
+    /// Raft port 0 is picked by the OS. No client port: one equal to the raft port is refused.
+    std::string xml = R"(<clickhouse><keeper_server>
+        <server_id>1</server_id>
+        <create_snapshot_on_exit>false</create_snapshot_on_exit>
+        <raft_configuration><server>
+            <id>1</id><hostname>localhost</hostname><port>0</port>
+        </server></raft_configuration>
+    </keeper_server></clickhouse>)";
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
+
+    auto keeper_context = ::makeKeeperContext(false);
+    keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
+    keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
+    keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    DB::KeeperSnapshotManagerS3 snapshot_s3;
+    DB::KeeperServer server(
+        DB::KeeperConfiguration::loadFromConfig(*config, true),
+        *config,
+        [](DB::KeeperResponseForSession) {},
+        snapshots_queue,
+        keeper_context,
+        snapshot_s3,
+        [](uint64_t, const DB::KeeperRequestForSession &, int32_t) {});
+
+    server.startup(*config);
+    SCOPE_EXIT(server.shutdown());
+    server.waitInit();
+    ASSERT_TRUE(server.isLeader());
+
+    EXPECT_EQ(server.applyConfigUpdate(DB::TransferLeadership{1}), DB::KeeperServer::ConfigUpdateState::Accepted);
+    EXPECT_TRUE(server.isLeader());
 }
 
 #endif

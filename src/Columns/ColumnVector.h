@@ -390,6 +390,15 @@ protected:
 template <class TCol>
 concept is_col_vector = std::is_same_v<TCol, ColumnVector<typename TCol::ValueType>>;
 
+/// Specialization of HasEndianSerialization for ColumnVector
+/// Only multi-byte types require endian conversion
+template <typename T>
+struct HasEndianSerialization<ColumnVector<T>> : std::bool_constant<(sizeof(T) > 1)> {};
+
+/// `IPv6` is already in network byte order on every platform.
+template <>
+struct HasEndianSerialization<ColumnVector<IPv6>> : std::false_type {};
+
 /// Prevent implicit template instantiation of ColumnVector for common types
 
 extern template class ColumnVector<UInt8>;

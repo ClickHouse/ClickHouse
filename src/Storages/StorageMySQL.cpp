@@ -260,6 +260,7 @@ public:
         auto format_settings = getFormatSettings(storage->getContext());
         format_settings.values.escape_quote_with_quote = false;
         format_settings.values.mysql_string_literals = true;
+        format_settings.write_utf8_bom = false;
         auto writer = FormatFactory::instance().getOutputFormat(
             "Values", sqlbuf, metadata_snapshot->getSampleBlock(), storage->getContext(), format_settings);
         writer->write(block);
@@ -690,6 +691,8 @@ void registerStorageMySQL(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::MYSQL,
         .named_collection_argument = true,
         .has_builtin_setting_fn = MySQLSettings::hasBuiltin,
+        /// A query sent to the external database as text.
+        .is_expression_argument_fn = [](const ASTs & arguments, size_t position) { return position == 2 && arguments[2]->as<ASTSubquery>(); },
     },
     Documentation{
         .description = R"DOCS_MD(
