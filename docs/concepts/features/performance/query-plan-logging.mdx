@@ -4,7 +4,7 @@ sidebarTitle: 'Query plan logging'
 slug: /concepts/features/performance/query-plan-logging
 title: 'Query plan logging'
 doc_type: 'guide'
-keywords: ['query plan', 'EXPLAIN ANALYZE', 'query_log', 'log_query_plans', 'profiling', 'planToASCII', 'plan hash']
+keywords: ['query plan', 'EXPLAIN ANALYZE', 'query_log', 'log_query_plans', 'profiling', 'planToString', 'plan hash']
 ---
 
 <Warning>
@@ -192,12 +192,12 @@ Times are in nanoseconds and sizes in bytes. A metric that was not measured is l
 
 Read a value with its path and cast it to its type: `query_plan.ExecutionTimeNs::UInt64`. Read an array of objects, such as `Nodes`, with the `[]` suffix: `query_plan.Nodes[]` has the type `Array(JSON)`, and `ARRAY JOIN query_plan.Nodes[] AS node` gives one row per step. Read a whole sub-object with the `^` prefix: `query_plan.^Collected`. See [Reading JSON paths as sub-columns](/reference/data-types/newjson#reading-json-paths-as-sub-columns) and [Handling arrays of JSON objects](/reference/data-types/newjson#handling-arrays-of-json-objects).
 
-## Rendering a plan as text {#plan-to-ascii}
+## Rendering a plan as text {#plan-to-string}
 
-The [`planToASCII`](/reference/functions/regular-functions/other-functions#planToASCII) function renders a logged plan as the text tree that `EXPLAIN ANALYZE` prints:
+The [`planToString`](/reference/functions/regular-functions/other-functions#planToString) function renders a logged plan as the text tree that `EXPLAIN ANALYZE` prints:
 
 ```sql
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query LIKE 'SELECT URL, count() AS c%'
 ORDER BY event_time_microseconds DESC
@@ -366,6 +366,8 @@ step_description: (Before GROUP BY + Change column names to column identifiers)
 
 The plan carries a `ShapeHash` at its root: a hash of the choices that planning and optimization made, such as the step types, the shape of the expressions, the keys, the tables and indexes read, and the join algorithms. It ignores constants, so queries that differ only in their literals have the same `ShapeHash`, while a different plan for the same query has a different one. It is a 16-digit hexadecimal string.
 
+There are exceptions where the hash does depend on constants. Distributed plans are not supported yet: for remote reads and parallel replicas, the hash depends on the constants the source sends to the other servers. It also depends on the searched string of a direct read from a text index ([`query_plan_direct_read_from_text_index`](/reference/settings/session-settings/query-plan#query_plan_direct_read_from_text_index)). For such queries, different hashes do not necessarily mean that the optimizer made different choices.
+
 Group queries by the plan they ran:
 
 ```sql
@@ -388,7 +390,7 @@ LIMIT 3;
    └──────────────────┴─────────┴─────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Combined with `normalized_query_hash`, which ignores the literals of the query text, it shows the queries whose plan changed, for example after a change of settings, of the data or of the table. Here, the last two queries above differ only in the `optimize_aggregation_in_order` setting:
+Combined with `normalized_query_hash`, which ignores the literals of the query text, it shows the queries whose plan changed, for example after a change of settings, of the data or of the table. Exclude the queries described above, whose hash depends on constants, or they show up here as false positives. Here, the last two queries above differ only in the `optimize_aggregation_in_order` setting:
 
 ```sql
 SELECT
