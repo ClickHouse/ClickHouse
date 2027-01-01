@@ -4384,11 +4384,13 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
     const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
     /// The estimate comes from the metadata of the file, e.g. `num_values`, which a malformed file can make negative or
     /// beyond `size_t`: such a chunk has no room, and is not converted to `size_t`.
-    auto has_room = [&](double bytes_per_row)
+    auto has_room = [&](size_t idx, double bytes_per_row)
     {
         const double bytes = bytes_per_row * static_cast<double>(chunk_rows);
+        /// Estimate with the first chunk. `ColumnsCache::setMany` checks the actual weight and shard of each chunk.
+        const ColumnsCacheKey key{columns_cache_identities[idx], row_group.row_group_idx * COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP};
         return bytes >= 0 && bytes < static_cast<double>(std::numeric_limits<size_t>::max())
-            && cache.hasRoomForEntry(static_cast<size_t>(bytes));
+            && cache.hasRoomForEntry(key, static_cast<size_t>(bytes));
     };
 
     bool any_write = false;
@@ -4409,7 +4411,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
             size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
         }
 
-        if (!size_unknown && !has_room(bytes_per_row))
+        if (!size_unknown && !has_room(idx, bytes_per_row))
         {
             write.active = false;
             any_dropped = true;
@@ -4441,7 +4443,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
                 size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
             }
 
-            if (!size_unknown && !has_room(bytes_per_row))
+            if (!size_unknown && !has_room(idx, bytes_per_row))
                 any_dropped = true;
         }
     }

@@ -873,7 +873,8 @@ bool MergeTreeReaderWide::columnsCacheKeepsStripe(size_t stripe)
         const auto & existing = cachedEntryFor(pos, first_mark);
         if (part_bytes_per_row[pos] == 0.0 || (existing && existing->coversMarks(first_mark, end_mark)))
             continue;
-        if (!columnsCacheKeepsRun(existing, first_mark, end_mark, static_cast<size_t>(part_bytes_per_row[pos] * static_cast<double>(stripe_rows))))
+        const auto stripe_bytes = static_cast<size_t>(part_bytes_per_row[pos] * static_cast<double>(stripe_rows));
+        if (!columnsCacheKeepsRun(pos, existing, first_mark, end_mark, stripe_bytes))
             return false;
     }
     return true;
@@ -1264,7 +1265,7 @@ bool MergeTreeReaderWide::writeStripeToColumnsCache(
             continue;
         /// See `finishAccumulatedGranules`. The column is still uniquely owned here.
         res_columns[pos]->shrinkToFit();
-        if (!columnsCacheKeepsRun(existing, first_mark, end_mark, res_columns[pos]->allocatedBytes()))
+        if (!columnsCacheKeepsRun(pos, existing, first_mark, end_mark, res_columns[pos]->allocatedBytes()))
             continue;
         ColumnPtr column = std::move(res_columns[pos]);
         shared_columns[pos] = column;
@@ -1354,7 +1355,7 @@ void MergeTreeReaderWide::accumulateRowsForColumnsCache(
             const auto & granularity = data_part_info_for_read->getIndexGranularity();
             const size_t run_bytes = column->empty() ? 0 : static_cast<size_t>(static_cast<double>(column->byteSize())
                 * static_cast<double>(granularity.getRowsCountInRange(accumulated_first_mark, run_end)) / static_cast<double>(column->size()));
-            if (!column->empty() && !columnsCacheKeepsRun(existing, accumulated_first_mark, run_end, run_bytes))
+            if (!column->empty() && !columnsCacheKeepsRun(pos, existing, accumulated_first_mark, run_end, run_bytes))
                 continue;
 
             use_cache_arena(run_bytes);
