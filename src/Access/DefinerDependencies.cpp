@@ -208,7 +208,10 @@ DefinerHolds::~DefinerHolds()
     for (const auto & definer : definers)
     {
         auto it = dependencies.held.find(definer);
-        if (it == dependencies.held.end() || --it->second.holders > 0)
+        if (it == dependencies.held.end())
+            continue;
+        --it->second.holders;
+        if (it->second.holders > 0)
             continue;
         const bool collect = it->second.collect && !it->second.keep;
         dependencies.held.erase(it);
