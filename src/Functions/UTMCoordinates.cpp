@@ -402,7 +402,8 @@ MGRSCoordinate mgrsDecode(std::string_view mgrs)
     std::string zone_digits;
     while (i < clean.size() && std::isdigit(static_cast<unsigned char>(clean[i])))
     {
-        zone_digits += clean[i++];
+        zone_digits += clean[i];
+        ++i;
         /// The zone designator is one or two digits; bail out before std::stoi can overflow on a long prefix.
         if (zone_digits.size() > 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid MGRS string '{}': zone designator must be one or two digits", String(mgrs));
@@ -419,7 +420,8 @@ MGRSCoordinate mgrsDecode(std::string_view mgrs)
     if (i + 3 > clean.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid MGRS string '{}': too short", String(mgrs));
 
-    const char band = clean[i++];
+    const char band = clean[i];
+    ++i;
     if (band < 'C' || band > 'X' || band == 'I' || band == 'O')
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid MGRS latitude band '{}' in string '{}'", String(1, band), String(mgrs));
 
@@ -427,8 +429,10 @@ MGRSCoordinate mgrsDecode(std::string_view mgrs)
     if (band == 'X' && (zone == 32 || zone == 34 || zone == 36))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "MGRS zone {} does not exist in the X band in string '{}'", zone, String(mgrs));
 
-    const char column_letter = clean[i++];
-    const char row_letter = clean[i++];
+    const char column_letter = clean[i];
+    ++i;
+    const char row_letter = clean[i];
+    ++i;
 
     const int set = get100kSetForZone(zone);
     Float64 easting = getEastingFromChar(column_letter, set);
