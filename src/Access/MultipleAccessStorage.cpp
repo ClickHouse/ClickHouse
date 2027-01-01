@@ -5,10 +5,8 @@
 #include <Common/quoteString.h>
 #include <base/range.h>
 #include <base/insertAtEnd.h>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <boost/range/algorithm/copy.hpp>
-#include <boost/range/algorithm/find.hpp>
+#include <ranges>
+#include <algorithm>
 
 
 namespace DB
@@ -18,6 +16,7 @@ namespace ErrorCodes
     extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int ACCESS_STORAGE_FOR_INSERTION_NOT_FOUND;
     extern const int ACCESS_ENTITY_NOT_FOUND;
+    extern const int AUTHENTICATION_FAILED;
 }
 
 using Storage = IAccessStorage;
@@ -49,7 +48,7 @@ void MultipleAccessStorage::shutdown()
 {
     /// It's better to shutdown the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | boost::adaptors::reversed)
+    for (const auto & storage : *storages | std::views::reverse)
     {
         storage->shutdown();
     }
@@ -65,7 +64,7 @@ void MultipleAccessStorage::setStorages(const std::vector<StoragePtr> & storages
 void MultipleAccessStorage::addStorage(const StoragePtr & new_storage)
 {
     std::lock_guard lock{mutex};
-    if (boost::range::find(*nested_storages, new_storage) != nested_storages->end())
+    if (std::ranges::find(*nested_storages, new_storage) != nested_storages->end())
         return;
     auto new_storages = std::make_shared<Storages>(*nested_storages);
     new_storages->push_back(new_storage);
@@ -75,7 +74,7 @@ void MultipleAccessStorage::addStorage(const StoragePtr & new_storage)
 void MultipleAccessStorage::removeStorage(const StoragePtr & storage_to_remove)
 {
     std::lock_guard lock{mutex};
-    auto it = boost::range::find(*nested_storages, storage_to_remove);
+    auto it = std::ranges::find(*nested_storages, storage_to_remove);
     if (it == nested_storages->end())
         return;
     size_t index = it - nested_storages->begin();
@@ -89,7 +88,7 @@ void MultipleAccessStorage::removeAllStorages()
 {
     /// It's better to remove the storages in the reverse order because they could depend on each other somehow.
     const auto storages = getStoragesPtr();
-    for (const auto & storage : *storages | boost::adaptors::reversed)
+    for (const auto & storage : *storages | std::views::reverse)
     {
         removeStorage(storage);
     }
@@ -105,7 +104,7 @@ std::vector<ConstStoragePtr> MultipleAccessStorage::getStorages() const
     auto storages = getStoragesInternal();
     std::vector<ConstStoragePtr> res;
     res.reserve(storages->size());
-    boost::range::copy(*storages, std::back_inserter(res));
+    std::ranges::copy(*storages, std::back_inserter(res));
     return res;
 }
 
@@ -312,7 +311,7 @@ void MultipleAccessStorage::moveAccessEntities(const std::vector<UUID> & ids, co
             rollback_errors += getCurrentExceptionMessage(false);
         };
 
-        for (size_t i : inserted | boost::adaptors::reversed)
+        for (size_t i : inserted | std::views::reverse)
         {
             try
             {
@@ -486,9 +485,10 @@ bool MultipleAccessStorage::updateImpl(const UUID & id, const UpdateFunc & updat
             return false;
     }
 
-    /// If the updating involves renaming check that the renamed entity will be accessible by name.
+    /// If the updating involves renaming check that the new name is not used in another storage:
+    /// the same name must not refer to entities in different storages.
     auto storages = getStoragesInternal();
-    if ((storages->size() > 1) && (storages->front() != storage_for_updating))
+    if (storages->size() > 1)
     {
         if (auto old_entity = storage_for_updating->tryRead(id))
         {
@@ -498,7 +498,7 @@ bool MultipleAccessStorage::updateImpl(const UUID & id, const UpdateFunc & updat
                 for (const auto & storage : *storages)
                 {
                     if (storage == storage_for_updating)
-                        break;
+                        continue;
                     if (storage->find(new_entity->getType(), new_entity->getName()))
                     {
                         throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "{}: cannot rename to {} because {} already exists in {}",
@@ -521,15 +521,62 @@ MultipleAccessStorage::authenticateImpl(const Credentials & credentials, const P
                                         bool allow_no_password, bool allow_plaintext_password) const
 {
     auto storages = getStoragesInternal();
-    for (size_t i = 0; i != storages->size(); ++i)
+
+    /// Users from different user directories are distinct entities, but some code identifies users by name,
+    /// so the same name must not refer to more than one user.
+    auto throw_name_collision = [&](const String & user_name, const StoragePtr & storage, const StoragePtr & other_storage) -> void
     {
-        const auto & storage = (*storages)[i];
-        bool is_last_storage = (i == storages->size() - 1);
+        throw Exception(ErrorCodes::AUTHENTICATION_FAILED,
+            "User {} exists in {}, but a user with the same name also exists in {}",
+            backQuote(user_name), storage->getStorageName(), other_storage->getStorageName());
+    };
+
+    /// If a user with this name already exists, only its storage may authenticate it. Otherwise an external directory
+    /// (e.g. LDAP) could introduce a second user with the same name on login, in particular with `AlwaysAllowCredentials`,
+    /// which LDAP accepts without contacting the LDAP server.
+    ///
+    /// The same name with the same ID in several storages is one identity, not a collision: external directories
+    /// which derive both the name and the ID of a user from the verified identity (e.g. several token-based directories,
+    /// one per signing key or identity provider) each keep their own copy of the same user, and any of them may authenticate it.
+    std::vector<StoragePtr> existing_user_storages;
+    if (storages->size() > 1 && credentials.isReady())
+    {
+        std::optional<UUID> existing_user_id;
+        for (const auto & storage : *storages)
+        {
+            auto user_id = storage->find(AccessEntityType::USER, credentials.getUserName());
+            if (!user_id)
+                continue;
+            if (existing_user_id && *existing_user_id != *user_id)
+                throw_name_collision(credentials.getUserName(), existing_user_storages.front(), storage);
+            existing_user_id = user_id;
+            existing_user_storages.push_back(storage);
+        }
+    }
+
+    /// The storages which may authenticate these credentials.
+    std::vector<StoragePtr> candidate_storages = existing_user_storages.empty() ? *storages : existing_user_storages;
+
+    for (size_t i = 0; i != candidate_storages.size(); ++i)
+    {
+        const auto & storage = candidate_storages[i];
+        bool is_last_storage = (i == candidate_storages.size() - 1);
         auto auth_result = storage->authenticate(credentials, address, external_authenticators, client_info,
                                         (throw_if_user_not_exists && is_last_storage),
                                         allow_no_password, allow_plaintext_password);
         if (auth_result)
         {
+            /// Check again: a user with the same name could have appeared in another storage concurrently,
+            /// or the storage could have just introduced the user.
+            for (const auto & other_storage : *storages)
+            {
+                if (other_storage == storage)
+                    continue;
+                auto other_user_id = other_storage->find(AccessEntityType::USER, auth_result->user_name);
+                if (other_user_id && *other_user_id != auth_result->user_id)
+                    throw_name_collision(auth_result->user_name, storage, other_storage);
+            }
+
             std::lock_guard lock{mutex};
             ids_cache.set(auth_result->user_id, storage);
             return auth_result;

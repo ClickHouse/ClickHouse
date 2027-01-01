@@ -31,7 +31,7 @@ O ClickHouse Cloud oferece diferentes canais de lançamento para atender às dif
 
 Janelas de upgrade programadas estão disponíveis em todos os canais de lançamento para serviços no tier Enterprise. Esse recurso permite configurar uma janela de horário em um determinado dia da semana para upgrades.
 
-## Cronograma de lançamento {#release-schedule}
+## Cronograma de lançamentos {#release-schedule}
 
 <Warning>
   **Entendendo as datas de lançamento**
@@ -49,11 +49,25 @@ Janelas de upgrade programadas estão disponíveis em todos os canais de lançam
 <ReleaseSchedule
   releases={[
   {
+  changelog_link: 'https://clickhouse.com/docs/changelogs/26.10',
+  version: '26.10',
+  fast_start_date: '2026-12-16',
+  fast_end_date: 'A definir',
+  regular_start_date: 'A definir',
+  regular_end_date: 'A definir',
+  slow_start_date: 'A definir',
+  slow_end_date: 'A definir',
+  eol_date: 'A definir',
+  fast_progress: 'green',
+  regular_progress: 'green',
+  slow_progress: 'green',
+  },
+  {
   changelog_link: 'https://clickhouse.com/docs/changelogs/26.8',
   version: '26.8',
   fast_start_date: '2026-10-19',
   fast_end_date: '2026-10-23',
-  regular_start_date: '2026-11-16',
+  regular_start_date: '2026-12-08',
   regular_end_date: 'A definir',
   slow_start_date: 'A definir',
   slow_end_date: 'A definir',
@@ -70,7 +84,7 @@ Janelas de upgrade programadas estão disponíveis em todos os canais de lançam
   regular_start_date: '2026-09-28',
   regular_end_date: '2026-10-23',
   slow_start_date: '2026-11-10',
-  slow_end_date: 'A definir',
+  slow_end_date: '2026-11-11',
   eol_date: 'A definir',
   fast_progress: 'green',
   regular_progress: 'green',
@@ -85,7 +99,7 @@ Janelas de upgrade programadas estão disponíveis em todos os canais de lançam
   regular_end_date: 'Completed',
   slow_start_date: 'Completed',
   slow_end_date: 'Completed',
-  eol_date: '2026-11-27 (estimada)',
+  eol_date: '2026-12-04 (estimada)',
   fast_progress: 'green',
   regular_progress: 'green',
   slow_progress: 'green',
@@ -126,7 +140,8 @@ A tabela abaixo lista as datas de end-of-life (EOL) das versões principais do C
 
 | Versão | Lançamento | Data de EOL           | Status      |
 | ------ | ---------- | --------------------- | ----------- |
-| 26.4   | 2026-10-09 | 2026-11-27 (estimada) | Com suporte |
+| 26.6   | 2026-11-13 | A definir             | Com suporte |
+| 26.4   | 2026-10-09 | 2026-12-04 (estimada) | Com suporte |
 | 26.2   | 2026-08-07 | 2026-10-04            | End-of-life |
 
 As versões anteriores já estão em end-of-life. As datas de EOL marcadas como estimadas estão sujeitas a alterações.

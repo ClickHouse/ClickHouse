@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for Json Functions'
 sidebarTitle: 'JSON'
-slug: /sql-reference/functions/json-functions
 title: 'JSON Functions'
 doc_type: 'reference'
 ---
@@ -215,6 +214,9 @@ Introduced in: v23.2.0
 
 Returns the number of elements in the outermost JSON array.
 The function returns `NULL` if input JSON string is invalid.
+
+Since version 26.12, the argument can also be a `JSON` value.
+A `JSON` value is always an object, so the function returns `NULL` for it without reading the column.
     
 
 **Syntax**
@@ -227,11 +229,11 @@ JSONArrayLength(json)
 
 **Arguments**
 
-- `json` — String with valid JSON. [`String`](/reference/data-types/string)
+- `json` — String with valid JSON, or a `JSON` value. [`String`](/reference/data-types/string) or [`JSON`](/reference/data-types/newjson)
 
 **Returned value**
 
-Returns the number of array elements if `json` is a valid JSON array string, otherwise returns `NULL`. [`Nullable(UInt64)`](/reference/data-types/nullable)
+Returns the number of array elements if `json` is a valid JSON array string, otherwise returns `NULL`. Returns `NULL` for a `JSON` value. [`Nullable(UInt64)`](/reference/data-types/nullable)
 
 **Examples**
 
@@ -247,6 +249,19 @@ SELECT
 ┌─JSONArrayLength('')─┬─JSONArrayLength('[1,2,3]')─┐
 │                ᴺᵁᴸᴸ │                          3 │
 └─────────────────────┴────────────────────────────┘
+```
+
+**`JSON` value**
+
+```sql title=Query
+WITH '{"a":[1,2,3]}'::JSON AS j
+SELECT JSONArrayLength(j);
+```
+
+```response title=Response
+┌─JSONArrayLength(j)─┐
+│               ᴺᵁᴸᴸ │
+└────────────────────┘
 ```
 
 ## JSONDynamicPaths {#JSONDynamicPaths}
@@ -1303,6 +1318,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 ```
 
+**Using integers to access both JSON arrays and JSON objects**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
+```
+
 ## JSONKey {#JSONKey}
 
 Introduced in: v20.1.0
@@ -1869,26 +1904,6 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
-**Using integers to access both JSON arrays and JSON objects**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## prettyPrintJSON {#prettyPrintJSON}
 
 Introduced in: v26.4.0
@@ -1916,21 +1931,26 @@ A pretty-printed JSON string. [`String`](/reference/data-types/string)
 **Simple object**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **Custom indent**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

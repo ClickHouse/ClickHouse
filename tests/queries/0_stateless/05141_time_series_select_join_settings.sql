@@ -16,9 +16,9 @@ DROP TABLE IF EXISTS ts_join_settings;
 CREATE TABLE ts_join_settings ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
 TAGS INNER ENGINE = Memory;
 INSERT INTO ts_join_settings (metric_name, tags, samples, metric_family, type)
-VALUES ('m', {'n': 'a'}, [('2024-01-01 00:00:00', 1)], 'm', 'gauge');
+VALUES ('m', {'n': 'a'}, [('2024-01-01 00:00:01', 1)], 'm', 'gauge');
 INSERT INTO ts_join_settings (metric_name, tags, samples)
-VALUES ('m', {'n': 'a'}, [('2024-01-01 00:00:01', 2)]);
+VALUES ('m', {'n': 'a'}, [('2024-01-01 00:00:02', 2)]);
 
 -- Both internal joins must use the requested algorithm.
 SELECT countIf(explain LIKE '%Algorithm: GraceHashJoin%') = 2

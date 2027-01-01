@@ -9,7 +9,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinOperator.h>
 #include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Common/typeid_cast.h>
@@ -58,9 +58,11 @@ public:
 
     [[nodiscard]] bool hasEquiKeys() const { return !equi_keys.empty(); }
     [[nodiscard]] bool hasMultipleEquiKeys() const { return equi_keys.size() >= 2; }
+    /// A set-operation join removes duplicates only among the rows it sees, so its left side must not be split.
     [[nodiscard]] bool isBroadcastSafe() const
     {
-        return JoinCommon::canSplitLeftInput(join_step.getJoinOperator().kind, join_step.getJoinOperator().strictness);
+        return JoinCommon::canSplitLeftInput(join_step.getJoinOperator().kind, join_step.getJoinOperator().strictness)
+            && join_step.getJoinOperator().set_operation == JoinSetOperation::None;
     }
 
 private:
@@ -106,11 +108,11 @@ bool HashJoinImplementation::checkPattern(GroupExpressionPtr expression, const E
 
 /// Whether `join_algorithm` allows an algorithm from the hash family, so the local join can
 /// actually run as the hash join the strategies of this rule cost.
-static bool allowsHashFamilyAlgorithm(const std::vector<JoinAlgorithm> & join_algorithms) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `JoinSettings::join_algorithms` and `TableJoin::isEnabledAlgorithm` both use std::vector
+static bool allowsHashFamilyAlgorithm(const std::vector<JoinAlgorithm> & join_algorithms) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `JoinSettings::join_algorithms` and `isJoinAlgorithmEnabled` both use std::vector
 {
-    return TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::HASH)
-        || TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::GRACE_HASH)
-        || TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::AUTO);
+    return isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
+        || isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::GRACE_HASH)
+        || isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::AUTO);
 }
 
 /// A side is preserved when the join never emits rows with that side null/default-extended:
@@ -300,6 +302,11 @@ void HashJoinImplementation::StrategyEnumerator::addBroadcastJoins(size_t node_c
         if (!found)
             return;
     }
+
+    /// The join does not move the left rows, so it also keeps a partitioning whose keys are cast before hashing
+    /// (`Nullable(Int32)` joined with `Int32`).
+    keyed_left_dist.hash_type_names = required_properties.distribution.hash_type_names;
+    keyed_output_dist.hash_type_names = required_properties.distribution.hash_type_names;
 
     addAlternative(strategySingleton<BroadcastJoinStrategy>(), keyed_left_dist, right_dist, keyed_output_dist);
 }

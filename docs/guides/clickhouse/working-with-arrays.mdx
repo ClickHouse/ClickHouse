@@ -3,11 +3,8 @@ title: 'Working with arrays in ClickHouse'
 description: 'Starter guide on how to use arrays in ClickHouse'
 keywords: ['Arrays']
 sidebarTitle: 'Working with arrays in ClickHouse'
-slug: /guides/working-with-arrays
 doc_type: 'guide'
 ---
-
-import { RunnableCode } from "/snippets/components/RunnableCode/RunnableCode.jsx";
 
 > In this guide, you'll learn how to use arrays in ClickHouse along with some of the most commonly used [array functions](/reference/functions/regular-functions/array-functions).
 
@@ -252,13 +249,13 @@ So far, the examples have been pretty simple.
 The utility of arrays really shows itself when used on a real-world dataset.
 
 We will be using the [ontime dataset](/get-started/sample-datasets/ontime), which contains flight data from the Bureau of Transportation Statistics.
-You can find this dataset on the [SQL playground](https://sql.clickhouse.com/?query_id=M4FSVBVMSHY98NKCQP8N4K).
+You can query `datasets.ontime` on [ClickHouse Play](https://play.clickhouse.com/play?user=play&database=datasets).
 
 We've selected this dataset as arrays are often well suited to working with time-series data and can assist in simplifying
 otherwise complex queries.
 
 <Tip>
-Click the "play" button below to run the queries directly in the docs and see the result live.
+Click **Run** to see the result below each query.
 </Tip>
 
 ### groupArray {#grouparray}
@@ -266,12 +263,7 @@ Click the "play" button below to run the queries directly in the docs and see th
 There are many columns in this dataset, but we will focus on a subset of the columns.
 Run the query below to see what our data looks like:
 
-<RunnableCode>
 ```sql
--- SELECT
--- *
--- FROM ontime.ontime LIMIT 100
-
 SELECT
     FlightDate,
     Origin,
@@ -282,9 +274,9 @@ SELECT
     DepDelayMinutes,
     ArrTime,
     ArrDelayMinutes
-FROM ontime.ontime LIMIT 5
+FROM datasets.ontime LIMIT 5
 ```
-</RunnableCode>
+
 Let's take a look at the top 10 busiest airports in the US on a particular day chosen at random, say '2024-01-01'.
 We're interested in understanding how many flights depart from each airport.
 Our data contains one row per flight, but it would be convenient if we could group the data by the origin airport and roll the destinations into an array.
@@ -293,23 +285,21 @@ To achieve this we can use the [`groupArray`](/reference/functions/aggregate-fun
 
 Run the query below to see how it works:
 
-<RunnableCode>
 ```sql
 SELECT
     FlightDate,
     Origin,
     groupArray(toStringCutToZero(Dest)) AS Destinations
-FROM ontime.ontime
+FROM datasets.ontime
 WHERE Origin IN ('ATL', 'ORD', 'DFW', 'DEN', 'LAX', 'JFK', 'LAS', 'CLT', 'SFO', 'SEA') AND FlightDate='2024-01-01'
 GROUP BY FlightDate, Origin
 ORDER BY length(Destinations)
 ```
-</RunnableCode>
+
 The [`toStringCutToZero`](/reference/functions/regular-functions/type-conversion-functions#toStringCutToZero) in the query above is used to remove null characters which appear after some of the airport's 3 letter designation.
 
 With the data in this format, we can easily find the order of the busiest airports by finding the length of the rolled up "Destinations" arrays:
 
-<RunnableCode>
 ```sql highlight={7}
 WITH
     '2024-01-01' AS date,
@@ -318,7 +308,7 @@ WITH
     FlightDate,
     Origin,
     groupArray(toStringCutToZero(Dest)) AS Destinations
-    FROM ontime.ontime
+    FROM datasets.ontime
     WHERE Origin IN ('ATL', 'ORD', 'DFW', 'DEN', 'LAX', 'JFK', 'LAS', 'CLT', 'SFO', 'SEA')
     AND FlightDate = date
     GROUP BY FlightDate, Origin
@@ -330,7 +320,7 @@ SELECT
 FROM busy_airports
 ORDER BY outward_flights DESC
 ```
-</RunnableCode>
+
 ### arrayMap and arrayZip {#arraymap}
 
 We saw in the previous query that Denver International Airport was the airport with the most outward flights for our particular chosen day.
@@ -342,7 +332,6 @@ The [`arrayMap`](/reference/functions/regular-functions/array-functions#arrayMap
 Run the query below which uses the `arrayMap` function to see which flights were delayed or on-time.
 For pairs of origin/destinations, it shows the tail number and status for every flight:
 
-<RunnableCode>
 ```sql
 WITH arrayMap(
               d -> if(d >= 30, 'DELAYED', if(d >= 15, 'WARNING', 'ON-TIME')),
@@ -353,14 +342,14 @@ SELECT
     Origin,
     toStringCutToZero(Dest) AS Destination,
     arrayZip(groupArray(Tail_Number), statuses) as tailNumberStatuses
-FROM ontime.ontime
+FROM datasets.ontime
 WHERE Origin = 'DEN'
   AND FlightDate = '2024-01-01'
   AND DepTime IS NOT NULL
   AND DepDelayMinutes IS NOT NULL
 GROUP BY ALL
 ```
-</RunnableCode>
+
 In the above query, the `arrayMap` function takes a single-element array `[DepDelayMinutes]` and applies the lambda function `d -> if(d >= 30, 'DELAYED', if(d >= 15, 'WARNING', 'ON-TIME'` to categorize it.
 Then the first element of the resulting array is extracted with `[DepDelayMinutes][1]`.
 The [`arrayZip`](/reference/functions/regular-functions/array-functions#arrayZip) function combines the `Tail_Number` array and the `statuses` array into a single array.
@@ -369,19 +358,18 @@ The [`arrayZip`](/reference/functions/regular-functions/array-functions#arrayZip
 
 Next we'll look only at the number of flights that were delayed by 30 minutes or more, for airports `DEN`, `ATL` and `DFW`:
 
-<RunnableCode>
 ```sql highlight={4}
 SELECT
     Origin,
     OriginCityName,
     length(arrayFilter(d -> d >= 30, groupArray(ArrDelayMinutes))) AS num_delays_30_min_or_more
-FROM ontime.ontime
+FROM datasets.ontime
 WHERE Origin IN ('DEN', 'ATL', 'DFW')
     AND FlightDate = '2024-01-01'
 GROUP BY Origin, OriginCityName
 ORDER BY num_delays_30_min_or_more DESC
 ```
-</RunnableCode>
+
 In the query above we pass a lambda function as the first argument to the [`arrayFilter`](/reference/functions/regular-functions/array-functions#arrayFilter) function.
 This lambda function itself takes the delay in minutes (d) and returns `1` if the condition is met, else `0`.
 
@@ -397,13 +385,12 @@ Next, we'll figure out which pairs of major US airports serve the most common de
 
 Run the query below to see these two array functions in action:
 
-<RunnableCode>
 ```sql highlight={4,12}
 WITH airport_routes AS (
     SELECT 
         Origin,
         arraySort(groupArray(DISTINCT toStringCutToZero(Dest))) AS destinations
-    FROM ontime.ontime
+    FROM datasets.ontime
     WHERE FlightDate = '2024-01-01'
     GROUP BY Origin
 )
@@ -419,7 +406,7 @@ WHERE a1.Origin < a2.Origin
 ORDER BY common_destinations DESC
 LIMIT 10
 ```
-</RunnableCode>
+
 The query works in two main stages.
 First, it creates a temporary dataset called `airport_routes` using a Common Table Expression (CTE) that looks at all flights on January 1, 2024, and for each origin airport, builds a sorted list of every unique destination which that airport serves.
 In the `airport_routes` result set, for example, DEN might have an array containing all the cities it flies to, like `['ATL', 'BOS', 'LAX', 'MIA', ...]` and so on.
@@ -439,7 +426,6 @@ This reveals which major hubs have the most overlapping route networks, which co
 While we're looking at delays, let's use yet another higher-order array function, `arrayReduce`, to find the average and maximum delay
 for each route from Denver International Airport:
 
-<RunnableCode>
 ```sql highlight={5-6}
 SELECT
     Origin,
@@ -447,14 +433,14 @@ SELECT
     groupArray(DepDelayMinutes) AS delays,
     round(arrayReduce('avg', groupArray(DepDelayMinutes)), 2) AS avg_delay,
     round(arrayReduce('max', groupArray(DepDelayMinutes)), 2) AS worst_delay
-FROM ontime.ontime
+FROM datasets.ontime
 WHERE Origin = 'DEN'
     AND FlightDate = '2024-01-01'
     AND DepDelayMinutes IS NOT NULL
 GROUP BY Origin, Destination
 ORDER BY avg_delay DESC
 ```
-</RunnableCode>
+
 In the example above, we used `arrayReduce` to find the average and maximum delays for various outward flights from `DEN`.
 `arrayReduce` applies an aggregate function, specified in the first parameter to the function, to the elements of the provided array, specified in the second parameter of the function.
 
@@ -471,29 +457,27 @@ Unlike most array functions that return arrays or scalar values, `arrayJoin` fun
 Consider the query below which returns an array of values from 0 to 100 in steps of 10.
 We could consider the array to be different delay times: 0 minutes, 10 minutes, 20 minutes, and so on.
 
-<RunnableCode>
 ```sql
 WITH range(0, 100, 10) AS delay
 SELECT delay
 ```
-</RunnableCode>
-We can write a query using `arrayJoin` to work out how many delays there were of up to that number of minutes between two airports.
+
+We can write a query using `arrayJoin` to work out how many delays lasted at least that many minutes between two airports.
 The query below creates a histogram showing the distribution of flight delays from Denver (DEN) to Miami (MIA) on January 1, 2024, using cumulative delay buckets:
 
-<RunnableCode>
 ```sql
 WITH range(0, 100, 10) AS delay,
     toStringCutToZero(Dest) AS Destination
 
 SELECT
-    'Up to ' || arrayJoin(delay) || ' minutes' AS delayTime,
+    'At least ' || arrayJoin(delay) || ' minutes' AS delayTime,
     countIf(DepDelayMinutes >= arrayJoin(delay)) AS flightsDelayed
-FROM ontime.ontime
+FROM datasets.ontime
 WHERE Origin = 'DEN' AND Destination = 'MIA' AND FlightDate = '2024-01-01'
 GROUP BY delayTime
 ORDER BY flightsDelayed DESC
 ```
-</RunnableCode>
+
 In the query above we return an array of delays using a CTE clause (`WITH` clause).
 `Destination` converts the destination code to a string.
 
@@ -506,21 +490,20 @@ using `countIf(DepDelayMinutes >= del)`.
 `arrayJoin` also has a SQL command equivalent `ARRAY JOIN`.
 The query above is reproduced below with the SQL command equivalent for comparison:
 
-<RunnableCode>
 ```sql
 WITH range(0, 100, 10) AS delay, 
      toStringCutToZero(Dest) AS Destination
 
 SELECT    
-    'Up to ' || del || ' minutes' AS delayTime,
+    'At least ' || del || ' minutes' AS delayTime,
     countIf(DepDelayMinutes >= del) flightsDelayed
-FROM ontime.ontime
+FROM datasets.ontime
 ARRAY JOIN delay AS del
 WHERE Origin = 'DEN' AND Destination = 'MIA' AND FlightDate = '2024-01-01'
 GROUP BY ALL
 ORDER BY flightsDelayed DESC
 ```
-</RunnableCode>
+
 ## Next steps {#next-steps}
 
 Congratulations! You've learned how to work with arrays in ClickHouse, from basic array creation and indexing to powerful functions like `groupArray`, `arrayFilter`, `arrayMap`, `arrayReduce`, and `arrayJoin`.

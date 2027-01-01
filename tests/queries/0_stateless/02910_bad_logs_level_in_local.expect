@@ -17,7 +17,7 @@ set CLICKHOUSE_LOCAL [exec bash -c "source $CURDIR/../shell_config.sh && echo \$
 
 log_user 0
 set timeout 30
-match_max 100000
+match_max -d 100000
 
 expect_after {
     # Do not ignore eof from expect

@@ -26,33 +26,33 @@ ColumnsDescription StorageSystemClusters::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"cluster", std::make_shared<DataTypeString>(), "The cluster name."},
-        {"shard_num", std::make_shared<DataTypeUInt32>(), "The shard number in the cluster, starting from 1."},
-        {"shard_name", std::make_shared<DataTypeString>(), "The name of the shard in the cluster."},
-        {"shard_weight", std::make_shared<DataTypeUInt32>(), "The relative weight of the shard when writing data."},
-        {"internal_replication", std::make_shared<DataTypeUInt8>(), "Flag that indicates whether this host is a part on ensemble which can replicate the data on its own."},
-        {"replica_num", std::make_shared<DataTypeUInt32>(), "The replica number in the shard, starting from 1."},
-        {"host_name", std::make_shared<DataTypeString>(), "The host name, as specified in the config."},
-        {"host_address", std::make_shared<DataTypeString>(), "The host IP address obtained from DNS."},
-        {"port", std::make_shared<DataTypeUInt16>(), "The port to use for connecting to the server."},
-        {"is_local", std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the host is local."},
-        {"user", std::make_shared<DataTypeString>(), "The name of the user for connecting to the server."},
-        {"default_database", std::make_shared<DataTypeString>(), "The default database name."},
-        {"errors_count", std::make_shared<DataTypeUInt32>(), "The number of times this host failed to reach replica."},
-        {"slowdowns_count", std::make_shared<DataTypeUInt32>(), "The number of slowdowns that led to changing replica when establishing a connection with hedged requests."},
-        {"estimated_recovery_time", std::make_shared<DataTypeUInt32>(), "Seconds remaining until the replica error count is zeroed and it is considered to be back to normal."},
-        {"database_shard_name", std::make_shared<DataTypeString>(), "The name of the `Replicated` database shard (for clusters that belong to a `Replicated` database)."},
-        {"database_replica_name", std::make_shared<DataTypeString>(), "The name of the `Replicated` database replica (for clusters that belong to a `Replicated` database)."},
-        {"replica_group", std::make_shared<DataTypeString>(), "The replica group of the node (for clusters that belong to a `Replicated` database), published by the database replica from the `replica_group_name` server configuration."},
-        {"is_shared_catalog_cluster", std::make_shared<DataTypeUInt8>(), "Bool indicating if the cluster belongs to shared catalog."},
-        {"is_active", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()), "The status of the Replicated database replica (for clusters that belong to a Replicated database): 1 means 'replica is online', 0 means 'replica is offline', NULL means 'unknown'."},
-           {"unsynced_after_recovery", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()), "Indicates if a Replicated database replica has replication lag more than max_replication_lag_to_enqueue after creating or recovering the replica."},
-        {"replication_lag", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt32>()), "The replication lag of the `Replicated` database replica (for clusters that belong to a Replicated database)."},
-        {"recovery_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The recovery time of the `Replicated` database replica (for clusters that belong to a Replicated database), in milliseconds."},
+        {"cluster", make_intrusive<DataTypeString>(), "The cluster name."},
+        {"shard_num", make_intrusive<DataTypeUInt32>(), "The shard number in the cluster, starting from 1."},
+        {"shard_name", make_intrusive<DataTypeString>(), "The name of the shard in the cluster."},
+        {"shard_weight", make_intrusive<DataTypeUInt32>(), "The relative weight of the shard when writing data."},
+        {"internal_replication", make_intrusive<DataTypeUInt8>(), "Flag that indicates whether this host is a part on ensemble which can replicate the data on its own."},
+        {"replica_num", make_intrusive<DataTypeUInt32>(), "The replica number in the shard, starting from 1."},
+        {"host_name", make_intrusive<DataTypeString>(), "The host name, as specified in the config."},
+        {"host_address", make_intrusive<DataTypeString>(), "The host IP address obtained from DNS."},
+        {"port", make_intrusive<DataTypeUInt16>(), "The port to use for connecting to the server."},
+        {"is_local", make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the host is local."},
+        {"user", make_intrusive<DataTypeString>(), "The name of the user for connecting to the server."},
+        {"default_database", make_intrusive<DataTypeString>(), "The default database name."},
+        {"errors_count", make_intrusive<DataTypeUInt32>(), "The number of times this host failed to reach replica."},
+        {"slowdowns_count", make_intrusive<DataTypeUInt32>(), "The number of slowdowns that led to changing replica when establishing a connection with hedged requests."},
+        {"estimated_recovery_time", make_intrusive<DataTypeUInt32>(), "Seconds remaining until the replica error count is zeroed and it is considered to be back to normal."},
+        {"database_shard_name", make_intrusive<DataTypeString>(), "The name of the `Replicated` database shard (for clusters that belong to a `Replicated` database)."},
+        {"database_replica_name", make_intrusive<DataTypeString>(), "The name of the `Replicated` database replica (for clusters that belong to a `Replicated` database)."},
+        {"replica_group", make_intrusive<DataTypeString>(), "The replica group of the node (for clusters that belong to a `Replicated` database), published by the database replica from the `replica_group_name` server configuration."},
+        {"is_shared_catalog_cluster", make_intrusive<DataTypeUInt8>(), "Bool indicating if the cluster belongs to shared catalog."},
+        {"is_active", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()), "The status of the Replicated database replica (for clusters that belong to a Replicated database): 1 means 'replica is online', 0 means 'replica is offline', NULL means 'unknown'."},
+           {"unsynced_after_recovery", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()), "Indicates if a Replicated database replica has replication lag more than max_replication_lag_to_enqueue after creating or recovering the replica."},
+        {"replication_lag", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt32>()), "The replication lag of the `Replicated` database replica (for clusters that belong to a Replicated database)."},
+        {"recovery_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The recovery time of the `Replicated` database replica (for clusters that belong to a Replicated database), in milliseconds."},
     };
 
     description.setAliases({
-        {"name", std::make_shared<DataTypeString>(), "cluster"},
+        {"name", make_intrusive<DataTypeString>(), "cluster"},
     });
 
     return description;
@@ -79,7 +79,7 @@ NameSet selectClusterNames(const Strings & names, const ActionsDAG::Node * predi
     for (const auto & name : names)
         name_column->insert(name);
 
-    Block block{ColumnWithTypeAndName(std::move(name_column), std::make_shared<DataTypeString>(), "cluster")};
+    Block block{ColumnWithTypeAndName(std::move(name_column), make_intrusive<DataTypeString>(), "cluster")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
 
     NameSet selected;
@@ -113,96 +113,198 @@ void writeCluster(
             size_t res_index = 0;
             const auto & address = shard_addresses[replica_index];
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(cluster_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.shard_num);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.weight);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.has_internal_replication);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(replica_index + 1);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.host_name);
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(cluster_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.shard_num);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.weight);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.has_internal_replication);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(replica_index + 1);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.host_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 auto resolved = address.getResolvedAddress();
-                res_columns[res_index++]->insert(resolved ? resolved->host().toString() : String());
+                res_columns[res_index]->insert(resolved ? resolved->host().toString() : String());
+                ++res_index;
             }
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.port);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.is_local);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.user);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.default_database);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(pool_status[replica_index].error_count);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(pool_status[replica_index].slowdown_count);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(pool_status[replica_index].estimated_recovery_time.count());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.database_shard_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.database_replica_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.replica_group);
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.port);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.is_local);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.user);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.default_database);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(pool_status[replica_index].error_count);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(pool_status[replica_index].slowdown_count);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(pool_status[replica_index].estimated_recovery_time.count());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.database_shard_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.database_replica_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.replica_group);
+                ++res_index;
+            }
+            ++src_index;
 
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
             {
-                res_columns[res_index++]->insert(replicas_info.replicas_belong_to_shared_catalog);
+                res_columns[res_index]->insert(replicas_info.replicas_belong_to_shared_catalog);
+                ++res_index;
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
-                    res_columns[res_index++]->insert(replica_info.is_active);
+                    res_columns[res_index]->insert(replica_info.is_active);
+                    ++res_index;
                 }
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
-                    res_columns[res_index++]->insert(replica_info.unsynced_after_recovery);
+                    res_columns[res_index]->insert(replica_info.unsynced_after_recovery);
+                    ++res_index;
                 }
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
                     if (replica_info.replication_lag != std::nullopt)
-                        res_columns[res_index++]->insert(*replica_info.replication_lag);
+                    {
+                        res_columns[res_index]->insert(*replica_info.replication_lag);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
                     if (replica_info.recovery_time != 0)
-                        res_columns[res_index++]->insert(replica_info.recovery_time);
+                    {
+                        res_columns[res_index]->insert(replica_info.recovery_time);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
             }
+            ++src_index;
 
             ++replica_idx;
         }
@@ -215,7 +317,7 @@ Block StorageSystemClusters::getFilterSampleBlock() const
 {
     /// Must list every column of the block passed to `filterBlockWithPredicate` in `selectClusterNames`.
     return {
-        { {}, std::make_shared<DataTypeString>(), "cluster" },
+        { {}, make_intrusive<DataTypeString>(), "cluster" },
     };
 }
 
@@ -291,7 +393,9 @@ void StorageSystemClusters::fillData(MutableColumns & res_columns, ContextPtr co
     {
         const bool has_replicas_info = with_replicas_info && entry.replicated;
         writeCluster(res_columns, columns_mask, entry.name, *entry.cluster,
-            has_replicas_info ? replicas_info[next_replicas_info++] : no_replicas_info);
+            has_replicas_info ? replicas_info[next_replicas_info] : no_replicas_info);
+        if (has_replicas_info)
+            ++next_replicas_info;
     }
 
 #if CLICKHOUSE_CLOUD

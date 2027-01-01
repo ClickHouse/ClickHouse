@@ -7,7 +7,6 @@
 #include <Interpreters/ArrayJoin.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/WindowDescription.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/SelectQueryInfo.h>
@@ -22,14 +21,9 @@ struct ExpressionActionsChain;
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
-struct ASTTableJoin;
-class IJoin;
-using JoinPtr = std::shared_ptr<IJoin>;
-
 class ASTFunction;
 class ASTExpressionList;
 class ASTSelectQuery;
-struct ASTTablesInSelectQueryElement;
 
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -39,8 +33,6 @@ using ArrayJoinActionPtr = std::shared_ptr<ArrayJoinAction>;
 
 class Set;
 using SetPtr = std::shared_ptr<Set>;
-
-class QueryPlan;
 
 struct TemporaryTableHolder;
 using TemporaryTableHolderPtr = std::shared_ptr<TemporaryTableHolder>;
@@ -62,32 +54,21 @@ struct ExpressionAnalyzerData
 
     PreparedSetsPtr prepared_sets;
 
-    std::unique_ptr<QueryPlan> joined_plan;
-
     /// Columns after ARRAY JOIN. If there is no ARRAY JOIN, it's source_columns.
     NamesAndTypesList columns_after_array_join;
-    /// Columns after Columns after ARRAY JOIN and JOIN. If there is no JOIN, it's columns_after_array_join.
-    NamesAndTypesList columns_after_join;
-    /// Columns after ARRAY JOIN, JOIN, and/or aggregation.
+    /// Columns after ARRAY JOIN and/or aggregation.
     NamesAndTypesList aggregated_columns;
-    /// Columns after window functions.
-    NamesAndTypesList columns_after_window;
     /// Keys of ORDER BY
     NameSet order_by_keys;
 
     bool has_aggregation = false;
     NamesAndTypesList aggregation_keys;
-    NamesAndTypesLists aggregation_keys_list;
     ColumnNumbersList aggregation_keys_indexes_list;
-    bool has_const_aggregation_keys = false;
     AggregateDescriptions aggregate_descriptions;
-
-    WindowDescriptions window_descriptions;
-    NamesAndTypesList window_columns;
 
     bool has_global_subqueries = false;
 
-    /// All new temporary tables obtained by performing the GLOBAL IN/JOIN subqueries.
+    /// All new temporary tables obtained by performing the GLOBAL IN subqueries.
     TemporaryTablesMapping external_tables;
 
     GroupByKind group_by_kind = GroupByKind::NONE;
@@ -145,16 +126,6 @@ public:
     /// Get intermediates for tests
     [[nodiscard]] const ExpressionAnalyzerData & getAnalyzedData() const { return *this; }
 
-    /// A list of windows for window functions.
-    [[nodiscard]] const WindowDescriptions & windowDescriptions() const { return window_descriptions; }
-
-    void makeWindowDescriptionFromAST(
-        const Context & context,
-        const WindowDescriptions & existing_descriptions,
-        WindowDescription & desc,
-        const IAST * ast);
-    void makeWindowDescriptions(ActionsDAG & actions);
-
 protected:
     ExpressionAnalyzer(
         const ASTPtr & query_,
@@ -174,10 +145,9 @@ protected:
     bool is_create_parameterized_view;
 
     [[nodiscard]] const ConstStoragePtr & storage() const { return syntax->storage; } /// The main table in FROM clause, if exists.
-    [[nodiscard]] const TableJoin & analyzedJoin() const { return *syntax->analyzed_join; }
     [[nodiscard]] const NamesAndTypesList & sourceColumns() const { return syntax->required_source_columns; }
     [[nodiscard]] const ASTs & aggregates() const { return syntax->aggregates; }
-    /// Find global subqueries in the GLOBAL IN/JOIN sections. Fills in external_tables.
+    /// Find global subqueries in the GLOBAL IN sections. Fills in external_tables.
     void initGlobalSubqueriesAndExternalTables(bool do_global, bool is_explain);
 
     ArrayJoin addMultipleArrayJoinAction(ActionsDAG & actions, bool is_left) const;
@@ -192,8 +162,6 @@ protected:
 
     void getRootActionsForHaving(const ASTPtr & ast, bool no_makeset_for_subqueries, ActionsDAG & actions, bool only_consts = false);
 
-    void getRootActionsForWindowFunctions(const ASTPtr & ast, bool no_makeset_for_subqueries, ActionsDAG & actions);
-
     /** Add aggregation keys to aggregation_keys, aggregate functions to aggregate_descriptions,
       * Create a set of columns aggregated_columns resulting after the aggregation, if any,
       *  or after all the actions that are normally performed before aggregation.
@@ -207,7 +175,6 @@ protected:
     [[nodiscard]] bool isRemoteStorage() const;
 
     NamesAndTypesList getColumnsAfterArrayJoin(ActionsDAG & actions, const NamesAndTypesList & src_columns);
-    NamesAndTypesList analyzeJoin(ActionsDAG & actions, const NamesAndTypesList & src_columns);
 
     [[nodiscard]] AggregationKeysInfo getAggregationKeysInfo() const noexcept
     {
@@ -233,26 +200,14 @@ struct ExpressionAnalysisResult
     /// types-only analysis that skips them.
     bool from_aggregation_stage = false;
 
-    bool need_aggregate = false;
-    bool has_order_by   = false;
-    bool has_window = false;
+    bool has_order_by = false;
 
     String where_column_name;
     bool remove_where_filter = false;
 
-    bool use_grouping_set_key = false;
-
     ActionsAndProjectInputsFlagPtr before_array_join;
     std::optional<ArrayJoin> array_join;
-    ActionsAndProjectInputsFlagPtr before_join;
-    ActionsAndProjectInputsFlagPtr converting_join_columns;
-    JoinPtr join;
     ActionsAndProjectInputsFlagPtr before_where;
-    ActionsAndProjectInputsFlagPtr before_aggregation;
-    ActionsAndProjectInputsFlagPtr before_having;
-    String having_column_name;
-    bool remove_having_filter = false;
-    ActionsAndProjectInputsFlagPtr before_window;
     ActionsAndProjectInputsFlagPtr before_order_by;
     ActionsAndProjectInputsFlagPtr before_limit_by;
     ActionsAndProjectInputsFlagPtr before_limit_range;
@@ -290,10 +245,8 @@ struct ExpressionAnalysisResult
     /// Filter for row-level security.
     [[nodiscard]] bool hasRowPolicyFilter() const { return row_policy_info.get(); }
 
-    [[nodiscard]] bool hasJoin() const { return join.get(); }
     [[nodiscard]] bool hasPrewhere() const { return prewhere_info.get(); }
     [[nodiscard]] bool hasWhere() const { return before_where.get(); }
-    [[nodiscard]] bool hasHaving() const { return before_having.get(); }
     [[nodiscard]] bool hasLimitBy() const { return before_limit_by.get(); }
 
     void removeExtraColumns() const;
@@ -302,7 +255,6 @@ struct ExpressionAnalysisResult
         const ExpressionActionsChain & chain,
         ssize_t & prewhere_step_num,
         ssize_t & where_step_num,
-        ssize_t & having_step_num,
         const ASTSelectQuery & query);
 };
 
@@ -332,32 +284,12 @@ public:
             options_.is_create_parameterized_view)
         , metadata_snapshot(metadata_snapshot_)
         , required_result_columns(required_result_columns_)
-        , query_options(options_)
     {
     }
 
     /// Does the expression have aggregate functions or a GROUP BY or HAVING section.
     [[nodiscard]] bool hasAggregation() const { return has_aggregation; }
-    [[nodiscard]] bool hasWindow() const { return !syntax->window_function_asts.empty(); }
     bool hasGlobalSubqueries() { return has_global_subqueries; }
-    [[nodiscard]] bool hasTableJoin() const { return syntax->ast_join; }
-
-    /// When there is only one group in GROUPING SETS
-    /// it is a special case that is equal to GROUP BY, i.e.:
-    ///
-    ///     GROUPING SETS ((a, b)) -> GROUP BY a, b
-    ///
-    /// But it is rewritten by GroupingSetsRewriterVisitor to GROUP BY,
-    /// so instead of aggregation_keys_list.size() > 1,
-    /// !aggregation_keys_list.empty() can be used.
-    [[nodiscard]] bool useGroupingSetKey() const { return !aggregation_keys_list.empty(); }
-
-    [[nodiscard]] const NamesAndTypesList & aggregationKeys() const { return aggregation_keys; }
-    [[nodiscard]] bool hasConstAggregationKeys() const { return has_const_aggregation_keys; }
-    [[nodiscard]] const NamesAndTypesLists & aggregationKeysList() const { return aggregation_keys_list; }
-    [[nodiscard]] const AggregateDescriptions & aggregates() const { return aggregate_descriptions; }
-
-    std::unique_ptr<QueryPlan> getJoinedPlan();
 
     /// Tables that will need to be sent to remote servers for distributed query processing.
     [[nodiscard]] const TemporaryTablesMapping & getExternalTables() const { return external_tables; }
@@ -373,12 +305,6 @@ private:
     StorageMetadataPtr metadata_snapshot;
     /// If non-empty, ignore all expressions not from this list.
     Names required_result_columns;
-    SelectQueryOptions query_options;
-
-    JoinPtr makeJoin(
-        const ASTTablesInSelectQueryElement & join_element,
-        const ColumnsWithTypeAndName & left_columns,
-        std::optional<ActionsDAG> & left_convert_actions);
 
     [[nodiscard]] const ASTSelectQuery * getAggregatingQuery() const;
 
@@ -398,25 +324,13 @@ private:
 
     /// Before aggregation:
     std::optional<ArrayJoin> appendArrayJoin(ExpressionActionsChain & chain, ActionsAndProjectInputsFlagPtr & before_array_join, bool only_types);
-    bool appendJoinLeftKeys(ExpressionActionsChain & chain, bool only_types);
-    JoinPtr appendJoin(ExpressionActionsChain & chain, ActionsAndProjectInputsFlagPtr & converting_join_columns);
 
     /// remove_filter is set in ExpressionActionsChain::finalize();
     /// Columns in `additional_required_columns` will not be removed (they can be used for e.g. sampling or FINAL modifier).
     ActionsAndProjectInputsFlagPtr appendPrewhere(ExpressionActionsChain & chain, bool only_types);
     bool appendWhere(ExpressionActionsChain & chain, bool only_types);
-    bool appendGroupBy(ExpressionActionsChain & chain, bool only_types);
-    void validateGroupByKeyType(const DataTypePtr & key_type) const;
-    void appendAggregateFunctionsArguments(ExpressionActionsChain & chain, bool only_types);
-    void appendWindowFunctionsArguments(ExpressionActionsChain & chain, bool only_types);
-
-    void appendExpressionsAfterWindowFunctions(ExpressionActionsChain & chain, bool only_types);
-    void appendSelectSkipWindowExpressions(ExpressionActionsChainSteps::Step & step, ASTPtr const & node);
-
-    void appendGroupByModifiers(ActionsDAG & before_aggregation, ExpressionActionsChain & chain, bool only_types);
 
     /// After aggregation:
-    bool appendHaving(ExpressionActionsChain & chain, bool only_types);
     ///  appendSelect
     ActionsAndProjectInputsFlagPtr appendOrderBy(ExpressionActionsChain & chain, bool only_types);
     void validateOrderByKeyType(const DataTypePtr & key_type) const;

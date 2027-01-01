@@ -1,6 +1,6 @@
 ---
 description: '使用 curl 安装脚本快速安装 ClickHouse'
-keywords: ['ClickHouse', '安装', '快速', 'curl']
+keywords: ['ClickHouse', '安装', '快速', 'curl', 'windows']
 sidebarTitle: '快速安装'
 slug: /install/quick-install
 title: '快速安装'
@@ -39,8 +39,28 @@ doc_type: 'guide'
     curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
     ```
 
+    在 Windows 上，请在命令提示符或 PowerShell 中用 `cmd` 代替 `sh` 运行该脚本：
+
+    ```powershell
+    curl.exe https://clickhouse.com/ | cmd
+    ```
+
+    必须使用 `curl.exe`，而不是 `curl`：在 Windows PowerShell 中，`curl` 是另一个命令的别名。
+    在 Git Bash、MSYS2 或 Cygwin 中，请像在 Linux 上一样使用 `curl https://clickhouse.com/ | sh`。
+    这两个命令都会将 `clickhouse.exe` 下载到当前目录。
+
     <Note>
       对于 Mac 用户：如果你遇到“无法验证该可执行文件的开发者”的错误，请参阅[这里](/zh/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos)。
+    </Note>
+
+    <Note>
+      对于 Windows 用户：`clickhouse.exe` 是 ClickHouse 面向 Windows 的实验性原生构建版本，移植工作尚未完成。
+      它基于 `master` 分支构建，不包含 `clickhousectl`，适用于支持 AVX2 的 x86-64 处理器。ARM64 上的 Windows 11 会通过模拟方式运行它。
+      它包含 `clickhouse-local` 和 `clickhouse-client`，但不包含服务器，且缺少大部分集成。
+      有关移植进展，请参阅[在 Linux 上为 Windows 构建](/zh/resources/develop-contribute/build/build-cross-windows#current-state)。
+      如需在 Windows 上运行 ClickHouse 服务器，请在
+      [适用于 Linux 的 Windows 子系统 (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about) 中使用 Linux 构建版本：
+      先运行 `wsl --install`，然后在 WSL 终端中运行 `curl https://clickhouse.com/ | sh`。
     </Note>
   </Step>
 
@@ -54,6 +74,8 @@ doc_type: 'guide'
     ```bash
     ./clickhouse
     ```
+
+    在 Windows 上，对应的命令为 `.\clickhouse.exe`。
   </Step>
 
   <Step title="启动 clickhouse-server" id="start-clickhouse-server">
@@ -63,6 +85,9 @@ doc_type: 'guide'
     ```bash
     ./clickhouse server
     ```
+
+    Windows 原生构建版本不包含服务器，但可以通过
+    `.\clickhouse.exe client --host <host>` 连接到另一台机器上的服务器。
   </Step>
 
   <Step title="启动 clickhouse-client" id="start-clickhouse-client">

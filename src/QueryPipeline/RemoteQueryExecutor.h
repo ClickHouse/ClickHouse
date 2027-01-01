@@ -9,7 +9,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/ClientInfo.h>
 #include <Storages/IStorage_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <sys/types.h>
 #include <atomic>
 
@@ -63,6 +63,13 @@ public:
         std::shared_ptr<TaskIterator> task_iterator = nullptr;
         std::shared_ptr<ParallelReplicasReadingCoordinator> parallel_reading_coordinator = nullptr;
         std::optional<IConnections::ReplicaInfo> replica_info = {};
+        /// Exclude a parallel replica that does not have a table of the query, or whose table differs from the one in the
+        /// shipped plan, if it fails on it before it is given ranges, instead of failing the query. For a read of plan-based
+        /// parallel replicas, whose connection checks no table, and for a distributed `INSERT SELECT`, whose replicas need
+        /// the source and the target table.
+        bool skip_replica_that_cannot_read_table = false;
+        /// Lowest cluster function protocol version of the connected replicas, stored before the first task request.
+        std::shared_ptr<std::atomic<UInt64>> min_worker_cluster_function_protocol_version = nullptr;
     };
 
     /// Identifies the shard this executor reads for, for introspection (OpenTelemetry span
@@ -86,7 +93,7 @@ public:
         const Scalars & scalars_ = Scalars(),
         const Tables & external_tables_ = Tables(),
         QueryProcessingStage::Enum stage_ = QueryProcessingStage::Complete,
-        std::optional<Extension> extension_ = std::nullopt,
+        const std::optional<Extension> & extension_ = std::nullopt,
         ConnectionPoolWithFailoverPtr connection_pool_with_failover_ = nullptr,
         std::shared_ptr<const QueryPlan> query_plan_ = nullptr);
 
@@ -101,7 +108,7 @@ public:
         const Tables & external_tables_ = Tables(),
         QueryProcessingStage::Enum stage_ = QueryProcessingStage::Complete,
 
-        std::optional<Extension> extension_ = std::nullopt);
+        const std::optional<Extension> & extension_ = std::nullopt);
 
     /// Accepts several connections already taken from pool.
     /// The optional `pool` parameter keeps the connection pool alive while entries are in use,
@@ -243,6 +250,9 @@ public:
 
     void setDistributedFanout(size_t total_connections) { distributed_fanout = total_connections; }
 
+    /// The header is the structure of the result of the remote query: the blocks received are adapted to it,
+    /// and a header with no columns means a result whose rows carry no values. A caller that does not know
+    /// the structure passes no header (`nullptr`) and gets the blocks as the remote server sends them.
     const Block & getHeader() const { return *header; }
     const SharedHeader & getSharedHeader() const { return header; }
 
@@ -386,6 +396,9 @@ private:
       */
     bool shouldIgnoreShardException(int exception_code) const;
 
+    /// Excludes a parallel replica that does not have a table of the query, if it failed on it before it was given ranges.
+    bool skipParallelReplicaThatCannotReadTable(const Exception & exception) TSA_REQUIRES(was_cancelled_mutex);
+
     /** Unknown packet was received from replica. No need in receiving more packets or
       * requesting to cancel query execution
       */
@@ -430,8 +443,8 @@ private:
 
     /// If wasn't sent yet, send request to cancel all connections to replicas
     void cancelUnlocked() TSA_REQUIRES(was_cancelled_mutex);
-    /// `reason` goes to the log
-    void tryCancel(const char * reason) TSA_REQUIRES(was_cancelled_mutex);
+    /// `reason` goes to the log. `wait_for_packet_in_flight` keeps the connections on a packet boundary, for `finish` to drain.
+    void tryCancel(const char * reason, bool wait_for_packet_in_flight) TSA_REQUIRES(was_cancelled_mutex);
 
     /// Returns true if query was sent
     bool isQueryPending() const;
@@ -441,6 +454,12 @@ private:
 
     /// Process packet for read and return data block if possible.
     ReadResult processPacket(Packet packet) TSA_REQUIRES(was_cancelled_mutex);
+
+    /// Adapt a received block to the header, if there is one.
+    Block adaptBlock(Block block) const;
+
+    /// Refuse a result with no columns from a server too old to send its rows.
+    void throwIfColumnLessResultFromOldServer() const;
 
     /// Attributes identifying the query fragment this executor runs, for the OpenTelemetry span
     /// covering it (the read context fiber span or the synchronous-path fragment span).

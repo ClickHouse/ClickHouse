@@ -228,8 +228,8 @@ def main():
             instances[:KEEPER_DESIRED_INSTANCE_COUNT], temp_path
         )
 
-        # build amd_binary assumed to be always ready on the master as it's part of the merge queue workflow
-        urls = read_build_urls(temp_path, "amd_binary")
+        # build amd_release assumed to be always ready on the master as it's part of the merge queue workflow
+        urls = read_build_urls(temp_path, "amd_release")
         build_url = None
         for url in urls:
             if url.endswith("clickhouse"):
