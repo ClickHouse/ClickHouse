@@ -35,7 +35,7 @@ template <typename Key, typename BaseCell>
 struct ClearableHashTableCell : public BaseCell
 {
     using State = ClearableHashSetState;
-    using value_type = typename BaseCell::value_type;
+    using value_type = BaseCell::value_type;
 
     UInt32 version;
 

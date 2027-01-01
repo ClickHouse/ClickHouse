@@ -10,7 +10,7 @@ struct ClearableHashMapCell : public ClearableHashTableCell<Key, HashMapCell<Key
     using Base = ClearableHashTableCell<Key, HashMapCell<Key, Mapped, Hash, ClearableHashSetState>>;
     using Base::Base;
 
-    ClearableHashMapCell(const typename Base::value_type & value_, const typename Base::State & state)
+    ClearableHashMapCell(const Base::value_type & value_, const Base::State & state)
         : Base::BaseCell(value_, state), Base::version(state.version) {}
 };
 
@@ -21,7 +21,7 @@ struct ClearableHashMapCellWithSavedHash
     using Base = ClearableHashTableCell<Key, HashMapCellWithSavedHash<Key, Mapped, Hash, ClearableHashSetState>>;
     using Base::Base;
 
-    ClearableHashMapCellWithSavedHash(const typename Base::value_type & value_, const typename Base::State & state)
+    ClearableHashMapCellWithSavedHash(const Base::value_type & value_, const Base::State & state)
         : Base::BaseCell(value_, state)
         , Base::version(state.version)
     {
@@ -38,7 +38,7 @@ template <
 class ClearableHashMap : public HashTable<Key, Cell, Hash, Grower, Allocator>
 {
 public:
-    Mapped & operator[](const Key & x)
+    constexpr Mapped & operator[](const Key & x)
     {
         typename ClearableHashMap::LookupResult it;
         bool inserted = false;
@@ -56,14 +56,14 @@ public:
         this->m_size = 0;
     }
 
-    void ALWAYS_INLINE insertIfNotPresent(const Key & x, size_t hash, const typename Cell::Mapped & value)
+    void ALWAYS_INLINE insertIfNotPresent(const Key & x, size_t hash, const Cell::Mapped & value)
     {
         typename ClearableHashMap::LookupResult it;
         bool inserted = false;
         this->emplace(x, it, inserted, hash);
         if (inserted)
         {
-            new (&it->getMapped()) typename Cell::Mapped();
+            new (&it->getMapped()) Cell::Mapped();
             it->getMapped() = value;
         }
     }

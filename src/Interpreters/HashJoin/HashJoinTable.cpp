@@ -336,7 +336,7 @@ size_t HashJoinTable::insertScratchBytes(const JoinOnKeyColumns & keys) const
     return dispatchType([&]<Type TYPE>() -> size_t
     {
         using Map = JoinMapOf<TYPE, HashJoin::MapsSet>;
-        using Getter = typename KeyGetterForType<TYPE, Map>::Type;
+        using Getter = KeyGetterForType<TYPE, Map>::Type;
         /// A parallel insert routes the block by slot, then reads the same keys in each slot.
         const size_t count = slots.size();
         size_t bytes = count == 1 ? 0 : rows * (sizeof(UInt8) + sizeof(UInt32))
@@ -418,7 +418,7 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
     {
         /// On x86 prefetch the first read of a cache line. ARM's hardware prefetcher keeps up.
         size_t step = num_rows;
-        if (prefetch && !parts.empty())
+        if constexpr (prefetch && !parts.empty())
         {
             size_t width = 1;
             for (const auto & part : parts)
@@ -428,7 +428,7 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
         for (size_t line = 0; line < num_rows; line += step)
         {
             const size_t ahead = line + 256;
-            if (prefetch && ahead < num_rows)
+            if constexpr (prefetch && ahead < num_rows)
                 for (const auto & part : parts)
                     __builtin_prefetch(part.data + (part.offsets ? part.offsets[ahead - 1] : ahead * part.size));
             const size_t end = std::min(num_rows, line + step);
@@ -523,7 +523,7 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_, size_t max_buffer
 
     size_t range = static_cast<size_t>(max_key - min_key) + 1;
 
-    using Mapped = typename Maps::MappedType;
+    using Mapped = Maps::MappedType;
     auto convert_to_fixed_hash_map = [&]<size_t size_bits, Type range_type>() NO_SANITIZE_UNSIGNED_OVERFLOW
     {
         using RangeMap = HashJoin::JoinFixedHashMapWithSizeBits<Key, Mapped, size_bits>;
@@ -563,9 +563,9 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_, size_t max_buffer
 bool HashJoinTable::tryConvertToFixedHashMap(bool is_signed, size_t max_buffer_bytes)
 {
     return std::visit(
-        [&](auto & maps_)
+        [&]<typename M>(M & maps_)
         {
-            using Maps = std::decay_t<decltype(maps_)>;
+            using Maps = std::decay_t<M>;
             if constexpr (std::is_same_v<Maps, HashJoin::MapsAsof>)
                 return false;
             else if (key_type == Type::key32)
@@ -631,9 +631,9 @@ ColumnPtr probeFixedHashMap(
         ColumnVector<UInt8>, ColumnVector<UInt16>, ColumnVector<UInt32>, ColumnVector<UInt64>,
         ColumnVector<Int8>, ColumnVector<Int16>, ColumnVector<Int32>, ColumnVector<Int64>>(
         col,
-        [&](const auto & typed_col) -> bool
+        [&]<typename TP>(const TP & typed_col) -> bool
         {
-            using T = typename std::decay_t<decltype(typed_col)>::ValueType;
+            using T = std::decay_t<TP>::ValueType;
             if constexpr (canLosslesslyHold<BuildKey, T>())
             {
                 constexpr T t_lo = static_cast<T>(std::numeric_limits<BuildKey>::min());
@@ -679,9 +679,9 @@ SharedFixedHashTableRuntimeFilter::ProbeFn HashJoinTable::makeSharedRuntimeFilte
 {
     SharedFixedHashTableRuntimeFilter::ProbeFn probe_fn;
     std::visit(
-        [&](const auto & map)
+        [&]<typename T>(const T & map)
         {
-            using MapType = std::decay_t<decltype(map)>;
+            using MapType = std::decay_t<T>;
             if constexpr (
                 std::is_same_v<MapType, HashJoin::MapsOne> || std::is_same_v<MapType, HashJoin::MapsAll>
                 || std::is_same_v<MapType, HashJoin::MapsSet>)
@@ -854,7 +854,7 @@ HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesType
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write runtime Bloom filter hashes of a join map of type {}", TYPE);
     else
     {
-        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        using KeyGetter = KeyGetterForType<TYPE, Map>::Type;
         const auto & map_ptr = typed_maps.template mapOf<TYPE>();
         if (!map_ptr)
             return {.count = 0, .resume_offset = end};
@@ -932,9 +932,9 @@ HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesType
         {
             chassert(key_sizes.size() == 1 && key_position == 0);
 
-            return walk([](const auto & key) ALWAYS_INLINE
+            return walk([]<typename K>(const K & key) ALWAYS_INLINE
             {
-                using Key = std::remove_cvref_t<decltype(key)>;
+                using Key = std::remove_cvref_t<K>;
                 if constexpr (isPackedStringType(TYPE))
                     return RuntimeBloomFilterHash::ofPackedString(key);
                 else
