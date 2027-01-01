@@ -32,7 +32,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
-#include <Common/Macros.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/quoteString.h>
@@ -524,6 +523,9 @@ struct BackupsWorker::BackupStarter
         backup_context->setQueryPrivilegesInfo(query_context->getQueryPrivilegesInfoPtr());
 
         backup_info = BackupInfo::fromAST(*backup_query->backup_name);
+        BackupFactory::instance().checkNewLocator(backup_info, backup_context);
+        if (backup_settings.base_backup_info)
+            BackupFactory::instance().checkNewLocator(*backup_settings.base_backup_info, backup_context);
         const bool resumable_backup_from_snapshot = backup_context->getSettingsRef()[Setting::resumable_backup_from_snapshot];
         if (resumable_backup_from_snapshot)
             throw Exception(
@@ -626,8 +628,7 @@ struct BackupsWorker::BackupStarter
         chassert(!backup_coordination);
         if (on_cluster && !is_internal_backup)
         {
-            backup_query->cluster = backup_context->getMacros()->expand(backup_query->cluster);
-            cluster = backup_context->getCluster(backup_query->cluster);
+            cluster = getClusterExpandingMacros(backup_query->cluster, backup_context);
             backup_settings.cluster_host_ids = cluster->getHostIDs();
             setCurrentDatabaseForOtherHosts(*backup_query, *cluster, backup_settings.shard_num, backup_settings.replica_num, backup_context->getCurrentDatabase());
 
@@ -1262,6 +1263,9 @@ struct BackupsWorker::RestoreStarter
         restore_context->setQueryPrivilegesInfo(query_context->getQueryPrivilegesInfoPtr());
 
         backup_info = BackupInfo::fromAST(*restore_query->backup_name);
+        BackupFactory::instance().checkNewLocator(backup_info, restore_context);
+        if (restore_settings.base_backup_info)
+            BackupFactory::instance().checkNewLocator(*restore_settings.base_backup_info, restore_context);
         backup_name_for_logging = backup_info.toStringForLogging();
         is_internal_restore = restore_settings.internal;
 
@@ -1329,8 +1333,7 @@ struct BackupsWorker::RestoreStarter
         chassert(!restore_coordination);
         if (on_cluster && !is_internal_restore)
         {
-            restore_query->cluster = restore_context->getMacros()->expand(restore_query->cluster);
-            cluster = restore_context->getCluster(restore_query->cluster);
+            cluster = getClusterExpandingMacros(restore_query->cluster, restore_context);
             restore_settings.cluster_host_ids = cluster->getHostIDs();
             setCurrentDatabaseForOtherHosts(*restore_query, *cluster, restore_settings.shard_num, restore_settings.replica_num, restore_context->getCurrentDatabase());
         }

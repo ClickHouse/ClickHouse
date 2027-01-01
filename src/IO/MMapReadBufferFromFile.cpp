@@ -24,7 +24,8 @@ namespace ErrorCodes
 }
 
 
-void MMapReadBufferFromFile::open()
+MMapReadBufferFromFile::MMapReadBufferFromFile(const std::string & file_name_)
+    : file_name(file_name_)
 {
     ProfileEvents::increment(ProfileEvents::FileOpen);
 
@@ -52,18 +53,16 @@ bool MMapReadBufferFromFile::isRegularLocalFile(size_t * out_view_offset)
 
 
 MMapReadBufferFromFile::MMapReadBufferFromFile(const std::string & file_name_, size_t offset, size_t length_)
-    : file_name(file_name_)
+    : MMapReadBufferFromFile(file_name_)
 {
-    open();
     mapped.set(fd, offset, length_);
     init();
 }
 
 
 MMapReadBufferFromFile::MMapReadBufferFromFile(const std::string & file_name_, size_t offset)
-    : file_name(file_name_)
+    : MMapReadBufferFromFile(file_name_)
 {
-    open();
     mapped.set(fd, offset);
     init();
 }

@@ -80,6 +80,22 @@ private:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        /// The conversion to the common type throws for some types, e.g. `IPv4` and `Int64`, but not for these.
+        const auto is_number = [](const DataTypePtr & type) { return isInteger(type) || isFloat(type); };
+        const auto first_type = removeLowCardinalityAndNullable(sample_columns[0].type);
+        for (const auto & column : sample_columns)
+        {
+            const auto type = removeLowCardinalityAndNullable(column.type);
+            if (!isNothing(type) && !type->equals(*first_type) && !(is_number(type) && is_number(first_type)))
+                return false;
+        }
+        return true;
+    }
+
+    void updateHash(SipHash & hash) const override { hash.update(legacy_null_behavior); }
+
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {
         if (types.empty())

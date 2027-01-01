@@ -151,7 +151,8 @@ public:
     std::vector<std::string> listDirectory(const std::string & path) const;
     bool existsDirectory(const std::string & path) const;
     std::unordered_map<std::string, std::optional<DirectoryRemoteInfo>> getSubtreeRemoteInfo(const std::string & path) const;
-    std::optional<DirectoryRemoteInfo> getDirectoryRemoteInfo(const std::string & path) const;
+    /// Null for a missing or a virtual directory. The info belongs to an immutable node of the tree, so it is shared, not copied.
+    std::shared_ptr<const DirectoryRemoteInfo> getDirectoryRemoteInfo(const std::string & path) const;
 
     /// File Read Methods
 
