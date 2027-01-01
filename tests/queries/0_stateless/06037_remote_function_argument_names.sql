@@ -9,6 +9,8 @@ DROP TABLE IF EXISTS u_06037;
 DROP TABLE IF EXISTS du_06037;
 DROP TABLE IF EXISTS tv_06037;
 DROP TABLE IF EXISTS dv_06037;
+DROP TABLE IF EXISTS m_06037;
+DROP TABLE IF EXISTS dm_06037;
 
 CREATE TABLE t_06037 (k UInt32, n UInt8, arr Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_06037 VALUES (1, 1, [5]);
@@ -21,6 +23,10 @@ CREATE TABLE du_06037 AS u_06037 ENGINE = Distributed(test_shard_localhost, curr
 CREATE TABLE tv_06037 (k UInt32, v Variant(UInt8, String)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO tv_06037 VALUES (1, 1::UInt8);
 CREATE TABLE dv_06037 AS tv_06037 ENGINE = Distributed(test_shard_localhost, currentDatabase(), tv_06037);
+
+CREATE TABLE m_06037 (Id UInt32, N UInt32) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO m_06037 VALUES (1, 7);
+CREATE TABLE dm_06037 AS m_06037 ENGINE = Distributed(test_shard_localhost, currentDatabase(), m_06037);
 
 SELECT '-- argument alias';
 SELECT formatRowNoNewline('TSKV', n AS x) FROM d_06037 SETTINGS prefer_localhost_replica = 0;
@@ -121,6 +127,23 @@ WHERE event_date >= yesterday() AND type = 'QueryFinish' AND NOT is_initial_quer
     AND initial_query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= yesterday() AND type = 'QueryFinish'
         AND is_initial_query AND current_database = currentDatabase() AND log_comment = '06037_pushed_filter');
 
+SELECT '-- names that differ only in case';
+SET enable_named_columns_in_function_tuple = 1;
+SELECT formatRowNoNewline('TSKV', Id AS id, N AS n), toJSONString(tuple(Id AS id, N)) FROM dm_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT formatRowNoNewline('TSKV', Id AS id, N AS n), toJSONString(tuple(Id AS id, N)) FROM m_06037;
+SET enable_case_insensitive_syntax = 1;
+SELECT tuple(id AS a, n) AS x, toJSONString(x) FROM dm_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT tuple(id AS a, n) AS x, toJSONString(x) FROM m_06037;
+SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(id) AS n)) AS f
+    FROM remote('127.0.0.{1,2}', currentDatabase(), m_06037) AS d GROUP BY x) WHERE x = 8 SETTINGS serialize_query_plan = 0;
+SELECT x, length(f) > 0 FROM (SELECT d.n + 1 AS x, any(formatRowNoNewline('TSKV', toString(id) AS n)) AS f
+    FROM m_06037 AS d GROUP BY x) WHERE x = 8;
+SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^N$'))) > 0) + n + y, [1]), [10]) FROM dm_06037 SETTINGS prefer_localhost_replica = 0;
+SELECT arrayMap(n -> arrayMap(y -> (length(formatRowNoNewline('TSKV', COLUMNS('^N$'))) > 0) + n + y, [1]), [10]) FROM m_06037;
+SET enable_case_insensitive_syntax = 0;
+
+DROP TABLE dm_06037;
+DROP TABLE m_06037;
 DROP TABLE d_06037;
 DROP TABLE t_06037;
 DROP TABLE du_06037;

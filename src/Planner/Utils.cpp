@@ -64,6 +64,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Common/StringUtils.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -77,6 +78,7 @@ namespace Setting
 {
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
@@ -476,16 +478,27 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
     return called_functions;
 }
 
-/// Arguments with an alias from `ConvertToASTOptions::argument_name_aliases`, and their functions.
-using InjectedAliases = UnorderedMapWithMemoryTracking<const IAST *, const ASTFunction *>;
+struct InjectedAliases
+{
+    /// Arguments with an alias from `ConvertToASTOptions::argument_name_aliases`, and their functions.
+    UnorderedMapWithMemoryTracking<const IAST *, const ASTFunction *> functions;
+    /// The receiver resolves names ignoring case.
+    bool ignore_case = false;
+
+    bool contains(const IAST * argument) const { return functions.contains(argument); }
+
+    /// Names with the same key can be one name for the receiver.
+    String getNameKey(const String & name) const { return ignore_case ? toLowerCopyASCII(name) : name; }
+};
 
 /// A named `Tuple` is cast by element names if at least one of them matches, and the other elements get default values, so a
 /// `tuple` keeps all its aliases or none of them. A column with an alias equal to its own name does not need it.
 void removeInjectedAlias(ASTWithAlias & argument, const InjectedAliases & injected)
 {
-    const auto * function = injected.at(&argument);
+    const auto * function = injected.functions.at(&argument);
     const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument);
-    const bool is_named_after_column = identifier && identifier->name_parts.back() == argument.alias;
+    const bool is_named_after_column = identifier
+        && injected.getNameKey(identifier->name_parts.back()) == injected.getNameKey(argument.alias);
     argument.setAlias(String());
 
     if (function->name == "tuple" && !is_named_after_column)
@@ -515,7 +528,7 @@ void collectIdentifierNames(
                 parameters = *lambda_parameters;
             for (const auto & parameter : parameters_tuple->arguments->children)
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
-                    parameters.insert(parameter_identifier->name());
+                    parameters.insert(injected.getNameKey(parameter_identifier->name()));
 
             collectIdentifierNames(function->arguments->children[1], injected, names, column_names, &parameters);
             return;
@@ -525,19 +538,19 @@ void collectIdentifierNames(
     if (lambda_parameters && injected.contains(ast.get()))
     {
         auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get());
-        if (with_alias && lambda_parameters->contains(with_alias->alias))
+        if (with_alias && lambda_parameters->contains(injected.getNameKey(with_alias->alias)))
             removeInjectedAlias(*with_alias, injected);
     }
 
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(ast.get());
-        identifier && !(lambda_parameters && lambda_parameters->contains(identifier->name_parts.front())))
+        identifier && !(lambda_parameters && lambda_parameters->contains(injected.getNameKey(identifier->name_parts.front()))))
     {
-        names.insert(identifier->name());
+        names.insert(injected.getNameKey(identifier->name()));
         if (identifier->compound())
         {
-            names.insert(identifier->name_parts.front());
+            names.insert(injected.getNameKey(identifier->name_parts.front()));
             if (column_names)
-                column_names->insert(identifier->name_parts.back());
+                column_names->insert(injected.getNameKey(identifier->name_parts.back()));
         }
     }
 
@@ -550,16 +563,18 @@ void collectIdentifierNames(
 
 /// The nodes of one `SELECT` that have an alias: a subquery's alias is in this scope, the subquery's body is not.
 void collectAliasedNodes(
-    const ASTPtr & ast, UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> & alias_to_nodes)
+    const ASTPtr & ast,
+    const InjectedAliases & injected,
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> & alias_to_nodes)
 {
     if (ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
         return;
 
     if (auto * with_alias = dynamic_cast<ASTWithAlias *>(ast.get()); with_alias && !with_alias->alias.empty())
-        alias_to_nodes[with_alias->alias].push_back(with_alias);
+        alias_to_nodes[injected.getNameKey(with_alias->alias)].push_back(with_alias);
 
     for (const auto & child : ast->children)
-        collectAliasedNodes(child, alias_to_nodes);
+        collectAliasedNodes(child, injected, alias_to_nodes);
 }
 
 /// Drops an alias written by `ConvertToASTOptions::argument_name_aliases` if the receiver could bind its name to something else: an
@@ -575,7 +590,7 @@ void removeConflictingArgumentNameAliases(
     {
         UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<ASTWithAlias *>> alias_to_nodes;
         for (const auto & child : select_query.children)
-            collectAliasedNodes(child, alias_to_nodes);
+            collectAliasedNodes(child, injected, alias_to_nodes);
 
         VectorWithMemoryTracking<ASTWithAlias *> to_remove;
         for (const auto & [alias, nodes] : alias_to_nodes)
@@ -630,8 +645,10 @@ ASTPtr queryNodeToDistributedSelectQuery(
     if (!argument_name_aliases.empty())
     {
         InjectedAliases injected;
+        injected.ignore_case
+            = query_node->as<QueryNode &>().getContext()->getSettingsRef()[Setting::enable_case_insensitive_syntax];
         for (const auto & [argument, function] : argument_name_aliases)
-            injected.emplace(argument.get(), function->as<ASTFunction>());
+            injected.functions.emplace(argument.get(), function->as<ASTFunction>());
 
         UnorderedSetWithMemoryTracking<String> identifier_names;
         UnorderedSetWithMemoryTracking<String> top_level_names;
