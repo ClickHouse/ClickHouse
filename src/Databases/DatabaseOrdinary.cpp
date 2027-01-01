@@ -1089,6 +1089,31 @@ void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStric
     startupTable(name);
 }
 
+void DatabaseOrdinary::loadTableByUUIDOnDemand(const UUID & uuid) const
+{
+    if (!readsDefinitionsOnDemand())
+        return;
+
+    std::mutex found_table_mutex;
+    std::optional<String> found_table;
+    iterateMetadataFiles([&](const String & file_name)
+    {
+        const String table_name = unescapeForFileName(file_name.substr(0, file_name.size() - strlen(".sql")));
+        if (tryGetTableNoWait(table_name))
+            return;
+
+        auto create_query = getCreateQueryFromMetadata(table_name, /*throw_on_error=*/ false);
+        if (create_query && create_query->as<const ASTCreateQuery &>().uuid == uuid)
+        {
+            std::lock_guard lock(found_table_mutex);
+            found_table = table_name;
+        }
+    });
+
+    if (found_table)
+        waitTableStarted(*found_table);
+}
+
 void DatabaseOrdinary::startupTable(const QualifiedTableName & name)
 {
     auto table = tryGetTableNoWait(name.table);

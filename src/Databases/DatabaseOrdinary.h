@@ -37,6 +37,8 @@ public:
 
     bool readsDefinitionsOnDemand() const override;
 
+    void loadTableByUUIDOnDemand(const UUID & uuid) const override;
+
     void beforeLoadingMetadata(ContextMutablePtr context, LoadingStrictnessLevel mode) override;
 
     void loadTablesMetadata(ContextPtr context, ParsedTablesMetadata & metadata, bool is_startup) override;

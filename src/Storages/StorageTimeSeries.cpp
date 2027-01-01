@@ -431,7 +431,10 @@ StoragePtr StorageTimeSeries::getTargetTableImpl(ViewTarget::Kind target_kind, c
     /// For inner targets in Atomic databases `target.table_id` has a UUID but no name — look up directly by UUID.
     if (target.table_id.hasUUID())
     {
-        auto res = DatabaseCatalog::instance().tryGetByUUID(target.table_id.uuid).second;
+        /// `DROP` also looks for tables that it has already removed, so only a query that needs the table searches unread definitions.
+        auto res = throw_if_not_found
+            ? DatabaseCatalog::instance().tryGetTableByUUIDOnDemand(target.table_id.uuid)
+            : DatabaseCatalog::instance().tryGetByUUID(target.table_id.uuid).second;
         if (!res && throw_if_not_found)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "The {} inner table {} for TimeSeries table {} doesn't exist",
                             target_kind, target.table_id.getNameForLogs(), getStorageID().getNameForLogs());

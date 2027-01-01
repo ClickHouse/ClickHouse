@@ -638,6 +638,21 @@ DatabaseAndTable DatabaseCatalog::tryGetByUUID(const UUID & uuid) const
 }
 
 
+StoragePtr DatabaseCatalog::tryGetTableByUUIDOnDemand(const UUID & uuid) const
+{
+    if (auto table = tryGetByUUID(uuid).second)
+        return table;
+
+    for (const auto & [_, database] : getDatabases(GetDatabasesOptions{}))
+    {
+        database->loadTableByUUIDOnDemand(uuid);
+        if (auto table = tryGetByUUID(uuid).second)
+            return table;
+    }
+    return nullptr;
+}
+
+
 DatabaseAndTable DatabaseCatalog::getTableImpl(
     const StorageID & table_id,
     ContextPtr context_,

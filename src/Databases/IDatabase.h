@@ -264,6 +264,9 @@ public:
     /// `getTablesIterator` reads all definitions that match the filter, unless `skip_not_loaded` is set.
     virtual bool readsDefinitionsOnDemand() const { return false; }
 
+    /// Reads the definitions that were not read yet to find the table with this UUID, and loads it.
+    virtual void loadTableByUUIDOnDemand(const UUID & /*uuid*/) const {}
+
     virtual void beforeLoadingMetadata(
         ContextMutablePtr /*context*/, LoadingStrictnessLevel /*mode*/)
     {

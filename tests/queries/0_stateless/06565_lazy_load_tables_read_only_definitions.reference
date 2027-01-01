@@ -1,5 +1,7 @@
 -- attach
 definitions read: 0
+-- a new table cannot take the UUID of a table
+definitions read: 9
 -- no table of the database is needed
 1
 definitions read: 0
@@ -12,7 +14,6 @@ mv
 mv_inner
 src
 t
-definitions read: 0
 .inner_id
 a.b%c
 dict
@@ -23,14 +24,14 @@ mv_inner
 src
 t
 definitions read: 0
+-- a new inner table cannot take the UUID of a table
+definitions read: 9
 -- one table
 6
 definitions read: 1
+-- one table with an escaped name
 0
 definitions read: 1
-6
-6
-definitions read: 2
 -- a dictionary and its source
 one
 definitions read: 2
@@ -41,81 +42,87 @@ definitions read: 2
 11
 10
 definitions read: 9
--- all tables
+-- system.columns needs all tables
 9
 definitions read: 9
+-- system.dictionaries needs all tables
 dict
 definitions read: 9
--- RENAME DATABASE checks all tables
-(HAVE_DEPENDENT_OBJECTS)
-definitions read: 9
-6
-definitions read: 9
--- a new table cannot take the UUID of a table of the database
-definitions read: 9
-definitions read: 9
-definitions read: 0
--- a database can take it, and the table cannot be loaded until that database is dropped
-3
-definitions read: 2
--- a permanently detached table
-definitions read: 0
-t	1	1
+-- system.dictionaries reads only what the filter needs
+dict
 definitions read: 1
-definitions read: 9
-definitions read: 9
-definitions read: 9
--- a failed load is tried again
-0
-definitions read: 2
-0
-definitions read: 2
--- only a user who may see the table gets its name and the reason of a failed load
-(UNKNOWN_TYPE)
+-- RENAME DATABASE checks all tables
+definitions read: 10
+-- RENAME DATABASE without the check
+6
+definitions read: 10
+-- a permanently detached table
+detached	1	1
+definitions read: 1
+-- a new table cannot take the UUID of a permanently detached table
+definitions read: 10
+-- a new inner table cannot take the UUID of a permanently detached table
+definitions read: 10
+-- nothing to check: the UUID is generated, or the table exists already
+definitions read: 0
+-- a user who may not see the table does not get its name and the reason of a failed load
+definitions read: 11
 (ASYNC_LOAD_WAIT_FAILED)
-definitions read: 8
-name: yes
-reason: yes
 (ASYNC_LOAD_WAIT_FAILED)
-definitions read: 8
+(ASYNC_LOAD_WAIT_FAILED)
 name: no
 reason: no
+-- a query from another server does not get them
+definitions read: 9
 (ASYNC_LOAD_WAIT_FAILED)
-definitions read: 8
-name: no
-reason: no
-(ASYNC_LOAD_WAIT_FAILED)
-definitions read: 8
-name: no
-reason: no
-(ASYNC_LOAD_WAIT_FAILED)
-definitions read: 8
 name: no
 reason: no
 -- the log lines for the client do not name the tables that INSERT loads
 1
 0
--- a table that cannot be loaded can be detached
-7
-definitions read: 10
-0
-definitions read: 3
--- system.dictionaries reads only what the filter needs
-definitions read: 0
-dict
-definitions read: 1
 -- a broken definition
 1
 definitions read: 0
-(SYNTAX_ERROR)
-(ASYNC_LOAD_WAIT_FAILED)
+-- it is needed
 definitions read: 1
-0
-(SYNTAX_ERROR)
-(ASYNC_LOAD_WAIT_FAILED)
+-- DETACH TABLE needs it
 definitions read: 3
-0
+-- DETACH DATABASE does not need it
 0
 definitions read: 0
+-- a database takes the UUID of a table, and the table cannot be loaded until that database is dropped
+3
+definitions read: 2
+-- a broken definition of a detached table
+definitions read: 10
+-- a failed load is tried again
+0
+definitions read: 2
+-- the version that cannot be loaded depends on another table, the repaired one does not
+0
+definitions read: 2
+-- a table that cannot be loaded can be detached
+8
+definitions read: 11
+-- also after a failed load
+0
+definitions read: 3
+-- a user who may see the table gets its name and the reason of a failed load
+definitions read: 9
+-- DROP DATABASE reads the definition of the detached table
 0
 definitions read: 1
+(SYNTAX_ERROR)
+(ASYNC_LOAD_WAIT_FAILED)
+(SYNTAX_ERROR)
+(ASYNC_LOAD_WAIT_FAILED)
+(UNKNOWN_TYPE)
+(ASYNC_LOAD_WAIT_FAILED)
+name: yes
+reason: yes
+0
+-- inner tables of a TimeSeries table that were renamed, exchanged, or moved to another database
+definitions read: 7
+-- SELECT finds them too
+m	1	text
+definitions read: 12

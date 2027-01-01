@@ -277,6 +277,9 @@ public:
 
     DatabaseAndTable tryGetByUUID(const UUID & uuid) const;
 
+    /// The same, but also finds a table whose definition was not read yet. If there is no such table, reads all definitions.
+    StoragePtr tryGetTableByUUIDOnDemand(const UUID & uuid) const;
+
     String getPathForDroppedMetadata(const StorageID & table_id) const;
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
