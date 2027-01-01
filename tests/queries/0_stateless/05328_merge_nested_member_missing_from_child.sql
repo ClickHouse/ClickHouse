@@ -1,6 +1,6 @@
 -- A member of a `Nested` that a child of a `Merge` table lacks has the array sizes of the members that the child stores.
 
-DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_conv, t_05328_mconv, t_05328_al, t_05328_mal;
+DROP TABLE IF EXISTS t_05328_a, t_05328_b, t_05328_m, t_05328_mn, t_05328_c0, t_05328_c1, t_05328_c2, t_05328_mc, t_05328_mem, t_05328_mmem, t_05328_nf, t_05328_mnf, t_05328_conv, t_05328_mconv, t_05328_mtup, t_05328_al, t_05328_mal;
 
 CREATE TABLE t_05328_a (k UInt8, `n.a` Array(UInt8), `p.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_05328_a VALUES (1, [1, 2], [5]);
@@ -68,6 +68,10 @@ SELECT 'only a subcolumn of the converted member is read';
 SELECT k, n.a.null, n.b FROM t_05328_mconv;
 SELECT 'the only other member is not an array in the Merge table';
 SELECT k, q.b FROM t_05328_mconv;
+CREATE TABLE t_05328_mtup (k UInt8, q Tuple(a String), `q.b` Array(UInt8)) ENGINE = Merge(currentDatabase(), '^t_05328_conv$');
+SELECT k, q.b FROM t_05328_mtup;
+SELECT 'the child stores only a member with a default';
+SELECT k, n.b FROM t_05328_mconv;
 
 CREATE TABLE t_05328_al (k UInt8, a Array(UInt8), `n.a` Array(UInt8) ALIAS a) ENGINE = Memory;
 INSERT INTO t_05328_al VALUES (8, [1, 2]);
@@ -76,4 +80,4 @@ CREATE TABLE t_05328_mal (k UInt8, `n.a` Array(UInt8), `n.b` Array(Nullable(UInt
 SELECT 'the other member is an ALIAS';
 SELECT k, x, y FROM t_05328_mal ARRAY JOIN n.a AS x, n.b AS y ORDER BY x;
 
-DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mconv, t_05328_mal, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem, t_05328_al;
+DROP TABLE t_05328_m, t_05328_mn, t_05328_mc, t_05328_mmem, t_05328_mnf, t_05328_mconv, t_05328_mtup, t_05328_mal, t_05328_nf, t_05328_conv, t_05328_a, t_05328_b, t_05328_c2, t_05328_c0, t_05328_c1, t_05328_mem, t_05328_al;

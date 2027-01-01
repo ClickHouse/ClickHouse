@@ -40,6 +40,9 @@ only a subcolumn of the converted member is read
 7	[0,0]	[NULL,NULL]
 the only other member is not an array in the Merge table
 7	[]
+7	[]
+the child stores only a member with a default
+7	[NULL]
 the other member is an ALIAS
 8	1	\N
 8	2	\N

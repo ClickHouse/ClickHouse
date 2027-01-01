@@ -776,7 +776,7 @@ Names getNestedSizesSourcesToRead(
             continue;
 
         /// A member that is not an array in the `Merge` table does not give sizes, whether the query reads it or not.
-        const auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, source.name);
+        const auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndAliases, source.name);
         if (merge_column && !isArray(merge_column->type))
             continue;
 
