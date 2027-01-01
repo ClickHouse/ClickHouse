@@ -121,7 +121,7 @@ bool DirectIndex::findCells(const ColumnRawPtrs & key_columns, size_t rows, UInt
     const size_t keys_size = key_columns.size();
     std::array<UInt64, max_keys> mins{};
     std::array<UInt64, max_keys> ranges{};
-    UInt64 num_cells = 1;
+    size_t num_cells = 1;
     for (size_t j = 0; j < keys_size; ++j)
     {
         if (!withIntegerValues(*key_columns[j], [&](const auto * data)
