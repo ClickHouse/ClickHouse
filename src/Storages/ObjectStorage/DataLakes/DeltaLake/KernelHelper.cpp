@@ -57,6 +57,7 @@ namespace DB::S3AuthSetting
 namespace DB::FailPoints
 {
     extern const char delta_kernel_force_credentials_fingerprint_drift[];
+    extern const char delta_kernel_force_credentials_refresh_success[];
 }
 
 namespace ProfileEvents
@@ -260,9 +261,8 @@ public:
 
     [[nodiscard]] DB::UInt128 getCredentialsFingerprint() const override
     {
-        /// Re-fetch the live S3 client. `S3ObjectStorage::applyNewSettings` swaps the
-        /// MultiVersion<S3::Client> when catalog / vended credentials rotate; a captured
-        /// snapshot would keep returning the original session.
+        /// Take the current client and its current credentials: `S3ObjectStorage::applyNewSettings` can replace
+        /// the client, and the credentials change when they are refreshed.
         const auto client = object_storage->getS3StorageClient();
         const auto & credentials = client->getCredentials();
 
@@ -294,7 +294,10 @@ public:
 
     bool refreshCredentials() override
     {
-        return object_storage->tryRefreshCredentialsViaCallback();
+        fiu_do_on(DB::FailPoints::delta_kernel_force_credentials_refresh_success, { return true; });
+
+        const auto provider = object_storage->getCredentialsProvider();
+        return provider && provider->refreshRejected(provider->getGeneration());
     }
 
     /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
@@ -311,6 +314,11 @@ public:
     {
         checkRequestHeaders();
         const auto client = object_storage->getS3StorageClient();
+
+        /// Without the token, the kernel would send anonymous requests.
+        if (client->getClientConfiguration().bearer_token_provider)
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED, "The DeltaLake engine does not support the authentication with an OAuth token of GCS");
 
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(

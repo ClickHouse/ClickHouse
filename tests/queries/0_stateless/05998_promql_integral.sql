@@ -30,92 +30,92 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
 
 
 SELECT '-- default strategy';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m])', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 2)', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m])', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 2)', time = 55);
 
 SELECT '-- left and right strategy';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 0)', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 1)', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 0)', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 1)', time = 55);
 
 SELECT '-- irregular intervals';
-SELECT * FROM prometheusQuery(ts, 'integral(irregular[1m])', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(irregular[1m], 0)', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(irregular[1m], 1)', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(irregular[1m])', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(irregular[1m], 0)', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(irregular[1m], 1)', time = 55);
 
 SELECT '-- part of the samples';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[25s])', 40);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[25s])', time = 40);
 
 SELECT '-- NaN counts as zero';
-SELECT * FROM prometheusQuery(ts, 'integral(with_nan[20s])', 20);
-SELECT * FROM prometheusQuery(ts, 'integral(with_nan[20s], 0)', 20);
-SELECT * FROM prometheusQuery(ts, 'integral(with_nan[20s], 1)', 20);
+SELECT * FROM prometheusQuery(ts, 'integral(with_nan[20s])', time = 20);
+SELECT * FROM prometheusQuery(ts, 'integral(with_nan[20s], 0)', time = 20);
+SELECT * FROM prometheusQuery(ts, 'integral(with_nan[20s], 1)', time = 20);
 
 SELECT '-- one sample';
-SELECT * FROM prometheusQuery(ts, 'integral(single[1m])', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(single[1m])', time = 55);
 
 SELECT '-- no samples';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m])', 1000);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m])', time = 1000);
 
 SELECT '-- infinities';
-SELECT * FROM prometheusQuery(ts, 'integral(with_inf[1m])', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(with_inf[1m])', time = 55);
 
 SELECT '-- no overflow in the average';
-SELECT * FROM prometheusQuery(ts, 'integral(large[2s])', 1) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'integral(large[2s])', time = 1) ORDER BY ALL;
 
 SELECT '-- several series';
-SELECT * FROM prometheusQuery(ts, 'integral({__name__=~"metric|irregular"}[1m])', 55) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'integral({__name__=~"metric|irregular"}[1m])', time = 55) ORDER BY ALL;
 
 -- A strategy that is not 0, 1 or 2 means the default one, like in Prometheus.
 SELECT '-- invalid strategy';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 3)', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], -1)', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 0.5)', 55);
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], NaN)', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 3)', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], -1)', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 0.5)', time = 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], NaN)', time = 55);
 
 SELECT '-- strategy from an expression';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], scalar(vector(1)))', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], scalar(vector(1)))', time = 55);
 
 SELECT '-- strategy per step';
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m], time() - 55)', 55, 57, 1);
-SELECT * FROM prometheusQueryRange(ts, 'integral({__name__=~"metric|irregular"}[1m], time() - 55)', 55, 57, 1) ORDER BY ALL;
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], time() - 55)', start_time = 55, end_time = 57, step = 1);
+SELECT * FROM prometheusQuery(ts, 'integral({__name__=~"metric|irregular"}[1m], time() - 55)', start_time = 55, end_time = 57, step = 1) ORDER BY ALL;
 -- The offset moves the window from the samples at 20, 30 and 40 to the ones at 10, 20 and 30.
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[25s] offset 10s, time() - 40)', 40, 42, 1);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[25s] offset 10s, time() - 40)', start_time = 40, end_time = 42, step = 1);
 
 SELECT '-- range query';
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m])', 0, 40, 10);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m])', start_time = 0, end_time = 40, step = 10);
 
 -- The window is not a multiple of the step, and the end of the range is not on a step.
 SELECT '-- range end off a step';
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[25s])', 0, 45, 10);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[25s])', start_time = 0, end_time = 45, step = 10);
 
 SELECT '-- range with one point';
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m])', 30, 30, 10);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m])', start_time = 30, end_time = 30, step = 10);
 
 -- The window moves back by 10 seconds, so it holds the samples at 10, 20 and 30 instead of 20, 30 and 40.
 SELECT '-- offset';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[25s] offset 10s)', 40);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[25s] offset 10s)', time = 40);
 
 SELECT '-- unsorted samples';
-SELECT * FROM prometheusQuery(ts, 'integral(unsorted[1m])', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(unsorted[1m])', time = 55);
 
 SELECT '-- over a subquery';
-SELECT * FROM prometheusQuery(ts, 'integral(vector(1)[40s:10s])', 40);
-SELECT * FROM prometheusQuery(ts, 'integral(metric[40s:10s], 0)', 40);
+SELECT * FROM prometheusQuery(ts, 'integral(vector(1)[40s:10s])', time = 40);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[40s:10s], 0)', time = 40);
 
 SELECT '-- in an expression';
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m]) / 10', 55);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m]) / 10', time = 55);
 
 -- A strategy that changes with the evaluation time is not supported when the range vector has a fixed @;
 -- a literal strategy is. The window at 20 holds three samples, the windows of the steps hold five.
 SELECT '-- strategy per step with @';
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m] @ 20, time() - 55)', 55, 57, 1); -- { serverError NOT_IMPLEMENTED }
-SELECT * FROM prometheusQueryRange(ts, 'integral(metric[1m] @ 20, 1)', 55, 57, 1);
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m] @ 20, time() - 55)', start_time = 55, end_time = 57, step = 1); -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m] @ 20, 1)', start_time = 55, end_time = 57, step = 1);
 
 -- No arguments, too many arguments, a first argument that is not a range vector, a strategy that is not a scalar.
 SELECT '-- wrong arguments';
-SELECT * FROM prometheusQuery(ts, 'integral()', 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 1, 2)', 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery(ts, 'integral(metric)', 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
-SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], metric)', 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery(ts, 'integral()', time = 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], 1, 2)', time = 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery(ts, 'integral(metric)', time = 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQuery(ts, 'integral(metric[1m], metric)', time = 55); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
 
 DROP TABLE ts;

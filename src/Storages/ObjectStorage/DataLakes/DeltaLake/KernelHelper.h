@@ -75,10 +75,8 @@ public:
     /// Hash of current credentials; override for providers with rotating sessions.
     [[nodiscard]] virtual DB::UInt128 getCredentialsFingerprint() const { return {}; }
 
-    /// Invokes the underlying ObjectStorage's catalog-vended credentials refresh callback
-    /// (Glue / Unity / REST). Returns true if a refresh happened. Used by the kernel's
-    /// `ExpiredToken` recovery path — the kernel's Rust object_store can't refresh on its
-    /// own, and vended creds are static in the C++ client until this callback fires.
+    /// Asks the data lake catalog for new credentials, if it vends them. Returns whether it gave some. The kernel has its
+    /// own client, which cannot refresh credentials, so this is called when the storage rejects a request of the kernel.
     virtual bool refreshCredentials() { return false; }
 
 protected:

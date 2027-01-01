@@ -348,6 +348,10 @@ void WriteTransaction::commitImpl(const std::vector<CommitFile> & files, const s
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");
     });
 
+    /// The S3 client can refresh the credentials while it writes the data files, but the engine of `create` keeps
+    /// the old ones. The kernel takes the engine at commit, so the log is written with the current one.
+    engine = kernel_helper->getEngine();
+
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
         ::update_table_txn_commit(transaction.release(), engine.get()),
