@@ -1,0 +1,14 @@
+{'mountpoint':'/data'}	0.05
+{'__name__':'disk_free_bytes','__type__':'gauge','__unit__':'bytes','mountpoint':'/data'}	5
+0
+{'__name__':'disk_free_bytes','__type__':'gauge','__unit__':'bytes','mountpoint':'/data'}	5
+{'__name__':'disk_readonly','__type__':'gauge','mountpoint':'/home'}	1
+{'__name__':'writes_total','__type__':'counter','mountpoint':'/data'}	8
+{'mountpoint':'/data'}	1.6
+{'device':'sda','mountpoint':'/data'}	1
+0
+0
+{'mountpoint':'/data'}	0.05
+{'__unit__':'bytes','mountpoint':'/data'}	5
+{'mountpoint':'/data'}	1
+{'mountpoint':'/data'}	1

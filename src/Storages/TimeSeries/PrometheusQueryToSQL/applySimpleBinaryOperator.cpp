@@ -82,10 +82,6 @@ namespace
         /// The metric name count of `join_group`: normally `ZERO`, unless `on(__name__, ...)` keeps the metric name.
         MetricNameCount metric_name_count_in_join_group = MetricNameCount::UNKNOWN;
 
-        /// The rows of the argument are known to be unique by `join_group`,
-        /// because `join_group` is the same as `group`.
-        bool is_join_group_unique = false;
-
         /// The column `original_group` is selected at steps 1-2 and used at step 3.
         /// It represents the original group of this argument in case we need it to calculate the result.
         bool use_original_group = false;
@@ -131,10 +127,7 @@ namespace
         bool is_side_one = !is_side_many;
 
         /// Apply the `on(tags)` or `ignoring(tags)` matching rules to the `group` column.
-        /// The join_group is always computed with `drop_metric_name=true` because the two sides typically
-        /// have different metric names (e.g., `foo` and `bar`), so keeping `__name__` in the JOIN key
-        /// would prevent any matches.
-        /// The exception is `on(__name__, ...)`, handled inside transformGroupASTForBinaryOperator.
+        /// Metric labels are part of the join key only when explicitly listed in `on`.
         side.metric_name_count_in_join_group = side.metric_name_count_in_argument;
         side.join_group = transformGroupASTForBinaryOperator(
             operator_node,
@@ -142,24 +135,17 @@ namespace
             side.metric_name_count_in_join_group,
             /* drop_metric_name = */ true);
 
-        /// If `join_group` is the same as `group` then we know it's unique.
-        side.is_join_group_unique = (tryGetIdentifierName(side.join_group.get()) == ColumnNames::Group);
-
         /// `original_group` is `group` of the argument, it's selected at steps 1-2 and used at step 3 to make the result group:
         /// - on the side "many" always,
-        /// - on the left side of a one-to-one match if the metric name should be kept in the result but was dropped from `join_group`
-        ///   (e.g. `a > b`: `join_group` has no `__name__` while the result must keep `__name__` of `a`).
-        ///   That's not the case with `on(...)` because then the result has only the listed labels, i.e. it's `join_group`.
-        side.use_original_group = is_side_many
-            || (one_to_one && left_side && !operator_node->on && !drop_metric_name
-                && (side.metric_name_count_in_argument != MetricNameCount::ZERO)
-                && (side.metric_name_count_in_join_group == MetricNameCount::ZERO));
+        /// - for a filtering comparison, to preserve the left metric labels even when the name is absent.
+        ///   With `on`, the result already has exactly the labels of `join_group`.
+        side.use_original_group = is_side_many || (one_to_one && left_side && !operator_node->on && !drop_metric_name);
 
         /// The extra labels are copied from the side "one" of a many-to-one match.
         side.use_extra_labels_group = is_side_one && !one_to_one && !operator_node->extra_labels.empty();
 
         /// A side "one" can have several series with the same `join_group`, they're checked at step 3.
-        side.use_value_counts = is_side_one && !side.is_join_group_unique;
+        side.use_value_counts = is_side_one;
 
         /// A side is merged by `join_group` unless its `original_group` is needed for the result group
         /// (the left side of a comparison which keeps the metric name): then its series can get different result groups.
@@ -205,14 +191,7 @@ namespace
         ASTPtr new_group;
         if (left_table_has_original_group)
         {
-            /// We can't use `join_group` as the result group in case when
-            /// the metric name `__name__` should be preserved in the result but it has already been dropped from `join_group`.
-            /// Example 1. `foo == ignoring(size) bar`
-            /// - here the result should have only `size` removed, but `join_group` has both `size` and `__name__` removed,
-            /// so we have to recompute it from the `original_group` by removing only `size`.
-            /// Example 2. `foo == bar`
-            /// - here the result should have all the tags of `foo`, but `join_group` has `__name__` removed,
-            /// so we take the original group from the left argument.
+            /// E.g. `foo == ignoring(size) bar` keeps all labels of `foo` except `size`.
             metric_name_count_in_result = metric_name_count_in_left_argument;
             new_group = transformGroupASTForBinaryOperator(
                 operator_node,
@@ -227,15 +206,11 @@ namespace
             metric_name_count_in_result = metric_name_count_in_join_group;
         }
 
-        /// If we use `join_group` in result then it's possible that it has the metric name `__name__`,
-        /// but the result shouldn't have it.
-        if (drop_metric_name && metric_name_count_in_result != MetricNameCount::ZERO)
+        /// Arithmetic and `bool` comparisons drop metric labels even if `on` used them for matching.
+        if (drop_metric_name && operator_node->on && std::ranges::any_of(operator_node->labels, isMetricLabel))
         {
-            /// For example `a + on(__name__) b`
-            /// - here `join_group` has the __name__ tag, but the result shouldn't have it.
-            new_group = makeASTFunction("timeSeriesRemoveTag", new_group, make_intrusive<ASTLiteral>(kMetricName));
-            if (metric_name_count_in_result != MetricNameCount::ONE)
-                check_no_duplicate_groups = true;
+            new_group = removeMetricLabels(std::move(new_group));
+            check_no_duplicate_groups = true;
             metric_name_count_in_result = MetricNameCount::ZERO;
         }
 
@@ -243,7 +218,7 @@ namespace
     }
 
     /// Makes the result group of a many-to-one match (either `group_left` or `group_right` is specified):
-    /// `original_group` of the side "many" without the metric name, plus the extra labels copied from the side "one".
+    /// `original_group` of the side "many" with extra labels copied from the side "one".
     /// Sets `check_no_duplicate_groups` if two rows of the JOIN can get the same result group.
     ASTPtr makeResultGroupForManyToOne(
         const PrometheusQueryTree::BinaryOperator * operator_node,
@@ -267,15 +242,14 @@ namespace
         MetricNameCount metric_name_count_in_side_one
             = group_left ? metric_name_count_in_right_argument : metric_name_count_in_left_argument;
 
-        /// Drop the metric name from the side "many".
+        /// Drop metric labels before copying any explicitly requested labels from the side "one".
         ASTPtr new_group = make_intrusive<ASTIdentifier>(Strings{side_many, ColumnNames::OriginalGroup});
         metric_name_count_in_result = metric_name_count_in_side_many;
 
-        if (drop_metric_name && metric_name_count_in_result != MetricNameCount::ZERO)
+        if (drop_metric_name)
         {
-            new_group = makeASTFunction("timeSeriesRemoveTag", new_group, make_intrusive<ASTLiteral>(kMetricName));
-            if (metric_name_count_in_result != MetricNameCount::ONE)
-                check_no_duplicate_groups = true;
+            new_group = removeMetricLabels(std::move(new_group));
+            check_no_duplicate_groups = true;
             metric_name_count_in_result = MetricNameCount::ZERO;
         }
 
@@ -392,8 +366,7 @@ namespace
         const String & right_table,
         bool right_table_has_value_counts)
     {
-        if (!left_table_has_value_counts && !right_table_has_value_counts)
-            return nullptr;
+        chassert(left_table_has_value_counts || right_table_has_value_counts);
 
         /// The two sides have the same `join_group` after the JOIN, so either can be used for the error message.
         ASTPtr join_group = make_intrusive<ASTIdentifier>(Strings{left_table, ColumnNames::JoinGroup});
@@ -517,7 +490,7 @@ namespace
 
         /// Step 3:
         /// if without grouping:
-        /// SELECT timeSeriesRemoveTag(join_group, '__name__') AS group,
+        /// SELECT timeSeriesRemoveTags(join_group, metric_labels) AS group,
         ///        arrayMap(x, y -> f(x, y), left.values, right.values) AS values
         /// FROM left INNER ANY | LEFT SEMI JOIN right
         /// ON left.join_group = right.join_group
@@ -526,7 +499,7 @@ namespace
         /// [GROUP BY group HAVING timeSeriesThrowDuplicateSeriesIf(arrayExists(c -> c > 1, countForEach(values)), group) = 0]
         ///
         /// if with group_left/group_right:
-        /// SELECT timeSeriesCopyTags(timeSeriesRemoveTag(side_many.original_group, '__name__'), side_one.extra_labels_group, extra_labels) AS group,
+        /// SELECT timeSeriesCopyTags(timeSeriesRemoveTags(side_many.original_group, metric_labels), side_one.extra_labels_group, extra_labels) AS group,
         ///        arrayMap(x, y -> f(x, y), left.values, right.values) AS values
         /// FROM left INNER ANY | LEFT/RIGHT SEMI | INNER ALL JOIN right
         /// ON left.join_group = right.join_group
@@ -554,12 +527,9 @@ namespace
                 || (sides[1].metric_name_count_in_join_group == MetricNameCount::ONE))
                 metric_name_count_in_join_group = MetricNameCount::ONE;
 
-            /// A side has several rows with the same `join_group` after steps 1-2 if `join_group` isn't unique and the rows
-            /// aren't merged by it alone: either the side isn't merged, or it's merged by `join_group` and `extra_labels_group`.
-            bool left_has_multiple_rows_per_join_group
-                = !sides[0].is_join_group_unique && (!sides[0].merge_by_join_group || sides[0].use_extra_labels_group);
-            bool right_has_multiple_rows_per_join_group
-                = !sides[1].is_join_group_unique && (!sides[1].merge_by_join_group || sides[1].use_extra_labels_group);
+            /// Only merging by `join_group` alone guarantees one row per join key.
+            bool left_has_multiple_rows_per_join_group = !sides[0].merge_by_join_group || sides[0].use_extra_labels_group;
+            bool right_has_multiple_rows_per_join_group = !sides[1].merge_by_join_group || sides[1].use_extra_labels_group;
 
             /// Two rows of the JOIN can get the same result `group`, then they must be merged step by step.
             /// It happens if the left side of a one-to-one match has several rows with the same `join_group` (it isn't merged),

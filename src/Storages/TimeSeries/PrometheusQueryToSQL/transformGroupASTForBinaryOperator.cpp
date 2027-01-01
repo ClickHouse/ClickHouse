@@ -23,6 +23,12 @@ bool isZeroGroupAST(const ASTPtr & group)
     return false;
 }
 
+ASTPtr removeMetricLabels(ASTPtr group)
+{
+    return makeASTFunction(
+        "timeSeriesRemoveTags", std::move(group), make_intrusive<ASTLiteral>(Array{kMetricLabels.begin(), kMetricLabels.end()}));
+}
+
 ASTPtr transformGroupASTForBinaryOperator(
     const PrometheusQueryTree::BinaryOperator * operator_node,
     ASTPtr && group,
@@ -47,7 +53,7 @@ ASTPtr transformGroupASTForBinaryOperator(
         else
         {
             /// on(tags) means we ignore all tags except the specified ones.
-            /// If the metric name "__name__" is among the tags in on(tags) we don't remove it from the join group.
+            /// This includes any metric labels listed in `on`.
 
             /// timeSeriesRemoveAllTagsExcept(group, on_tags)
             std::vector<std::string_view> tags_to_keep = {operator_node->labels.begin(), operator_node->labels.end()};
@@ -66,16 +72,10 @@ ASTPtr transformGroupASTForBinaryOperator(
 
     if (operator_node->ignoring && !operator_node->labels.empty())
     {
-        /// ignoring(tags) means we ignore the specified tags, and also the metric name "__name__".
-
-        /// timeSeriesRemoveTags(group, ignoring_tags + ['__name__'])
+        /// A comparison without `bool` removes only the explicitly ignored labels from its result.
         std::vector<std::string_view> tags_to_remove{operator_node->labels.begin(), operator_node->labels.end()};
-
-        if (drop_metric_name && (metric_name_count != MetricNameCount::ZERO))
-        {
-            tags_to_remove.push_back(kMetricName);
-            metric_name_count = MetricNameCount::ZERO;
-        }
+        if (drop_metric_name)
+            tags_to_remove.insert(tags_to_remove.end(), kMetricLabels.begin(), kMetricLabels.end());
 
         std::sort(tags_to_remove.begin(), tags_to_remove.end());
         tags_to_remove.erase(std::unique(tags_to_remove.begin(), tags_to_remove.end()), tags_to_remove.end());
@@ -87,12 +87,11 @@ ASTPtr transformGroupASTForBinaryOperator(
             "timeSeriesRemoveTags", std::move(group), make_intrusive<ASTLiteral>(Array{tags_to_remove.begin(), tags_to_remove.end()}));
     }
 
-    /// Neither on() keyword nor ignoring() keyword are specified,
-    /// so we use all the tags except the metric name "__name__".
-    if (drop_metric_name && (metric_name_count != MetricNameCount::ZERO))
+    /// Even a group without `__name__` can still have `__type__` or `__unit__`.
+    if (drop_metric_name)
     {
-        group = makeASTFunction("timeSeriesRemoveTag", std::move(group), make_intrusive<ASTLiteral>(kMetricName));
         metric_name_count = MetricNameCount::ZERO;
+        return removeMetricLabels(std::move(group));
     }
 
     return std::move(group);
