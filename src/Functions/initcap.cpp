@@ -70,7 +70,8 @@ struct NameInitcap
 {
     static constexpr auto name = "initcap";
 };
-using FunctionInitcap = FunctionStringToString<InitcapImpl, NameInitcap>;
+using FunctionInitcap =
+    FunctionStringToString<InitcapImpl, NameInitcap, /*is_injective=*/ false, IdempotentStringFunction::ForStringAndFixedString>;
 
 }
 

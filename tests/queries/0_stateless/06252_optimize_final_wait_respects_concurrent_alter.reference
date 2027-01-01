@@ -1,0 +1,34 @@
+optimize waits: 1
+optimize merges after the wait: 1
+1	a
+2	b
+3	c
+4	d
+5	e
+6	f
+optimize waits: 1
+optimize merges after the wait: 1
+1	a	0
+2	b	0
+3	c	42
+optimize waits: 1
+optimize merges after the wait: 0
+1	a	0
+1	a	42
+2	b	0
+optimize waits: 1
+optimize merges after the wait: 1
+1	a
+2	b
+optimize waits: 1
+optimize merges after the wait: 0
+1	2
+1
+optimize merges after the wait: 0
+1	a	0
+1	a	42
+2	b	0
+optimize merges after the wait: 0
+1	a	0
+1	a	42
+2	b	0

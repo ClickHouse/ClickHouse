@@ -11,7 +11,8 @@
         <local_cluster>
             <shard>
                 <replica>
-                    <host>localhost</host>
+                    <!-- Not `localhost`: an ON CLUSTER query for a loopback host runs only on the server that has claimed the host in ZooKeeper, which can be `shard`. -->
+                    <host>node</host>
                     <port>9000</port>
                 </replica>
             </shard>
