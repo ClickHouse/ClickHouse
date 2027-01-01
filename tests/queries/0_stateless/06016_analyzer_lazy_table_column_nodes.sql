@@ -29,9 +29,21 @@ SELECT id, a6 FROM t_lazy_column_nodes; -- { serverError UNKNOWN_IDENTIFIER }
 
 DROP TABLE t_lazy_column_nodes;
 
--- A materialized CTE is a table. Its second column `q` has the generated name `q_1`, which a query cannot use,
--- so the name of the column `q_1` of another table is not ambiguous.
-WITH t AS MATERIALIZED (SELECT materialize(1) AS q, * FROM (SELECT materialize(2) AS q))
-SELECT * FROM t AS a CROSS JOIN t AS b CROSS JOIN (SELECT materialize(5) AS q_1) AS c FORMAT TSVWithNames SETTINGS enable_materialized_cte = 1;
-WITH t AS MATERIALIZED (SELECT materialize(1) AS q, * FROM (SELECT materialize(2) AS q))
-SELECT q_1 FROM t AS a CROSS JOIN t AS b SETTINGS enable_materialized_cte = 1; -- { serverError UNKNOWN_IDENTIFIER }
+-- Ignoring case, `Ab` and `aB` are one ambiguous name, and a name that starts with it can still be another column.
+CREATE TABLE t_lazy_column_nodes
+(
+    id UInt64,
+    Ab JSON,
+    aB JSON,
+    `ab.a` JSON,
+    foo UInt64,
+    Foo UInt64 ALIAS foo + 1
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_lazy_column_nodes (id, Ab, aB, `ab.a`, foo) VALUES (1, '{"a":{"Path":10}}', '{"a":{"Path":20}}', '{"Path":30}', 5);
+
+SELECT ID, ab.a.Path FROM t_lazy_column_nodes SETTINGS enable_case_insensitive_syntax = 1;
+SELECT ID, Foo FROM t_lazy_column_nodes SETTINGS enable_case_insensitive_syntax = 1; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+DROP TABLE t_lazy_column_nodes;

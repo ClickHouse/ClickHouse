@@ -678,20 +678,15 @@ size_t ReaderExecutor::totalSize() const
     return toLogical(physical);
 }
 
-void ReaderExecutor::addDecryptionLayer(
-    [[maybe_unused]] String path,
-    [[maybe_unused]] KeyFinderFunc key_finder)
+void ReaderExecutor::addDecryptionLayer(String path, KeyFinderFunc key_finder)
 {
-#if USE_SSL
     decryptor.addLayer(std::move(path), std::move(key_finder));
     data_start_offset = decryptor.headerBytes();
     LOG_DEBUG(log, "Added decryption layer, data_start_offset={}", data_start_offset);
-#endif
 }
 
 void ReaderExecutor::initDecryption()
 {
-#if USE_SSL
     if (decryptor.initialized() || decryptor.empty())
         return;
 
@@ -758,18 +753,14 @@ void ReaderExecutor::initDecryption()
 
     if (encryption_header_cache)
         encryption_header_cache->write(object.remote_path, String(block->data(), got));
-#endif
 }
 
-void ReaderExecutor::decryptInPlaceIfNeeded(
-    [[maybe_unused]] char * data, [[maybe_unused]] size_t size, [[maybe_unused]] size_t logical_offset)
+void ReaderExecutor::decryptInPlaceIfNeeded(char * data, size_t size, size_t logical_offset)
 {
-#if USE_SSL
     if (decryptor.empty() || size == 0)
         return;
     StatTimer decrypt_scope(stats, Stats::DecryptMicroseconds);
     decryptor.decrypt(data, size, logical_offset);
-#endif
 }
 
 ChainedBuffers ReaderExecutor::readNextWindow()

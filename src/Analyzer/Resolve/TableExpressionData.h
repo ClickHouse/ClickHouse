@@ -1,11 +1,11 @@
 #pragma once
 
 #include <IO/Operators.h>
-#include <Core/Names.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/NestedUtils.h>
 
 namespace DB
@@ -49,14 +49,12 @@ struct AnalysisTableExpressionData
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
 
-    /// Generated internal names of disambiguated duplicate subquery columns (e.g. `7_1`): in the column-node
-    /// map so the planner addresses each duplicate distinctly, but not user-addressable.
-    NameSet hidden_column_names;
+    /// The keys of the column name index and of the column node map are lower-cased (ASCII).
+    /// Needed because these are filled lazily inside this struct, after `initializeTableExpressionData` returned.
+    bool lower_case_column_keys = false;
 
-    bool isHiddenColumnName(std::string_view name) const
-    {
-        return !hidden_column_names.empty() && hidden_column_names.contains(std::string(name));
-    }
+    /// Columns whose names differ only in case, by their common lower-cased name. Such a name has no entry in the node map.
+    mutable UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<ColumnNodePtr>, StringTransparentHash, std::equal_to<>> ambiguous_columns;
 
     /// Returns the `name -> ColumnNode` map of all columns, building the nodes that were not requested yet.
     /// The expressions of ALIAS columns in this map may be not resolved yet, so use it only for
@@ -68,7 +66,7 @@ struct AnalysisTableExpressionData
     /// of that column, because a table can have thousands of columns (e.g. `system.metric_log`) while a query uses a few.
     ColumnNodePtr tryGetColumnNode(std::string_view column_name) const;
 
-    /// False for a hidden column, although `tryGetColumnNode` returns it.
+    /// Takes a key, as `tryGetColumnNode` does. True also for a key of columns that differ only in case.
     bool hasColumn(std::string_view column_name) const;
 
     bool isSubcolumnName(std::string_view column_name) const;
@@ -80,6 +78,15 @@ struct AnalysisTableExpressionData
     /// Eagerly emplace an empty map and return a mutable reference for callers that fill
     /// it inline (used for subquery / union projection lists, which are typically small).
     ColumnNameToColumnNodeMap & emplaceColumnNodeMap() const;
+
+    /// Adds a column to `node_map` by its name, or by its lower-cased name with `lower_case_column_keys`.
+    void addColumnNode(ColumnNameToColumnNodeMap & node_map, ColumnNodePtr column_node) const;
+
+    /// The column with exactly this name: `tryGetColumnNode` takes a key, which is lower-cased with `lower_case_column_keys`.
+    ColumnNodePtr tryGetColumnNodeByRealName(const std::string & column_name) const;
+
+    /// The columns that differ only in case from the others with this key, or nullptr.
+    const VectorWithMemoryTracking<ColumnNodePtr> * tryGetAmbiguousColumns(std::string_view key) const;
 
     bool hasFullIdentifierName(IdentifierView identifier_view) const
     {
@@ -143,11 +150,13 @@ private:
     void ensureColumnIndexIsBuilt() const;
     const NameAndTypePair * tryGetColumnNameAndType(std::string_view column_name) const;
     bool isFirstPartOfCompoundColumnName(std::string_view name) const;
-    ColumnNodePtr addColumnNode(const NameAndTypePair & column) const;
+    ColumnNodePtr buildColumnNode(const NameAndTypePair & column) const;
+    /// Resolves the expression of an ALIAS column on its first request.
+    void resolveAliasColumnIfNeeded(const ColumnNodePtr & column_node) const;
 
-    /// The position of the first column with this name in `column_names_and_types`.
+    /// The position of the first column with this key in `column_names_and_types`.
     mutable UnorderedMapWithMemoryTracking<std::string, size_t, StringTransparentHash, std::equal_to<>> column_name_to_position;
-    /// `Identifier(name).at(0)` of the column names with a dot; for a name without a dot it is the name, which `hasColumn` answers.
+    /// `Identifier(key).at(0)` of the column keys with a dot; for a key without a dot it is the key, which `hasColumn` answers.
     mutable UnorderedSetWithMemoryTracking<std::string, StringTransparentHash, std::equal_to<>> compound_column_name_first_parts;
     mutable bool column_index_built = false;
     mutable std::optional<UnorderedSetWithMemoryTracking<std::string, StringTransparentHash, std::equal_to<>>> subcolumn_names;

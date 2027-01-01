@@ -1,9 +1,12 @@
 #include <Analyzer/Resolve/TableExpressionData.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageSnapshot.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -24,9 +27,10 @@ void AnalysisTableExpressionData::ensureColumnIndexIsBuilt() const
     for (size_t position = 0; position < column_names_and_types.size(); ++position)
     {
         const auto & name = column_names_and_types[position].name;
-        name_to_position.emplace(name, position);
-        if (auto dot_position = name.find('.'); dot_position != std::string::npos && !isHiddenColumnName(name))
-            first_parts.emplace(name.substr(0, dot_position));
+        auto key = lower_case_column_keys ? toLowerCopyASCII(name) : name;
+        if (auto dot_position = key.find('.'); dot_position != std::string::npos)
+            first_parts.emplace(key.substr(0, dot_position));
+        name_to_position.emplace(std::move(key), position);
     }
 
     column_name_to_position = std::move(name_to_position);
@@ -45,7 +49,7 @@ const NameAndTypePair * AnalysisTableExpressionData::tryGetColumnNameAndType(std
 
 bool AnalysisTableExpressionData::hasColumn(std::string_view column_name) const
 {
-    return !isHiddenColumnName(column_name) && tryGetColumnNameAndType(column_name);
+    return tryGetColumnNameAndType(column_name) != nullptr;
 }
 
 bool AnalysisTableExpressionData::isFirstPartOfCompoundColumnName(std::string_view name) const
@@ -72,7 +76,7 @@ bool AnalysisTableExpressionData::isSubcolumnName(std::string_view column_name) 
     return subcolumn_names->contains(column_name);
 }
 
-ColumnNodePtr AnalysisTableExpressionData::addColumnNode(const NameAndTypePair & column) const
+ColumnNodePtr AnalysisTableExpressionData::buildColumnNode(const NameAndTypePair & column) const
 {
     auto column_node = std::make_shared<ColumnNode>(column, column_source);
 
@@ -81,7 +85,7 @@ ColumnNodePtr AnalysisTableExpressionData::addColumnNode(const NameAndTypePair &
     if (column_default && column_default->kind == ColumnDefaultKind::Alias)
         unresolved_alias_columns.insert(column.name);
 
-    column_name_to_column_node.emplace(column.name, column_node);
+    addColumnNode(column_name_to_column_node, column_node);
     return column_node;
 }
 
@@ -96,8 +100,9 @@ const ColumnNameToColumnNodeMap & AnalysisTableExpressionData::getColumnNodeMap(
         for (const auto & column_name_and_type : column_names_and_types)
         {
             /// Keeps the nodes already returned by `tryGetColumnNode`, and the first of the columns with the same name.
-            if (!column_name_to_column_node.contains(column_name_and_type.name))
-                addColumnNode(column_name_and_type);
+            /// With lower-cased keys the entry can be another column, and `addColumnNode` compares the names.
+            if (lower_case_column_keys || !column_name_to_column_node.contains(column_name_and_type.name))
+                buildColumnNode(column_name_and_type);
         }
     }
 
@@ -107,6 +112,10 @@ const ColumnNameToColumnNodeMap & AnalysisTableExpressionData::getColumnNodeMap(
 
 ColumnNodePtr AnalysisTableExpressionData::tryGetColumnNode(std::string_view column_name) const
 {
+    /// Whether a name is ambiguous depends on all the columns.
+    if (lower_case_column_keys)
+        getColumnNodeMap();
+
     ColumnNodePtr column_node;
     if (auto it = column_name_to_column_node.find(column_name); it != column_name_to_column_node.end())
     {
@@ -119,12 +128,21 @@ ColumnNodePtr AnalysisTableExpressionData::tryGetColumnNode(std::string_view col
     else if (const auto * column = tryGetColumnNameAndType(column_name))
     {
         chassert(column_source);
-        column_node = addColumnNode(*column);
+        column_node = buildColumnNode(*column);
     }
     else
     {
         return nullptr;
     }
+
+    resolveAliasColumnIfNeeded(column_node);
+    return column_node;
+}
+
+void AnalysisTableExpressionData::resolveAliasColumnIfNeeded(const ColumnNodePtr & column_node) const
+{
+    /// The real name: the key of the map can be lower-cased.
+    const auto & column_name = column_node->getColumnName();
 
     /// Checked before `unresolved_alias_columns`: a copy of this data may have started the resolution.
     auto in_resolution_it = std::ranges::find(alias_columns_in_resolution, column_name);
@@ -143,20 +161,16 @@ ColumnNodePtr AnalysisTableExpressionData::tryGetColumnNode(std::string_view col
         if (!column_node->hasExpression())
             resolve_alias_column(column_node);
         /// Erased after resolving, so the column stays unresolved when its resolution throws.
-        /// Found again, because the resolution can add other columns to the set.
-        if (auto unresolved_it = unresolved_alias_columns.find(column_name); unresolved_it != unresolved_alias_columns.end())
-            unresolved_alias_columns.erase(unresolved_it);
+        unresolved_alias_columns.erase(column_name);
     }
-
-    return column_node;
 }
 
 std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressionData::tryGetSubcolumnInfo(std::string_view full_identifier_name) const
 {
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
     {
-        const auto * column = isHiddenColumnName(column_name) ? nullptr : tryGetColumnNameAndType(column_name);
-        if (!column)
+        const auto * column = tryGetColumnNameAndType(column_name);
+        if (!column || tryGetAmbiguousColumns(column_name))
             continue;
 
         DataTypePtr column_type = column->type;
@@ -184,6 +198,73 @@ ColumnNameToColumnNodeMap & AnalysisTableExpressionData::emplaceColumnNodeMap() 
     column_name_to_column_node.clear();
     column_node_map_complete = true;
     return column_name_to_column_node;
+}
+
+void AnalysisTableExpressionData::addColumnNode(ColumnNameToColumnNodeMap & node_map, ColumnNodePtr column_node) const
+{
+    const auto & column_name = column_node->getColumnName();
+    if (!lower_case_column_keys)
+    {
+        node_map.emplace(column_name, std::move(column_node));
+        return;
+    }
+
+    auto key = toLowerCopyASCII(column_name);
+
+    if (auto ambiguous_it = ambiguous_columns.find(key); ambiguous_it != ambiguous_columns.end())
+    {
+        auto has_same_name = [&](const auto & node) { return node->getColumnName() == column_name; };
+        if (std::ranges::none_of(ambiguous_it->second, has_same_name))
+            ambiguous_it->second.push_back(std::move(column_node));
+        return;
+    }
+
+    auto [it, inserted] = node_map.try_emplace(std::move(key), column_node);
+    if (inserted || it->second->getColumnName() == column_name)
+        return;
+
+    auto & nodes = ambiguous_columns[it->first];
+    nodes.push_back(std::move(it->second));
+    nodes.push_back(std::move(column_node));
+    node_map.erase(it);
+}
+
+ColumnNodePtr AnalysisTableExpressionData::tryGetColumnNodeByRealName(const std::string & column_name) const
+{
+    if (!lower_case_column_keys)
+        return tryGetColumnNode(column_name);
+
+    auto key = toLowerCopyASCII(column_name);
+
+    /// Builds the map, and `ambiguous_columns` with it.
+    const auto & node_map = getColumnNodeMap();
+    if (const auto * nodes = tryGetAmbiguousColumns(key))
+    {
+        for (const auto & node : *nodes)
+        {
+            if (node->getColumnName() == column_name)
+            {
+                resolveAliasColumnIfNeeded(node);
+                return node;
+            }
+        }
+        return nullptr;
+    }
+
+    auto it = node_map.find(key);
+    if (it == node_map.end() || it->second->getColumnName() != column_name)
+        return nullptr;
+    return tryGetColumnNode(key);
+}
+
+const VectorWithMemoryTracking<ColumnNodePtr> * AnalysisTableExpressionData::tryGetAmbiguousColumns(std::string_view key) const
+{
+    if (!lower_case_column_keys)
+        return nullptr;
+
+    getColumnNodeMap();
+    auto it = ambiguous_columns.find(key);
+    return it == ambiguous_columns.end() ? nullptr : &it->second;
 }
 
 }

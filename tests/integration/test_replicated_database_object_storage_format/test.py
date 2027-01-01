@@ -4,6 +4,7 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.network import PartitionManager
+from helpers.s3_tools import prepare_s3_bucket
 from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
@@ -21,6 +22,8 @@ NO_WAIT = {"distributed_ddl_task_timeout": 0}
 def started_cluster():
     try:
         cluster.start()
+        # `URL` reads the objects without credentials.
+        prepare_s3_bucket(cluster)
         yield cluster
     finally:
         cluster.shutdown()
@@ -40,12 +43,31 @@ def refuse_connections(pm, node, port):
         )
 
 
+def create_collection(node, collection, url, credentials, options=""):
+    # `URL` refuses the keys with the credentials.
+    if credentials:
+        options += f", access_key_id = '{cluster.minio_access_key}', secret_access_key = '{cluster.minio_secret_key}'"
+    node.query(f"CREATE NAMED COLLECTION {collection} AS url = '{url}'{options}")
+
+
 ENGINE_AND_TABLE_FUNCTION = pytest.mark.parametrize(
-    "name, definition",
+    "name, definition, credentials",
     [
-        pytest.param("engine", "(x UInt64) ENGINE = S3({})", id="engine"),
+        pytest.param("engine", "(x UInt64) ENGINE = S3({})", True, id="engine"),
         pytest.param(
-            "table_function", "AS s3({}, structure = 'x UInt64')", id="table_function"
+            "table_function",
+            "AS s3({}, structure = 'x UInt64')",
+            True,
+            id="table_function",
+        ),
+        pytest.param(
+            "url_engine", "(x UInt64) ENGINE = URL({})", False, id="url_engine"
+        ),
+        pytest.param(
+            "url_table_function",
+            "AS url({}, structure = 'x UInt64')",
+            False,
+            id="url_table_function",
         ),
     ],
 )
@@ -53,7 +75,7 @@ ENGINE_AND_TABLE_FUNCTION = pytest.mark.parametrize(
 
 @ENGINE_AND_TABLE_FUNCTION
 def test_replica_retries_create_until_format_is_detected(
-    started_cluster, name, definition
+    started_cluster, name, definition, credentials
 ):
     # A replica that cannot detect the format of a new table retries the `CREATE`, so it makes the same table as the initiator.
     db = f"db_create_{name}"
@@ -64,10 +86,7 @@ def test_replica_retries_create_until_format_is_detected(
     )
     url = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{key}"
     for i, node in enumerate([node1, node2], start=1):
-        node.query(
-            f"CREATE NAMED COLLECTION {collection} AS url = '{url}', "
-            f"access_key_id = '{started_cluster.minio_access_key}', secret_access_key = '{started_cluster.minio_secret_key}'"
-        )
+        create_collection(node, collection, url, credentials)
         node.query(
             f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 's1', 'r{i}')"
         )
@@ -77,7 +96,8 @@ def test_replica_retries_create_until_format_is_detected(
             refuse_connections(pm, node2, started_cluster.minio_port)
             node1.query(f"CREATE TABLE {db}.t {definition.format(collection)}", settings=NO_WAIT)
             assert node1.query(f"SELECT * FROM {db}.t ORDER BY ALL") == "1\n2\n"
-            node2.wait_for_log_line(f"Failed to make request to: {url}")
+            # `S3` logs the address after a colon, `URL` logs it in quotes.
+            node2.wait_for_log_line(f"Failed to make request to:? '?{url}")
 
         assert_eq_with_retry(
             node2,
@@ -98,7 +118,7 @@ def test_replica_retries_create_until_format_is_detected(
 
 @ENGINE_AND_TABLE_FUNCTION
 def test_replica_loads_stored_definition_without_format(
-    started_cluster, name, definition
+    started_cluster, name, definition, credentials
 ):
     # A stored definition loads with its format unresolved on a secondary replica too: neither the recovery of a new replica nor
     # `ATTACH TABLE` blocks its DDL queue.
@@ -109,10 +129,7 @@ def test_replica_loads_stored_definition_without_format(
     started_cluster.minio_client.put_object(*data)
     url = f"http://{started_cluster.minio_host}:{started_cluster.minio_port}/{started_cluster.minio_bucket}/{key}"
     for node in [node1, node2]:
-        node.query(
-            f"CREATE NAMED COLLECTION {collection} AS url = '{url}', format = 'TSV', "
-            f"access_key_id = '{started_cluster.minio_access_key}', secret_access_key = '{started_cluster.minio_secret_key}'"
-        )
+        create_collection(node, collection, url, credentials, ", format = 'TSV'")
     create_database = f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 's1', '{{}}')"
     try:
         node1.query(create_database.format("r1"))
