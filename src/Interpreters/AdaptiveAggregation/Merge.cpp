@@ -190,10 +190,11 @@ namespace
     /// and `apply` run once per record, so all of them are inlined into the loop.
     template <typename Format, typename Table, typename Filter, typename Apply>
     StagedRecordWalk ALWAYS_INLINE walkStagedRecords(
-        Format format, Table & table, const DB::AdaptiveRecordRanges & ranges, const Filter & filter, bool prefetch, Apply && apply)
+        Format format, Table & table, const DB::AdaptiveRecordRanges & partition, const Filter & filter, bool prefetch, Apply && apply)
     {
         using Key = StagedRecordKey<Format>;
         StagedRecordWalk walk;
+        const auto [ranges, bucket] = partition;
 
         /// The first cursor to reach a spilled group checks it before hashing its key. The prefetch
         /// cursor always runs ahead of the walk, so the walk can reuse the checked record.
@@ -238,7 +239,7 @@ namespace
                     request_range(ahead_range);
                 }
                 const char * next = next_record(ahead, ahead_end);
-                const UInt64 hash = format.hash(table, ahead);
+                const UInt64 hash = DB::stagedRecordHash(format, table, ahead, bucket);
                 if (filter.takes(hash))
                     prefetchStagedKey<Key>(table, format, ahead, hash);
                 ahead = next;
@@ -258,7 +259,7 @@ namespace
                     if (with_prefetch)
                         prefetch_next();
                     const char * next = with_prefetch ? record + format.bytes(record) : next_record(record, end);
-                    const UInt64 hash = format.hash(table, record);
+                    const UInt64 hash = DB::stagedRecordHash(format, table, record, bucket);
                     if (filter.takes(hash))
                     {
                         apply(record, hash);
@@ -671,8 +672,16 @@ private:
             task.ranges.clear();
             for (const auto & producer : session.producer_buffers)
                 producer->forEachChunk(partition, [&](std::string_view chunk) { task.ranges.push_back(chunk); });
-            f(task.ranges);
+            f(AdaptiveRecordRanges{task.ranges, session.layout.bucketOf(partition)});
         }
+    }
+
+    /// Out of line, so that the callers of `forEachSpilledBlock` share one copy per method.
+    void NO_INLINE checkStagedBlock(std::string_view block) const
+    {
+        visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
+            aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
+            [&](const auto & format) { checkStagedRecords(format, block); });
     }
 
     /// Visits each partition's blocks in write order until cancelled. A block stays valid only
@@ -682,22 +691,26 @@ private:
     void forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
     {
         const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
-        const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
-        {
-            if (is_cancelled.load(std::memory_order_seq_cst))
-                return false;
-            if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
-                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
-            task.ranges.clear();
-            task.ranges.emplace_back(block.data(), block.size());
-            if (kind == BlockKind::NullGroup || streamed)
-                static_cast<void>(group_format.checkedEnd(task.ranges.front(), kind == BlockKind::NullGroup, streamed != nullptr));
-            f(kind, task.ranges, group_format, streamed);
-            return true;
-        };
         for (size_t partition = first_partition; partition < end_partition; ++partition)
+        {
+            const size_t bucket = session.layout.bucketOf(partition);
+            const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
+            {
+                if (is_cancelled.load(std::memory_order_seq_cst))
+                    return false;
+                if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
+                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
+                const std::string_view chunk(block.data(), block.size());
+                if (kind == BlockKind::StagedRecords)
+                    checkStagedBlock(chunk);
+                if (kind == BlockKind::NullGroup || streamed)
+                    static_cast<void>(group_format.checkedEnd(chunk, kind == BlockKind::NullGroup, streamed != nullptr));
+                f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed);
+                return true;
+            };
             if (!session.spill_streams.ofPartition(partition).readBack(read_block, read_ahead))
                 return;
+        }
     }
 
     [[nodiscard]] size_t largeStateBytes() const
@@ -991,7 +1004,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                         const bool inserted = !std::exchange(table.hasNullKeyData(), true);
                         if constexpr (MapAggregationMethod<Method>)
                         {
-                            const char * record = ranges.front().data();
+                            const char * record = ranges.chunks.front().data();
                             const auto states = group_format.states_field.read(record);
                             aggregator.takeSpilledStates(table.getNullKeyData(), inserted, states, streamed, arena, task);
                         }
