@@ -1172,38 +1172,6 @@ concept HasDirectIndexState = !std::is_void_v<ColumnsHashing::DirectIndexState<t
 
 }
 
-/// Returns false, leaving the table untouched, if the block does not qualify (see `ColumnsHashing::DirectIndex`).
-template <typename Method>
-bool Aggregator::executeImplByDirectIndex(
-    Method & method,
-    Arena * aggregates_pool,
-    size_t row_begin,
-    size_t row_end,
-    const ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
-    UInt64 max_cells,
-    ColumnsHashing::DirectIndexStats & direct_index_stats,
-    AdaptiveDistinctKeyCounter * distinct_key_counter) const
-{
-    if (params.aggregates_size == 0 || params.top_k)
-        return false;
-
-    ColumnsHashing::DirectIndex index;
-    if (!index.build(key_columns, row_begin, row_end, max_cells, /*count_rows=*/is_simple_count, direct_index_stats))
-        return false;
-
-    bool use_compiled_functions = false;
-#if USE_EMBEDDED_COMPILER
-    use_compiled_functions = compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
-#endif
-
-    ColumnsHashing::DirectIndexState<typename Method::State> state(key_columns, key_sizes, aggregation_state_cache, index);
-    executeImplBatch</*prefetch=*/false, /*top_k=*/false>(
-        method, state, key_columns, aggregates_pool, row_begin, row_end, aggregate_instructions, /*no_more_keys=*/false,
-        /*all_keys_are_const=*/false, use_compiled_functions, /*overflow_row=*/nullptr, distinct_key_counter);
-    return true;
-}
-
 template <bool for_sub_range>
 void Aggregator::executeImpl(
     AggregatedDataVariants & result,
@@ -1948,7 +1916,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
 
-    if constexpr (requires { state.canCountPositions(row_begin, row_end); })
+    if constexpr (Method::low_cardinality_optimization)
     {
         if (!all_keys_are_const && state.canCountPositions(row_begin, row_end))
         {
@@ -2086,7 +2054,8 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     top_k_rows.finish(row_end - row_begin);
 }
 
-/// `count()` alone over a `LowCardinality` key or a `DirectIndex`: one hash table access per dictionary position or cell of the batch.
+/// `count()` alone over a `LowCardinality` key or a `DirectIndex`: one hash table access per distinct dictionary position or cell
+/// of the batch.
 template <bool prefetch, typename Method, typename State>
 void Aggregator::executeImplBatchCountPositions(
     Method & method,
@@ -2146,6 +2115,78 @@ void Aggregator::executeImplBatchCountPositions(
     {
         state.forEachPositionCount(row_begin, row_end, add_count);
     }
+}
+
+/// Aggregates a block with one hash table access per cell of its `ColumnsHashing::DirectIndex`.
+/// Returns false, leaving the table untouched, if the block does not qualify.
+template <typename Method>
+bool Aggregator::executeImplByDirectIndex(
+    Method & method,
+    Arena * aggregates_pool,
+    size_t row_begin,
+    size_t row_end,
+    const ColumnRawPtrs & key_columns,
+    AggregateFunctionInstruction * aggregate_instructions,
+    UInt64 max_cells,
+    ColumnsHashing::DirectIndexStats & direct_index_stats,
+    AdaptiveDistinctKeyCounter * distinct_key_counter) const
+{
+    if (params.aggregates_size == 0 || params.top_k)
+        return false;
+
+    ColumnsHashing::DirectIndex index;
+    if (!index.build(key_columns, row_begin, row_end, max_cells, /*count_rows=*/is_simple_count, direct_index_stats))
+        return false;
+
+    using State = ColumnsHashing::DirectIndexState<typename Method::State>;
+    State state(key_columns, key_sizes, aggregation_state_cache, index);
+
+    if (is_simple_count)
+    {
+        executeImplBatchCountPositions</*prefetch=*/false>(
+            method, state, aggregates_pool, row_begin, row_end, /*no_more_keys=*/false, /*overflow_row=*/nullptr,
+            /*prefetch_look_ahead=*/0, distinct_key_counter);
+        return true;
+    }
+
+    bool use_compiled_functions = false;
+#if USE_EMBEDDED_COMPILER
+    use_compiled_functions = compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+#endif
+
+    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
+        distinct_key_counter, method.data, state, *aggregates_pool};
+    state.forEachRowOfNewPosition([&](size_t row)
+    {
+        auto emplace_result = state.emplaceKey(method.data, row, *aggregates_pool);
+        if (!emplace_result.isInserted())
+            return;
+
+        /// exception-safety - if you can not allocate memory or create states, then destructors will not be called.
+        emplace_result.setMapped(nullptr);
+        AggregateDataPtr aggregate_data = aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
+        createAggregateStates(aggregate_data, use_compiled_functions);
+        emplace_result.setMapped(aggregate_data);
+        if (distinct_key_feed.counter) [[unlikely]]
+            distinct_key_feed.addRow(row);
+    });
+
+    /// As in `executeImplBatch`, the places are indexed by the row of the block.
+    PaddedPODArray<AggregateDataPtr> places(row_end);
+    state.fillMapped(places.data(), row_begin, row_end);
+
+    executeAggregateInstructions(
+        aggregates_pool,
+        row_begin,
+        row_end,
+        aggregate_instructions,
+        places.data(),
+        /*key_start=*/row_begin,
+        state.hasOnlyOneValueSinceLastReset(),
+        /*all_keys_are_const=*/false,
+        /*all_places_are_non_null=*/true,
+        use_compiled_functions);
+    return true;
 }
 
 #if USE_EMBEDDED_COMPILER

@@ -44,7 +44,8 @@ private:
     PaddedPODArray<UInt32> first_rows;
 };
 
-/// `HashMethodKeysFixed` over the rows of a `DirectIndex`: the hash table is looked up once per key of the block.
+/// `HashMethodKeysFixed` over the cells of a `DirectIndex`. The cells play the part that the dictionary positions have in
+/// `HashMethodSingleLowCardinalityColumn`: the hash table is looked up once per cell, at its first row.
 template <typename Value, typename Key, typename Mapped>
 struct HashMethodDirectIndex : public HashMethodKeysFixed<
     Value, Key, Mapped, /*has_nullable_keys_=*/false, /*has_low_cardinality_=*/false, /*use_cache=*/false, /*need_offset=*/false,
@@ -62,43 +63,46 @@ struct HashMethodDirectIndex : public HashMethodKeysFixed<
     {
         if (!index.countsRows())
             mapped_cache.resize(index.numCells());
-        resetCache();
     }
 
-    void resetCache()
-    {
-        if (!index.countsRows())
-            for (const UInt32 cell : index.usedCells())
-                mapped_cache[cell] = nullptr;
-    }
-
+    /// Remembers the mapped value for `fillMapped`, unless the rows are counted: then the cell of the table holds the count.
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKey(Data & data, size_t row, Arena & pool)
     {
-        /// The mapped value is then the count itself, so no copy of it may be handed out.
+        auto result = Base::emplaceKey(data, row, pool);
         if (index.countsRows())
-            return Base::emplaceKey(data, row, pool);
+            return result;
 
         Mapped & cached = mapped_cache[index.cellOfRow(row)];
-        if (cached) [[likely]]
-            return EmplaceResult(cached, cached, false);
-
-        auto result = Base::emplaceKey(data, row, pool);
         cached = result.getMapped();
-        return EmplaceResult(result.getMapped(), cached, result.isInserted());
+        return EmplaceResult(result.getMapped(), cached, result.isInserted(), result.getKey());
     }
 
-    [[nodiscard]] bool hasOnlyOneValueSinceLastReset() const { return index.usedCells().size() == 1; }
-
-    /// As in `HashMethodSingleLowCardinalityColumn`, with the cells in place of the dictionary positions.
-    [[nodiscard]] bool canCountPositions(size_t /*row_begin*/, size_t /*row_end*/) const { return index.countsRows(); }
-
+    /// Calls `f(row)` for the first row of each cell, in the order of the rows.
     template <typename F>
-    void forEachPositionCount(size_t /*row_begin*/, size_t /*row_end*/, F && f)
+    void forEachRowOfNewPosition(F && f) const
+    {
+        for (const UInt32 cell : index.usedCells())
+            f(index.firstRowOfCell(cell));
+    }
+
+    /// Calls `f(first_row, count)` for each cell, in the order of the first rows. Only if the index counts rows.
+    template <typename F>
+    void forEachPositionCount(size_t /*row_begin*/, size_t /*row_end*/, F && f) const
     {
         for (const UInt32 cell : index.usedCells())
             f(index.firstRowOfCell(cell), UInt64{index.rowsOfCell(cell)});
     }
+
+    /// Writes the mapped value of each row to `mapped[row]`, after `emplaceKey` for the rows of `forEachRowOfNewPosition`.
+    void fillMapped(Mapped * __restrict mapped, size_t row_begin, size_t row_end) const
+    {
+        const Mapped * __restrict mapped_of_cell = mapped_cache.data();
+        for (size_t row = row_begin; row < row_end; ++row)
+            mapped[row] = mapped_of_cell[index.cellOfRow(row)];
+    }
+
+    [[nodiscard]] bool hasOnlyOneValueSinceLastReset() const { return index.usedCells().size() == 1; }
 
 private:
     const DirectIndex & index;
