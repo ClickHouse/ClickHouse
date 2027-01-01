@@ -1276,7 +1276,11 @@ static DataTypePtr getChainToInConstantType(
 
     /// The set converts each element to the expression's type, while the comparison it
     /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-    const auto converted_value = tryConvertToColumnType(constant, removeLowCardinality(in_expression->getResultType()), context);
+    auto converted_value = tryConvertToColumnType(constant, removeLowCardinality(in_expression->getResultType()), context);
+
+    /// A `Bool` inside a tuple constant may not survive the round trip through `UInt8`. A conversion to the `Bool` itself is exact too.
+    if (!converted_value)
+        converted_value = tryConvertToColumnType(constant, removeLowCardinality(expression_type), context);
     if (!converted_value)
         return nullptr;
 

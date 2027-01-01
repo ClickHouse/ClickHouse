@@ -42,6 +42,13 @@ SELECT t = (2, [toFixedString('a', 2)]) OR t = (3, [toFixedString('b', 2)]) OR t
     t != (2, [toFixedString('a', 2)]) AND t != (3, [toFixedString('b', 2)]) AND t != (4, [toFixedString('c', 2)]);
 WITH materialize((reinterpret(unhex('02'), 'Bool'), toFixedString('ab', 2))) AS t
 SELECT t = (2, 'ab') OR t = (3, 'bc') OR t = (4, 'cd'), t != (2, 'ab') AND t != (3, 'bc') AND t != (4, 'cd');
+WITH materialize((reinterpret(unhex('02'), 'Bool'), map('k', 'a'))) AS t
+SELECT t = (2, map('k', toFixedString('a', 2))) OR t = (3, map('k', toFixedString('b', 2))) OR t = (4, map('k', toFixedString('c', 2))),
+    t != (2, map('k', toFixedString('a', 2))) AND t != (3, map('k', toFixedString('b', 2))) AND t != (4, map('k', toFixedString('c', 2)));
+WITH materialize((toUInt64(1), true)) AS t
+SELECT t = (1, true) OR t = (2, false) OR t = (3, true), t != (1, true) AND t != (2, false) AND t != (3, true);
+WITH materialize((toUInt64(1), reinterpret(unhex('02'), 'Bool'))) AS t
+SELECT t = (1, true) OR t = (2, false) OR t = (3, true), t != (1, true) AND t != (2, false) AND t != (3, true);
 
 SET optimize_min_equality_disjunction_chain_length = 100, optimize_min_inequality_conjunction_chain_length = 100;
 
@@ -82,6 +89,13 @@ SELECT t = (2, [toFixedString('a', 2)]) OR t = (3, [toFixedString('b', 2)]) OR t
     t != (2, [toFixedString('a', 2)]) AND t != (3, [toFixedString('b', 2)]) AND t != (4, [toFixedString('c', 2)]);
 WITH materialize((reinterpret(unhex('02'), 'Bool'), toFixedString('ab', 2))) AS t
 SELECT t = (2, 'ab') OR t = (3, 'bc') OR t = (4, 'cd'), t != (2, 'ab') AND t != (3, 'bc') AND t != (4, 'cd');
+WITH materialize((reinterpret(unhex('02'), 'Bool'), map('k', 'a'))) AS t
+SELECT t = (2, map('k', toFixedString('a', 2))) OR t = (3, map('k', toFixedString('b', 2))) OR t = (4, map('k', toFixedString('c', 2))),
+    t != (2, map('k', toFixedString('a', 2))) AND t != (3, map('k', toFixedString('b', 2))) AND t != (4, map('k', toFixedString('c', 2)));
+WITH materialize((toUInt64(1), true)) AS t
+SELECT t = (1, true) OR t = (2, false) OR t = (3, true), t != (1, true) AND t != (2, false) AND t != (3, true);
+WITH materialize((toUInt64(1), reinterpret(unhex('02'), 'Bool'))) AS t
+SELECT t = (1, true) OR t = (2, false) OR t = (3, true), t != (1, true) AND t != (2, false) AND t != (3, true);
 
 -- A string compared with a `Bool` is parsed with `bool_true_representation`, so the chain is kept.
 SET optimize_min_equality_disjunction_chain_length = 3, optimize_min_inequality_conjunction_chain_length = 3;
@@ -101,6 +115,12 @@ SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
 WITH materialize((toUInt8(1), true)) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
 SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
 WITH materialize((toUInt8(1), toUInt8(1))) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
+
+-- The same when another element of the tuple is converted.
+SELECT countIf(explain LIKE '%function_name: in,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toUInt64(1), true)) AS t SELECT t = (1, true) OR t = (2, false) OR t = (3, true));
+SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toUInt64(1), true)) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
 
 -- The same with a string compared with a string next to the `Bool`, also in a nested tuple.
 SELECT countIf(explain LIKE '%function_name: in,%') FROM (EXPLAIN QUERY TREE
