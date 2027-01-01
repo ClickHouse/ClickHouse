@@ -13,6 +13,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
@@ -654,8 +655,8 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
     /// possibly a MATERIALIZED column (`DELETE WHERE m2 > 100`) whose own dependencies the next round
     /// adds in turn.
     size_t old_read_columns_size = 0;
-    std::unordered_map<String, NameOrderedSet> columns_by_command;
-    const auto get_columns_read_by_command = [&](const MutationCommand & command) -> const NameOrderedSet &
+    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> columns_by_command;
+    const auto get_columns_read_by_command = [&](const MutationCommand & command) -> const SetWithMemoryTracking<String> &
     {
         auto [it, inserted] = columns_by_command.try_emplace(command.ast_text);
         if (inserted)
@@ -714,7 +715,7 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
 MutationCommands AlterConversions::filterMutationCommands(
     Names & read_columns,
     NameSet & read_columns_set,
-    const std::function<const NameOrderedSet &(const MutationCommand &)> & get_columns_read_by_command) const
+    const std::function<const SetWithMemoryTracking<String> &(const MutationCommand &)> & get_columns_read_by_command) const
 {
     MutationCommands filtered_commands;
 

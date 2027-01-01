@@ -3,6 +3,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <functional>
 
 namespace DB
@@ -131,7 +132,7 @@ private:
     MutationCommands filterMutationCommands(
         Names & read_columns,
         NameSet & read_columns_set,
-        const std::function<const NameOrderedSet &(const MutationCommand &)> & get_columns_read_by_command) const;
+        const std::function<const SetWithMemoryTracking<String> &(const MutationCommand &)> & get_columns_read_by_command) const;
 
     /// Rename map new_name -> old_name.
     std::vector<RenamePair> rename_map;

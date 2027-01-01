@@ -961,7 +961,7 @@ MutationsInterpreter::MutationsInterpreter(
 }
 
 /// Collects the storage columns that a resolved expression reads, and throws if it depends on anything else.
-static void collectColumnsReadOnFly(const QueryTreeNodePtr & node, const ColumnsDescription & columns, NameOrderedSet & read_columns)
+static void collectColumnsReadOnFly(const QueryTreeNodePtr & node, const ColumnsDescription & columns, SetWithMemoryTracking<String> & read_columns)
 {
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
@@ -1003,7 +1003,7 @@ static void collectColumnsReadOnFly(const QueryTreeNodePtr & node, const Columns
             collectColumnsReadOnFly(child, columns, read_columns);
 }
 
-NameOrderedSet getColumnsReadByCommandOnFly(
+SetWithMemoryTracking<String> getColumnsReadByCommandOnFly(
     const MutationCommand & command, const StoragePtr & storage, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context)
 {
     const auto alter = command.ast();
@@ -1020,7 +1020,7 @@ NameOrderedSet getColumnsReadByCommandOnFly(
         storage, TableLockHolder{}, storage->getStorageSnapshotWithoutData(metadata_snapshot, execution_context));
     QueryAnalyzer(/*only_analyze=*/true).resolve(expression, table_node, execution_context);
 
-    NameOrderedSet read_columns;
+    SetWithMemoryTracking<String> read_columns;
     collectColumnsReadOnFly(expression, metadata_snapshot->getColumns(), read_columns);
     return read_columns;
 }
