@@ -547,7 +547,7 @@ void PocoHTTPClient::makeRequestInternal(
 {
     if (bearer_token_provider)
     {
-        const auto token = std::get<BearerToken>(bearer_token_provider->get()).token;
+        const auto token = std::get<BearerToken>(bearer_token_provider->get().value).token;
         checkGCPOAuthAccessToken(token);
         request.SetHeaderValue("Authorization", awsFormat("Bearer {}", token));
     }

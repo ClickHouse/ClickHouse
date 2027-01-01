@@ -1086,7 +1086,7 @@ struct HashMethodSerialized
     /// + prefetch path when the hash table is small enough to fit in caches. Uses a quarter of the threshold of
     /// `Aggregator::executeImpl`'s `prefetch` gate, cell-size correction included.
     template <typename Data>
-    NO_INLINE void initPrecomputedHashes(const Data & data, size_t first_row)
+    void initPrecomputedHashes(const Data & data, size_t first_row)
         requires prealloc
     {
         precomputed_hashes_initialized = true;

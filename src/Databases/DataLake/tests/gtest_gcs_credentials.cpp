@@ -16,7 +16,7 @@ protected:
 
 TEST_F(GCSCredentialsTest, AddCredentialsToEngineArgs)
 {
-    const DB::StorageCredentials credentials = DB::BearerToken{DB::SecretString("my-test-token")};
+    const DB::StorageCredentials credentials{DB::BearerToken{DB::SecretString("my-test-token")}};
     DB::ASTs engine_args;
     engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("gs://bucket/path"));
     addCredentialsToEngineArgs(engine_args, credentials);
@@ -25,7 +25,7 @@ TEST_F(GCSCredentialsTest, AddCredentialsToEngineArgs)
 
 TEST_F(GCSCredentialsTest, AddCredentialsDuplicateThrows)
 {
-    const DB::StorageCredentials credentials = DB::BearerToken{DB::SecretString("my-test-token")};
+    const DB::StorageCredentials credentials{DB::BearerToken{DB::SecretString("my-test-token")}};
     DB::ASTs engine_args;
     engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("gs://bucket/path"));
     engine_args.push_back(DB::make_intrusive<DB::ASTLiteral>("extra"));

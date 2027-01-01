@@ -621,8 +621,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
                         }
                     }
 
-                    result.setStorageCredentials(DB::AWSKeys{
-                        .access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}});
+                    result.setStorageCredentials({DB::AWSKeys{
+                        .access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}}});
                     break;
                 }
                 default: {
