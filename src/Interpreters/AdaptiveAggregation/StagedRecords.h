@@ -1768,13 +1768,19 @@ ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
     }
 }
 
-/// Checks a block read back from a spill, whose records the readers can then trust.
-template <typename Format>
-void checkStagedRecords(const Format & format, std::string_view block)
+/// Checks the record boundaries before reading any key. A range table also needs to know that
+/// each key belongs to this partition and lies within the bounds recorded before spilling.
+template <typename Format, typename CheckKey = std::nullptr_t>
+void checkStagedRecords(const Format & format, std::string_view block, CheckKey check_key = nullptr)
 {
     const char * const end = block.data() + block.size();
     for (const char * record = block.data(); record != end;)
-        record += format.bytes(record, end);
+    {
+        const char * next = record + format.bytes(record, end);
+        if constexpr (!std::is_same_v<CheckKey, std::nullptr_t>)
+            check_key(format.readKey(record, 0));
+        record = next;
+    }
 }
 
 }

@@ -74,6 +74,14 @@ namespace
                 DB::ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive merge.");
     }
 
+    /// A separate NULL group has no key record. The loops over the remaining records can use
+    /// the same table type for nullable and ordinary keys.
+    template <typename Table>
+    Table & nonNullTable(Table & table) { return table; }
+
+    template <typename Table>
+    Table & nonNullTable(AggregationDataWithNullKey<Table> & table) { return table; }
+
     /// The key holder (see `keyHolderGetKey`) of a staged key that its record format read back (see
     /// `readStagedKey` and `StagedKeysAndPackedStringKey::readKey`). A string-like key points into its
     /// record, which the merge frees only after converting the unit. With `copy_keys`, the record is in a
@@ -190,7 +198,7 @@ namespace
         size_t skipped = 0;
     };
 
-    /// Walks the records of `ranges`, written in `format`, in order and calls `apply(record, hash)` for
+    /// Walks the records of `ranges`, written in `format`, in order and calls `apply(record, key, hash)` for
     /// every record whose routing hash `filter` takes. With `prefetch`, which the caller decides once for
     /// the walk, it prefetches the table slot of the taken record `adaptive_drain_prefetch_look_ahead`
     /// positions ahead. Either way, it requests every range into L2 one range ahead. The format, the filter
@@ -202,24 +210,6 @@ namespace
         using Key = StagedRecordKey<Format>;
         StagedRecordWalk walk;
         const auto [ranges, bucket] = partition;
-
-        /// The first cursor to reach a spilled group checks it before hashing its key. The prefetch
-        /// cursor always runs ahead of the walk, so the walk can reuse the checked record.
-        const auto next_record = [&](const char * pos, const char * end) ALWAYS_INLINE
-        {
-            if constexpr (requires { format.checkedEnd({pos, end}); })
-                return format.checkedEnd({pos, end});
-            else
-                return pos + format.bytes(pos);
-        };
-
-        const auto takes = [&](const char * record, UInt64 hash) ALWAYS_INLINE
-        {
-            if constexpr (requires { filter.takes(hash); })
-                return filter.takes(hash);
-            else
-                return filter.takes(format, record, hash);
-        };
 
         [&](bool with_prefetch)
         {
@@ -253,9 +243,9 @@ namespace
                     ++ahead_range;
                     request_range(ahead_range);
                 }
-                const char * next = next_record(ahead, ahead_end);
+                const char * next = ahead + format.bytes(ahead);
                 const UInt64 hash = DB::stagedRecordHash(format, table, ahead, bucket);
-                if (takes(ahead, hash))
+                if (filter.takes(hash))
                     prefetchStagedKey<Key>(table, format, ahead, hash);
                 ahead = next;
             };
@@ -273,11 +263,11 @@ namespace
                 {
                     if (with_prefetch)
                         prefetch_next();
-                    const char * next = with_prefetch ? record + format.bytes(record) : next_record(record, end);
+                    const char * next = record + format.bytes(record);
                     const UInt64 hash = DB::stagedRecordHash(format, table, record, bucket);
-                    if (takes(record, hash))
+                    if (filter.takes(hash))
                     {
-                        apply(record, hash);
+                        apply(record, format.readKey(record, hash), hash);
                         ++walk.taken;
                     }
                     else
@@ -312,11 +302,10 @@ namespace
             ranges,
             filter,
             prefetchesStagedKeys<Key>(counting_table),
-            [&](const char * record, UInt64 hash) ALWAYS_INLINE
+            [&](const char * record, const Key & key, UInt64 hash) ALWAYS_INLINE
             {
                 typename Table::LookupResult it;
                 bool inserted = false;
-                const Key key = format.readKey(record, hash);
                 emplaceStagedKey<copy_keys>(counting_table, arena, key, hash, it, inserted);
 
                 const UInt64 rows = format.multiplicity(record);
@@ -730,20 +719,41 @@ private:
         }
     }
 
-    /// Out of line, so that the callers of `forEachSpilledBlock` share one copy per method.
-    void NO_INLINE checkStagedBlock(std::string_view block) const
+    /// Checks the block before either pass can filter or index its keys. Keeping the checks here
+    /// lets spilled and in-memory records share the same count and merge loops.
+    void NO_INLINE checkSpilledBlock(
+        BlockKind kind, std::string_view block, size_t partition, const auto & group_format, bool streamed) const
     {
-        visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
-            aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
-            [&](const auto & format) { checkStagedRecords(format, block); });
+        const AdaptiveRangeKeyCheck check_key{session.record_key_range, session.layout, partition};
+        const auto check_records = [&](const auto & format)
+        {
+            if constexpr (supports_adaptive_range<Method>)
+                checkStagedRecords(format, block, check_key);
+            else
+                checkStagedRecords(format, block);
+        };
+
+        if (kind == BlockKind::StagedRecords)
+            visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
+                aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys, check_records);
+        else if (kind == BlockKind::NullGroup || streamed)
+        {
+            const bool null_group = kind == BlockKind::NullGroup;
+            if (null_group && !keeps_null_key_slot<Method>)
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
+            static_cast<void>(group_format.checkedEnd(block, null_group, streamed));
+            if constexpr (supports_adaptive_range<Method>)
+                if (!null_group)
+                    check_key(group_format.readKey(block.data(), 0));
+        }
+        else
+            check_records(group_format);
     }
 
     /// Visits each partition's blocks in write order until cancelled. A block stays valid only
-    /// during its callback because the next read reuses its buffer. The read stays out of line
-    /// to keep the code for units that did not spill small. Both merge passes check the keys
-    /// against the partition and the recorded bounds before applying their filters.
-    template <typename Filter, typename F>
-    void forEachSpilledBlock(const Filter & filter, F && f, ThreadPool * read_ahead = nullptr) const
+    /// during its callback because the next read reuses its buffer.
+    template <typename F>
+    void forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
     {
         const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
         for (size_t partition = first_partition; partition < end_partition; ++partition)
@@ -753,21 +763,9 @@ private:
             {
                 if (is_cancelled.load(std::memory_order_seq_cst))
                     return false;
-                if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
-                    throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
                 const std::string_view chunk(block.data(), block.size());
-                if (kind == BlockKind::StagedRecords)
-                    checkStagedBlock(chunk);
-                if (kind == BlockKind::NullGroup || streamed)
-                    static_cast<void>(group_format.checkedEnd(chunk, kind == BlockKind::NullGroup, streamed != nullptr));
-
-                if constexpr (supports_adaptive_range<Method>)
-                {
-                    const AdaptiveRangeSpillFilter checked{filter, session.record_key_range, session.layout, partition};
-                    f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed, checked);
-                }
-                else
-                    f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed, filter);
+                checkSpilledBlock(kind, chunk, partition, group_format, streamed != nullptr);
+                f(kind, AdaptiveRecordRanges{{&chunk, 1}, bucket}, group_format, streamed);
                 return true;
             };
             if (!session.spill_streams.ofPartition(partition).readBack(read_block, read_ahead))
@@ -831,6 +829,20 @@ private:
     size_t mergeSelected(
         Destination & table, Arena * arena, const Filter & filter, bool keep_null_key, const ParallelMergeThreshold & parallel_merge) const;
 
+    /// Selects the record format before the loop so methods with the same format and table
+    /// share the code that inserts groups and updates their states.
+    template <bool copy_keys, typename Destination, typename Filter>
+    size_t drainRecords(Destination & table, Arena * arena, const AdaptiveRecordRanges & ranges, const Filter & filter) const
+    {
+        return visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(aggregator.adaptive_argument_layout.get(),
+            aggregator.is_simple_count, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
+            [&](const auto & format)
+            {
+                return aggregator.drainAdaptivePartition<copy_keys>(
+                    format, nonNullTable(table), arena, ranges, filter, task.record_places, task.records, task.diverged_records);
+            });
+    }
+
     /// Consumes each block before the next read reuses its buffer. The NULL key has no routing
     /// hash, so its selection is independent of the filter.
     template <typename Destination, typename Filter>
@@ -838,8 +850,9 @@ private:
         Destination & table, Arena * arena, const Filter & filter, bool keep_null_key, const ParallelMergeThreshold & parallel_merge) const;
 };
 
-template <typename Method, bool copy_keys, typename Table, typename Filter>
+template <bool copy_keys, typename Record, typename Table, typename Filter>
 size_t Aggregator::drainAdaptivePartition(
+    const Record & format,
     Table & table,
     Arena * arena,
     const AdaptiveRecordRanges & ranges,
@@ -848,7 +861,8 @@ size_t Aggregator::drainAdaptivePartition(
     RowPointers & records,
     PaddedPODArray<UInt32> & diverged_records) const
 {
-    using Key = AdaptiveRecordKey<Method>;
+    using Key = StagedRecordKey<Record>;
+    constexpr bool is_map = !std::is_void_v<AggregationMethodMapped<Table>>;
     const bool prefetch = prefetchesStagedKeys<Key>(table);
 
     /// `fiu_do_on` calls `fiu_fail` only after the first failpoint has been enabled in the process, and from
@@ -871,134 +885,131 @@ size_t Aggregator::drainAdaptivePartition(
     };
 
     StagedRecordWalk walk;
-    visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(
-        adaptive_argument_layout.get(), is_simple_count, adaptive_packed_key_bytes, has_nullable_keys,
-        [&]<typename Record>(const Record & format) ALWAYS_INLINE
+    if constexpr (Record::with_count)
     {
-        if constexpr (Record::with_count)
-        {
-            walk = walkStagedRecords(
-                format,
-                table,
-                ranges,
-                filter,
-                prefetch,
-                [&](const char * record, UInt64 hash) ALWAYS_INLINE
+        walk = walkStagedRecords(
+            format,
+            table,
+            ranges,
+            filter,
+            prefetch,
+            [&](const char * record, const Key & key, UInt64 hash) ALWAYS_INLINE
+            {
+                typename Table::LookupResult it;
+                bool inserted = false;
+                emplaceStagedKey<copy_keys>(table, arena, key, hash, it, inserted);
+                if constexpr (is_map)
                 {
-                    typename Table::LookupResult it;
-                    bool inserted = false;
-                    emplaceStagedKey<copy_keys>(table, arena, format.readKey(record, hash), hash, it, inserted);
-                    if constexpr (MapAggregationMethod<Method>)
-                    {
-                        if (inserted)
-                            getInlineCountState(it->getMapped()) = format.count(record);
-                        else
-                            getInlineCountState(it->getMapped()) += format.count(record);
-                    }
-                });
-        }
-        else if constexpr (!Record::with_arguments)
-        {
-            /// A map method without aggregate functions still gives a new key a place, of no size.
-            walk = walkStagedRecords(
-                format,
-                table,
-                ranges,
-                filter,
-                prefetch,
-                [&](const char * record, UInt64 hash) ALWAYS_INLINE
+                    if (inserted)
+                        getInlineCountState(it->getMapped()) = format.count(record);
+                    else
+                        getInlineCountState(it->getMapped()) += format.count(record);
+                }
+            });
+    }
+    else if constexpr (!Record::with_arguments)
+    {
+        /// A map method without aggregate functions still gives a new key a place, of no size.
+        walk = walkStagedRecords(
+            format,
+            table,
+            ranges,
+            filter,
+            prefetch,
+            [&](const char *, const Key & key, UInt64 hash) ALWAYS_INLINE
+            {
+                typename Table::LookupResult it;
+                bool inserted = false;
+                emplaceStagedKey<copy_keys>(table, arena, key, hash, it, inserted);
+                if constexpr (is_map)
                 {
-                    typename Table::LookupResult it;
-                    bool inserted = false;
-                    emplaceStagedKey<copy_keys>(table, arena, format.readKey(record, hash), hash, it, inserted);
-                    if constexpr (MapAggregationMethod<Method>)
-                    {
-                        if (inserted)
-                        {
-                            it->getMapped() = nullptr;
-                            inject_states_failure();
-                            AggregateDataPtr place = arena->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                            createAggregateStates(place);
-                            it->getMapped() = place;
-                        }
-                    }
-                });
-        }
-        else if constexpr (MapAggregationMethod<Method>)
-        {
-            bool use_compiled_functions = false;
-#if USE_EMBEDDED_COMPILER
-            use_compiled_functions = compiled_aggregate_functions_holder != nullptr;
-#endif
-
-            places.clear();
-            /// The records that carry slot fields (see `AdaptiveArgumentLayout`), which the walk notes while
-            /// it reads them anyway. The buffer is the caller's, as `places` and `records` are, so that the
-            /// drain has no local with a destructor: its cleanup code would worsen the register allocation of
-            /// the walks of all record formats, which this one function holds.
-            diverged_records.clear();
-
-            /// The walk writes `records` by index from its start and grows it only past its size, by doubling,
-            /// to at least 4096 records, which spares the smallest steps. The records of this drain are its
-            /// first `places.size()` entries, and the size stays for the next drain, so a drain fills no zeros
-            /// where an earlier one has grown the buffer. `push_back` of a `std::vector` would pass the record
-            /// by reference to its out-of-line slow path, which keeps the record pointer in memory for the
-            /// whole walk. The flag of `any` is taken by value, so the walk keeps it in a register instead of
-            /// loading the member after every call.
-            size_t records_end = 0;
-
-            walk = walkStagedRecords(
-                format,
-                table,
-                ranges,
-                filter,
-                prefetch,
-                [&, take_any_row = adaptive_aggregates_take_any_row](const char * record, UInt64 hash) ALWAYS_INLINE
-                {
-                    typename Table::LookupResult it;
-                    bool inserted = false;
-                    emplaceStagedKey<copy_keys>(table, arena, format.readKey(record, hash), hash, it, inserted);
                     if (inserted)
                     {
                         it->getMapped() = nullptr;
                         inject_states_failure();
                         AggregateDataPtr place = arena->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
-                        createAggregateStates(place, use_compiled_functions);
+                        createAggregateStates(place);
                         it->getMapped() = place;
                     }
-                    /// Every aggregate takes any one row of its group, and the key has one already, from the
-                    /// record that created it here or from its source cell, so this record changes nothing.
-                    else if (take_any_row)
-                        return;
-                    if (format.slots.mask(record))
-                        diverged_records.push_back(static_cast<UInt32>(records_end));
-                    places.push_back(it->getMapped());
-                    if (records_end == records.size()) [[unlikely]]
-                        records.resize(std::max<size_t>(2 * records_end, 4096));
-                    records[records_end] = record;
-                    ++records_end;
+                }
+            });
+    }
+    else if constexpr (is_map)
+    {
+        bool use_compiled_functions = false;
+#if USE_EMBEDDED_COMPILER
+        use_compiled_functions = compiled_aggregate_functions_holder != nullptr;
+#endif
 
-                    /// A record that combined several misses of its key stands for their rows (see
-                    /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
-                    /// (see `executeStagedArgumentRecords`), and the others here, from the record's
-                    /// multiplicity. The walk has just read the record's key, which follows the multiplicity,
-                    /// so the multiplicity costs no wait on memory here, while a pass over the records
-                    /// afterwards would wait on each of them once more.
-                    if constexpr (Record::with_multiplicity)
+        /// The walk notes which records carry slot fields (see `AdaptiveArgumentLayout`). The caller
+        /// owns all three buffers so that cleanup of local buffers does not interfere with register
+        /// allocation in the loop.
+        places.clear();
+        diverged_records.clear();
+
+        /// The walk writes `records` by index from its start and grows it only past its size, by doubling,
+        /// to at least 4096 records, which spares the smallest steps. The records of this drain are its
+        /// first `places.size()` entries, and the size stays for the next drain, so a drain fills no zeros
+        /// where an earlier one has grown the buffer. `push_back` of a `std::vector` would pass the record
+        /// by reference to its out-of-line slow path, which keeps the record pointer in memory for the
+        /// whole walk. The flag of `any` is taken by value, so the walk keeps it in a register instead of
+        /// loading the member after every call.
+        size_t records_end = 0;
+
+        walk = walkStagedRecords(
+            format,
+            table,
+            ranges,
+            filter,
+            prefetch,
+            [&, take_any_row = adaptive_aggregates_take_any_row](const char * record, const Key & key, UInt64 hash) ALWAYS_INLINE
+            {
+                typename Table::LookupResult it;
+                bool inserted = false;
+                emplaceStagedKey<copy_keys>(table, arena, key, hash, it, inserted);
+                if (inserted)
+                {
+                    it->getMapped() = nullptr;
+                    inject_states_failure();
+                    AggregateDataPtr place = arena->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
+                    createAggregateStates(place, use_compiled_functions);
+                    it->getMapped() = place;
+                }
+                else if (take_any_row)
+                {
+                    /// Every aggregate takes any one row of its group. The record that created the group
+                    /// or its source cell already supplied one, so this record changes nothing.
+                    return;
+                }
+
+                if (format.slots.mask(record))
+                    diverged_records.push_back(static_cast<UInt32>(records_end));
+                places.push_back(it->getMapped());
+                if (records_end == records.size()) [[unlikely]]
+                    records.resize(std::max<size_t>(2 * records_end, 4096));
+                records[records_end] = record;
+                ++records_end;
+
+                /// A record that combined several misses of its key stands for their rows (see
+                /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
+                /// (see `executeStagedArgumentRecords`), and the others here, from the record's
+                /// multiplicity. The walk has just read the record's key, which follows the multiplicity,
+                /// so the multiplicity costs no wait on memory here, while a pass over the records
+                /// afterwards would wait on each of them once more.
+                if constexpr (Record::with_multiplicity)
+                {
+                    const UInt32 further_rows = format.multiplicity(record) - 1;
+                    if (further_rows)
                     {
-                        const UInt32 further_rows = format.multiplicity(record) - 1;
-                        if (further_rows)
-                        {
-                            for (const size_t aggregate : adaptive_row_selection->count_aggregates)
-                                getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
-                        }
+                        for (const size_t aggregate : adaptive_row_selection->count_aggregates)
+                            getCountState(it->getMapped() + offsets_of_aggregate_states[aggregate]) += further_rows;
                     }
-                });
+                }
+            });
 
-            if (!places.empty())
-                executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions);
-        }
-    });
+        if (!places.empty())
+            executeStagedArgumentRecords(format, arena, places, records, diverged_records, use_compiled_functions);
+    }
 
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationDrainedRecords, walk.taken);
     return walk.skipped;
@@ -1021,11 +1032,11 @@ size_t Aggregator::drainSpilledGroups(
         ranges,
         filter,
         prefetchesStagedKeys<Key>(table),
-        [&](const char * record, UInt64 hash) ALWAYS_INLINE
+        [&](const char * record, const Key & key, UInt64 hash) ALWAYS_INLINE
         {
             typename Table::LookupResult it;
             bool inserted = false;
-            emplaceStagedKey<adaptive_key_stages_bytes<Key>>(table, arena, format.readKey(record, hash), hash, it, inserted);
+            emplaceStagedKey<adaptive_key_stages_bytes<Key>>(table, arena, key, hash, it, inserted);
             if constexpr (!std::is_void_v<AggregationMethodMapped<Table>>)
                 takeSpilledStates(it->getMapped(), inserted, format.states(record), streamed, arena, task);
         }).skipped;
@@ -1048,19 +1059,17 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
     };
 
     size_t skipped = 0;
-    forEachSpilledBlock(filter, [&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format,
-                                    SpilledGroupStream * streamed, const auto & spill_filter)
+    forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream * streamed)
     {
         if (streamed && !task.large_states.empty() && task.large_state_bytes + streamed->size > task.large_state_batch_bytes)
             flush();
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                skipped += aggregator.drainAdaptivePartition<Method, adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(
-                    table, arena, ranges, spill_filter, task.record_places, task.records, task.diverged_records);
+                skipped += drainRecords<adaptive_key_stages_bytes<AdaptiveRecordKey<Method>>>(table, arena, ranges, filter);
                 break;
             case BlockKind::Groups:
-                skipped += aggregator.drainSpilledGroups(group_format, table, arena, ranges, spill_filter, task, streamed);
+                skipped += aggregator.drainSpilledGroups(group_format, nonNullTable(table), arena, ranges, filter, task, streamed);
                 break;
             case BlockKind::NullGroup:
                 if constexpr (keeps_null_key_slot<Method>)
@@ -1132,8 +1141,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::mergeSelected(
 
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
     {
-        skipped += aggregator.drainAdaptivePartition<Method, /*copy_keys=*/false>(
-            table, arena, ranges, filter, task.record_places, task.records, task.diverged_records);
+        skipped += drainRecords</*copy_keys=*/false>(table, arena, ranges, filter);
     });
 
     /// The queued states merge last. A merged state can make further additions expensive. For
@@ -1178,33 +1186,32 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     /// A count-first unit ranks by a count among other aggregates, so its staged records carry arguments.
     /// It reads those in memory first and then the blocks on disk, whose keys need copying.
     chassert(aggregator.adaptive_argument_layout && !aggregator.is_simple_count);
-    const auto count_staged = [&]<bool copy_keys>(const AdaptiveRecordRanges & ranges, const auto & record_filter)
+    const auto count_staged = [&]<bool copy_keys>(const AdaptiveRecordRanges & ranges)
     {
         visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(
             *aggregator.adaptive_argument_layout, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
             [&](const auto & format)
             {
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, record_filter, format, top_k);
+                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, format, top_k);
             });
     };
     forEachInMemoryPartition([&](const AdaptiveRecordRanges & ranges)
     {
-        count_staged.template operator()</*copy_keys=*/false>(ranges, filter);
+        count_staged.template operator()</*copy_keys=*/false>(ranges);
     });
     if (!session.spill_streams.hasSpilled())
         return pruned_records;
 
     constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
-    forEachSpilledBlock(filter, [&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format,
-                                    SpilledGroupStream *, const auto & spill_filter)
+    forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, const auto & group_format, SpilledGroupStream *)
     {
         switch (kind)
         {
             case BlockKind::StagedRecords:
-                count_staged.template operator()<copy_keys>(ranges, spill_filter);
+                count_staged.template operator()<copy_keys>(ranges);
                 break;
             case BlockKind::Groups:
-                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, spill_filter, group_format, top_k);
+                pruned_records += countPartitionGroups<copy_keys>(counting_table, arena, ranges, filter, group_format, top_k);
                 break;
             case BlockKind::NullGroup:
                 if (!keep_null_key)
@@ -1225,7 +1232,7 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
     SCOPE_EXIT({ counting_table.clear(); });
     const size_t pruned_records = selection.withFilter([&](const auto & filter)
     {
-        return countGroups(counting_table, top_k ? &*top_k : nullptr, arena, filter, selection.keeps_null_key);
+        return countGroups(nonNullTable(counting_table), top_k ? &*top_k : nullptr, arena, filter, selection.keeps_null_key);
     });
     const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound(BucketTopK::Bound::Count)} : std::nullopt;
     const auto & order = aggregator.params.bucket_top_k;

@@ -69,12 +69,6 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
 
 TEST(AdaptiveSpillStreams, RejectsKeysOutsideTheSpilledRangeOrPartition)
 {
-    struct All
-    {
-        static bool takes(UInt64) { return true; }
-    };
-
-    const All all;
     const AdaptiveKeyRange keys{1, 4095};
     const auto layout = AdaptivePartitionLayout::forProducers(1, 0, false);
     const StagedFixedKeyRecord<UInt64, true> staged(sizeof(UInt64));
@@ -85,7 +79,7 @@ TEST(AdaptiveSpillStreams, RejectsKeysOutsideTheSpilledRangeOrPartition)
     {
         const UInt64 hash = HashCRC32<UInt64>{}(key);
         const size_t partition = layout.partitionOf(hash);
-        const AdaptiveRangeSpillFilter filter{all, keys, layout, partition};
+        const AdaptiveRangeKeyCheck check{keys, layout, partition};
 
         std::string staged_record(staged.bytesForKey(sizeof(key), 1), '\0');
         unalignedStore<UInt64>(decltype(staged)::writeHeader(staged_record.data(), hash, sizeof(key), 1), key);
@@ -94,16 +88,16 @@ TEST(AdaptiveSpillStreams, RejectsKeysOutsideTheSpilledRangeOrPartition)
 
         if (key == keys.max)
         {
-            EXPECT_TRUE(filter.takes(staged, staged_record.data(), hash));
-            EXPECT_TRUE(filter.takes(group, group_record.data(), hash));
-            const AdaptiveRangeSpillFilter other{all, keys, layout, partition ^ 1};
-            EXPECT_THROW((void)other.takes(staged, staged_record.data(), hash), DB::Exception);
-            EXPECT_THROW((void)other.takes(group, group_record.data(), hash), DB::Exception);
+            EXPECT_NO_THROW(checkStagedRecords(staged, staged_record, check));
+            EXPECT_NO_THROW(checkStagedRecords(group, group_record, check));
+            const AdaptiveRangeKeyCheck other{keys, layout, partition ^ 1};
+            EXPECT_THROW(checkStagedRecords(staged, staged_record, other), DB::Exception);
+            EXPECT_THROW(checkStagedRecords(group, group_record, other), DB::Exception);
         }
         else
         {
-            EXPECT_THROW((void)filter.takes(staged, staged_record.data(), hash), DB::Exception);
-            EXPECT_THROW((void)filter.takes(group, group_record.data(), hash), DB::Exception);
+            EXPECT_THROW(checkStagedRecords(staged, staged_record, check), DB::Exception);
+            EXPECT_THROW(checkStagedRecords(group, group_record, check), DB::Exception);
         }
     }
 }

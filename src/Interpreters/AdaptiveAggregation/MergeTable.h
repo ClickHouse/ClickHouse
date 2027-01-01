@@ -23,20 +23,16 @@ namespace ErrorCodes
 
 /// A range table omits the key bits fixed by the partition. A key from another partition can
 /// alias a valid slot even when it lies inside the bounds recorded before the spill.
-template <typename Filter>
-struct AdaptiveRangeSpillFilter
+struct AdaptiveRangeKeyCheck
 {
-    const Filter & filter;
     const AdaptiveKeyRange & keys;
     const AdaptivePartitionLayout & layout;
     size_t partition;
 
-    [[nodiscard]] bool takes(const auto & format, const char * record, UInt64 hash) const
+    void operator()(UInt64 key) const
     {
-        const UInt64 key = format.readKey(record, hash);
-        if (key < keys.min || key > keys.max || layout.partitionOf(hash) != partition) [[unlikely]]
+        if (key < keys.min || key > keys.max || layout.partitionOf(HashCRC32<UInt64>{}(key)) != partition) [[unlikely]]
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected key {} in adaptive aggregation spill partition {}", key, partition);
-        return filter.takes(hash);
     }
 };
 

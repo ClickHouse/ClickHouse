@@ -1346,8 +1346,9 @@ private:
     /// `AdaptiveArgumentLayout::multiplicity_offset`). `places`, `records` and `diverged_records` are the
     /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Returns how many records
     /// it skipped.
-    template <typename Method, bool copy_keys, typename Table, typename Filter>
+    template <bool copy_keys, typename Record, typename Table, typename Filter>
     size_t drainAdaptivePartition(
+        const Record & format,
         Table & table,
         Arena * arena,
         const AdaptiveRecordRanges & ranges,
