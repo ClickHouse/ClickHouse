@@ -1017,8 +1017,9 @@ def test_rabbitmq_virtual_columns(rabbitmq_cluster, db, unique):
     [
         ("_exchange_name", "String", "toString(key + 100)", "100"),
         ("_headers", "Map(String, String)", "map('computed', toString(key + 100))", "{'computed':'100'}"),
+        ("_delivery_tag", "UInt64", "if(key = 0, toUInt64(0), intDiv(1, key))", "0"),
     ],
-    ids=["_exchange_name", "_headers"],
+    ids=["_exchange_name", "_headers", "short_circuit"],
 )
 def test_rabbitmq_materialized_column_overrides_virtual_column_direct_select(
     rabbitmq_cluster, db, unique, column, column_type, expression, expected
@@ -1052,8 +1053,9 @@ def test_rabbitmq_materialized_column_overrides_virtual_column_direct_select(
     [
         ("_exchange_name", "String", "toString(key + 100)", "100"),
         ("_headers", "Map(String, String)", "map('computed', toString(key + 100))", "{'computed':'100'}"),
+        ("_delivery_tag", "UInt64", "if(key = 0, toUInt64(0), intDiv(1, key))", "0"),
     ],
-    ids=["_exchange_name", "_headers"],
+    ids=["_exchange_name", "_headers", "short_circuit"],
 )
 def test_rabbitmq_materialized_column_overrides_virtual_column_materialized_view(
     rabbitmq_cluster, db, unique, column, column_type, expression, expected
@@ -1088,6 +1090,51 @@ def test_rabbitmq_materialized_column_overrides_virtual_column_materialized_view
 
     check_expected_result_polling(1, f"SELECT count() FROM {db}.view")
     assert instance.query(f"SELECT key, name FROM {db}.view FORMAT TSVRaw") == f"0\t{expected}\n"
+
+
+@pytest.mark.parametrize("case", ["direct_select", "direct_select_with_helper", "materialized_view"])
+def test_rabbitmq_materialized_column_overrides_virtual_column_reads_helpers(rabbitmq_cluster, db, unique, case):
+    # The expressions of `helper` and `ephemeral` are ignored, whether the query reads `helper` or not.
+    exchange = f"{unique}_{case}"
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq
+        (
+            key UInt64,
+            helper UInt64 MATERIALIZED key + 100,
+            ephemeral UInt64 EPHEMERAL key + 200,
+            alias UInt64 ALIAS helper + 1,
+            _exchange_name String MATERIALIZED concat(toString(helper), ' ', toString(ephemeral), ' ', toString(alias))
+        )
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{exchange}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_flush_interval_ms = 500;
+    """
+    )
+    if case == "materialized_view":
+        instance.query(
+            f"""
+            ALTER TABLE {db}.rabbitmq MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER;
+            CREATE TABLE {db}.view (name String) ENGINE = MergeTree ORDER BY name;
+            CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
+                SELECT _exchange_name AS name FROM {db}.rabbitmq;
+        """
+        )
+
+    connection = _rabbitmq_connection(rabbitmq_cluster)
+    connection.channel().basic_publish(exchange=exchange, routing_key="", body=json.dumps({"key": 0, "helper": 7}))
+    connection.close()
+
+    if case == "materialized_view":
+        check_expected_result_polling(1, f"SELECT count() FROM {db}.view")
+        assert instance.query(f"SELECT name FROM {db}.view") == "0 0 1\n"
+    elif case == "direct_select_with_helper":
+        check_direct_select_result_polling(f"SELECT _exchange_name, helper FROM {db}.rabbitmq", reference="0 0 1\t7")
+    else:
+        check_direct_select_result_polling(f"SELECT _exchange_name FROM {db}.rabbitmq", reference="0 0 1")
 
 
 def test_rabbitmq_virtual_columns_with_materialized_view(rabbitmq_cluster, db, unique):

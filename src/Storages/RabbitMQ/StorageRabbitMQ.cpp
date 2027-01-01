@@ -15,8 +15,10 @@
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -774,23 +776,45 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
 
 
 /// Computes the columns of `header` that the source does not return: the MATERIALIZED columns that override virtual columns.
-static void addMaterializedColumns(Pipe & pipe, const Block & header, const ColumnsDescription & columns, const ContextPtr & context)
+static void addMaterializedColumns(Pipe & pipe, const Block & header, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
 {
-    const auto & source_header = pipe.getHeader();
-    auto required_columns = source_header.getNamesAndTypesList();
-    const size_t num_source_columns = required_columns.size();
+    auto source_header = pipe.getHeader();
+    NamesAndTypesList missing_columns;
     for (const auto & column : header)
         if (!source_header.has(column.name))
-            required_columns.emplace_back(column.name, column.type);
+            missing_columns.emplace_back(column.name, column.type);
 
-    if (required_columns.size() == num_source_columns)
+    if (missing_columns.empty())
         return;
+
+    /// The expressions of the other MATERIALIZED and EPHEMERAL columns are ignored, so the computed columns see the default values
+    /// of their types. The source returns such a column only if the query reads it, so its value is not used here.
+    auto columns = metadata.getColumns();
+    auto ignored_columns = columns.getMaterialized();
+    ignored_columns.splice(ignored_columns.end(), columns.getEphemeral());
+    for (const auto & column : ignored_columns)
+    {
+        if (metadata.virtuals.tryGet(column.name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+            continue;
+
+        if (source_header.has(column.name))
+            source_header.erase(column.name);
+        columns.modify(column.name, [](ColumnDescription & description)
+        {
+            description.default_desc.expression
+                = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(description.type->getName()));
+        });
+    }
+
+    auto required_columns = source_header.getNamesAndTypesList();
+    required_columns.splice(required_columns.end(), missing_columns);
 
     auto adding_missing_defaults_dag = addMissingDefaults(source_header, required_columns, columns, context);
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         source_header, adding_missing_defaults_dag.getRequiredColumnsNames(), context, &columns);
     auto actions = std::make_shared<ExpressionActions>(
-        ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag)));
+        ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag)),
+        ExpressionActionsSettings(context));
 
     pipe.addSimpleTransform(
         [&](const SharedHeader & stream_header) { return std::make_shared<ExpressionTransform>(stream_header, actions); });
@@ -842,7 +866,7 @@ void StorageRabbitMQ::read(
             /* ack_in_suffix */(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_commit_on_select], log);
 
         Pipe pipe(std::move(rabbit_source));
-        addMaterializedColumns(pipe, sample_block, storage_snapshot->metadata->getColumns(), local_context);
+        addMaterializedColumns(pipe, sample_block, *storage_snapshot->metadata, local_context);
 
         auto converting_dag = ActionsDAG::makeConvertingActions(
             pipe.getHeader().getColumnsWithTypeAndName(),
@@ -1318,7 +1342,7 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     if (!pipe.empty())
-        addMaterializedColumns(pipe, block_io.pipeline.getHeader(), metadata_snapshot->getColumns(), parsing_context);
+        addMaterializedColumns(pipe, block_io.pipeline.getHeader(), *metadata_snapshot, parsing_context);
     block_io.pipeline.complete(std::move(pipe));
     /// Read all consumers in parallel, as Kafka does: with `parallel_view_processing = 0` the pipeline has one thread, and
     /// sources that share the flush deadline would run one after another, the later ones finding it already spent.
@@ -1849,7 +1873,7 @@ Note: `_raw_message` and `_error` virtual columns are filled only in case of exc
 
 Even though you may specify [default column expressions](/reference/statements/create/table#default_values) (such as `DEFAULT`, `MATERIALIZED`, `ALIAS`) in the table definition, these will be ignored. Instead, the columns will be filled with their respective default values for their types.
 
-The exception is a `MATERIALIZED` column with the name of a [virtual column](#virtual-columns): it overrides the virtual column and is computed from its expression. A direct `SELECT` computes it with the rights of the user who runs it. Materialized views get it computed with the rights of the definer, so the table needs `SQL SECURITY DEFINER` (see [SQL security](#sql-security)). Without it, the consumption fails with `ACCESS_DENIED`.
+The exception is a `MATERIALIZED` column with the name of a [virtual column](#virtual-columns): it overrides the virtual column and is computed from its expression. In this expression, other `MATERIALIZED` and `EPHEMERAL` columns have the default values of their types. A direct `SELECT` computes it with the rights of the user who runs it. Materialized views get it computed with the rights of the definer, so the table needs `SQL SECURITY DEFINER` (see [SQL security](#sql-security)). Without it, the consumption fails with `ACCESS_DENIED`.
 
 ## Data formats support {#data-formats-support}
 
