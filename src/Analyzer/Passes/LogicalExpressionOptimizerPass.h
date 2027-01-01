@@ -148,11 +148,6 @@ namespace DB
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
  *
- * SELECT * FROM table WHERE a IN (1, 2, 3) AND a IN (2, 3, 4) AND a != 3;
- * -- lists of constants are intersected with each other and with the comparisons
- * will be transformed into
- * SELECT * FROM table WHERE a = 2;
- *
  * SELECT * FROM table WHERE u > 255 AND i > 0;  -- u is UInt8
  * -- out of range: UInt8 cannot exceed 255
  * will be transformed into
@@ -162,6 +157,24 @@ namespace DB
  * -- strengthen: `!=` combined with inclusive range tightens to strict
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
+ * -------------------------------
+ *     The same within OR chains, for expressions of a type whose values are all ordered (not a float, not Nullable):
+ *     `a OR b` is `NOT (NOT a AND NOT b)`, so the negated comparisons go through the analysis above.
+ * -------------------------------
+ * SELECT * FROM table WHERE a < 3 OR a < 7;
+ * -- the wider bound covers the other
+ * will be transformed into
+ * SELECT * FROM table WHERE a < 7;
+ *
+ * SELECT * FROM table WHERE a > 5 OR a <= 5;
+ * -- every value satisfies one of the conditions
+ * will be transformed into
+ * SELECT * FROM table WHERE true;
+ *
+ * SELECT * FROM table WHERE a < 3 OR a = 3;
+ * -- widen: `=` at the bound of a strict range makes it inclusive
+ * will be transformed into
+ * SELECT * FROM table WHERE a <= 3;
  * -------------------------------
  */
 

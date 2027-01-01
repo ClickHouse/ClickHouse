@@ -64,10 +64,10 @@ The following query returns the top 5 referrers for each `domain, device_type` p
 ```sql
 SELECT
     domainWithoutWWW(URL) AS domain,
-    domainWithoutWWW(REFERRER_URL) AS referrer,
-    device_type,
+    domainWithoutWWW(Referer) AS referrer,
+    if(IsMobile, 'mobile', 'desktop') AS device_type,
     count() cnt
-FROM hits
+FROM datasets.metrica_hits
 GROUP BY domain, referrer, device_type
 ORDER BY cnt DESC
 LIMIT 5 BY domain, device_type
