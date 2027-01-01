@@ -1665,7 +1665,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
     postings_cache->set(segment_key, std::make_shared<TextIndexPostingsCacheCell>(segment));
 
     /// The stream is at the weights now, so reading them here saves the scoring cursors a separate read.
-    /// They are cached under the same key as in `PostingListScoringCursor::prepareSegment`.
+    /// They are cached under the same key as in `PostingListBM25ScoringCursor::prepareSegment`.
     if (need_weights)
     {
         const auto weights_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::SegmentWeights));

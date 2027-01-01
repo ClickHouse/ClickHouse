@@ -51,7 +51,7 @@ struct PostingListSegment
 
 using PostingListSegmentPtr = std::shared_ptr<const PostingListSegment>;
 
-/// Immutable weights of one segment of a compressed posting list with scoring, read by `PostingListScoringCursor`.
+/// Immutable weights of one segment of a compressed posting list with scoring, read by `PostingListBM25ScoringCursor`.
 struct PostingListSegmentWeights
 {
     /// Compressed weights of the segment as stored after its Index Section.

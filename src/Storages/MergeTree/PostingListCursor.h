@@ -106,7 +106,7 @@ public:
     /// or already-decoded postings). Cardinality, density and the row-id range derive from the array itself.
     explicit PostingListCursor(PaddedPODArrayPtr shared_values_);
 
-    /// Virtual so `PostingListScoringCursor` can extend the cursor polymorphically.
+    /// Virtual so `PostingListBM25ScoringCursor` can extend the cursor polymorphically.
     virtual ~PostingListCursor() = default;
 
     /// Sets bits in `data` for all doc_ids in [row_offset, row_offset + num_rows).
@@ -157,7 +157,7 @@ public:
 protected:
     /// Point `current_segment` at the `segment_idx`-th segment (from the cache or `buildPostingSegment`)
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
-    /// Virtual so that `PostingListScoringCursor` also prepares the weights of the segment.
+    /// Virtual so that `PostingListBM25ScoringCursor` also prepares the weights of the segment.
     virtual void prepareSegment(size_t segment_idx);
 
     /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`, checking only the segment
@@ -170,7 +170,7 @@ protected:
     bool advanceImpl(uint32_t target);
 
     /// Decode the packed block at `block_idx` into `decoded_values`.
-    /// Virtual so that `PostingListScoringCursor` also decodes the weights of the block.
+    /// Virtual so that `PostingListBM25ScoringCursor` also decodes the weights of the block.
     virtual void decodeBlock(size_t block_idx);
 
     /// Linear scan over an embedded (fully materialized) posting list.

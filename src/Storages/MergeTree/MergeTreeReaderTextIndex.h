@@ -5,7 +5,7 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/PostingListCursor.h>
-#include <Storages/MergeTree/PostingListScoringCursor.h>
+#include <Storages/MergeTree/PostingListBM25ScoringCursor.h>
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -113,9 +113,7 @@ private:
     /// Fills `column_sources` and builds the fallback path if it is needed.
     void initializeColumnSources();
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
-    /// Returns the postings folded by the index analysis for the query of the column, if they answer it
-    /// completely (no postings of the query are read per mark), lazy mode is off and the column is not filled
-    /// from the scoring cursors, and nullptr otherwise.
+    /// Returns the postings folded by the index analysis for the query of the column, if they answer it completely.
     [[nodiscard]] const PostingList * getFoldedPostings(size_t column_idx) const;
     /// Fills rows [row_offset, row_offset + num_rows) from `postings` of the whole part.
     void fillColumnFromPostings(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
@@ -158,7 +156,7 @@ private:
 
     /// Builds the scoring cursors of every leaf of `score_leaves`.
     void initializeScoreLeaves();
-    std::shared_ptr<PostingListScoringCursor> makeScoringCursor(const String & token, const TokenPostingsInfo & token_info);
+    std::shared_ptr<PostingListBM25ScoringCursor> makeScoringCursor(const String & token, const TokenPostingsInfo & token_info);
 
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
     void applyPostingsPhrase(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows);
@@ -191,8 +189,7 @@ private:
     AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
-    /// Streams of the scoring tokens.
-    /// Separate from `postings_streams` to avoid sharing and extra seeks.
+    /// Streams of the scoring tokens. Separate from `postings_streams` to avoid sharing and extra seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> scoring_postings_streams;
 
     /// The position data (.pos file), of which a stream is opened for each token of a phrase query. Empty if the part has no positions.

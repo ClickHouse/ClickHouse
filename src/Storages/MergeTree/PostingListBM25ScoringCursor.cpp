@@ -1,4 +1,4 @@
-#include <Storages/MergeTree/PostingListScoringCursor.h>
+#include <Storages/MergeTree/PostingListBM25ScoringCursor.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/TextIndexCache.h>
@@ -18,7 +18,7 @@ namespace ErrorCodes
     extern const int CORRUPTED_DATA;
 }
 
-PostingListScoringCursor::PostingListScoringCursor(
+PostingListBM25ScoringCursor::PostingListBM25ScoringCursor(
     MergeTreeReaderStream & stream_,
     const TokenPostingsInfo & info_,
     const TextIndexDocLengthsReader * doc_lengths_,
@@ -34,7 +34,7 @@ PostingListScoringCursor::PostingListScoringCursor(
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: compressed posting list of a scoring index has no weights");
 }
 
-PostingListScoringCursor::PostingListScoringCursor(
+PostingListBM25ScoringCursor::PostingListBM25ScoringCursor(
     PaddedPODArrayPtr row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_)
     : PostingListCursor(std::move(row_ids))
     , doc_lengths(doc_lengths_)
@@ -61,19 +61,19 @@ PostingListScoringCursor::PostingListScoringCursor(
     embedded_max_tf_minus_one = static_cast<UInt8>(std::min<UInt32>(255, std::ranges::max(weights) - 1));
 }
 
-UInt32 PostingListScoringCursor::termFrequency() const
+UInt32 PostingListBM25ScoringCursor::termFrequency() const
 {
     chassert(index < decoded_count);
     return decoded_tfs[index];
 }
 
-UInt8 PostingListScoringCursor::documentLengthByte() const
+UInt8 PostingListBM25ScoringCursor::documentLengthByte() const
 {
     chassert(doc_lengths && value() < doc_lengths->numDocs());
     return doc_lengths->getByte(value());
 }
 
-void PostingListScoringCursor::seekBlock(uint32_t doc_id)
+void PostingListBM25ScoringCursor::seekBlock(uint32_t doc_id)
 {
     if (is_embedded)
         return;
@@ -87,7 +87,7 @@ void PostingListScoringCursor::seekBlock(uint32_t doc_id)
     current_block = static_cast<size_t>(it - block_last_row_ids.begin());
 }
 
-void PostingListScoringCursor::prepareSegment(size_t segment_idx)
+void PostingListBM25ScoringCursor::prepareSegment(size_t segment_idx)
 {
     PostingListCursor::prepareSegment(segment_idx);
 
@@ -115,7 +115,7 @@ void PostingListScoringCursor::prepareSegment(size_t segment_idx)
     current_weights = std::get<PostingListSegmentWeightsPtr>(cell->value);
 }
 
-void PostingListScoringCursor::decodeBlock(size_t block_idx)
+void PostingListBM25ScoringCursor::decodeBlock(size_t block_idx)
 {
     PostingListCursor::decodeBlock(block_idx);
 
@@ -129,27 +129,27 @@ void PostingListScoringCursor::decodeBlock(size_t block_idx)
     weights_codec->decodeBlock(block_data, decoded_count, std::span<uint32_t>(decoded_tfs, decoded_count));
 }
 
-UInt8 PostingListScoringCursor::minDocumentLengthByte(size_t block_idx) const
+UInt8 PostingListBM25ScoringCursor::minDocumentLengthByte(size_t block_idx) const
 {
     return is_embedded ? 0 : current_weights->blockMinDocumentLengthByte(block_idx);
 }
 
-UInt8 PostingListScoringCursor::maxTermFrequencyMinusOne(size_t block_idx) const
+UInt8 PostingListBM25ScoringCursor::maxTermFrequencyMinusOne(size_t block_idx) const
 {
     return is_embedded ? embedded_max_tf_minus_one : current_weights->blockMaxWeightMinusOne(block_idx);
 }
 
-UInt8 PostingListScoringCursor::segmentMinDocumentLengthByte() const
+UInt8 PostingListBM25ScoringCursor::segmentMinDocumentLengthByte() const
 {
     return is_embedded ? 0 : current_segment->min_dl_byte;
 }
 
-UInt8 PostingListScoringCursor::segmentMaxTermFrequencyMinusOne() const
+UInt8 PostingListBM25ScoringCursor::segmentMaxTermFrequencyMinusOne() const
 {
     return is_embedded ? embedded_max_tf_minus_one : current_segment->max_weight_minus_one;
 }
 
-Float32 PostingListScoringCursor::blockMaxScore(const BM25Weight & w) const
+Float32 PostingListBM25ScoringCursor::blockMaxScore(const BM25Weight & w) const
 {
     /// The embedded cursor has no `current_segment`; its single block carries the precomputed UB pair.
     chassert(is_embedded || (current_block < current_segment->block_count && current_weights));
@@ -160,7 +160,7 @@ Float32 PostingListScoringCursor::blockMaxScore(const BM25Weight & w) const
         : w.contribution(maxTermFrequencyMinusOne(block_index) + 1, minDocumentLengthByte(block_index));
 }
 
-Float32 PostingListScoringCursor::segmentMaxScore(const BM25Weight & w) const
+Float32 PostingListBM25ScoringCursor::segmentMaxScore(const BM25Weight & w) const
 {
     return segmentMaxTermFrequencyMinusOne() == 255
         ? w.weight

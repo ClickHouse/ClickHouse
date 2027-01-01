@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <Storages/MergeTree/PostingListScoringCursor.h>
+#include <Storages/MergeTree/PostingListBM25ScoringCursor.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/IPostingListCodec.h>
@@ -114,9 +114,9 @@ struct ScoringStreamHarness
 };
 
 /// Write `harness.buffer` to a temp `.pst` file and build a real `MergeTreeReaderStream`, then a
-/// `PostingListScoringCursor` over it. Exactly mirrors `makeMultiBlockCursor` plus the scoring
+/// `PostingListBM25ScoringCursor` over it. Exactly mirrors `makeMultiBlockCursor` plus the scoring
 /// cursor's extra `doc_lengths` argument.
-std::shared_ptr<PostingListScoringCursor> makeScoringCursor(ScoringStreamHarness & harness, const char * tag)
+std::shared_ptr<PostingListBM25ScoringCursor> makeScoringCursor(ScoringStreamHarness & harness, const char * tag)
 {
     auto tmp_dir = fs::temp_directory_path() / (std::string("gtest_tfelision_") + tag);
     fs::remove_all(tmp_dir);
@@ -159,14 +159,14 @@ std::shared_ptr<PostingListScoringCursor> makeScoringCursor(ScoringStreamHarness
     doc_length_bytes.assign(harness.doc_lengths);
     harness.doc_lengths_provider = std::make_shared<TextIndexDocLengthsReader>(std::move(doc_length_bytes));
 
-    return std::make_shared<PostingListScoringCursor>(
+    return std::make_shared<PostingListBM25ScoringCursor>(
         *harness.stream, harness.info, harness.doc_lengths_provider.get(), harness.cache.get());
 }
 
 /// Drive a scoring cursor across the whole posting list and collect `(row_id, tf())` pairs.
 /// `advance(first_doc)` decodes the first block; `next()` walks within / across blocks; the cursor
 /// re-decodes blocks (and thus `decoded_tfs`) as it advances.
-std::vector<std::pair<uint32_t, UInt32>> collectTfs(PostingListScoringCursor & cursor, uint32_t first_doc)
+std::vector<std::pair<uint32_t, UInt32>> collectTfs(PostingListBM25ScoringCursor & cursor, uint32_t first_doc)
 {
     std::vector<std::pair<uint32_t, UInt32>> result;
     cursor.advance(first_doc);

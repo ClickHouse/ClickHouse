@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <Storages/MergeTree/PostingListScoringCursor.h>
+#include <Storages/MergeTree/PostingListBM25ScoringCursor.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/IPostingListCodec.h>
@@ -163,9 +163,9 @@ struct StreamHarness
         doc_lengths_provider = std::make_shared<TextIndexDocLengthsReader>(std::move(doc_length_bytes));
     }
 
-    std::shared_ptr<PostingListScoringCursor> makeScoringCursor()
+    std::shared_ptr<PostingListBM25ScoringCursor> makeScoringCursor()
     {
-        return std::make_shared<PostingListScoringCursor>(*stream, info, doc_lengths_provider.get(), cache.get());
+        return std::make_shared<PostingListBM25ScoringCursor>(*stream, info, doc_lengths_provider.get(), cache.get());
     }
 
     std::shared_ptr<PostingListCursor> makePlainCursor()

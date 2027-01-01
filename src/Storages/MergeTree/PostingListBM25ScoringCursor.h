@@ -14,11 +14,11 @@ namespace DB
 /// Scoring extension of `PostingListCursor`: also decodes per-block term frequencies and exposes
 /// the per-block / per-segment block-max upper-bound (UB) inputs for BM25 pruning (WAND / MaxScore).
 /// The term frequencies are the weights that follow the Index Section of each segment (see `PostingListSegmentWeights`).
-class PostingListScoringCursor : public PostingListCursor
+class PostingListBM25ScoringCursor : public PostingListCursor
 {
 public:
     /// Streaming cursor for compressed multi-block tokens.
-    PostingListScoringCursor(
+    PostingListBM25ScoringCursor(
         MergeTreeReaderStream & stream_,
         const TokenPostingsInfo & info_,
         const TextIndexDocLengthsReader * doc_lengths_,
@@ -27,7 +27,7 @@ public:
 
     /// Embedded cursor over a short posting list without a block index. It copies the weights.
     /// Empty `weights` mean that all of them are 1, as in a posting list that stores no weights.
-    PostingListScoringCursor(PaddedPODArrayPtr row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_);
+    PostingListBM25ScoringCursor(PaddedPODArrayPtr row_ids, std::span<const UInt32> weights, const TextIndexDocLengthsReader * doc_lengths_);
 
     /// Exact term frequency of the current row.
     [[nodiscard]] UInt32 termFrequency() const;
@@ -83,7 +83,7 @@ private:
 /// A scoring cursor of one scoring token with its BM25 weight and cardinality.
 struct ScoreCursor
 {
-    std::shared_ptr<PostingListScoringCursor> cursor;
+    std::shared_ptr<PostingListBM25ScoringCursor> cursor;
     const BM25Weight * weight = nullptr;
     UInt32 cardinality = 0;
 };

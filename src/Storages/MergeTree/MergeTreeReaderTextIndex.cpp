@@ -7,7 +7,7 @@
 #include <Storages/MergeTree/MergeTreeReaderTextIndex.h>
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Storages/MergeTree/PostingListCursor.h>
-#include <Storages/MergeTree/PostingListScoringCursor.h>
+#include <Storages/MergeTree/PostingListBM25ScoringCursor.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
@@ -425,7 +425,7 @@ PostingListCursorPtr MergeTreeReaderTextIndex::makeLazyCursor(std::string_view t
         granule->getIndexIdForCaches());
 }
 
-std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringCursor(const String & token, const TokenPostingsInfo & token_info)
+std::shared_ptr<PostingListBM25ScoringCursor> MergeTreeReaderTextIndex::makeScoringCursor(const String & token, const TokenPostingsInfo & token_info)
 {
     if (token_info.header & PostingsSerialization::Flags::EmbeddedPostings)
     {
@@ -433,7 +433,7 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
             return nullptr;
 
         auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(token_info.embedded_postings.begin(), token_info.embedded_postings.end());
-        return std::make_shared<PostingListScoringCursor>(std::move(row_ids), token_info.embedded_weights, score_doc_lengths.get());
+        return std::make_shared<PostingListBM25ScoringCursor>(std::move(row_ids), token_info.embedded_weights, score_doc_lengths.get());
     }
 
     if (!postings_serialization.has_value())
@@ -451,11 +451,11 @@ std::shared_ptr<PostingListScoringCursor> MergeTreeReaderTextIndex::makeScoringC
 
         auto row_ids = std::make_shared<PaddedPODArray<UInt32>>(postings->cardinality());
         postings->toUint32Array(row_ids->data());
-        return std::make_shared<PostingListScoringCursor>(
+        return std::make_shared<PostingListBM25ScoringCursor>(
             std::move(row_ids), weights ? std::span<const UInt32>(*weights) : std::span<const UInt32>{}, score_doc_lengths.get());
     }
 
-    return std::make_shared<PostingListScoringCursor>(
+    return std::make_shared<PostingListBM25ScoringCursor>(
         *stream_it->second, token_info, score_doc_lengths.get(), condition_text->postingsCache().get(), granule->getIndexIdForCaches());
 }
 
@@ -539,7 +539,7 @@ void MergeTreeReaderTextIndex::initializeScoreLeaves()
             }
 
             auto info_it = token_infos.find(token);
-            std::shared_ptr<PostingListScoringCursor> cursor;
+            std::shared_ptr<PostingListBM25ScoringCursor> cursor;
             if (info_it != token_infos.end() && info_it->second)
                 cursor = makeScoringCursor(token, *info_it->second);
 
