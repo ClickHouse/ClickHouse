@@ -69,7 +69,7 @@ void MergeTreeReaderCompactSingleBuffer::readGranule(
     deserialize_binary_bulk_state_map_for_subcolumns.clear();
 
     /// Use cache to avoid reading the column with the same name twice.
-    /// It may happen if there are empty array Nested in the part.
+    /// It may happen while a `RENAME` is pending: then two requests can map to one column of the part.
     std::unordered_map<String, ColumnPtr> columns_cache;
 
     /// If we don't have substream marks and we need to read multiple subcolumns from a single column in storage,
