@@ -8,7 +8,7 @@ SET enable_time_series_table = 1;
 DROP TABLE IF EXISTS ts;
 CREATE TABLE ts ENGINE = TimeSeries;
 
-SELECT length(samples) FROM prometheusQueryRange(ts, 'vector(1)', 0, 11001, 1);
-SELECT length(samples) FROM prometheusQueryRange(ts, 'vector(1)', 0, 20000, 1) SETTINGS promql_max_points_per_series = 10;
+SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = 0, end_time = 11001, step = 1);
+SELECT length(samples) FROM prometheusQuery(ts, 'vector(1)', start_time = 0, end_time = 20000, step = 1) SETTINGS promql_max_points_per_series = 10;
 
 DROP TABLE ts;
