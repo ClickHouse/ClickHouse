@@ -2478,14 +2478,15 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         }
 
         /// A filter that the child can run must compare in the `Merge` types.
-        if (auto & where = modified_query_info.query_tree->as<QueryNode &>().getWhere(); child_can_run_filter && where)
+        if (child_can_run_filter)
         {
+            const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns();
             const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
             MergeColumnTypes types;
             for (const auto & column_name : required_column_names)
             {
-                auto child_column = storage_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
-                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, column_name);
+                auto child_column = storage_columns.tryGetColumn(options, column_name);
+                auto merge_column = merge_columns.tryGetColumn(options, column_name);
                 if (child_column && merge_column
                     && !recursiveRemoveLowCardinality(child_column->type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
                     types.emplace(column_name, std::pair{child_column->type, merge_column->type});
@@ -2493,7 +2494,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             if (!types.empty())
             {
                 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
-                castColumnsToMergeTypes(where, replacement_table_expression, types, modified_context, casts);
+                if (auto & where = modified_query_info.query_tree->as<QueryNode &>().getWhere())
+                    castColumnsToMergeTypes(where, replacement_table_expression, types, modified_context, casts);
+                /// A filter added to the query text later names the column of the child, without the conversion to the `Merge` type.
+                modified_context->setSetting("allow_push_predicate_ast_for_distributed_subqueries", false);
             }
         }
 

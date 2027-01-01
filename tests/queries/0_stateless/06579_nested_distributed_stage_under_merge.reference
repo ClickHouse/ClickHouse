@@ -20,6 +20,12 @@
 6	2
 5	4
 6	2
+2
+9
+2
+9
+2
+9
 24
 -- one shard, prefer_localhost_replica = 0
 1	10
@@ -43,6 +49,12 @@
 6	2
 5	4
 6	2
+2
+9
+2
+9
+2
+9
 24
 -- distributed_group_by_no_merge = 1
 1	10
