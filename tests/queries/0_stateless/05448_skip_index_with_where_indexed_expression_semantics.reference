@@ -21,7 +21,7 @@ signed zero in a constant of the condition
 1
 1
 1
-same calculation: the index is used
+same calculation: argument names prevent ordinary index matching
 1
 1
 0

@@ -55,10 +55,11 @@ SELECT count() FROM t_zero_minmax WHERE id = 1 AND 1. / (f + -0.) < 0. SETTINGS 
 SELECT count() FROM t_zero_set WHERE id = 1 AND 1. / (f + -0.) < 0. SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
 SELECT count() FROM t_zero_set WHERE id = 1 AND 1. / (f + -0.) < 0. SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 1;
 
-SELECT 'same calculation: the index is used';
-SELECT count() FROM t_expr_set WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
-SELECT count() FROM t_expr_minmax WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
-SELECT count() FROM t_expr_set WHERE p AND formatRow('JSONEachRow', n) = '{"n":2}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
+-- ordinary index matching deliberately declines `formatRow`, which depends on argument names for every output format
+SELECT 'same calculation: argument names prevent ordinary index matching';
+SELECT count() FROM t_expr_set WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
+SELECT count() FROM t_expr_minmax WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
+SELECT count() FROM t_expr_set WHERE p AND formatRow('JSONEachRow', n) = '{"n":2}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
 -- The analysis does not match a subexpression of the indexed expression, as for an index without WHERE.
 SELECT count() FROM t_nested WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
 SELECT count() FROM t_nested WHERE p AND formatRow('JSONEachRow', n) = '{"n":2}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
