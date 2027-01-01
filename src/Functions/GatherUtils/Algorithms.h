@@ -483,9 +483,9 @@ void NO_INLINE conditional(SourceA && src_a, SourceB && src_b, Sink && sink, Pad
 
 
 template <typename T>
-bool insliceEqualElements(const NumericArraySlice<T> & first [[maybe_unused]],
-                          size_t first_ind [[maybe_unused]],
-                          size_t second_ind [[maybe_unused]])
+bool insliceEqualElements(const NumericArraySlice<T> & first,
+                          size_t first_ind,
+                          size_t second_ind)
 {
     if constexpr (is_decimal<T>)
         return accurate::equalsOp(first.data[first_ind].value, first.data[second_ind].value);

@@ -83,7 +83,11 @@ google_cloud_cpp_add_library_protos(storage)
 
 # Storage needs rest_internal, and both need nlohmann_json
 
-# Let google_cloud_cpp use our own version of crc32c
+# The API of Google's library `crc32c` on top of the CRC32C of `src/IO/Deflate`.
+add_library(_crc32c "${CMAKE_CURRENT_SOURCE_DIR}/crc32c/crc32c.cpp")
+target_include_directories(_crc32c PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(_crc32c PRIVATE "${ClickHouse_SOURCE_DIR}/src" "${ClickHouse_SOURCE_DIR}/base")
+target_link_libraries(_crc32c PRIVATE clickhouse_deflate)
 add_library(Crc32c::crc32c ALIAS _crc32c)
 add_library(nlohmann_json::nlohmann_json ALIAS _nlohmann_json)
 
@@ -137,7 +141,6 @@ list(APPEND GOOGLE_CLOUD_CPP_PRIVATE_LIBS
 )
 
 list(APPEND GOOGLE_CLOUD_CPP_PRIVATE_LIBS_EXTRA
-    ch_contrib::crc32c
     ch_contrib::nlohmann_json
 )
 
