@@ -171,6 +171,13 @@ ActionsDAG buildAboveLimitDAG(
         return copies.at(value);
     };
 
+    const auto add_constant = [&](const ActionsDAG::Node & node) -> const ActionsDAG::Node &
+    {
+        return dag.addColumn(
+            node.column, node.result_type, node.result_name, node.is_deterministic_constant, node.is_masked_secret,
+            node.is_runtime_filter_id);
+    };
+
     struct Frame
     {
         const ActionsDAG::Node * node = nullptr;
@@ -193,7 +200,18 @@ ActionsDAG buildAboveLimitDAG(
 
             if (const auto it = positions.find(node); it != positions.end())
             {
-                copies.emplace(node, inputs.at(it->second));
+                const auto * crossed = inputs.at(it->second);
+                if (node->type == ActionsDAG::ActionType::COLUMN)
+                {
+                    /// The crossed column of a constant is full, and its reader may need a constant argument.
+                    copies.emplace(node, &add_constant(*node));
+                    masked_copies.emplace(node, crossed);
+                }
+                else
+                {
+                    copies.emplace(node, crossed);
+                }
+
                 stack.pop_back();
                 continue;
             }
@@ -214,9 +232,7 @@ ActionsDAG buildAboveLimitDAG(
             switch (node->type)
             {
                 case ActionsDAG::ActionType::COLUMN:
-                    copy = &dag.addColumn(
-                        node->column, node->result_type, node->result_name, node->is_deterministic_constant, node->is_masked_secret,
-                        node->is_runtime_filter_id);
+                    copy = &add_constant(*node);
                     break;
                 case ActionsDAG::ActionType::ALIAS:
                     copy = &dag.addAlias(*children.front(), node->result_name);

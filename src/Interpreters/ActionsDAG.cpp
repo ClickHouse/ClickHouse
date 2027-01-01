@@ -3665,6 +3665,9 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
         /// For COLUMN and INPUT both copies may exist.
         Node * to_second = nullptr;
         Node * to_first = nullptr;
+
+        /// The copy of a COLUMN of the first part that the nodes of the second part read.
+        Node * constant_in_second = nullptr;
     };
 
     std::stack<Frame> stack;
@@ -3728,25 +3731,28 @@ ActionsDAG::SplitResult ActionsDAG::split(const UnorderedSetWithMemoryTracking<c
                     {
                         auto & child_data = data[child];
 
+                        /// A function may need a constant argument, and a step between the parts may materialize a constant column.
+                        if (child->type == ActionType::COLUMN && child_data.to_first)
+                        {
+                            if (!child_data.constant_in_second)
+                                child_data.constant_in_second = &second_nodes.emplace_back(*child);
+
+                            child = child_data.constant_in_second;
+                            continue;
+                        }
+
                         /// If children is not created, it may be from split part.
                         if (!child_data.to_second)
                         {
-                            if (child->type == ActionType::COLUMN) /// Just create new node for COLUMN action.
-                            {
-                                child_data.to_second = &second_nodes.emplace_back(*child);
-                            }
-                            else
-                            {
-                                /// Node from first part is added as new input.
-                                Node input_node;
-                                input_node.type = ActionType::INPUT;
-                                input_node.result_type = child->result_type;
-                                input_node.result_name = child->result_name;
-                                child_data.to_second = &second_nodes.emplace_back(std::move(input_node));
+                            /// Node from first part is added as new input.
+                            Node input_node;
+                            input_node.type = ActionType::INPUT;
+                            input_node.result_type = child->result_type;
+                            input_node.result_name = child->result_name;
+                            child_data.to_second = &second_nodes.emplace_back(std::move(input_node));
 
-                                if (child->type != ActionType::INPUT)
-                                    new_inputs.push_back(child);
-                            }
+                            if (child->type != ActionType::INPUT)
+                                new_inputs.push_back(child);
                         }
 
                         child = child_data.to_second;
