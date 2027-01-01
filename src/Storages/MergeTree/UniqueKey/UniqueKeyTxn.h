@@ -48,6 +48,8 @@ public:
     {
         /// The parts a staged bitmap was written for
         std::vector<MergeTreePartInfo> targets;
+        /// Whether a bitmap was staged for the part of this write itself
+        bool kills_own_rows = false;
         /// The bitmaps this write carried from its sources (`DeleteBitmapStore::selectCarriedBitmaps`)
         std::vector<DeleteBitmapStore::BitmapLink> carried;
 
@@ -126,7 +128,7 @@ public:
 
     DeleteBitmapStore & deleteBitmapStore() { return *delete_bitmap_store; }
 
-    /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction, returning the csn of the commit point.
+    /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction.
     /// Throws ABORTED if a lost commit reply resolves to a rollback, or if the partition has an unresolved part:
     /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if the wait for a lost reply is
     /// killed or ended by shutdown.
@@ -135,7 +137,7 @@ public:
     /// - commits in flight: writers holding the partition guard;
     /// - a lost commit reply: the outcome of the writer's own transaction is unknown;
     /// - csn loaded: `latest_snapshot` has reached a csn.
-    CSN commitTransaction(
+    void commitTransaction(
         MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit);
 
 private:

@@ -44,6 +44,10 @@ public:
     {
         FormatFactory::instance().checkFormatName(format_name);
 
+        /// In a binary format the last byte is data, even when it is equal to the newline character.
+        if (!FormatFactory::instance().checkIfOutputFormatIsText(format_name))
+            no_newline = false;
+
         /// We don't need handling exceptions while formatting as a row.
         /// But it can be enabled in query sent via http interface.
         format_settings.json.valid_output_on_exception = false;
@@ -241,7 +245,8 @@ SETTINGS format_custom_result_before_delimiter='<prefix>\n', format_custom_resul
     FunctionDocumentation::Description formatRowNoNewline_description = R"(
 Same as [`formatRow`](#formatRow), but trims the newline character of each row.
 
-Converts arbitrary expressions into a string via given format, but removes any trailing newline characters from the result.
+Converts arbitrary expressions into a string via given format, but removes the trailing newline character from the result.
+Binary formats, such as `RowBinary`, `Protobuf` and `RawBLOB`, do not end a row with a newline, so their output is not changed.
     )";
     FunctionDocumentation::Syntax formatRowNoNewline_syntax = "formatRowNoNewline(format, x, y, ...)";
     FunctionDocumentation::Arguments formatRowNoNewline_arguments =

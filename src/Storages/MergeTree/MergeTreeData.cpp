@@ -16621,6 +16621,12 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
 
+    /// The copied parts would leave behind the delete bitmaps that other parts hold for them, and a destination needs
+    /// its keys deduplicated.
+    if (src_snapshot->hasUniqueKey() || my_snapshot->hasUniqueKey())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "REPLACE, ATTACH or MOVE PARTITION from or to a table with UNIQUE KEY is not supported");
+
     const auto & my_columns = my_snapshot->getColumns();
     const auto & src_columns = src_snapshot->getColumns();
     const auto my_physical_columns = my_columns.getAllPhysical();
