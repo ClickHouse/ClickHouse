@@ -81,6 +81,9 @@ def flavor_cmake_options(cmake_cmd, official, is_private):
     """The cmake options in which an official build differs from a PR build of the same build type."""
     if official:
         return " -DCLICKHOUSE_OFFICIAL_BUILD=1"
+    # Only the smoke test runs the module of a PR, and -O1 skips the binaryen optimizer, most of the link.
+    if "emcmake" in cmake_cmd:
+        return " -DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=-O1"
     # Without debug info the ThinLTO link is much faster. Private PR builds keep
     # it to allow deploying to staging.
     if not is_private and "ENABLE_THINLTO=1" in cmake_cmd:
