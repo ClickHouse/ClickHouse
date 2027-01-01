@@ -43,6 +43,7 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_check_nested
 ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 
 -- The arguments of a table function are evaluated with the global context.
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_numbers AS numbers(assumeNotNull(
     (SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_probe AS p, {CLICKHOUSE_DATABASE_1:Identifier}.t_build AS b WHERE p.k = b.k)));
 

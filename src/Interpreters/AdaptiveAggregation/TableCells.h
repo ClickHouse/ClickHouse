@@ -1,43 +1,26 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 
-#include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
-#include <Interpreters/AggregatedDataVariants.h>
-#include <Interpreters/AggregationCellIndex.h>
-#include <Interpreters/Aggregator.h>
-
-/// The access to the groups of a producer's table for its merge and for its write to disk: the walks over its
-/// cells, and the NULL key that the table keeps outside them. The table is two-level, or single-level with an
-/// index of its cells by the partitions of the session's layout (see `AggregatedDataVariants::indexCells`), which
-/// maps a bucket to its partitions. So a table of either level gives the cells of one bucket.
-///
-/// A walk hands out a key as the table stores it. The key goes into another table with `emplaceIteratedKey`. The
-/// view of a short string can lie in the integer that packs it, so only its own bytes may be read. The keys and
-/// the mapped values stay valid until the table changes.
+#include <AggregateFunctions/IAggregateFunction_fwd.h>
 
 namespace DB
 {
 
-/// Visits the cells of `bucket` of a producer's table, where `Method` is the two-level method. Calls
-/// `callback(key, mapped, hash)` with the same keys and mapped values for both levels of the table.
-/// The index and the direct walk use the same `CellIndexTraits`, so both visit string submaps in the
-/// same order and pass a `VoidMapped` placeholder for a set method.
-template <typename Method, typename Callback>
-void forEachCellOfBucket(AggregatedDataVariants & table, const AdaptivePartitionLayout & layout, size_t bucket, Callback && callback)
-{
-    if (!table.isTwoLevel())
-    {
-        table.cellIndex().forEachCell<AdaptiveBucketTable<Method>>(
-            layout.firstPartition(bucket), layout.firstPartition(bucket + 1), callback);
-        return;
-    }
+struct AggregatedDataVariants;
 
-    using Traits = CellIndexTraits<AdaptiveBucketTable<Method>>;
-    auto & bucket_table = getDataVariant<Method>(table).data.impls[bucket];
-    Traits::forEachCellWithHash(bucket_table, [&](auto key_class, auto & cell, size_t hash)
+/// Visits a bucket of a two-level table with the same `callback(key, mapped, hash)` as
+/// `AggregationCellIndex::forEachCell`. A set passes a `VoidMapped` placeholder. The key can be a
+/// temporary, but the string bytes it references stay valid until the table changes. A short string
+/// can point into the integer that packs it, so only its own bytes may be read. A destination table
+/// inserts these keys with `emplaceIteratedKey`.
+template <typename Table, typename Callback>
+void forEachBucketCell(Table & bucket, Callback && callback)
+{
+    bucket.forEachCellWithHash([&](auto key_class, auto & cell, size_t hash)
     {
-        callback(Traits::template iteratedKey<decltype(key_class)::value>(cell), cell.getMapped(), hash);
+        callback(Table::template iteratedKey<decltype(key_class)::value>(cell), cell.getMapped(), hash);
     });
 }
 
