@@ -6048,8 +6048,8 @@ void Changelog::backgroundChangelogOperationsThread()
         {
             chassert(changelog_operation->changelog);
             auto & changelog = *changelog_operation->changelog; /// mutable: we set removed_from_disk
-            /// Operations run in queue order, so the registered changelog was already removed and none
-            /// of its moves is pending.
+            /// Operations run in queue order, so none of the moves of the registered changelog is pending
+            /// (its removal runs after the removal of its recovery copies).
             std::vector<ChangelogFileDescriptionPtr> leftover_sources;
             try
             {
@@ -6196,16 +6196,19 @@ std::vector<ChangelogFileOperationPtr> Changelog::removeChangelogAndRecoveryCopi
     uint64_t from_log_index, ChangelogFileDescriptionPtr changelog)
 {
     std::vector<ChangelogFileOperationPtr> operations;
-    operations.push_back(removeChangelogAsync(changelog));
 
+    /// The recovery copies go first. If Keeper stops between the removals, the registered changelog is left, which
+    /// startup selected before: a copy left alone would be the only changelog of the range on restart, and replay
+    /// its obsolete entries although the rewrite that superseded them was never appended.
     if (auto duplicate_it = retained_duplicate_changelogs.find(from_log_index); duplicate_it != retained_duplicate_changelogs.end())
     {
-        operations.reserve(operations.size() + duplicate_it->second.size());
+        operations.reserve(duplicate_it->second.size() + 1);
         for (auto & duplicate : duplicate_it->second)
             operations.push_back(removeChangelogAsync(std::move(duplicate), changelog));
         retained_duplicate_changelogs.erase(duplicate_it);
     }
 
+    operations.push_back(removeChangelogAsync(changelog));
     return operations;
 }
 
