@@ -358,6 +358,12 @@ void SerializationNumber<T>::serializeBinary(const IColumn & column, size_t row_
 }
 
 template <typename T>
+void SerializationNumber<T>::serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const
+{
+    writeBinaryLittleEndian(assert_cast<const ColumnVector<T> &>(column).getData()[row_num], ostr);
+}
+
+template <typename T>
 void SerializationNumber<T>::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings &) const
 {
     if (begin == end)
@@ -417,7 +423,8 @@ void SerializationNumber<T>::deserializeBinaryBulk(PaddedPODArray<T> & x, ReadBu
 {
     const size_t initial_size = x.size();
     x.resize(initial_size + limit);
-    const size_t size = istr.readBig(reinterpret_cast<char*>(&x[initial_size]), sizeof(T) * limit);
+    const size_t size = istr.readBigWithPadding(
+        reinterpret_cast<char*>(&x[initial_size]), sizeof(T) * limit, (x.capacity() - x.size()) * sizeof(T) + x.pad_right);
     x.resize(initial_size + size / sizeof(T));
 
     if constexpr (std::endian::native == std::endian::big && sizeof(T) >= 2)

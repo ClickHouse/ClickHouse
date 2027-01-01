@@ -1,0 +1,35 @@
+-- a sub-join without NDV (2 thousand rows, by an assumed key) and an aggregation (9 thousand): written sides
+left
+-- two tables: swapped
+right
+-- a LIMIT above the sub-join gives its own estimate: swapped
+right
+-- ORDER BY ... LIMIT pushed below the joins, a LIMIT equal to the estimate of the sub-join: swapped
+right
+-- LIMIT ... WITH TIES above the sub-join, which has no row count for its parent: the limit is the estimate (ties keep 2574 rows), swapped
+right
+-- query_plan_join_swap_table = true: swapped
+right
+-- a sub-join with NDV: swapped
+right
+-- a sub-join of Memory tables, exact row counts but no NDV: written sides
+left
+-- a join with NDV above a sub-join without it: written sides
+left
+-- a global aggregation above the sub-join: swapped
+right
+-- a FULL JOIN of tables without column statistics below: written sides
+left
+-- an ANY LEFT JOIN of tables without column statistics below: written sides
+left
+-- an aggregation by a key whose NDV was clamped to an assumed estimate: written sides
+left
+-- an ANY LEFT JOIN over a sub-join without NDV: written sides
+left
+-- the result does not depend on the build sides
+2000	4000	23997000
+2000	4000	23997000
+-- a measured count of the sub-join (500 rows) replaces the assumed estimate: swapped after a run
+left
+500	1000	7124250
+right

@@ -32,6 +32,8 @@ using NullMapView = ColumnUInt8::ContainerView;
 /// The null map is optional: a column that is known to have no NULLs may hold no null map at all,
 /// which saves memory and lets the algorithms skip the null handling.
 ///
+/// `Nothing` has no values, so every row of `Nullable(Nothing)` is NULL: its null map is created filled with ones.
+///
 /// The column is immutable like any other column: the const methods never create the null map.
 /// The readers check for its presence with `hasNullMap`, `tryGetNullMapData`, `tryGetNullMapColumn`,
 /// or `tryGetNullMapColumnPtr`, and take a faster code path if it is absent. The readers that need
@@ -168,6 +170,7 @@ public:
 
     void popBack(size_t n) override;
     ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
     void filter(FilterView filt) override;
     void expand(FilterView mask, bool inverted) override;
     ColumnPtr permute(PermutationView perm, size_t limit) const override;
@@ -301,16 +304,16 @@ public:
 
     /// Whether the column has a null map. If it does not, the column has no NULLs.
     /// If it does, the column may or may not have NULLs.
-    bool hasNullMap() const { return null_map != nullptr; }
+    [[nodiscard]] bool hasNullMap() const { return null_map != nullptr; }
 
     /// Return the null map, or nullptr if the column has no null map (and so has no NULLs).
-    const ColumnUInt8 * tryGetNullMapColumn() const
+    [[nodiscard]] const ColumnUInt8 * tryGetNullMapColumn() const
     {
         return hasNullMap() ? &assert_cast<const ColumnUInt8 &>(*null_map) : nullptr;
     }
 
     /// Return the data of the null map, or `std::nullopt` if the column has no null map (and so has no NULLs).
-    std::optional<NullMapView> tryGetNullMapData() const
+    [[nodiscard]] std::optional<NullMapView> tryGetNullMapData() const
     {
         if (const auto * map = tryGetNullMapColumn())
             return map->getData();
@@ -319,10 +322,10 @@ public:
 
     /// Return the data of the null map, or a pointer to zeros if the column has no null map.
     /// For the code reading the null map by a raw pointer.
-    const UInt8 * getNullMapRawDataOrZeros() const;
+    [[nodiscard]] const UInt8 * getNullMapRawDataOrZeros() const;
 
     /// Can be passed to `ColumnNullable::create` to create a column with the same NULLs.
-    ColumnPtr tryGetNullMapColumnPtr() const { return hasNullMap() ? ColumnPtr(null_map) : ColumnPtr(); }
+    [[nodiscard]] ColumnPtr tryGetNullMapColumnPtr() const { return hasNullMap() ? ColumnPtr(null_map) : ColumnPtr(); }
 
     /// Return the column that represents the byte map, to modify it. These methods create the null map if it is absent.
     /// There are no const variants: the readers use `tryGetNullMapColumn`, `tryGetNullMapData`, or `tryGetNullMapColumnPtr`.
@@ -364,7 +367,7 @@ public:
     void fixDynamicStructure() override { nested_column->fixDynamicStructure(); }
     bool dynamicStructureEquals(const IColumn & rhs) const override;
     bool hasStatistics() const override { return nested_column->hasStatistics(); }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
 
     void gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> * null_map) override;
     void gatherRangeIntoRows(char * rows, size_t row_length, size_t field_offset, size_t start, size_t count, char *& overflow_cursor, const UInt8 * null_map) const override;

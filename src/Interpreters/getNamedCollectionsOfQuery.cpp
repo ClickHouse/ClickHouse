@@ -53,6 +53,9 @@ ASTPtr getSettingValueAST(const Field & value)
 }
 
 /// `cache_name` of a `disk(...)`, see `getCacheNameOfDisk`.
+/// A `cache_name` that an `include` of the definition adds is not named by the query, so it is not collected here.
+/// The disk checks the access to it when it is created, on the resolved configuration (`getOrCreateCustomDisk`):
+/// the hosts of a replay have no right to such a collection and refuse the query.
 void collectDiskFunction(const ASTFunction & disk_function, NamedCollectionsOfQuery & result)
 {
     for (const auto & argument : disk_function.arguments->children)

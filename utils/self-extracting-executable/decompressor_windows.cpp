@@ -490,6 +490,11 @@ HANDLE makeInheritable(HANDLE handle)
 /// if this process is in a job with a memory limit, e.g. the job of a container, the new job repeats that
 /// limit: the program sees what it sees when it is run directly. It does not change what is allowed,
 /// because the outer job applies its limit to the processes of the new one as well.
+///
+/// A process that the program starts outside of the job on purpose, with `CREATE_BREAKAWAY_FROM_JOB`, is
+/// allowed to leave it: this is the daemon of `clickhouse server --daemon`, which has to stay after the
+/// process that has started it, and so after this one. It leaves only this job and not an outer one that
+/// does not allow it.
 HANDLE createJob()
 {
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
@@ -500,7 +505,7 @@ HANDLE createJob()
     }
 
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
 
     /// It fails if this process is not in a job, which is the usual case.
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION outer_limits{};

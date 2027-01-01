@@ -4,6 +4,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsCommon.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NullableUtils.h>
@@ -61,7 +62,8 @@ DataTypePtr makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(const Da
     if (!canExtractedSubcolumnsBeInsideNullableOrLowCardinalityNullable(type))
         return type;
 
-    return makeNullableOrLowCardinalityNullableSafe(type);
+    /// `Nullable` cannot wrap a `SimpleAggregateFunction`, so the subcolumn of one has its storage type.
+    return makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(type));
 }
 
 ColumnPtr mergeNullMaps(ColumnPtr lhs, const ColumnPtr & rhs)
@@ -215,13 +217,13 @@ SerializationPtr NullableSubcolumnCreator::create(const SerializationPtr & prev_
         /// that case, because the promoted result column is not the on-disk representation to deserialize
         /// into.
         if (canContainNull(*prev_type))
-            return SerializationNullableWithParentNullMap::create(prev_serialization);
+            return SerializationNullableWithParentNullMap::create(prev_serialization, nullptr, compact_null_map);
         if (prev_type->lowCardinality())
-            return SerializationNullableWithParentNullMap::create(prev_serialization, prev_type);
+            return SerializationNullableWithParentNullMap::create(prev_serialization, prev_type, compact_null_map);
         return prev_serialization;
     }
 
-    return SerializationNullable::create(prev_serialization);
+    return SerializationNullable::create(prev_serialization, /*use_default_null_map_=*/ false, compact_null_map);
 }
 
 ColumnPtr NullableSubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const

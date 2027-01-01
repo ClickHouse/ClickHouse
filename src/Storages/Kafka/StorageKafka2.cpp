@@ -1,5 +1,6 @@
 #include <Storages/Kafka/StorageKafka2.h>
 
+#include <Columns/ColumnIndex.h>
 #include <Columns/IColumn.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
@@ -83,6 +84,8 @@ extern const Event KafkaMessagesFailed;
 extern const Event KafkaRowsRead;
 extern const Event KafkaWrites;
 extern const Event KafkaMVNotReady;
+extern const Event KafkaConsumerShortStall;
+extern const Event KafkaConsumerShortStallStreakStart;
 }
 
 
@@ -92,7 +95,6 @@ namespace Setting
 {
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsMilliseconds stream_poll_timeout_ms;
 }
@@ -560,7 +562,7 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
     KafkaConfigLoader::ProducerConfigParams config_params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()}, brokers, client_id};
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()}, brokers, client_id};
     auto producer_configuration = KafkaConfigLoader::getProducerConfiguration(*this, config_params);
 
     const Settings & settings = getContext()->getSettingsRef();
@@ -582,17 +584,13 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
 
     LOG_TRACE(log, "Kafka producer created");
 
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     auto format_header = std::make_shared<const Block>(std::move(payload_split.format_header));
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(std::move(header)),
         format_header,
         std::move(payload_split.format_column_indices),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         std::move(producer),
         getName(),
         modified_context);
@@ -720,7 +718,7 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
 KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,
@@ -1057,6 +1055,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     // one block of the needed size (or with desired flush timeout) is formed in one internal iteration
     // otherwise external iteration will reuse that and logic will became even more fuzzy
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
+    ColumnIndex headers_indexes;
 
     EmptyReadBuffer empty_buf;
     auto parser_shared_resources = FormatParserSharedResources::singleThreaded(modified_context->getSettingsRef());
@@ -1169,27 +1168,15 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
             retry_batch = retry;
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
+            consumer.addNumMessagesSkipped(executor.getLastNumSkippedRowsWithErrors());
         }
 
         if (new_rows || is_dead_letter)
         {
             ProfileEvents::increment(ProfileEvents::KafkaRowsRead, new_rows);
 
-            const auto & header_list = msg_info.currentHeaderList();
-
-            Array headers_names;
-            Array headers_values;
-
-            if (!header_list.empty())
-            {
-                headers_names.reserve(header_list.size());
-                headers_values.reserve(header_list.size());
-                for (const auto & header : header_list)
-                {
-                    headers_names.emplace_back(std::string_view(header.key));
-                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
-                }
-            }
+            if (new_rows)
+                StorageKafkaUtils::insertHeaders(msg_info.currentHeaderList(), new_rows, virtual_columns, headers_indexes);
 
             const auto key = msg_info.currentKey();
             for (size_t i = 0; i < new_rows; ++i)
@@ -1210,8 +1197,6 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
                     virtual_columns[4]->insertDefault();
                     virtual_columns[5]->insertDefault();
                 }
-                virtual_columns[6]->insert(headers_names);
-                virtual_columns[7]->insert(headers_values);
                 virtual_columns[8]->insert(table_name);
 
                 if (getHandleKafkaErrorMode() == StreamingHandleErrorMode::STREAM)
@@ -1304,10 +1289,11 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         return BlocksAndGuard{{}, std::move(*maybe_guard)};
 
     auto result_block = non_virtual_header.cloneWithColumns(executor.getResultColumns());
-    auto virtual_block = virtual_header.cloneWithColumns(std::move(virtual_columns));
+    auto virtual_block = StorageKafkaUtils::makeVirtualBlock(virtual_header, std::move(virtual_columns), std::move(headers_indexes));
 
+    /// A physical column overrides the virtual column with the same name, as in the header of the read.
     for (const auto & column : virtual_block.getColumnsWithTypeAndName())
-        result_block.insert(column);
+        result_block.insertUnique(column);
 
     BlocksList blocks;
     blocks.emplace_back(std::move(result_block));
@@ -1421,10 +1407,22 @@ void StorageKafka2::threadFunc(size_t idx)
     if (!task->stream_cancelled)
     {
         UInt64 kafka_consumer_reschedule_ms = (*kafka_settings)[KafkaSetting::kafka_consumer_reschedule_ms].totalMilliseconds();
-        if (maybe_stall_reason.has_value() && *maybe_stall_reason == StallKind::ShortStall)
+        const bool short_stall = maybe_stall_reason.has_value() && *maybe_stall_reason == StallKind::ShortStall;
+        if (short_stall)
+        {
+            ProfileEvents::increment(ProfileEvents::KafkaConsumerShortStall);
+            if (!task->prev_cycle_short_stall)
+            {
+                ProfileEvents::increment(ProfileEvents::KafkaConsumerShortStallStreakStart);
+                task->prev_cycle_short_stall = true;
+            }
             task->holder->scheduleAfter(kafka_consumer_reschedule_ms / 10);
+        }
         else
+        {
+            task->prev_cycle_short_stall = false;
             task->holder->scheduleAfter(kafka_consumer_reschedule_ms);
+        }
     }
 }
 

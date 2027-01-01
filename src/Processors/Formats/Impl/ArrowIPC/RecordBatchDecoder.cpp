@@ -19,6 +19,7 @@
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -35,12 +36,12 @@
 #include <Common/assert_cast.h>
 #include <Common/FloatUtils.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/transformEndianness.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Core/UUID.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -189,12 +190,13 @@ DataTypePtr stripHint(const DataTypePtr & type)
 {
     if (!type)
         return nullptr;
-    return removeLowCardinalityAndNullable(type);
+    return removeSimpleAggregateFunction(removeLowCardinalityAndNullable(type));
 }
 
 DataTypePtr arrayElementHint(const DataTypePtr & hint)
 {
-    if (const auto * array = typeid_cast<const DataTypeArray *>(stripHint(hint).get()))
+    const DataTypePtr stripped = stripHint(hint);
+    if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
         return array->getNestedType();
     return nullptr;
 }
@@ -202,7 +204,9 @@ DataTypePtr arrayElementHint(const DataTypePtr & hint)
 DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive)
 {
     DataTypes hints(field_names.size());
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
+    /// Keep the stripped type alive: `stripHint` may return a new type that `hint` does not own.
+    const DataTypePtr stripped = stripHint(hint);
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get());
     if (!tuple)
         return hints;
     const auto & elements = tuple->getElements();
@@ -221,7 +225,8 @@ DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_name
 
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
 {
-    if (const auto * map = typeid_cast<const DataTypeMap *>(stripHint(hint).get()))
+    const DataTypePtr stripped = stripHint(hint);
+    if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
         return make_intrusive<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
     return nullptr;
 }
@@ -356,6 +361,34 @@ const DictionaryRegistry::Dictionary & DictionaryRegistry::get(Int64 id, const D
     return use_it->second;
 }
 
+namespace
+{
+
+/// Big integers are stored as their little-endian bytes in binary fields, whatever the byte order of the file.
+void convertBigIntegersFromLittleEndian(IColumn & column)
+{
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        auto convert = [&]<typename T>()
+        {
+            for (auto & value : assert_cast<ColumnVector<T> &>(column).getData())
+                transformEndianness<std::endian::native, std::endian::little>(value);
+        };
+        switch (column.getDataType())
+        {
+            case TypeIndex::Int128: convert.template operator()<Int128>(); break;
+            case TypeIndex::UInt128: convert.template operator()<UInt128>(); break;
+            case TypeIndex::Int256: convert.template operator()<Int256>(); break;
+            case TypeIndex::UInt256: convert.template operator()<UInt256>(); break;
+            case TypeIndex::Int512: convert.template operator()<Int512>(); break;
+            case TypeIndex::UInt512: convert.template operator()<UInt512>(); break;
+            default: break;
+        }
+    }
+}
+
+}
+
 MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, const std::optional<NullMapView> & null_map, const DataTypePtr & to_no_null)
 {
     const size_t width = rawByteWidth(WhichDataType(to_no_null));
@@ -383,6 +416,7 @@ MutableColumnPtr reinterpretStringLeaf(const ColumnString & str, const std::opti
         const auto ref = str.getDataAt(i);
         out->insertData(ref.data(), ref.size());
     }
+    convertBigIntegersFromLittleEndian(*out);
     return out;
 }
 
@@ -407,10 +441,10 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
         auto out = ColumnVector<UUID>::create(rows);
         for (size_t i = 0; i < rows; ++i)
         {
-            auto * dst = reinterpret_cast<uint8_t *>(&out->getData()[i]);
-            memcpy(dst, &fixed.getChars()[i * 16], 16);
-            std::reverse(dst, dst + 8);
-            std::reverse(dst + 8, dst + 16);
+            const auto * src = &fixed.getChars()[i * 16];
+            UUID & value = out->getData()[i];
+            UUIDHelpers::getHighBytes(value) = unalignedLoadBigEndian<UInt64>(src);
+            UUIDHelpers::getLowBytes(value) = unalignedLoadBigEndian<UInt64>(src + 8);
         }
         return out;
     }
@@ -432,7 +466,29 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
         case TypeIndex::UInt512: copy(assert_cast<ColumnVector<UInt512> &>(*out).getData()); break;
         default: copy(assert_cast<ColumnVector<UInt256> &>(*out).getData()); break;
     }
+    convertBigIntegersFromLittleEndian(*out);
     return out;
+}
+
+namespace
+{
+
+/// A tag of an older version can spell the type as `getStoredDataType` reads it, also outside the `Nullable` of
+/// the column: `SimpleAggregateFunction(f, T)` of a `Nullable(SimpleAggregateFunction(f, T))` column names `T`.
+bool opaqueTagNamesType(std::string_view tag, const IDataType & type)
+{
+    if (tag == type.getName())
+        return true;
+    if (!tag.contains("SimpleAggregateFunction"))
+        return false;
+    const auto names_type = [&](const String & spelling)
+    {
+        const DataTypePtr stored = tryGetStoredDataType(spelling);
+        return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
+    };
+    return names_type(String(tag)) || names_type(fmt::format("Nullable({})", tag));
+}
+
 }
 
 /// Only the binary encoding needs this. The text one lands in a `Utf8` field, and the `String` -> type cast
@@ -444,7 +500,7 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ArrowField & field,
     const FormatSettings & format_settings)
 {
-    if (!to_no_null || opaqueFieldTypeName(field) != to_no_null->getName())
+    if (!to_no_null || !opaqueTagNamesType(opaqueFieldTypeName(field), *to_no_null))
         return nullptr;
 
     const auto serialization = to_no_null->getDefaultSerialization();
@@ -493,7 +549,9 @@ const flatbuf::FieldNode & RecordBatchDecoder::nextNode()
 {
     if (node_index >= current_num_nodes)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has fewer field nodes than the schema requires");
-    return current_nodes[node_index++];
+    const flatbuf::FieldNode & node = current_nodes[node_index];
+    ++node_index;
+    return node;
 }
 
 const flatbuf::FieldNode & RecordBatchDecoder::peekNode(size_t offset) const
@@ -753,7 +811,9 @@ RecordBatchDecoder::Slice RecordBatchDecoder::nextBuffer()
 {
     if (buffer_index >= buffer_slices.size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has fewer buffers than the schema requires");
-    return buffer_slices[buffer_index++];
+    const Slice slice = buffer_slices[buffer_index];
+    ++buffer_index;
+    return slice;
 }
 
 namespace
@@ -783,7 +843,7 @@ size_t requiredBytes(size_t count, size_t elem_size)
     return bytes;
 }
 
-/// How `convertBuffersFromBigEndian` turns the elements of a big-endian buffer into the little-endian
+/// How `convertBuffersToNativeEndian` turns the elements of a buffer in the other byte order into the
 /// layout the decoder reads.
 enum class ByteSwap
 {
@@ -805,9 +865,9 @@ void reverseBytes(char * value, size_t size)
     std::reverse(value, value + size);
 }
 
-/// Byte-swaps every complete `width`-byte element of `slice` in place. A big-endian batch's buffers live in
+/// Byte-swaps every complete `width`-byte element of `slice` in place. The buffers of a batch to convert live in
 /// the decoder's `decompressed_body` (see `prepareBuffers`), so the slice is writable.
-void swapFromBigEndian(const RecordBatchDecoder::Slice & slice, size_t width, ByteSwap swap)
+void swapBytes(const RecordBatchDecoder::Slice & slice, size_t width, ByteSwap swap)
 {
     if (swap == ByteSwap::None || width <= 1 || slice.length <= 0)
         return;
@@ -836,7 +896,7 @@ void swapFromBigEndian(const RecordBatchDecoder::Slice & slice, size_t width, By
                 reverseBytes(value, sizeof(Int32));
                 /// Longer values are stored out of line: the prefix stays as bytes, the buffer index and
                 /// the offset are integers.
-                if (unalignedLoadLittleEndian<Int32>(value) > 12)
+                if (unalignedLoad<Int32>(value) > 12)
                 {
                     reverseBytes(value + 8, sizeof(Int32));
                     reverseBytes(value + 12, sizeof(Int32));
@@ -898,9 +958,10 @@ void fillFixed(
     {
         /// Decimal stored wider in Arrow than in ClickHouse: take the low bytes of each value.
         chassert(arrow_value_size > sizeof(V));
+        const size_t low_bytes_offset = std::endian::native == std::endian::big ? arrow_value_size - sizeof(V) : 0;
         auto * dst = reinterpret_cast<char *>(data.data());
         for (size_t i = 0; i < rows; ++i)
-            memcpy(dst + i * sizeof(V), values.ptr + i * arrow_value_size, sizeof(V));
+            memcpy(dst + i * sizeof(V), values.ptr + i * arrow_value_size + low_bytes_offset, sizeof(V));
     }
     defaultInvisibleFixed(reinterpret_cast<char *>(data.data()), sizeof(V), rows, invisible_rows);
 }
@@ -1334,23 +1395,22 @@ ColumnPtr RecordBatchDecoder::decodeInner(
             const size_t n = static_cast<size_t>(type.byte_width);
             if (isUUIDField(field))
             {
-                /// 16 bytes per value, with the two 64-bit halves byte-reversed (matches the writer).
+                /// 16 bytes per value, in the order of the text form (matches the writer).
                 auto & data = assert_cast<ColumnVector<UUID> &>(*column).getData();
                 data.resize(rows);
                 for (size_t i = 0; i < rows; ++i)
                 {
-                    auto * dst = reinterpret_cast<uint8_t *>(&data[i]);
                     /// The bytes of an invisible slot are undefined; a self-describing `uuid` extension
                     /// field decodes straight into `UUID` here, with no later rewrite that could default
                     /// them, so they must not be copied at all.
                     if (isInvisible(invisible_rows, i))
                     {
-                        memset(dst, 0, 16);
+                        data[i] = UUID{};
                         continue;
                     }
-                    memcpy(dst, values.ptr + i * 16, 16);
-                    std::reverse(dst, dst + 8);
-                    std::reverse(dst + 8, dst + 16);
+                    const char * src = values.ptr + i * 16;
+                    UUIDHelpers::getHighBytes(data[i]) = unalignedLoadBigEndian<UInt64>(src);
+                    UUIDHelpers::getLowBytes(data[i]) = unalignedLoadBigEndian<UInt64>(src + 8);
                 }
                 break;
             }
@@ -1729,7 +1789,8 @@ bool RecordBatchDecoder::isSizeDeterminedSubtree(const ArrowField & field) const
 
 bool RecordBatchDecoder::bufferlessSubtreeDeclaresNulls(const ArrowField & field, size_t & node_offset) const
 {
-    const flatbuf::FieldNode & node = peekNode(node_offset++);
+    const flatbuf::FieldNode & node = peekNode(node_offset);
+    ++node_offset;
     /// A `null` array reports every row as null: that is its content, not validity data.
     if (field.type.kind == TypeKind::Null)
         return false;
@@ -2087,8 +2148,10 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
         /// the offsets-referenced row of another dense child, the row itself in the sparse layout.
         ChildState & child_state = child_states[local];
         const size_t src = child_state.size_determined
-            ? child_state.next_row++
+            ? child_state.next_row
             : (dense ? static_cast<size_t>(value_offsets[row]) : row);
+        if (child_state.size_determined)
+            ++child_state.next_row;
         /// A referenced null value in a nullable child becomes a `Variant` NULL.
         if (child_state.null_map && child_state.null_map->getData()[src])
         {
@@ -2324,8 +2387,8 @@ void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_le
         const Slice buffer = nextBuffer();
         if (validate_lengths)
             checkBufferSize(buffer, requiredBytes(count, width), what);
-        if (swap_from_big_endian)
-            swapFromBigEndian(buffer, width, swap);
+        if (swap_bytes)
+            swapBytes(buffer, width, swap);
     };
     auto consume_validity = [&]
     {
@@ -2344,7 +2407,7 @@ void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_le
     if (field.dictionary)
     {
         consume_validity();
-        const size_t width = validate_lengths || swap_from_big_endian ? dictionaryIndexByteWidth(field.dictionary->index_bit_width) : 0;
+        const size_t width = validate_lengths || swap_bytes ? dictionaryIndexByteWidth(field.dictionary->index_bit_width) : 0;
         consume_buffer(rows, width, "dictionary indices");
         return;
     }
@@ -2489,10 +2552,10 @@ void RecordBatchDecoder::advanceField(const ArrowField & field, bool validate_le
     }
 }
 
-void RecordBatchDecoder::convertBuffersFromBigEndian(const ArrowField * fields, size_t count)
+void RecordBatchDecoder::convertBuffersToNativeEndian(const ArrowField * fields, size_t count)
 {
-    swap_from_big_endian = true;
-    SCOPE_EXIT({ swap_from_big_endian = false; });
+    swap_bytes = true;
+    SCOPE_EXIT({ swap_bytes = false; });
     for (size_t i = 0; i < count; ++i)
         advanceField(fields[i]);
     node_index = 0;
@@ -2507,8 +2570,8 @@ RecordBatchDecoder::DecodedColumns RecordBatchDecoder::decodeBatch(
     const VectorWithMemoryTracking<char> * reachable_buffers)
 {
     beginBatch(batch, body, reachable_buffers, target_types_);
-    if (!schema.little_endian)
-        convertBuffersFromBigEndian(schema.fields.data(), schema.fields.size());
+    if (!schema.isNativeEndian())
+        convertBuffersToNativeEndian(schema.fields.data(), schema.fields.size());
 
     DecodedColumns result;
     result.reserve(schema.fields.size());
@@ -2536,8 +2599,8 @@ DictionaryRegistry::Values RecordBatchDecoder::decodeDictionaryValues(
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_)
 {
     beginBatch(batch, body, /*reachable_buffers=*/nullptr, target_types_);
-    if (!schema.little_endian)
-        convertBuffersFromBigEndian(&value_field, 1);
+    if (!schema.isNativeEndian())
+        convertBuffersToNativeEndian(&value_field, 1);
     expectNextNodeLength(static_cast<size_t>(batch.length()), fmt::format("column '{}'", value_field.name));
     /// The values decode as a field with this use would decode them inline.
     decoding_below_union = use.position.below_union;
@@ -2746,10 +2809,10 @@ void RecordBatchDecoder::prepareBuffers(const flatbuf::RecordBatch & batch, cons
             buffer_slices.push_back(Slice{ptr, buffer->length()});
             total_buffer_bytes += static_cast<size_t>(buffer->length());
         }
-        /// `convertBuffersFromBigEndian` byte-swaps a big-endian batch in place, and the body belongs to the
+        /// `convertBuffersToNativeEndian` byte-swaps the batch in place, and the body belongs to the
         /// caller. Copy the whole body once (copying each buffer could multiply the size when malformed
         /// buffers overlap) and point the slices into the copy; offsets keep their 8-byte alignment.
-        if (!schema.little_endian)
+        if (!schema.isNativeEndian())
         {
             decompressed_body.assign(body.begin(), body.end());
             for (Slice & slice : buffer_slices)
@@ -3092,8 +3155,43 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
         return types;
 
     /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
-    UnorderedSetWithMemoryTracking<String> top_level_fields;
-    UnorderedSetWithMemoryTracking<String> nested_fields;
+    struct FieldSet
+    {
+        UnorderedSetWithMemoryTracking<String> fields;
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
+        bool indexed = false;
+
+        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+        std::optional<String> find(const String & prefix, std::string_view name)
+        {
+            String exact = prefix + String(name);
+            if (fields.contains(exact))
+                return exact;
+            if (!indexed)
+            {
+                fields_by_lowercase_name.reserve(fields.size());
+                for (const String & field : fields)
+                    fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
+                indexed = true;
+            }
+            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
+            if (it == fields_by_lowercase_name.end())
+                return {};
+            std::optional<String> match;
+            for (const String & field : it->second)
+            {
+                if (!field.starts_with(prefix))
+                    continue;
+                if (match)
+                    return {};
+                match = field;
+            }
+            return match;
+        }
+    };
+
+    FieldSet top_level_fields;
+    FieldSet nested_fields;
     auto collect = [&](this auto && self, const ArrowType & type, const String & path) -> void
     {
         switch (type.kind)
@@ -3111,7 +3209,7 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
                 {
                     String child_path = structFieldPath(path, type, i);
                     self(type.children[i].type, child_path);
-                    nested_fields.insert(std::move(child_path));
+                    nested_fields.fields.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
@@ -3123,37 +3221,19 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
     };
     for (const ArrowField & field : schema.fields)
     {
-        top_level_fields.insert(field.name);
+        top_level_fields.fields.insert(field.name);
         collect(field.type, field.name);
     }
-
-    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
-    {
-        String exact = prefix + String(name);
-        if (fields.contains(exact))
-            return exact;
-        std::optional<String> match;
-        for (const String & field : fields)
-        {
-            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
-                continue;
-            if (match)
-                return {};
-            match = field;
-        }
-        return match;
-    };
 
     /// As `ArrowIPCBlockInputFormat::buildChunk` finds a column: the whole name as a top-level field, else its first component
     /// as a top-level field and the rest as a field below it.
     UnorderedMapWithMemoryTracking<String, DataTypePtr> folded;
     for (const auto & column : header)
     {
-        auto path = find(top_level_fields, "", column.name);
+        auto path = top_level_fields.find("", column.name);
         if (const auto [table, rest] = Nested::splitName(std::string_view(column.name)); !path && !rest.empty())
-            if (const auto root = find(top_level_fields, "", table))
-                path = find(nested_fields, *root + ".", rest);
+            if (const auto root = top_level_fields.find("", table))
+                path = nested_fields.find(*root + ".", rest);
         if (path && !types.contains(*path))
             if (auto [it, inserted] = folded.try_emplace(*path, column.type); !inserted)
                 it->second = nullptr;

@@ -33,6 +33,7 @@
 #include <Common/StringUtils.h>
 
 #include <Parsers/ParserSelectWithUnionQuery.h>
+#include <Parsers/ParserQueryWithOutput.h>
 
 #include <Common/logger_useful.h>
 #include <Parsers/CommonParsers.h>
@@ -379,7 +380,10 @@ bool ParserExpressionList::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
 {
     return ParserList(
         std::make_unique<ParserExpressionWithOptionalAlias>(allow_alias_without_as_keyword, is_table_function, allow_trailing_commas),
-        std::make_unique<ParserToken>(TokenType::Comma))
+        std::make_unique<ParserToken>(TokenType::Comma),
+        true,                  /// allow_empty
+        ',',                   /// result_separator
+        allow_trailing_commas) /// allow_trailing_separator: leave pos after ',' when element parse fails
         .parse(pos, node, expected);
 }
 
@@ -597,6 +601,12 @@ struct Operator
     std::string function_name;
 };
 
+/// The starting part of `?:`, `BETWEEN ... AND` or `NOT BETWEEN ... AND`: only its own closing part completes it.
+static bool isStartingPartOfOperator(OperatorType type)
+{
+    return type == OperatorType::StartIf || type == OperatorType::StartBetween || type == OperatorType::StartNotBetween;
+}
+
 template <typename... Args>
 static boost::intrusive_ptr<ASTFunction> makeASTFunction(Operator & op, Args &&... args)
 {
@@ -760,9 +770,7 @@ public:
             ASTPtr function;
 
             // We should not meet the starting part of the operator while finishing an element
-            if (cur_op.type == OperatorType::StartIf ||
-                cur_op.type == OperatorType::StartBetween ||
-                cur_op.type == OperatorType::StartNotBetween)
+            if (isStartingPartOfOperator(cur_op.type))
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -867,7 +875,7 @@ public:
 
         if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(operands.back().get()))
         {
-            tryGetIdentifierNameInto(node, ast_with_alias->alias);
+            setParsedAlias(*ast_with_alias, node);
             return true;
         }
 
@@ -1021,6 +1029,45 @@ struct ParserExpressionImpl
     Action tryParseOperator(Layers & layers, IParser::Pos & pos, Expected & expected);
 };
 
+/// Given test_pos already advanced past a `FROM` keyword, returns true if that
+/// FROM was a column identifier rather than the start of a FROM clause.
+/// Used by ExpressionLayer to distinguish trailing commas from column lists.
+static bool fromTokenIsColumnName(IParser::Pos test_pos, Expected test_expected)
+{
+    if (!test_pos.isValid() || test_pos->type == TokenType::Semicolon)
+        return false;
+
+    /// Comma after FROM → FROM is a column name (e.g. `SELECT from, FROM t`)
+    if (test_pos->type == TokenType::Comma)
+        return true;
+
+    /// Second FROM → first FROM is a column name (e.g. `SELECT from FROM t`)
+    if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
+        return true;
+
+    /// Explicit alias after FROM not followed by a table-ref token
+    /// → FROM is a column name (e.g. `SELECT from AS x FROM t`, but not
+    ///   `SELECT a, FROM alias_func(...)`)
+    {
+        auto alias_pos = test_pos;
+        Expected alias_expected;
+        if (ParserAlias(false).ignore(alias_pos, alias_expected))
+        {
+            const auto next = alias_pos->type;
+            if (next != TokenType::OpeningRoundBracket && next != TokenType::Dot)
+                return true;
+        }
+    }
+
+    /// Operator after FROM → FROM is a column name in an expression
+    /// (e.g. `SELECT from + 1, FROM t`)
+    for (const auto & [op_str, _] : ParserExpressionImpl::operators_table)
+        if (parseOperator(test_pos, op_str, test_expected))
+            return true;
+
+    return false;
+}
+
 class ExpressionLayer : public Layer
 {
 public:
@@ -1045,6 +1092,32 @@ public:
 
     bool parse(IParser::Pos & pos, Expected & /*expected*/, Action & /*action*/) override
     {
+        /// Aliased-column trailing-comma detection.
+        ///
+        /// When an aliased expression like `1 AS a` precedes a trailing comma,
+        /// `ParserList::parseUtil` consumes the comma as a separator and then calls
+        /// `parse_element()` starting at `FROM`.  The non-aliased path is handled
+        /// below (ExpressionLayer sees the comma itself), but for the aliased path
+        /// we must detect the pattern here — at the very first token of the new
+        /// element — and return false so that `parseUtil` treats the comma as
+        /// trailing.  This must only run when we were actually re-entered right
+        /// after such a separator (i.e. the previous token is a comma); otherwise
+        /// this is simply the first element of the whole list, where a leading
+        /// `from` is just an ordinary identifier (e.g. `WITH 1 AS from SELECT from`).
+        if (allow_trailing_commas && isCurrentElementEmpty() && elements.empty() && !pos.atBegin())
+        {
+            auto prev_pos = pos;
+            --prev_pos;
+            if (prev_pos->type == TokenType::Comma)
+            {
+                auto test_pos = pos;
+                Expected test_expected;
+                if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
+                    if (!fromTokenIsColumnName(test_pos, test_expected))
+                        return false;
+            }
+        }
+
         if (pos->type == TokenType::Comma)
         {
             finished = true;
@@ -1071,31 +1144,10 @@ public:
             /// so a comma in front of it is unambiguously a trailing comma.
             if (test_pos.isValid() && test_pos->type != TokenType::Semicolon && test_pos->type != TokenType::PipeOperator)
             {
-                /// If we can't parse FROM then return
                 if (!ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
                     return true;
 
-                // If there is a comma after 'from' then the first one was a name of a column
-                if (test_pos->type == TokenType::Comma)
-                    return true;
-
-                /// If we parse a second FROM then the first one was a name of a column
-                if (ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
-                    return true;
-
-                /// If we parse an explicit alias to FROM, then it was a name of a column
-                if (ParserAlias(false).ignore(test_pos, test_expected))
-                    return true;
-
-                /// If we parse an operator after FROM then it was a name of a column
-                auto cur_op = ParserExpressionImpl::operators_table.begin();
-                for (; cur_op != ParserExpressionImpl::operators_table.end(); ++cur_op)
-                {
-                    if (parseOperator(test_pos, cur_op->first, test_expected))
-                        break;
-                }
-
-                if (cur_op != ParserExpressionImpl::operators_table.end())
+                if (fromTokenIsColumnName(test_pos, test_expected))
                     return true;
             }
 
@@ -1150,7 +1202,7 @@ class FunctionLayer : public Layer
 {
 public:
     explicit FunctionLayer(String function_name_, bool allow_function_parameters_ = true, bool is_compound_name_ = false, bool is_operator_ = false)
-        : function_name(function_name_), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
+        : function_name(std::move(function_name_)), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
@@ -1166,7 +1218,7 @@ public:
             state = 1;
 
             auto pos_after_bracket = pos;
-            auto old_expected = expected;
+            auto old_expected = expected.save();
 
             ParserKeyword all(Keyword::ALL);
             ParserKeyword distinct(Keyword::DISTINCT);
@@ -1189,7 +1241,7 @@ public:
                 if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                 {
                     pos = pos_after_bracket;
-                    expected = old_expected;
+                    expected.restore(old_expected);
                     has_all = false;
                     has_distinct = false;
                 }
@@ -1250,7 +1302,7 @@ public:
                         return false;
 
                     auto pos_after_bracket = pos;
-                    auto old_expected = expected;
+                    auto old_expected = expected.save();
 
                     ParserKeyword all(Keyword::ALL);
                     ParserKeyword distinct(Keyword::DISTINCT);
@@ -1273,7 +1325,7 @@ public:
                         if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                         {
                             pos = pos_after_bracket;
-                            expected = old_expected;
+                            expected.restore(old_expected);
                             has_distinct = false;
                         }
                     }
@@ -1422,7 +1474,7 @@ public:
                 /// This keeps `1 IN (((1), (2)))` equivalent to `1 IN (1, 2)`.
                 if (auto * literal = elements[0]->as<ASTLiteral>())
                 {
-                    if (literal->value.getType() == Field::Types::Tuple && elements[0]->tryGetAlias().empty())
+                    if (literal->value.getType() == Field::Types::Tuple && !elements[0]->hasAlias())
                     {
                         /// Take the tuple value before clearing elements,
                         /// because elements.clear() destroys the ASTLiteral
@@ -1580,7 +1632,7 @@ public:
             {
                 auto old_pos = pos;
 
-                if (ParserIdentifier().parse(pos, alias, expected) &&
+                if (ParserIdentifier(/*allow_query_parameter=*/ true).parse(pos, alias, expected) &&
                     as_keyword_parser.ignore(pos, expected))
                 {
                     type_text = parseDataTypeAsText(pos, expected);
@@ -1601,7 +1653,7 @@ public:
 
                 pos = old_pos;
 
-                if (ParserIdentifier().parse(pos, alias, expected) &&
+                if (ParserIdentifier(/*allow_query_parameter=*/ true).parse(pos, alias, expected) &&
                     ParserToken(TokenType::Comma).ignore(pos, expected))
                 {
                     action = Action::OPERAND;
@@ -1688,6 +1740,13 @@ private:
 
         LiteralAsText literal;
         if (!parseLiteralAsText(pos, literal))
+            return;
+
+        /// The text keeps every round bracket inside it, while the expression parser reads a round bracket around a
+        /// single element as a parenthesized expression: `[(1)]` and `((1))` are `[1]` and `1`. None of the types that
+        /// read the text reads a tuple, so the text is taken from the parsed literal instead, as for `(0.1)` - see
+        /// `exactCastArgument`.
+        if (literal.has_round_bracket)
             return;
 
         /// An `Expected` of its own: this only looks ahead, and what it finds is not what the query
@@ -2062,7 +2121,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2108,7 +2167,7 @@ public:
 
                 state = 2;
             }
-            else if (ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2190,7 +2249,7 @@ public:
 
                 state = 1;
             }
-            else if (!comma_mode && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
+            else if (!comma_mode && action == Action::OPERATOR && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
             {
                 keyword_mode = true;
                 action = Action::OPERAND;
@@ -2213,7 +2272,7 @@ public:
 
                 state = 2;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2235,7 +2294,7 @@ public:
 
                 state = 3;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2309,7 +2368,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::IN).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::IN).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2521,6 +2580,18 @@ private:
     String function_name;
 };
 
+/// The unit of `dateAdd(second, 1, d)` and `dateDiff(second, a, b)` is a bare interval kind followed by a comma.
+/// Otherwise the first argument is an ordinary expression, such as the column `d.x` of the table `d` or `s + 1`.
+static bool parseIntervalKindArgument(IParser::Pos & pos, Expected & expected, IntervalKind & interval_kind)
+{
+    IParser::Pos begin = pos;
+    if (parseIntervalKind(pos, expected, interval_kind) && ParserToken(TokenType::Comma).ignore(pos, expected))
+        return true;
+
+    pos = begin;
+    return false;
+}
+
 class DateAddLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2536,11 +2607,8 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
+            if (parseIntervalKindArgument(pos, expected, interval_kind))
             {
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-
                 action = Action::OPERAND;
                 parsed_interval_kind = true;
             }
@@ -2561,7 +2629,7 @@ protected:
     {
         if (parsed_interval_kind)
         {
-            if (elements.size() < 2)
+            if (elements.size() != 2)
                 return false;
 
             elements[0] = makeASTFunction(interval_kind.toNameOfFunctionToIntervalDataType(), elements[0]);
@@ -2579,6 +2647,12 @@ private:
     bool parsed_interval_kind = false;
 };
 
+bool isDateDiffFunctionName(std::string_view name)
+{
+    return equalsCaseInsensitive(name, "datediff") || equalsCaseInsensitive(name, "date_diff")
+        || equalsCaseInsensitive(name, "timestampdiff") || equalsCaseInsensitive(name, "timestamp_diff");
+}
+
 class DateDiffLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
@@ -2591,14 +2665,7 @@ public:
 
         if (state == 0)
         {
-            if (parseIntervalKind(pos, expected, interval_kind))
-            {
-                parsed_interval_kind = true;
-
-                if (!ParserToken(TokenType::Comma).ignore(pos, expected))
-                    return false;
-            }
-
+            parsed_interval_kind = parseIntervalKindArgument(pos, expected, interval_kind);
             state = 1;
         }
 
@@ -2831,7 +2898,7 @@ public:
             state = 1;
 
             auto begin = pos;
-            auto init_expected = expected;
+            auto init_expected = expected.save();
             ASTPtr string_literal;
             String literal;
 
@@ -2862,7 +2929,7 @@ public:
                 if (!token_pos.isValid())
                 {
                     pos = begin;
-                    expected = init_expected;
+                    expected.restore(init_expected);
                     return true;
                 }
 
@@ -3171,6 +3238,11 @@ private:
     bool if_permitted;
 };
 
+struct FailedEvalQueryReadings
+{
+    UnorderedSetWithMemoryTracking<const char *> positions;
+};
+
 /// Layer for table function `eval`, which accepts either a usual expression argument
 /// or a bare `SELECT` query argument. The query argument is wrapped into a subquery,
 /// so `eval(SELECT ...)` is just syntactic sugar for `eval((SELECT ...))`.
@@ -3183,25 +3255,36 @@ public:
         {
             state = 1;
 
-            ASTPtr query;
-            auto select_pos = pos;
-            auto select_expected = expected;
-            /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
-            select_expected.failed_keyword_readings = nullptr;
-            select_expected.failed_subquery_readings = nullptr;
-            select_expected.failed_literal_readings = nullptr;
+            /// The reading as a query depends only on where the argument starts, and a failed one changes neither `pos` nor `expected`.
+            if (!expected.failed_eval_query_readings)
+                expected.failed_eval_query_readings = std::make_shared<FailedEvalQueryReadings>();
+            const auto failed_readings = expected.failed_eval_query_readings;
 
-            if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
-                && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+            if (!failed_readings->positions.contains(pos->begin))
             {
-                pos = select_pos;
-                select_expected.failed_keyword_readings = expected.failed_keyword_readings;
-                select_expected.failed_subquery_readings = expected.failed_subquery_readings;
-                select_expected.failed_literal_readings = expected.failed_literal_readings;
-                expected = select_expected;
-                elements = {make_intrusive<ASTSubquery>(std::move(query))};
-                finished = true;
-                return true;
+                ASTPtr query;
+                auto select_pos = pos;
+                auto select_expected = expected;
+                /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
+                select_expected.failed_keyword_readings = nullptr;
+                select_expected.failed_subquery_readings = nullptr;
+                select_expected.failed_literal_readings = nullptr;
+                select_expected.failed_data_type_readings = nullptr;
+
+                if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
+                    && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
+                {
+                    pos = select_pos;
+                    select_expected.failed_keyword_readings = expected.failed_keyword_readings;
+                    select_expected.failed_subquery_readings = expected.failed_subquery_readings;
+                    select_expected.failed_literal_readings = expected.failed_literal_readings;
+                    select_expected.failed_data_type_readings = expected.failed_data_type_readings;
+                    expected = select_expected;
+                    elements = {make_intrusive<ASTSubquery>(std::move(query))};
+                    finished = true;
+                    return true;
+                }
+                failed_readings->positions.insert(pos->begin);
             }
         }
 
@@ -3231,6 +3314,170 @@ protected:
         node = makeASTFunction("eval", std::move(elements));
         return true;
     }
+};
+
+/// Layer for the function `body`, which is the request body argument of the `url` table function.
+/// In addition to the usual function arguments, it accepts a `SELECT` query with output options, as `ParserQueryWithOutput`
+/// parses them, either bare or in parentheses: `body(SELECT ... FORMAT f)` and `body((SELECT ... FORMAT f))` are
+/// syntactic sugar for `body((SELECT ...), 'f')`, and `body(SELECT ...)` for `body((SELECT ...))`.
+/// `SETTINGS` after `FORMAT` are moved into the query, because a subquery has no output options.
+/// `INTO OUTFILE` is not supported.
+class BodyLayer : public FunctionLayer
+{
+public:
+    explicit BodyLayer(bool allow_function_parameters_) : FunctionLayer("body", allow_function_parameters_) {}
+
+    bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
+    {
+        if (state == 0 && !tried_query)
+        {
+            tried_query = true;
+
+            /// The query is parsed at `pos` itself, and not at its copy, so that the backtracks of an unsuccessful
+            /// attempt are counted against `max_parser_backtracks` when the position is restored.
+            const auto begin = pos;
+            auto query_expected = expected;
+            ASTs arguments;
+
+            switch (parseQueryArgument(pos, query_expected, arguments))
+            {
+                case QueryArgument::None:
+                {
+                    pos = begin;
+                    break;
+                }
+                case QueryArgument::Operand:
+                {
+                    /// The subquery is already parsed: continue with the usual parsing right after it instead of
+                    /// parsing it again. Otherwise every level of nested `body((SELECT ...))` doubles the work.
+                    expected = query_expected;
+                    pushOperand(std::move(arguments.front()));
+                    action = Action::OPERATOR;
+                    state = 1;
+                    break;
+                }
+                case QueryArgument::AllArguments:
+                {
+                    expected = query_expected;
+                    elements = std::move(arguments);
+                    /// Arguments are parsed, create the function.
+                    state = 2;
+                    break;
+                }
+            }
+        }
+
+        return FunctionLayer::parse(pos, expected, action);
+    }
+
+private:
+    enum class QueryArgument : uint8_t
+    {
+        /// It is not a query: use the usual parsing of the function arguments.
+        None,
+        /// A parenthesized query without output options: it is a usual subquery operand,
+        /// and the position is right after its closing bracket.
+        Operand,
+        /// The query is the complete list of arguments, and the closing bracket of the function is parsed.
+        AllArguments,
+    };
+
+    static QueryArgument parseQueryArgument(IParser::Pos & pos, Expected & expected, ASTs & arguments)
+    {
+        const bool in_parentheses = ParserToken(TokenType::OpeningRoundBracket).ignore(pos, expected);
+
+        /// A query in parentheses can itself start with a parenthesized operand of a set operation. This is how a query
+        /// with the settings of the whole query is formatted: `body(((SELECT 1) UNION ALL (SELECT 2 UNION ALL SELECT 3) SETTINGS ...))`.
+        if (!ParserKeyword(Keyword::SELECT).checkWithoutMoving(pos, expected) && !ParserKeyword(Keyword::WITH).checkWithoutMoving(pos, expected)
+            && !(in_parentheses && pos->type == TokenType::OpeningRoundBracket))
+            return QueryArgument::None;
+
+        ASTPtr query;
+        if (!ParserQueryWithOutput(pos->end).parse(pos, query, expected))
+            return QueryArgument::None;
+
+        if (in_parentheses && !ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
+            return QueryArgument::None;
+
+        auto * select = query->as<ASTSelectWithUnionQuery>();
+        if (!select || select->out_file)
+            return QueryArgument::None;
+
+        /// Without output options, a parenthesized query is a usual subquery argument.
+        if (in_parentheses && !select->format_ast && !select->settings_ast)
+        {
+            arguments = {make_intrusive<ASTSubquery>(std::move(query))};
+            return QueryArgument::Operand;
+        }
+
+        ASTPtr format;
+        if (select->format_ast)
+        {
+            format = make_intrusive<ASTLiteral>(getIdentifierName(select->format_ast));
+        }
+        else if (in_parentheses && ParserToken(TokenType::Comma).ignore(pos, expected))
+        {
+            /// `body((SELECT ... SETTINGS ...), 'format')` is how the settings of the whole query are formatted
+            /// when they cannot be moved into its last `SELECT`, see `moveSettingsIntoQuery`.
+            if (!ParserStringLiteral().parse(pos, format, expected))
+                return QueryArgument::None;
+        }
+
+        if (!ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
+            return QueryArgument::None;
+
+        ASTPtr settings = select->settings_ast;
+        ASTQueryWithOutput::resetOutputASTIfExist(*select);
+
+        if (settings)
+            moveSettingsIntoQuery(query, std::move(settings));
+
+        arguments = {make_intrusive<ASTSubquery>(std::move(query))};
+        if (format)
+            arguments.push_back(std::move(format));
+        return QueryArgument::AllArguments;
+    }
+
+    /// Makes `settings`, which are the output option of `query`, a part of the query, keeping them at the scope of the whole query.
+    static void moveSettingsIntoQuery(ASTPtr & query, ASTPtr settings)
+    {
+        /// Parentheses around the whole query do not change the scope.
+        while (true)
+        {
+            const auto & selects = query->as<ASTSelectWithUnionQuery &>().list_of_selects->children;
+            if (selects.size() != 1 || !selects.front()->as<ASTSelectWithUnionQuery>())
+                break;
+            query = ASTPtr(selects.front());
+        }
+
+        auto & select_with_union = query->as<ASTSelectWithUnionQuery &>();
+
+        /// The query tree applies the `SETTINGS` clause of the last `SELECT` to the whole query, also to a `UNION`.
+        if (auto * last_select = select_with_union.list_of_selects->children.back()->as<ASTSelectQuery>())
+        {
+            if (auto own_settings = last_select->settings())
+            {
+                auto & target = own_settings->as<ASTSetQuery &>();
+                const auto & source = settings->as<const ASTSetQuery &>();
+                target.changes.insert(target.changes.end(), source.changes.begin(), source.changes.end());
+                target.default_settings.insert(target.default_settings.end(), source.default_settings.begin(), source.default_settings.end());
+                target.query_parameters.insert(target.query_parameters.end(), source.query_parameters.begin(), source.query_parameters.end());
+            }
+            else
+            {
+                last_select->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
+            }
+            return;
+        }
+
+        /// The last operand is a set operation in parentheses, e.g. `SELECT 1 UNION ALL (SELECT 2 UNION ALL SELECT 3)`.
+        /// Its own `SETTINGS` clause would apply to that operand only, so the settings stay at the whole query,
+        /// which the query tree applies to every operand.
+        select_with_union.settings_ast = std::move(settings);
+        select_with_union.children.push_back(select_with_union.settings_ast);
+    }
+
+    bool tried_query = false;
 };
 
 /// We use Layers to parse elements consisting of other elements.
@@ -3288,6 +3535,9 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name == "tuple")
         return std::make_unique<TupleLayer>();
 
+    if (function_name == "body" && !identifier->as<ASTIdentifier>()->compound())
+        return std::make_unique<BodyLayer>(allow_function_parameters_);
+
     if (function_name_lowercase == "cast")
         return std::make_unique<CastLayer>();
     if (function_name_lowercase == "try_cast")
@@ -3318,8 +3568,7 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name_lowercase == "datesub" || function_name_lowercase == "date_sub" || function_name_lowercase == "timestampsub"
         || function_name_lowercase == "timestamp_sub")
         return std::make_unique<DateAddLayer>("minus");
-    if (function_name_lowercase == "datediff" || function_name_lowercase == "date_diff" || function_name_lowercase == "timestampdiff"
-        || function_name_lowercase == "timestamp_diff")
+    if (isDateDiffFunctionName(function_name_lowercase))
         return std::make_unique<DateDiffLayer>();
     if (function_name_lowercase == "grouping")
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_);
@@ -3641,6 +3890,7 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
 struct FailedKeywordReadings
 {
     /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
+    /// The brackets after `SOME`/`ALL` are in the `false` set: `ParserExpression` always reads their contents.
     std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
 };
 
@@ -3898,7 +4148,8 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
             {
                 /// Existing subquery path: leave `is_subquery = true`.
             }
-            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket)
+            else if ((some_kw || all_kw) && pos->type == TokenType::OpeningRoundBracket
+                && !hasFailedKeywordReading(expected, /*is_table_function=*/ false, pos->begin))
             {
                 auto pos_at_open = pos;
                 ++pos;
@@ -3910,14 +4161,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                 }
                 else
                 {
+                    addFailedKeywordReading(expected, /*is_table_function=*/ false, pos_at_open->begin);
                     pos = pos_at_open;
                     subquery_function_type = SubqueryFunctionType::NONE;
                 }
             }
             else
             {
-                /// `ANY(<non-subquery>)` is not a quantifier; rewind (below) so the
-                /// `any(...)` aggregate function call is parsed normally.
+                /// `ANY(<non-subquery>)` is not a quantifier, and neither is `SOME(...)`/`ALL(...)` that does not
+                /// hold one expression; rewind (below) so the function call is parsed normally.
                 subquery_function_type = SubqueryFunctionType::NONE;
             }
         }
@@ -4318,6 +4570,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
+        if (isStartingPartOfOperator(layers.back()->previousType()))
+            return Action::NONE;
+
         ASTPtr function;
         Operator prev_op;
         layers.back()->popOperator(prev_op);
@@ -4445,7 +4700,16 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         layers.push_back(std::make_unique<ArrayElementLayer>());
 
     if (op.type == OperatorType::StartBetween || op.type == OperatorType::StartNotBetween)
+    {
+        /// The subject of `BETWEEN` is in the AST twice, and the AST is walked as a tree, so nested `BETWEEN` double its size.
+        ASTPtr subject;
+        if (!layers.back()->popOperand(subject))
+            return Action::NONE;
+        pos.addBacktracks(subject->checkSize(std::numeric_limits<size_t>::max()));
+        layers.back()->pushOperand(std::move(subject));
+
         ++layers.back()->between_counter;
+    }
 
     return Action::OPERAND;
 }
@@ -4553,10 +4817,10 @@ SELECT
     avg(UserID IN
     (
         SELECT UserID
-        FROM test.hits
+        FROM datasets.metrica_hits
         WHERE EventDate = toDate('2014-03-17')
     )) AS ratio
-FROM test.hits
+FROM datasets.metrica_hits
 GROUP BY EventDate
 ORDER BY EventDate ASC
 ```
@@ -4789,14 +5053,14 @@ When [max_parallel_replicas](#distributed-subqueries-and-max_parallel_replicas) 
 For example, the following:
 
 ```sql
-SELECT CounterID, count() FROM distributed_table_1 WHERE UserID IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
+SELECT CounterID, count() FROM distributed_table_1 WHERE UserID GLOBAL IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
 SETTINGS max_parallel_replicas=3
 ```
 
 is transformed on each server into:
 
 ```sql
-SELECT CounterID, count() FROM local_table_1 WHERE UserID IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
+SELECT CounterID, count() FROM local_table_1 WHERE UserID IN _data1
 SETTINGS parallel_replicas_count=3, parallel_replicas_offset=M
 ```
 
@@ -4804,9 +5068,11 @@ where `M` is between `1` and `3` depending on which replica the local query is e
 
 These settings affect every MergeTree-family table in the query and have the same effect as applying `SAMPLE 1/3 OFFSET (M-1)/3` on each table.
 
-Therefore adding the [max_parallel_replicas](#distributed-subqueries-and-max_parallel_replicas) setting will only produce correct results if both tables have the same replication scheme and are sampled by UserID or a subkey of it. In particular, if `local_table_2` does not have a sampling key, incorrect results will be produced. The same rule applies to `JOIN`.
+These settings would also split `local_table_2` if it were read on the shards. So a shard is read from several replicas only if the query sent to it reads one table.
 
-One workaround if `local_table_2` does not meet the requirements, is to use `GLOBAL IN` or `GLOBAL JOIN`.
+With a plain `IN` or `JOIN`, each shard is read from one replica. To use several replicas, write `GLOBAL IN`, `GLOBAL INNER JOIN` or `GLOBAL LEFT JOIN`: every replica then gets the second table in full.
+
+Before version 27.1, a plain `IN` or `JOIN` could return incorrect results here, unless both tables were sampled by the same key.
 
 If a table doesn't have a sampling key, more flexible options for [parallel_replicas_custom_key](/reference/settings/session-settings/parallel-replicas#parallel_replicas_custom_key) can be used that can produce different and more optimal behaviour.
 )DOCS_MD",

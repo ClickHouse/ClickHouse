@@ -1,5 +1,5 @@
--- Read-in-order state that lives outside `SelectQueryInfo` (`virtual_row_conversion`,
--- `prefer_multiple_streams`) must survive the rebuild of `ReadFromMergeTree` done by
+-- Read-in-order state that lives outside `SelectQueryInfo` (`virtual_row_conversion`)
+-- must survive the rebuild of `ReadFromMergeTree` done by
 -- `createLocalParallelReplicasReadingStep`: the local replica plan replaces every read step with a
 -- freshly constructed one, and the constructor only carries `SelectQueryInfo`.
 -- Pin that the read-in-order-through-join query returns the same rows with and without a local
