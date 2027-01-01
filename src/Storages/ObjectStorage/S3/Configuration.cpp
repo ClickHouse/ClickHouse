@@ -207,7 +207,7 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
-ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
+ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, StorageCredentialsProviderPtr credentials_provider) /// NOLINT
 {
     assertInitialized();
 
@@ -215,21 +215,10 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
     auto client = getClient(
-        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
+        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, credentials_provider,
         is_loading_from_existing_metadata, force_anonymous_load_fallback,
         is_replayed_definition || arguments_from_stored_definition);
 
-    S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (refresh_credentials_callback)
-    {
-        client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
-        {
-            return getClient(
-                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback,
-                is_replayed_definition || arguments_from_stored_definition);
-        };
-    }
     return std::make_shared<S3ObjectStorage>(
         std::move(client),
         std::make_unique<S3Settings>(*s3_settings),
@@ -238,7 +227,7 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
         /*key_generator=*/nullptr,
         "StorageS3",
         false,
-        client_refresher,
+        std::move(credentials_provider),
         /*client_restricts_server_credentials=*/context->shouldRestrictUserQueryS3Credentials());
 }
 
@@ -538,13 +527,11 @@ bool S3StorageParsedArguments::collectCredentials(ASTPtr maybe_credentials, S3::
 
 void S3StorageParsedArguments::fromDisk(const DiskPtr & disk, ASTs & args, ContextPtr context, bool with_structure)
 {
-    auto object_storage = disk->getObjectStorage();
     /// Unwrap decorator object storages (e.g. `CachedObjectStorage`) before the cast.
     /// `assert_cast` checks `typeid` exactly, so calling it on a wrapper would throw a
     /// LOGICAL_ERROR even though the wrapper exposes the same interface and ultimately
     /// holds an `S3ObjectStorage`. See https://github.com/ClickHouse/ClickHouse/issues/89300.
-    while (auto inner = object_storage->getUnderlying())
-        object_storage = std::move(inner);
+    auto object_storage = getInnermostObjectStorage(disk->getObjectStorage());
     const auto & s3_object_storage = assert_cast<const S3ObjectStorage &>(*object_storage);
     s3_settings = std::make_unique<S3Settings>();
     *s3_settings = s3_object_storage.getS3Settings();
@@ -590,13 +577,33 @@ bool looksLikeBoolArgument(const ASTPtr & arg)
     return type == Field::Types::Which::Bool || type == Field::Types::Which::UInt64;
 }
 
+/// `body(...)` is supported only by the `url` table function, not by S3. The positional parser rejects it
+/// (see below), but the named-collection branch ignores non-`equals` function arguments, so reject it
+/// there explicitly to avoid silently dropping the argument.
+void rejectBodyArgument(const ASTs & args)
+{
+    for (const auto & arg : args)
+    {
+        const auto * function = arg->as<ASTFunction>();
+        if (function && function->name == "body")
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The 'body' argument is supported only by the 'url' table function, not by S3.");
+    }
+}
+
 }
 
 void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition)
 {
     auto extra_credentials = extractExtraCredentials(args);
+    StorageURL::Body tmp_body;
+    size_t count = StorageURL::evalArgsAndCollectHeadersAndBody(args, headers_from_ast, tmp_body, context);
 
-    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context);
+    if (!tmp_body.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The 'body' argument is supported only by the 'url' table function, not by S3.");
 
     ASTs key_value_asts;
     if (auto first_key_value_arg_it = getFirstKeyValueArgument(args);
@@ -1071,6 +1078,10 @@ static void addStructureAndFormatToArgsIfNeededS3(
 {
     if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3TableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
+        /// The named-collection branch ignores non-`equals` function arguments, so an unsupported
+        /// `body(...)` would be silently dropped. Reject it explicitly (the positional branch below
+        /// rejects it via `evalArgsAndCollectHeadersAndBody`).
+        rejectBodyArgument(args);
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
         if (collection->getOrDefault<String>("format", "auto") == "auto")
@@ -1092,7 +1103,13 @@ static void addStructureAndFormatToArgsIfNeededS3(
 
         HTTPHeaderEntries tmp_headers;
 
-        size_t count = StorageURL::evalArgsAndCollectHeaders(args, tmp_headers, context);
+        StorageURL::Body tmp_body;
+        size_t count = StorageURL::evalArgsAndCollectHeadersAndBody(args, tmp_headers, tmp_body, context);
+
+        if (!tmp_body.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The 'body' argument is supported only by the 'url' table function, not by S3.");
 
         ASTs key_value_asts;
         auto first_key_value_arg_it = getFirstKeyValueArgument(args);

@@ -7121,6 +7121,8 @@ Possible values:
 )", 0) \
     DECLARE(UInt64, max_parser_backtracks, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, R"(
 Maximum parser backtracking (how many times it tries different alternatives in the recursive descend parsing process).
+
+Since version 27.1, the size of the left operand of each `BETWEEN` counts too: the operand is in the AST twice, so nested `BETWEEN` would make the AST grow exponentially.
 )", 0, \
         {"24.3", 0, 1000000, "Limiting the complexity of parsing"}) \
     DECLARE(UInt64, max_recursive_cte_evaluation_depth, DBMS_RECURSIVE_CTE_MAX_EVALUATION_DEPTH, R"(
@@ -11743,6 +11745,8 @@ Populate constant comparison in AND chains to enhance filtering ability. Support
         {"25.2", false, true, "A new setting"}) \
     DECLARE(Bool, optimize_redundant_comparisons, true, R"(
 Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`, and so would `a > 1 AND a < 2` for an expression whose values are integers (a number, a date, a time in seconds, an enum). A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
+
+The same is done within OR chains: a comparison that another one covers is removed, and a chain that covers every value is rewritten to `true`. For example, `a < 3 OR a < 7` would be rewritten to `a < 7`, and `a > 5 OR a <= 5` to `true`.
 )", 0, \
         {"26.7", false, true, "New setting to detect conflicting and redundant comparison conditions on the same expression within AND chains."}) \
     DECLARE(UInt64, optimize_and_compare_chain_max_hash_work, 5'000'000, R"(
@@ -13207,7 +13211,7 @@ A `hash` or `parallel_hash` join sizes its filter to stay within the limit of `j
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
-Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
+Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or has column statistics usable for pruning (`basic` or `minmax` on a numeric or temporal column, or `basic` on a `Nullable` column, when `use_statistics_for_part_pruning = 1`), or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
 If the runtime filter kept the exact key values, the pruning predicate is an `IN` set of them, otherwise the minimum/maximum key range is used (this has a lower pruning power).
 
 For a read from object storage, the setting also allows skipping the Parquet row groups and pages of the files that are read, and whole data files of an Iceberg table, see [use_join_runtime_filters_for_iceberg_pruning](#use_join_runtime_filters_for_iceberg_pruning); that does not depend on `use_skip_indexes_on_data_read`.
@@ -13216,9 +13220,9 @@ Works with parallel replicas (`enable_parallel_replicas = 1`): each replica prun
 
 With a distributed query plan (`make_distributed_plan = 1`), the granule pruning happens only if the runtime filter reaches the stage that reads the probe side: that stage also executes the JOIN (as with a broadcast join), or `distributed_plan_join_runtime_filters` sends the filter there. Otherwise the setting is a no-op: the query returns the same result and the JOIN runtime filter itself behaves exactly as it does with this setting disabled, only the granule pruning is lost. A probe side read that finishes before its filter is ready is not pruned either.
 
-With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`.
+With `FINAL` on the probe side, granules are pruned only by a join key that is a sorting key column of the table; a skip index is used for that only if `use_skip_indexes_if_final = 1`. Column statistics are not used under `FINAL`.
 
-The granule pruning is also skipped for a table with pending data or `ALTER` mutations or patch parts. This case is a no-op in the same sense.
+The granule pruning is also skipped for a table with pending data or `ALTER` mutations or patch parts. This case is a no-op in the same sense. Pruning by column statistics is also skipped when a row policy applies, or when any part still has a pending metadata mutation (`DROP` or `RENAME COLUMN`).
 )", 0, \
         {"26.10", false, true, "Enable pruning of granules on the probe (left) side of a JOIN by the runtime filter collected from the build (right) side."}, \
         {"26.9", false, false, "The JOIN runtime filters became a Production tier feature."}, \
@@ -13261,7 +13265,7 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
         {"25.8", Field{"auto"}, Field{"auto"}, "New experimental setting. At the time the setting was named `evaluation_time`, which is now an alias of it."}) \
     \
     DECLARE(UInt64, promql_max_points_per_series, 11000, R"(
-Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`). As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit. The [prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange) table function is not limited.
+Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`) and in the [prometheusQuery](/reference/functions/table-functions/prometheusQuery) table function evaluating a query over a range. As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit.
 )", PRIVATE_PREVIEW, \
         {"26.11", 0, 11000, "New setting to limit the resolution of a range query in the Prometheus HTTP API, as in Prometheus."}) \
     DECLARE(Bool, promql_push_down_label_matchers, true, R"(

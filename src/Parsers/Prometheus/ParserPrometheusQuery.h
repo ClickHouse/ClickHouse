@@ -8,7 +8,7 @@ namespace DB
 {
 
 /// Parses a prometheus query, transforms it into
-/// "SELECT * FROM prometheusQuery('database_name', 'table_name', 'promql_query', evaluation_time)"
+/// "SELECT * FROM prometheusQuery('database_name', 'table_name', 'promql_query', time = evaluation_time)"
 class ParserPrometheusQuery final : public IParserBase
 {
 public:
