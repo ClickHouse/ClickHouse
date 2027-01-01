@@ -63,10 +63,8 @@ SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_
 INSERT INTO mnu VALUES (1, map('k', false)), (2, map('k', false)), (3, map('k', false));
 INSERT INTO mnu VALUES (4, map('k', true)), (5, map('k', true)), (6, map('k', true));
 
--- `j` declares no paths, so `a` is a dynamic path, and a dynamic path is the one place inside a
--- container where both sides of the comparison already agree. These arms pin that range analysis
--- stays unchanged there. Only the >= direction ever returned the wrong rows, so a <=-only arm
--- would not have caught it.
+-- `j` declares no paths, so `a` is a dynamic path. An index over such a column returns all rows and
+-- never prunes, see 05228_minmax_index_dynamic_granule_range.
 CREATE TABLE oj (id UInt64, j JSON, INDEX idx_j j TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
@@ -157,7 +155,7 @@ SELECT 'partition prunes', count() = 0 FROM (EXPLAIN indexes = 1, actions = 0 SE
 -- A negative assertion is also satisfied by absence, so the part-level entry is pinned as present too.
 SELECT 'partition minmax entry', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM p WHERE a <= [false]) WHERE explain LIKE '%Min-Max%';
 SELECT 'pk prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM pk WHERE a = [false]) WHERE explain LIKE '%Granules: 1/2%';
-SELECT 'json prunes', count() > 0 FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM oj WHERE j <= '{"a": false}') WHERE explain LIKE '%Granules: 1/2%';
+WITH groupArray(extract(explain, '\\w+: .*')) AS lines SELECT 'json does not prune', arraySlice(lines, indexOf(lines, 'Name: idx_j')) FROM (EXPLAIN indexes = 1, actions = 0 SELECT sum(id) FROM oj WHERE j <= '{"a": false}') WHERE explain LIKE '%Name: idx_j%' OR explain LIKE '%Granules:%';
 -- The two Nullable-element fixtures deliberately carry no pruning arm: inside a container a nested
 -- NULL orders by its Field tag while the data orders it last, so pruning there is not sound to pin.
 

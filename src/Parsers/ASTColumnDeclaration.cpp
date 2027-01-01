@@ -7,6 +7,8 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <IO/Operators.h>
+#include <IO/WriteBufferFromString.h>
+#include <Common/UTF8Helpers.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 
@@ -110,13 +112,28 @@ void ASTColumnDeclaration::updateTreeHashImpl(SipHash & hash_state, bool ignore_
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
+size_t ASTColumnDeclaration::getFormattedNameWidth(const FormatSettings & format_settings) const
+{
+    WriteBufferFromOwnString buf;
+    format_settings.writeIdentifier(buf, name, /*ambiguous=*/true);
+    const String & formatted = buf.str();
+    return UTF8::computeWidth(reinterpret_cast<const UInt8 *>(formatted.data()), formatted.size());
+}
+
 void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & format_settings, FormatState & state, FormatStateStacked frame) const
 {
     format_settings.writeIdentifier(ostr, name, /*ambiguous=*/true);
 
     if (auto type = getType())
     {
-        ostr << ' ';
+        size_t padding = 1;
+        if (frame.column_name_max_width > 0)
+        {
+            size_t name_width = getFormattedNameWidth(format_settings);
+            if (frame.column_name_max_width > name_width)
+                padding += frame.column_name_max_width - name_width;
+        }
+        writeChar(' ', padding, ostr);
         type->format(ostr, format_settings, state, frame);
     }
 
