@@ -29,12 +29,22 @@ FROM
 )
 SETTINGS log_comment = '06527 thaw keys';
 
--- Each key has three distinct arguments. The thaw estimate includes the space for all three values.
+-- Each stream has 52 rows per key. With one value per key, the repeats pay for a local table.
+-- With four values per key, the extra space for `uniqExact` keeps the table frozen.
 SELECT count(), min(u), max(u)
 FROM
 (
-    SELECT number % 131072 AS k, uniqExact(toUInt128(number % 393216)) AS u
-    FROM (SELECT number FROM numbers(2752512) UNION ALL SELECT number FROM numbers(2752512, 2752512))
+    SELECT number % 65536 AS k, uniqExact(toUInt128(number % 65536)) AS u
+    FROM (SELECT number FROM numbers(3407872) UNION ALL SELECT number FROM numbers(3407872, 3407872))
+    GROUP BY k
+)
+SETTINGS log_comment = '06527 thaw single';
+
+SELECT count(), min(u), max(u)
+FROM
+(
+    SELECT number % 65536 AS k, uniqExact(toUInt128(number % 262144)) AS u
+    FROM (SELECT number FROM numbers(3407872) UNION ALL SELECT number FROM numbers(3407872, 3407872))
     GROUP BY k
 )
 SETTINGS log_comment = '06527 thaw sets';
