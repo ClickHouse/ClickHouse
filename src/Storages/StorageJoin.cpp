@@ -250,11 +250,10 @@ bool StorageJoin::optimize(
 void StorageJoin::optimizeUnlocked()
 {
     size_t current_bytes = join->getTotalByteCount();
-    size_t dummy = current_bytes;
     {
         /// Table data belongs to the server, not to the query releasing it.
         ServerOwnedMemoryScope table_data_not_charged_to_the_query;
-        join->shrinkStoredBlocksToFit(dummy, true);
+        join->shrinkStoredBlocksToFit();
     }
 
     size_t optimized_bytes = join->getTotalByteCount();
@@ -320,7 +319,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
         {
             Block block_to_insert = block;
             convertRightBlock(block_to_insert);
-            new_data->addChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()), JoinBuildContext::serial());
+            new_data->insertStorageJoinChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()));
             if (persistent)
                 backup_stream.write(block);
         }
@@ -467,7 +466,7 @@ void StorageJoin::insertBlock(const Block & block, ContextPtr context)
     if (!holder)
         throw Exception(ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 
-    join->addChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()), JoinBuildContext::serial());
+    join->insertStorageJoinChunk(Chunk(block_to_insert.getColumns(), block_to_insert.rows()));
 }
 
 size_t StorageJoin::getSize(ContextPtr context) const
@@ -933,7 +932,7 @@ public:
 protected:
     Chunk generate() override
     {
-        if (join->data->build_streams.front().columns.empty())
+        if (join->data->blocks.empty())
             return {};
 
         Chunk chunk;

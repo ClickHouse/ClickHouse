@@ -3,6 +3,7 @@
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -176,7 +177,7 @@ bool ParserPrometheusQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         evaluation_time_ast = makeASTFunction("now");
     else
         evaluation_time_ast = make_intrusive<ASTLiteral>(evaluation_time);
-    arguments.push_back(evaluation_time_ast);
+    arguments.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("time"), evaluation_time_ast));
     auto table_function = makeASTFunction("prometheusQuery", std::move(arguments));
 
     auto tables = make_intrusive<ASTTablesInSelectQuery>();

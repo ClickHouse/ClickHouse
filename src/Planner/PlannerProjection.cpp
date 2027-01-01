@@ -336,12 +336,14 @@ QueryPlan ProjectionPlanner::buildPlanForAggregateProjection(Block source)
 
 Block ProjectionPlanner::getHeaderOfAggregateProjection()
 {
-    auto aggregated_header = Aggregator::Params::getHeader(
-        getHeaderWithoutExecution(buildKeysAndArgumentsActions()),
-        /*only_merge=*/false,
+    const AggregationDescription description(
+        std::make_shared<const Block>(getHeaderWithoutExecution(buildKeysAndArgumentsActions())),
         getUniquePlannerKeyNames(),
         aggregates,
-        /*final=*/false);
+        /*grouping_sets_=*/{},
+        AggregationDescription::Flags{.final = false},
+        AggregationMethods{});
+    const auto aggregated_header = description.getAggregatedHeader();
     return getHeaderWithoutExecution(buildStoredNamesActions(aggregated_header));
 }
 

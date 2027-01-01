@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Common/quoteString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/StackWithMemoryTracking.h>
@@ -102,6 +103,7 @@
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
@@ -532,6 +534,11 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_TABLE;
 }
+
+/// Version of the `ReadFromMergeTree` step which carries `SelectQueryInfo::parallel_replicas_read_suffix`.
+static constexpr UInt64 STEP_VERSION_WITH_READ_SUFFIX = 2;
+/// Version of the `ReadFromMergeTree` step which carries `FilterDAGInfo::row_policy_step` and `has_additional_table_filters`.
+static constexpr UInt64 STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS = 3;
 
 namespace FailPoints
 {
@@ -3809,6 +3816,14 @@ static bool isRuntimeFilterGlobalRowIndexUsable(const StorageInMemoryMetadata & 
     return !columns.has("_part_offset") && !columns.has("_part_starting_offset");
 }
 
+static bool hasRuntimeFilterStatistics(const RuntimeFilterIndexAnalysisDescriptor & descriptor, const StorageInMemoryMetadata & metadata)
+{
+    return std::ranges::any_of(
+        descriptor.getKeyInputs(),
+        [&](const String & column) { return StatisticsPartPruner::hasStatisticsForPartPruning(metadata.getColumns().tryGet(column)); },
+        &ActionsDAG::Node::result_name);
+}
+
 void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
 {
     const auto & key_name = descriptor.getKeyNode().result_name;
@@ -3823,7 +3838,7 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         return;
     }
 
-    /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
+    /// Prunable by the primary key, a minmax/set/bloom_filter skip index, or column statistics.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
     const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
 
@@ -3839,12 +3854,14 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         }
     }
 
-    if (!is_primary_key_column && !has_applicable_skip_index)
+    const bool has_applicable_statistics = hasRuntimeFilterStatistics(descriptor, metadata);
+
+    if (!is_primary_key_column && !has_applicable_skip_index && !has_applicable_statistics)
         return;
 
     join_runtime_filters_for_index_analysis.push_back(descriptor);
-    LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={})",
-        filter_id, key_name, is_primary_key_column, has_applicable_skip_index);
+    LOG_DEBUG(log, "Registered join runtime filter {} on column {} (primary_key={}, skip_index={}, statistics={})",
+        filter_id, key_name, is_primary_key_column, has_applicable_skip_index, has_applicable_statistics);
 }
 
 void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const ReadFromMergeTree & replaced_step)
@@ -3860,7 +3877,8 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
     const MergeTreeSettings & storage_settings,
     bool use_skip_indexes,
     bool part_starting_offsets_known,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    bool use_statistics)
 {
     RuntimeFilterPruning pruning;
     if (!lookup || descriptors.empty())
@@ -3893,6 +3911,13 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
         /// The predicate on the join keys has a term for every key, even one that prunes nothing.
         key_descriptors.push_back(descr);
 
+        /// The leading primary key column already gives tight bounds. For a later column the primary
+        /// index may give no bounds at all when the preceding columns vary across a granule.
+        const auto * key_column = descr.tryGetKeyColumn();
+        const bool is_leading_pk = key_column && !pk_columns.empty() && pk_columns.front() == key_column->result_name;
+        const bool prunes_by_statistics = use_statistics && !is_leading_pk && hasRuntimeFilterStatistics(descr, *metadata);
+        pruning.prune_statistics |= prunes_by_statistics;
+
         /// A key in the primary key prunes by it, not by the skip indexes.
         if (descr.readsAnyOf(pk_columns))
         {
@@ -3900,31 +3925,42 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
             pruning_filter_ids.push_back(descr.filter_id);
             continue;
         }
-        if (!use_skip_indexes)
-            continue;
         bool prunes_by_skip_index = false;
-        for (const auto & index : metadata->getSecondaryIndices())
+        if (use_skip_indexes)
         {
-            if (ignored_index_names.contains(index.name))
-                continue;
-            if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
-                continue;
-            if (!descr.readsAnyOf(index.column_names))
-                continue;
-            prunes_by_skip_index = true;
-            if (seen_index_names.insert(index.name).second)
-                pruning.skip_indexes.push_back(MergeTreeIndexFactory::instance().get(metadata, index, storage_settings));
+            for (const auto & index : metadata->getSecondaryIndices())
+            {
+                if (ignored_index_names.contains(index.name))
+                    continue;
+                if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
+                    continue;
+                if (!descr.readsAnyOf(index.column_names))
+                    continue;
+                prunes_by_skip_index = true;
+                if (seen_index_names.insert(index.name).second)
+                    pruning.skip_indexes.push_back(MergeTreeIndexFactory::instance().get(metadata, index, storage_settings));
+            }
         }
-        if (prunes_by_skip_index)
+        if (prunes_by_statistics || prunes_by_skip_index)
             pruning_filter_ids.push_back(descr.filter_id);
     }
 
+    auto make_predicate_builder = [&](RuntimeFilterIndexAnalysisDescriptors keys)
+    {
+        auto predicate = std::make_shared<const RuntimeFilterPruningPredicate>(std::move(keys), lookup, local_context);
+        return [predicate, lookup, local_context](ActionsDAG & dag) -> const ActionsDAG::Node *
+        {
+            /// Once all filters are ready, the builder owns the same immutable DAG for every part.
+            /// Until then, prune with the filters already available and let the pool rebuild the result.
+            if (auto ready = predicate->tryGet())
+                return *ready ? (*ready)->getOutputs().front() : nullptr;
+            return buildRuntimeRangePredicate(*lookup, predicate->getDescriptors(), dag, local_context);
+        };
+    };
+
     if (!key_descriptors.empty())
     {
-        pruning.key_predicate_builder = [lookup, key_descriptors, local_context](ActionsDAG & dag) -> const ActionsDAG::Node *
-        {
-            return buildRuntimeRangePredicate(*lookup, key_descriptors, dag, local_context);
-        };
+        pruning.key_predicate_builder = make_predicate_builder(key_descriptors);
 
         /// A `bloom_filter` index answers an `IN` of few values only; a large set or a range is not worth its read.
         const UInt64 bloom_filter_in_cap = settings[Setting::join_runtime_filter_exact_values_limit] / 100;
@@ -3948,14 +3984,7 @@ ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPrun
     }
 
     if (!global_row_index_descriptors.empty())
-    {
-        pruning.global_row_index_predicate_builder
-            = [lookup, row_index_descriptors = std::move(global_row_index_descriptors), local_context](ActionsDAG & dag)
-            -> const ActionsDAG::Node *
-        {
-            return buildRuntimeRangePredicate(*lookup, row_index_descriptors, dag, local_context);
-        };
-    }
+        pruning.global_row_index_predicate_builder = make_predicate_builder(std::move(global_row_index_descriptors));
 
     if (!pruning_filter_ids.empty())
     {
@@ -5294,7 +5323,12 @@ String ReadFromMergeTree::getParallelReplicasStreamId() const
             return *read_id;
     }
 
-    return data.getStorageID().getFullTableName();
+    return data.getStorageID().getFullTableName() + query_info.parallel_replicas_read_suffix;
+}
+
+void ReadFromMergeTree::setParallelReplicasReadSuffix(size_t read_number)
+{
+    query_info.parallel_replicas_read_suffix = fmt::format("#read_{}", read_number);
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -7127,7 +7161,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
     if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && !join_runtime_filters_for_index_analysis.empty())
         runtime_filter_lookup = query_context->getRuntimeFilterLookup();
 
-    /// Now check if we have to use primary-key or skip indexes for join pruning
+    /// Check which indexes and statistics can prune the read by JOIN runtime filters.
     /// A masking policy rewrites columns at read time like a pending mutation, so the on-disk primary index
     /// does not describe the values the query sees and must not be used to prune granules during the read.
     const bool pending_mutations = mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations()
@@ -7158,6 +7192,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         /// and under `FINAL` by use_skip_indexes_if_final as well.
         const bool collect_skip_indexes = context->getSettingsRef()[Setting::use_skip_indexes]
             && (!query_info.isFinal() || context->getSettingsRef()[Setting::use_skip_indexes_if_final]);
+        const bool can_prune_by_statistics
+            = MergeTreeDataSelectExecutor::canUseStatisticsForPartPruning(data, query_info, mutations_snapshot, context)
+            && !MergeTreeDataSelectExecutor::hasPendingAlterOrMetadataMutations(result.parts_with_ranges, mutations_snapshot);
 
         runtime_filter_pruning = makeRuntimeFilterPruning(
             runtime_filter_lookup,
@@ -7166,7 +7203,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
             *data_settings,
             collect_skip_indexes,
             /*part_starting_offsets_known=*/true,
-            context);
+            context,
+            can_prune_by_statistics);
 
         /// A read that gets here with something to prune kept its descriptors through every rebuild of the
         /// step, which is the invariant the parallel-replicas paths kept breaking; the granule counters only
@@ -7282,6 +7320,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
             context,
             getLogger("MergeTreeSkipIndexReader"));
     }
+
+    if (skip_index_reader && runtime_filter_pruning.prune_statistics)
+        skip_index_reader->setStatisticsPruning();
 
     if (skip_index_reader && runtime_filter_pruning.global_row_index_predicate_builder)
         skip_index_reader->setGlobalRowIndexPruning(std::move(runtime_filter_pruning.global_row_index_predicate_builder));
@@ -9027,14 +9068,15 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     if (!allow_query_condition_cache)
         flags |= 64;
 
-    /// A peer below step version 2 would run the row policy and `additional_table_filters` as one step, or treat
+    /// An older peer would run the row policy and `additional_table_filters` as one step, or treat
     /// `additional_table_filters` as a row policy.
     const auto & row_level_filter = query_info.row_level_filter;
-    if (row_level_filter && (row_level_filter->row_policy_step || row_level_filter->has_additional_table_filters) && ctx.step_version < 2)
+    if (row_level_filter && (row_level_filter->row_policy_step || row_level_filter->has_additional_table_filters)
+        && ctx.step_version < STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "A ReadFromMergeTree step that applies additional_table_filters requires query plan serialization version >= {} "
-            "(ReadFromMergeTree step version 2), but the peer only supports version {}; all nodes must be upgraded",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS, ctx.version);
+            "(ReadFromMergeTree step version {}), but the peer only supports version {}; all nodes must be upgraded",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS, STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS, ctx.version);
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
@@ -9046,7 +9088,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     if (row_level_filter)
     {
         row_level_filter->serialize(ctx);
-        if (ctx.step_version >= 2)
+        if (ctx.step_version >= STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
         {
             UInt8 row_level_filter_flags = 0;
             if (row_level_filter->row_policy_step)
@@ -9084,11 +9126,19 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     }
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        writeStringBinary(query_info.parallel_replicas_read_suffix, ctx.out);
+    else if (!query_info.parallel_replicas_read_suffix.empty())
+        /// A parallel replicas plan is written with the newest version, and a replica that can't read it is excluded.
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A parallel replicas read with the suffix '{}' is written with step version {}",
+            query_info.parallel_replicas_read_suffix, ctx.step_version);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
 /// The output header check does not cover columns used only in filters.
-static void checkFilterInputsMatchTable(
+void checkFilterInputsMatchTable(
     const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id)
 {
     /// Look up the columns as the reader does, so the types are those the filters will get.
@@ -9163,7 +9213,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (has_row_level_filter)
     {
         query_info.row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
-        if (ctx.step_version >= 2)
+        if (ctx.step_version >= STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS)
         {
             UInt8 row_level_filter_flags = 0;
             readIntBinary(row_level_filter_flags, ctx.in);
@@ -9194,6 +9244,9 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
+
+    if (ctx.step_version >= STEP_VERSION_WITH_READ_SUFFIX)
+        readStringBinary(query_info.parallel_replicas_read_suffix, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
@@ -9319,12 +9372,14 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it.
-    /// Version 2 carries the row policy step and the `additional_table_filters` flag of the row-level filter.
+    /// version writes it. Version 2 adds the suffix of the coordinator stream of a parallel replicas read.
+    /// Version 3 adds the row policy step and the `additional_table_filters` flag of the row-level filter.
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS}});
+        {{1, 0},
+         {STEP_VERSION_WITH_READ_SUFFIX, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM},
+         {STEP_VERSION_WITH_ROW_LEVEL_FILTER_STEPS, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS}});
 }
 
 }
