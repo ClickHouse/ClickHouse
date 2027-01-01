@@ -107,6 +107,9 @@ std::unique_ptr<WriteBufferFromFileBase> writePack(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} already has {}", holder.getPartDirectory(), PACKED_FILE_NAME);
 
     WriteSettings write_settings;
+    /// Later writes and SELECTs read the file, so it is cached whatever this query's setting is. The disk's
+    /// `cache_on_write_operations` still decides.
+    write_settings.enable_filesystem_cache_on_write_operations = true;
     auto buf = holder.writeFile(PACKED_FILE_NAME, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
     HashingWriteBuffer hashing(*buf);
     pack.finalize(hashing, /*files_order_hint=*/{}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
