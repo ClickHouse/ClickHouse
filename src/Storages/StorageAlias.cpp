@@ -85,6 +85,12 @@ bool StorageAlias::isMergeTree() const
     return target && resolveLazyStandIn(target)->isMergeTree();
 }
 
+bool StorageAlias::returnsSameRowsForAnyColumns() const
+{
+    auto target = tryGetTargetTable();
+    return target && target->returnsSameRowsForAnyColumns();
+}
+
 bool StorageAlias::producesMergeableState(const ContextPtr & query_context) const
 {
     auto target = tryGetTargetTable();

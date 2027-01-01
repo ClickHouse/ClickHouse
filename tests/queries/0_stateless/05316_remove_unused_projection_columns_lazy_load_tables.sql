@@ -9,5 +9,5 @@ DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't';
-SELECT count() FROM (SELECT s, id FROM {CLICKHOUSE_DATABASE_1:Identifier}.t LIMIT 100000) SETTINGS max_bytes_to_read = 100000;
+SELECT count() FROM (SELECT s, id FROM {CLICKHOUSE_DATABASE_1:Identifier}.t OFFSET 1) SETTINGS max_bytes_to_read = 100000;
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

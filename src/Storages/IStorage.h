@@ -155,9 +155,8 @@ public:
     /// Returns true if a read returns the same rows whatever columns are requested, even none of them.
     /// Then a query that needs no column of this storage may read only the cheapest one, as `count()` does.
     /// It is false by default because many storages do not guarantee it: a view or a remote table may hide
-    /// an `ARRAY JOIN`, `TimeSeries` builds its query from the requested columns, a format read with
-    /// `input_format_allow_errors_num` skips the rows whose requested columns fail to parse, and `Alias`
-    /// resolves its target again on read.
+    /// an `ARRAY JOIN`, `TimeSeries` builds its query from the requested columns, and a format read with
+    /// `input_format_allow_errors_num` skips the rows whose requested columns fail to parse.
     virtual bool returnsSameRowsForAnyColumns() const { return false; }
 
     /// Storages whose rows this storage returns as its own on read, e.g. the target of `Alias`.
