@@ -282,8 +282,7 @@ void KeeperNodeStats::setNumChildren(uint32_t new_num_children)
 
 void KeeperNodeStats::setCTime(int64_t ctime)
 {
-    /// Check that ctime fits in 64 - NUM_FLAGS bits.
-    chassert((int64_t(uint64_t(ctime) << NUM_FLAGS) >> NUM_FLAGS) == ctime);
+    chassert(isValidCTime(ctime));
     ctime_and_flags = (ctime_and_flags & FLAGS_MASK) | (uint64_t(ctime) & ~FLAGS_MASK);
 }
 

@@ -1,0 +1,20 @@
+b: all rows, sampled, final
+4
+2
+3
+SAMPLE of the left-most table
+4
+4
+4
+4
+SAMPLE of the left-most table, the joined table has no sampling key
+1
+FINAL of the left-most table
+8
+8
+8
+FINAL of the left-most table is applied to all joined tables, but not to a stream
+6
+8
+The setting final is not applied to a stream
+4
