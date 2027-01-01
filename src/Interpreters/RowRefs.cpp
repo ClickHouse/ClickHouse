@@ -264,14 +264,8 @@ private:
 
 }
 
-StoredBlock::StoredBlock(Columns columns_, RowDataStorePtr row_store_)
-    : columns(std::move(columns_)), row_store(std::move(row_store_))
-{
-    rebuildReplicatedColumns();
-}
-
-StoredBlock::StoredBlock(Columns columns_, detail::Selector selector_, RowDataStorePtr row_store_)
-    : columns(std::move(columns_)), selector(std::move(selector_)), row_store(std::move(row_store_))
+StoredBlock::StoredBlock(Columns columns_, size_t rows_, RowDataStorePtr row_store_)
+    : columns(std::move(columns_)), rows(rows_), row_store(std::move(row_store_))
 {
     rebuildReplicatedColumns();
 }
@@ -308,7 +302,7 @@ size_t StoredBlock::allocatedBytes() const
         if (std::find(columns.begin(), it, *it) == it)
             allocated_bytes += (*it)->allocatedBytes();
 
-    return allocated_bytes * selector.size() / row_nums;
+    return allocated_bytes * rows / row_nums;
 }
 
 void throwRowRefPointerTooLarge()
@@ -491,15 +485,15 @@ void StoredColumnsIndex::resolveEmitColumns(
         {
             auto emit_column = std::make_unique<EmitColumn>();
             emit_column->request_type = request.type;
-            /// The share of the bytes held by the rows the block's selector keeps, as `StoredBlock::allocatedBytes` counts.
+            /// The share of the bytes held by `StoredBlock::rows`, as `StoredBlock::allocatedBytes` counts.
             auto add_live_rows_bytes = [&](const StoredBlock & block, EmitByteSize size)
             {
                 const size_t block_rows = block.blockRows();
                 if (block_rows == 0)
                     return;
-                emit_column->emit_bytes += size.rows * block.selector.size() / block_rows;
-                emit_column->emit_dictionary_values_bytes += size.dictionary_values * block.selector.size() / block_rows;
-                emit_column->emit_rows += block.selector.size();
+                emit_column->emit_bytes += size.rows * block.rows / block_rows;
+                emit_column->emit_dictionary_values_bytes += size.dictionary_values * block.rows / block_rows;
+                emit_column->emit_rows += block.rows;
             };
             /// A shared dictionary is one dictionary for all the blocks pointing to it.
             UnorderedMapWithMemoryTracking<const IColumnUnique *, size_t> dictionary_indexes;

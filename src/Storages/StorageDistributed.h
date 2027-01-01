@@ -41,6 +41,9 @@ using ConnectionPoolWithFailoverPtr = std::shared_ptr<ConnectionPoolWithFailover
 
 class IStorageCluster;
 
+/// `parallel_distributed_insert_select = 2`: the shards read from and insert into the underlying tables.
+inline constexpr UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
+
 /** A distributed table that resides on multiple servers.
   * Uses data from the specified database and tables on each server.
   *
@@ -128,6 +131,8 @@ public:
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
+    void checkTableCanBeRenamed(const StorageID & new_name) const override;
+
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
     /// in the sub-tables, you need to manually add and delete columns
@@ -206,13 +211,9 @@ private:
     /// Apply the following settings:
     /// - optimize_skip_unused_shards
     /// - force_optimize_skip_unused_shards
-    ClusterPtr getOptimizedCluster(
-        ContextPtr local_context,
-        const StorageSnapshotPtr & storage_snapshot,
-        const SelectQueryInfo & query_info) const;
+    ClusterPtr getOptimizedCluster(ContextPtr local_context, const SelectQueryInfo & query_info) const;
 
-    ClusterPtr skipUnusedShardsWithAnalyzer(
-        ClusterPtr cluster, const SelectQueryInfo & query_info, const StorageSnapshotPtr & storage_snapshot, ContextPtr context) const;
+    ClusterPtr skipUnusedShardsWithAnalyzer(ClusterPtr cluster, const SelectQueryInfo & query_info, ContextPtr context) const;
 
     /// This method returns optimal query processing stage.
     ///

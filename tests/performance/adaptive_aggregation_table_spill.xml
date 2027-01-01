@@ -2,8 +2,7 @@
     <!-- GROUP BY over the external aggregation threshold, where the adaptive aggregator writes the hash tables of its
          threads to disk. A write splits the groups of a table into partitions by the hash of the key and appends each
          group, with the states of its aggregate functions, to the file of its partition. The thread goes on with an
-         empty table, and the merge reads the files partition by partition. The thresholds are far below the memory
-         that the queries need, so every thread writes its table many times. -->
+         empty table, and the merge reads the files partition by partition. -->
     <settings>
         <max_bytes_ratio_before_external_group_by>0</max_bytes_ratio_before_external_group_by>
     </settings>
@@ -17,9 +16,9 @@
     <query>SELECT URL, uniqExact(UserID) FROM hits_10m_single GROUP BY URL FORMAT Null SETTINGS max_bytes_before_external_group_by = 25000000</query>
     <query>SELECT URL FROM hits_10m_single GROUP BY URL FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
 
-    <!-- Most rows have no search phrase, so one group holds most of the data, the group of the empty string or that of
-         NULL. Each thread writes the large states of this group to a file of its own, and the merge reads them back on
-         several threads. -->
+    <!-- Most rows have no search phrase, so one group holds most of the data, for the empty string or
+         `NULL`. All threads write its states to the same partition. The merge reads them sequentially
+         and can deserialize large states in parallel. -->
     <query>SELECT SearchPhrase, uniqExact(UserID) FROM hits_10m_single GROUP BY SearchPhrase FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
     <query>SELECT nullIf(SearchPhrase, '') AS k, uniqExact(UserID) FROM hits_10m_single GROUP BY k FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
 
@@ -37,4 +36,10 @@
     <query>SELECT URL, count() AS c FROM hits_10m_single GROUP BY URL ORDER BY c DESC LIMIT 10 FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
     <query>SELECT UserID, min(URL), count() AS c FROM hits_10m_single GROUP BY UserID ORDER BY c DESC LIMIT 10 FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
     <query>SELECT URL, uniqExact(UserID) AS u FROM hits_10m_single GROUP BY URL ORDER BY u DESC LIMIT 10 FORMAT Null SETTINGS max_bytes_before_external_group_by = 25000000</query>
+
+    <!-- A 3 GiB threshold lets the adaptive aggregator split each bucket into several partitions.
+         The first query spills growing sets of distinct values. The second keeps admitting new keys
+         until it spills a single-level table with a 256-byte minimum per group. -->
+    <query>SELECT RegionID, uniqExact(WatchID), uniqExact(UserID) FROM hits_100m_single GROUP BY RegionID FORMAT Null SETTINGS max_bytes_before_external_group_by = 3221225472</query>
+    <query>SELECT number % 7000000 AS k, min(toFixedString(toString(number), 256)) FROM numbers_mt(16777216) GROUP BY k FORMAT Null SETTINGS max_bytes_before_external_group_by = 3221225472, adaptive_aggregator_freeze_threshold = 10000000, adaptive_aggregator_freeze_threshold_bytes = 0, collect_hash_table_stats_during_aggregation = 0</query>
 </test>

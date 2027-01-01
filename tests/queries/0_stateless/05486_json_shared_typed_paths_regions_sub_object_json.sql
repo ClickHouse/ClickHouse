@@ -48,9 +48,13 @@ SELECT 'PREWHERE', (SELECT arraySort(groupArray((x, toString(json.^g)))) FROM t_
 -- Without the columns cache, which would serve the column the queries above read.
 SELECT toString(json.^g) FROM t_regions SETTINGS log_comment = '05486_sub_object', use_columns_cache = 0 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
-SELECT 'layouts read', ProfileEvents['ObjectTypedSharedDataRegionReads'] > 0, ProfileEvents['ObjectTypedSharedDataPlainLayoutReads'] > 0
+-- With parallel replicas a remote replica can do the whole read, so the counters are summed over all the queries of a read.
+SELECT 'layouts read', sum(ProfileEvents['ObjectTypedSharedDataRegionReads']) > 0, sum(ProfileEvents['ObjectTypedSharedDataPlainLayoutReads']) > 0
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05486_sub_object';
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id IN (
+    SELECT query_id FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query AND type = 'QueryFinish'
+        AND log_comment = '05486_sub_object');
 
 CHECK TABLE t_regions;
 

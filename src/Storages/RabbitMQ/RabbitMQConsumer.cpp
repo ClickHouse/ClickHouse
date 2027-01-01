@@ -83,7 +83,9 @@ void RabbitMQConsumer::updateChannel()
     /// 2. channel_id_counter - indicates serial number of created channel for current buffer
     ///    (incremented on each channel update).
     /// 3. channel_base is to guarantee that channel_id is unique for each table.
-    channel_id = fmt::format("{}_{}_{}", channel_id_base, channel_id_counter++, channel_base);
+    const UInt64 counter = channel_id_counter;
+    ++channel_id_counter;
+    channel_id = fmt::format("{}_{}_{}", channel_id_base, counter, channel_base);
     state = State::OK;
 
     if (is_reconnect)
