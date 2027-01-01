@@ -70,6 +70,8 @@ public:
 
     bool isStateful() const override { return function_overload_resolver->isStateful(); }
 
+    bool isBlockDependent() const override { return function_overload_resolver->isBlockDependent(arguments); }
+
     bool isDeterministic() const override { return function_overload_resolver->isDeterministic(); }
 
     bool isDeterministicInScopeOfQuery() const override { return function_overload_resolver->isDeterministicInScopeOfQuery(); }
@@ -81,6 +83,8 @@ public:
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     bool isSpatialPredicate() const override { return function_overload_resolver->isSpatialPredicate(); }
+
+    bool isBooleanValued() const override { return function_overload_resolver->isBooleanValued(); }
 
     bool isExpensive() const override { return function_overload_resolver->isExpensive(); }
 

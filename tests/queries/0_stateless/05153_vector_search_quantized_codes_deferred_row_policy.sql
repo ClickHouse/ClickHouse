@@ -1,6 +1,4 @@
 -- Tags: no-fasttest, no-ordinary-database, no-parallel-replicas
--- no-parallel-replicas: the two-stage quantized-codes rewrite is deliberately disabled under
--- parallel replicas, so the plan-shape assertion below cannot hold there.
 
 -- `ReadFromMergeTree::addReadColumn` pulls the `vec.quantized` companion subcolumn into the read
 -- after query analysis, so the subcolumn has to be passed through the active row-level filter and

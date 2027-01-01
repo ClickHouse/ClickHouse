@@ -1,0 +1,82 @@
+---
+title: 'Como verificar se uma configuração do servidor pode ser alterada sem restart'
+sidebarTitle: 'Configurações do servidor e restarts'
+slug: /resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart
+description: 'Use a coluna changeable_without_restart de system.server_settings para descobrir se uma alteração em uma configuração do servidor é aplicada ao recarregar a configuração ou se exige um restart.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Server Admin', 'System Tables']
+keywords: ['configurações do servidor', 'system.server_settings', 'changeable_without_restart', 'restart', 'recarregamento de configuração', 'SYSTEM RELOAD CONFIG']
+---
+
+Procure a configuração na tabela [`system.server_settings`](/pt-BR/reference/system-tables/server_settings). A coluna `changeable_without_restart` indica se o servidor aplica um novo valor ao recarregar o arquivo de configuração ou somente ao ser iniciado. A coluna é um `Enum8` com quatro valores, e não um booleano.
+
+Este artigo trata do ClickHouse autogerenciado, no qual você mesmo edita os arquivos de configuração do servidor.
+
+## Verificar uma configuração {#check-a-setting}
+
+```sql
+SELECT name, changeable_without_restart
+FROM system.server_settings
+WHERE name IN ('max_concurrent_queries', 'mark_cache_size', 'background_schedule_pool_size', 'max_thread_pool_size', 'async_insert_threads')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────────────┬─changeable_without_restart─┐
+1. │ async_insert_threads          │ No                         │
+2. │ background_schedule_pool_size │ IncreaseOnly               │
+3. │ mark_cache_size               │ Yes                        │
+4. │ max_concurrent_queries        │ Yes                        │
+5. │ max_thread_pool_size          │ No                         │
+   └───────────────────────────────┴────────────────────────────┘
+```
+
+Os valores significam:
+
+| Valor          | Significado                                                                                                                                                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Yes`          | O novo valor é aplicado quando o servidor recarrega sua configuração. Não é necessário fazer restart.                                                                                                                                                                               |
+| `IncreaseOnly` | Um valor maior é aplicado ao recarregar. Um valor menor é ignorado (o servidor grava um aviso em seu log) até o próximo restart. Na versão 26.12, isso se aplica aos tamanhos dos pools de threads em segundo plano, como `background_pool_size` e `background_schedule_pool_size`. |
+| `DecreaseOnly` | Reservado para configurações que só podem ser reduzidas em tempo de execução. Nenhuma configuração o utiliza na versão 26.12.                                                                                                                                                       |
+| `No`           | A configuração é lida na inicialização. Uma alteração só entra em vigor após um restart.                                                                                                                                                                                            |
+
+Como a coluna é um enum, compare-a com um nome, e não com um número. Um teste como `changeable_without_restart != 0` também corresponde a `IncreaseOnly` e `DecreaseOnly`, que são aplicados em apenas uma direção:
+
+```sql
+SELECT name
+FROM system.server_settings
+WHERE changeable_without_restart = 'Yes'
+ORDER BY name;
+```
+
+As mesmas informações são exibidas para cada configuração nas páginas de referência de [configurações do servidor](/pt-BR/reference/settings/server-settings/settings).
+
+## Como uma alteração é aplicada {#how-a-change-is-applied}
+
+1. Coloque o novo valor em um arquivo no diretório `config.d`, ao lado do arquivo de configuração principal (consulte [Arquivos de configuração](/pt-BR/concepts/features/configuration/server-config/configuration-files)).
+2. O servidor verifica se houve alterações em seus arquivos de configuração a cada [`config_reload_interval_ms`](/pt-BR/reference/settings/server-settings/settings/other#config_reload_interval_ms) milissegundos (2000 por padrão) e os recarrega quando são alterados. Para recarregar imediatamente, execute [`SYSTEM RELOAD CONFIG`](/pt-BR/reference/statements/system#reload-config).
+3. Se a configuração for `No`, ou for `IncreaseOnly` e você tiver reduzido o valor, reinicie o servidor.
+
+## Verifique o valor em uso {#verify-the-value-in-use}
+
+```sql
+SELECT name, value, default, changed, changeable_without_restart
+FROM system.server_settings
+WHERE name = 'max_concurrent_queries';
+```
+
+`changed` é `1` quando a configuração é especificada no arquivo de configuração.
+
+Para uma configuração que pode ser alterada em tempo de execução (`Yes`, `IncreaseOnly`), `value` é o valor que o servidor em execução utiliza, o que permite acompanhar a mudança após recarregar a configuração. Para uma configuração marcada como `No`, `value` é lido da configuração carregada: depois que você edita o arquivo, ele já pode exibir o novo valor, embora o servidor continue operando com o valor antigo até ser reiniciado.
+
+## O que a tabela não abrange {#what-the-table-does-not-cover}
+
+* Os usuários e suas configurações definidos em `users.xml` ou `users.d` não são configurações do servidor. O servidor os recarrega dinamicamente.
+* Os valores padrão para tabelas `MergeTree` em todo o servidor (a seção `merge_tree` do arquivo de configuração) são calculados uma única vez e mantidos durante todo o ciclo de vida do processo do servidor, incluindo o efeito que a configuração `compatibility` do perfil padrão exerce sobre eles. Alterá-los exige um restart. Para alterar uma configuração de uma única tabela sem restart, use `ALTER TABLE ... MODIFY SETTING`.
+
+## Páginas relacionadas {#related-pages}
+
+* [`system.server_settings`](/pt-BR/reference/system-tables/server_settings)
+* [Configurações do servidor](/pt-BR/reference/settings/server-settings/settings)
+* [Arquivos de configuração](/pt-BR/concepts/features/configuration/server-config/configuration-files)

@@ -189,7 +189,7 @@ DictionaryPtr createCacheDictionaryLayout(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     DictionarySourcePtr source_ptr,
-    ContextPtr global_context [[maybe_unused]],
+    ContextPtr global_context,
     bool created_from_ddl [[maybe_unused]])
 {
     String layout_type;
@@ -465,6 +465,8 @@ LAYOUT(SSD_CACHE(BLOCK_SIZE 4096 FILE_SIZE 16777216 READ_BUFFER_SIZE 1048576
 </Tab>
 </Tabs>
 <br/>
+
+When the dictionary is created by a query, `PATH` must be inside the `user_files` directory. Since version 26.12, the user also needs the `WRITE ON FILE` grant: the dictionary creates the directories of `PATH` and replaces the file `PATH.bin`.
 
 ## complex_key_ssd_cache {#complex_key_ssd_cache}
 

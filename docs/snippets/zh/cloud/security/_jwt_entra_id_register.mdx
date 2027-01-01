@@ -1,0 +1,133 @@
+---
+title: 在 Entra ID 中注册 JWT 应用
+---
+
+## 在 Entra ID 中注册 ClickHouse {#register-in-entra-id}
+
+<Steps>
+  <Step title="创建应用注册" id="create-app-registration">
+    在 Microsoft Entra 管理中心中，打开 **App registrations**，然后选择 **New registration**：
+
+    * **Name**：显示名称，例如 `clickhouse-production`。
+    * **Supported account types**：单租户。根据门户版本不同，此选项显示为 **Single tenant only** 或 **Accounts in this organizational directory only**。
+    * **Redirect URI**：留空。用户通过设备代码流登录，该流程不使用重定向 URI。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Microsoft Entra 管理中心中的注册应用程序表单，账户类型为单租户，且未设置重定向 URI](/images/cloud/security/jwt/entra-register-application.webp)
+      </Frame>
+    </div>
+
+    选择 **Register**。在 **Overview** 页面上，复制以下值：
+
+    * **Application (client) ID**，下文记为 `<client-id>`。该值将作为令牌的 `aud` 声明。
+    * **Directory (tenant) ID**，下文记为 `<tenant-id>`。该值是签发方和 JWKS URL 的组成部分。
+  </Step>
+
+  <Step title="申请 v2.0 访问令牌" id="request-v2-tokens">
+    默认情况下，Entra ID 签发 v1.0 访问令牌，其签发方为 `https://sts.windows.net/<tenant-id>/`。请将应用程序配置为接收 v2.0 令牌，其签发方为 `https://login.microsoftonline.com/<tenant-id>/v2.0`，且 `aud` 声明始终为客户端 ID。
+
+    在应用注册中，打开 **Manifest**，将访问令牌版本设置为 `2`，然后选择 **保存**。属性名称取决于编辑器所显示的清单格式：
+
+    * Microsoft Graph 格式：`api` 部分中的 `requestedAccessTokenVersion`。
+    * Azure AD Graph 格式：顶层的 `accessTokenAcceptedVersion`，如下方截图所示。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![accessTokenAcceptedVersion 设置为 2 的应用程序清单编辑器](/images/cloud/security/jwt/entra-manifest-token-version.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="公开 API" id="expose-an-api">
+    打开 **Expose an API**：
+
+    1. 在 **Application ID URI** 旁边，选择 **Add**，保留默认值 `api://<client-id>`，然后保存。客户端通过此 URI 请求 ClickHouse 的令牌。它不会更改 v2.0 令牌的 `aud` 声明，该声明仍为客户端 ID。
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Expose an API 页面，其中 Application ID URI 面板显示默认的 api:// 值](/images/cloud/security/jwt/entra-application-id-uri.webp)
+         </Frame>
+       </div>
+
+    2. 选择 **Add a scope** 并填写表单。用户登录时会请求此作用域；以自身身份进行身份验证的应用程序则不会使用它。
+
+       | 字段                             | 值                                            |
+       | ------------------------------ | -------------------------------------------- |
+       | **Scope name**                 | `access_as_application`                      |
+       | **Who can consent?**           | **Admins only**                              |
+       | **Admin consent display name** | 例如 `Access ClickHouse as the signed-in user` |
+       | **Admin consent description**  | 任意描述                                         |
+       | **State**                      | **Enabled**                                  |
+
+       <div className="ch-image-lg">
+         <Frame>
+           ![Add a scope 面板，其中包含 access\_as\_application 作用域，仅管理员可授予同意，状态设置为 Enabled](/images/cloud/security/jwt/entra-add-scope.webp)
+         </Frame>
+       </div>
+  </Step>
+
+  <Step title="授权客户端应用程序以允许用户登录" id="authorize-client-application">
+    用户通过公共客户端应用程序获取令牌。为该应用程序预先授权 `access_as_application` 作用域后，系统将不再提示用户授予同意。本指南使用 Azure CLI (其客户端 ID 为 `04b07795-8ddb-461a-bbee-02f9e1bf7b46`) ，`az` 和 `clickhouse-client --login` 均使用该客户端。
+
+    在 **Expose an API** 页面的 **Authorized client applications** 下，选择 **Add a client application**。输入 `04b07795-8ddb-461a-bbee-02f9e1bf7b46`，选中 `api://<client-id>/access_as_application` 作用域，然后选择 **Add application**。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![已填入 Azure CLI 客户端 ID 并选中 access\_as\_application 作用域的 Add a client application 面板](/images/cloud/security/jwt/entra-authorize-client-application.webp)
+      </Frame>
+    </div>
+
+    <Note>
+      如需使用您自己的客户端应用程序代替 Azure CLI，请另行注册一个应用程序，在 **Authentication** 下将 **Allow public client flows** 设置为 **Yes**，并在此处预先授权其客户端 ID。然后在[使用 clickhouse-client 登录](#sign-in-with-clickhouse-client)时，通过 `--oauth-client-id` 传入该客户端 ID。如果您的 tenant 不允许用户自行授予同意，则还需由管理员为该应用程序的 `openid`、`profile` 和 `offline_access` 权限授予同意。
+    </Note>
+  </Step>
+
+  <Step title="创建应用角色" id="create-app-roles">
+    每个应用角色对应一个 ClickHouse 角色。应用角色的 **Value** 就是令牌 `roles` 声明中出现的内容，它必须与 ClickHouse 角色名称完全一致，包括大小写。
+
+    打开 **App roles**，为每个 ClickHouse 角色选择 **Create app role**：
+
+    | 字段                                       | 值                                                                                                     |
+    | ---------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+    | **Display name**                         | 易于识别的名称，例如 `ClickHouse analyst`                                                                       |
+    | **Allowed member types**                 | **Both (Users/Groups + Applications)**。如果仅由人员连接，请选择 **Users/Groups**；如果仅由应用程序连接，请选择 **Applications**。 |
+    | **Value**                                | ClickHouse 角色名称，例如 `ch_analyst`                                                                       |
+    | **Description**                          | 任意描述                                                                                                  |
+    | **Do you want to enable this app role?** | 勾选                                                                                                    |
+
+    以下示例定义了三个应用角色，其值均为 ClickHouse 角色名称：
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![App roles 页面列出了 ClickHouse Admin、ClickHouse Analyst DB 和 ClickHouse Read Only，其值分别为 ch\_admin、ch\_analyst 和 ch\_readonly](/images/cloud/security/jwt/entra-app-roles.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="要求分配" id="require-assignment">
+    默认情况下，您的 tenant 中的任何用户都可以获取该应用程序的令牌。如需仅允许已分配到应用角色的用户、组和应用程序获取令牌，请打开 **Enterprise applications**，选择与您的应用注册同名的应用程序，打开 **Properties**，将 **Assignment required?** 设置为 **Yes**，然后选择 **Save**。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![企业应用程序属性页面，其中 Assignment required 已设置为 Yes](/images/cloud/security/jwt/entra-assignment-required.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="将用户和组分配给应用角色" id="assign-users-and-groups">
+    在同一个企业应用程序中，打开 **Users and groups**，然后选择 **Add user/group**。选择用户或组，选择应用角色，然后选择 **Assign**。对每个用户或组重复上述操作。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![企业应用程序的 Users and groups 页面，显示一个已分配 ClickHouse Read Only 应用角色的用户](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
+      </Frame>
+    </div>
+
+    如果用户直接或通过组被分配了多个应用角色，`roles` 声明中会包含所有这些角色。
+
+    <Note>
+      将组分配给应用角色需要 Microsoft Entra ID P1 或 P2。不支持嵌套组：只有已分配组的直接成员才会获得该组的应用角色。
+    </Note>
+  </Step>
+</Steps>

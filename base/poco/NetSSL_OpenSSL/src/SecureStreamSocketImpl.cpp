@@ -186,6 +186,12 @@ void SecureStreamSocketImpl::throwHeldSendError()
 }
 
 
+Poco::UInt64 SecureStreamSocketImpl::bytesSentNow() const
+{
+	return _impl.bytesSentNow();
+}
+
+
 int SecureStreamSocketImpl::sendTo(const void* buffer, int length, const SocketAddress& address, int flags)
 {
 	throw Poco::InvalidAccessException("Cannot sendTo() on a SecureStreamSocketImpl");
@@ -303,12 +309,6 @@ void SecureStreamSocketImpl::setBlocking(bool flag)
 void SecureStreamSocketImpl::setBioMethod(const BIO_METHOD * method)
 {
     _impl.setBioMethod(method);
-}
-
-
-void SecureStreamSocketImpl::setMutex(std::unique_ptr<SecureSocketImpl::RecursiveMutex> mutex)
-{
-    _impl.setMutex(std::move(mutex));
 }
 
 

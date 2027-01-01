@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -37,11 +36,11 @@ inline size_t roundUpToMultiple(size_t num, size_t multiple)
     return result;
 }
 
-/// `ratio` of `total`, rounded to the nearest integer and at most `total` (`double(total)` may round past it).
+/// `ratio` of `total`, rounded to the nearest integer. It never exceeds `total`, because `ratio` is below 1.
 inline size_t getRatio(size_t total, double ratio)
 {
-    const double share = std::round(static_cast<double>(total) * std::clamp(ratio, 0.0, 1.0));
-    return share < static_cast<double>(total) ? static_cast<size_t>(share) : total;
+    chassert(ratio > 0 && ratio < 1);
+    return static_cast<size_t>(std::round(static_cast<double>(total) * ratio));
 }
 
 }

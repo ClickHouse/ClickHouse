@@ -1,5 +1,6 @@
 #include <Interpreters/FileCache/FileCacheUtils.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -54,15 +55,10 @@ TEST(FileCacheUtils, RoundUpToMultipleOverflow)
 TEST(FileCacheUtils, GetRatio)
 {
     EXPECT_EQ(FileCacheUtils::getRatio(5, 0.5), 3u);
-    EXPECT_EQ(FileCacheUtils::getRatio(5, 0.0), 0u);
-    EXPECT_EQ(FileCacheUtils::getRatio(5, 1.0), 5u);
+    EXPECT_EQ(FileCacheUtils::getRatio(SIZE_MAX, 0.75), 13835058055282163712ULL);
 
     /// `static_cast<double>` rounds these limits up, down, and past the range of `long`.
     const size_t totals[] = {9007199254740995ULL, 9007199254740993ULL, SIZE_MAX};
     for (const size_t total : totals)
-    {
-        EXPECT_EQ(FileCacheUtils::getRatio(total, 0.0), 0u);
-        EXPECT_EQ(FileCacheUtils::getRatio(total, 1.0), total);
-    }
-    EXPECT_EQ(FileCacheUtils::getRatio(SIZE_MAX, 0.75), 13835058055282163712ULL);
+        EXPECT_LE(FileCacheUtils::getRatio(total, std::nextafter(1.0, 0.0)), total);
 }

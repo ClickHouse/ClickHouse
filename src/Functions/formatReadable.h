@@ -58,10 +58,10 @@ public:
 
         validateFunctionArguments(getName(), arguments, mandatory_arguments, optional_arguments);
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeString>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeString>(); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {

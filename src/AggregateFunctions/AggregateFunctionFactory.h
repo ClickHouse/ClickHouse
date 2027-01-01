@@ -1,6 +1,7 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/NullsAction.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/IFactoryWithAliases.h>
@@ -22,7 +23,6 @@ struct Settings;
 class Context;
 class IDataType;
 
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 class ASTFunction;
@@ -106,6 +106,10 @@ public:
     tryGetNameWithMergeOfStates(const String & name, NullsAction action, const DataTypes & argument_types) const;
 
     [[nodiscard]] bool isAggregateFunctionName(const String & name) const;
+
+    /// The registered spelling of an aggregate function name written in any case, combinator suffixes
+    /// included (`uniqexactif` -> `uniqExactIf`), or `nullopt` when nothing matches.
+    [[nodiscard]] std::optional<String> tryGetNameWithCombinatorsIgnoringCase(const String & name) const;
 
     [[nodiscard]] FunctionDocumentation getDocumentation(const String & name) const;
 

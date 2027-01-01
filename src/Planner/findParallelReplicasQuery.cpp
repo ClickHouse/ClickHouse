@@ -318,8 +318,8 @@ public:
                 storage.supportsReplication());
 
             auto dummy_table_node = std::make_shared<TableNode>(std::move(storage_dummy), getContext());
-            if (table_node && table_node->hasTableExpressionModifiers())
-                dummy_table_node->getTableExpressionModifiers() = table_node->getTableExpressionModifiers();
+            dummy_table_node->getTableExpressionModifiers()
+                = table_node ? table_node->getTableExpressionModifiers() : table_function_node->getTableExpressionModifiers();
 
             dummy_table_node->setAlias(node->getAlias());
             replacement_map.emplace(static_cast<const ITableExpressionNode *>(node.get()), std::move(dummy_table_node));
@@ -587,6 +587,9 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
     if (!context->canUseParallelReplicasOnInitiator())
         return nullptr;
 
+    if (ClusterProxy::queryUsesTimeSeriesTags(context))
+        return nullptr;
+
     /// Plan-based chooses what to read with replicas while optimizing the plan, so the costly analysis
     /// below (cloning the tree and building a throwaway plan) is not needed.
     if (context->getSettingsRef()[Setting::parallel_replicas_plan_based])
@@ -614,6 +617,8 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
     auto updated_query_tree = replaceTablesWithDummyTables(query_tree_node, mutable_context);
 
     SelectQueryOptions options;
+    options.is_subquery = select_query_options.is_subquery;
+    options.subquery_depth = select_query_options.subquery_depth;
     Planner planner(updated_query_tree, options, std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}));
     planner.buildQueryPlanIfNeeded();
 

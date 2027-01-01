@@ -195,3 +195,51 @@ def test_keeper_map_create_without_drop_lock_version(started_cluster):
     assert run_query(f"SELECT key, value FROM {table_name} ORDER BY key").strip() == "2\t22"
 
     run_query(f"DROP TABLE {table_name} SYNC")
+
+
+
+def test_keeper_map_drop_stops_on_shutdown(started_cluster):
+    table_name = "test_keeper_map_drop_stops_on_shutdown"
+    data_path = f"/test_keeper_map/{table_name}/data"
+    keys = 200000
+
+    run_query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+    run_query(
+        f"CREATE TABLE {table_name} (key UInt64, value UInt64) ENGINE = KeeperMap('/{table_name}') PRIMARY KEY(key)"
+    )
+    for i in range(4):
+        run_query(
+            f"INSERT INTO {table_name} SELECT number, number FROM numbers({i * 50000}, 50000)"
+        )
+
+    zk_client = get_genuine_zk()
+
+    def keys_left():
+        stat = zk_client.exists(data_path)
+        return stat.numChildren if stat else 0
+
+    try:
+        with PartitionManager() as pm:
+            # Each Keeper request of the server takes 100 ms more,
+            # so the drop (100 keys per request) needs minutes.
+            pm.add_network_delay(node, 100)
+            # A KeeperMap table keeps no data on disk, so its drop starts in the background at once.
+            node.query(f"DROP TABLE {table_name}")
+            deadline = time.monotonic() + 120
+            while keys_left() == keys:
+                assert time.monotonic() < deadline, "the drop did not start"
+                time.sleep(0.1)
+            stopped = node.stop_clickhouse(stop_wait_sec=60)
+            assert stopped is True, "the server was force-killed"
+        assert 0 < keys_left() < keys
+    finally:
+        if node.get_process_pid("clickhouse") is None:
+            node.start_clickhouse()
+
+    # The keys left by the interrupted drop are removed by the next table on the same path.
+    run_query(
+        f"CREATE TABLE {table_name} (key UInt64, value UInt64) ENGINE = KeeperMap('/{table_name}') PRIMARY KEY(key)"
+    )
+    assert run_query(f"SELECT count() FROM {table_name}") == "0\n"
+    run_query(f"DROP TABLE {table_name} SYNC")
+    zk_client.stop()

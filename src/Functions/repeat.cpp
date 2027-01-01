@@ -84,7 +84,7 @@ struct RepeatImpl
         ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
-        const PaddedPODArray<T> & col_num)
+        PaddedSpan<const T> col_num)
     {
         UInt64 data_size = 0;
         res_offsets.assign(offsets.begin(), offsets.end());
@@ -118,7 +118,7 @@ struct RepeatImpl
         std::string_view copy_str,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
-        const PaddedPODArray<T> & col_num)
+        PaddedSpan<const T> col_num)
     {
         UInt64 data_size = 0;
         res_offsets.resize(col_num.size());
@@ -226,7 +226,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

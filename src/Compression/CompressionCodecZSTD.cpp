@@ -3,6 +3,7 @@
 #include <Compression/CompressionFactory.h>
 #include <Compression/registerCompressionCodecs.h>
 #include <zstd.h>
+#include <Common/CacheLine.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
@@ -111,7 +112,7 @@ typename ContextPools<ContextPtr>::Holder getPooledContext(Factory && create)
 
 /// Memory of a context as the memory tracker counts it: the holder, the context from `ZSTD_createCCtx` and the workspace
 /// that `ZSTD_compress2` allocates, each rounded up by the allocator.
-Int64 trackedSize([[maybe_unused]] ZSTD_CCtx * cctx)
+Int64 trackedSize(ZSTD_CCtx * cctx)
 {
 #if USE_JEMALLOC
     static const size_t context_size = ZSTD_sizeof_CCtx(ZstdCCtxPtr(ZSTD_createCCtx()).get());
@@ -120,6 +121,7 @@ Int64 trackedSize([[maybe_unused]] ZSTD_CCtx * cctx)
     size_t workspace_size = ZSTD_sizeof_CCtx(cctx) - context_size;
     return fixed_size + (workspace_size ? ::Memory::getActualAllocationSize(workspace_size) : 0);
 #else
+    UNUSED(cctx);
     /// Without jemalloc, the allocations of `libzstd` are not tracked: only the holder from `new` is.
     return sizeof(ZstdCCtxPtr);
 #endif
@@ -131,6 +133,19 @@ void chargeQuery(Int64 bytes)
     std::ignore = bytes > 0 ? CurrentMemoryTracker::allocNoThrow(bytes) : CurrentMemoryTracker::free(-bytes);
     MemoryTrackerBlockerInThread blocker(VariableContext::Global);
     total_memory_tracker.adjustWithUntrackedMemory(-bytes);
+}
+
+/// Two slots per CPU, each holding an idle decompression context or null: idle memory is bounded and no thread waits for another.
+struct alignas(CH_CACHE_LINE_SIZE) DecompressionContextSlots
+{
+    std::atomic<ZSTD_DCtx *> slots[2] = {nullptr, nullptr};
+};
+
+DecompressionContextSlots & decompressionContextSlots()
+{
+    static const size_t num_pools = PerCPU::getNumPossibleCPUs();
+    static auto * pools = new DecompressionContextSlots[num_pools];
+    return pools[static_cast<size_t>(PerCPU::getCurrentCPU()) % num_pools];
 }
 
 }
@@ -181,24 +196,37 @@ UInt32 CompressionCodecZSTD::doCompressData(const char * source, UInt32 source_s
 
 UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
-    static std::atomic<size_t> num_contexts = 0;
     ServerOwnedMemoryScope blocker;
     LockMemoryExceptionInThread lock(VariableContext::Global);
-    auto holder = getPooledContext<ZstdDCtxPtr>([]
+    auto & pool = decompressionContextSlots();
+
+    ZSTD_DCtx * ctx = nullptr;
+    for (auto & slot : pool.slots)
     {
-        ZstdDCtxPtr ctx(ZSTD_createDCtx());
+        ctx = slot.exchange(nullptr, std::memory_order_acquire);
+        if (ctx)
+            break;
+    }
+    if (!ctx)
+    {
+        ctx = ZSTD_createDCtx();
         if (!ctx)
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: failed to create decompression context");
-        ++num_contexts;
-        return new ZstdDCtxPtr(std::move(ctx));
-    });
-    size_t res = ZSTD_decompressDCtx(holder->get(), dest, uncompressed_size, source, source_size);
-    /// Same bound as for compression, so that a burst of concurrent reads does not stay resident in the pools.
-    if (num_contexts > 2 * getNumberOfCPUCoresToUse())
-    {
-        delete holder.release();
-        --num_contexts;
     }
+
+    size_t res = ZSTD_decompressDCtx(ctx, dest, uncompressed_size, source, source_size);
+
+    for (auto & slot : pool.slots)
+    {
+        ZSTD_DCtx * expected = nullptr;
+        if (slot.compare_exchange_strong(expected, ctx, std::memory_order_release, std::memory_order_relaxed))
+        {
+            ctx = nullptr;
+            break;
+        }
+    }
+    if (ctx)
+        ZSTD_freeDCtx(ctx);
 
     if (ZSTD_isError(res))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: {}", std::string(ZSTD_getErrorName(res)));

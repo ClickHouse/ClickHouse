@@ -15,6 +15,17 @@ DROP TABLE IF EXISTS e_and;
 DROP TABLE IF EXISTS e_mod;
 DROP TABLE IF EXISTS e_tz;
 DROP TABLE IF EXISTS e_tz_mm;
+DROP TABLE IF EXISTS e_xor;
+DROP TABLE IF EXISTS e_dyn;
+DROP TABLE IF EXISTS t_nk1;
+DROP TABLE IF EXISTS t_nk2;
+DROP TABLE IF EXISTS t_nkf1;
+DROP TABLE IF EXISTS t_nkf2;
+DROP TABLE IF EXISTS t_nku;
+DROP TABLE IF EXISTS t_nkd1;
+DROP TABLE IF EXISTS t_nkd2;
+DROP TABLE IF EXISTS t_nkdec1;
+DROP TABLE IF EXISTS t_nkdec2;
 
 CREATE TABLE t
 (
@@ -174,6 +185,90 @@ SELECT 'with fill', a, b FROM (SELECT startsWith(toString(number), '1') AS a, st
 SELECT 'with fill = 1', a, b FROM (SELECT number = 5 AS a, (number = 5) = 1 AS b FROM numbers(1) ORDER BY a WITH FILL FROM 0 TO 2 STEP 1) ORDER BY ALL;
 SELECT 'with fill where alias', a, b FROM (SELECT startsWith(toString(number), '1') AS a, startsWith(toString(number), '1') IS TRUE AS b FROM numbers(3) WHERE b OR number = 0 ORDER BY a WITH FILL FROM 0 TO 3 STEP 1) ORDER BY ALL;
 
+-- A Nullable `f` keeps `= 1` and `= 0`: direct read from a text index answers `NOT f` with the NULL rows.
+SELECT 'nullable comparison = 1', count() FROM (EXPLAIN QUERY TREE SELECT k FROM t WHERE (ns = 'w4') = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable = 0 direct read', count() FROM t WHERE hasToken(ns, 'w4') = 0
+    SETTINGS query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 0, query_plan_optimize_count_from_text_index = 0;
+-- A `UInt8` result is not enough: `countDigits` returns values above 1.
+SELECT 'non-boolean UInt8', count() FROM numbers(1000) WHERE countDigits(number) = 1;
+-- Every function whose values are 0 or 1 loses the wrapper, also `xor`, `notMatch`, `hasSubstr` and `arrayExists`.
+SELECT 'xor = true', count() FROM (EXPLAIN QUERY TREE SELECT xor(number % 2 = 0, number % 3 = 0) = true FROM numbers(1)) WHERE explain LIKE '%function_name: equals%';
+SELECT 'extra values', groupArray(xor(number % 2 = 0, number % 3 = 0) = true) = groupArray(xor(number % 2 = 0, number % 3 = 0)),
+    groupArray(notMatch(toString(number), '1') = 1) = groupArray(notMatch(toString(number), '1')),
+    groupArray(hasSubstr([1, 2, 3], [number]) = true) = groupArray(hasSubstr([1, 2, 3], [number])),
+    groupArray(arrayExists(x -> x = number, [1, 2]) = 1) = groupArray(arrayExists(x -> x = number, [1, 2])) FROM numbers(5);
+SELECT 'all names', count() FROM (EXPLAIN QUERY TREE SELECT
+    (k != 'k01') = true, (k < 'k05') = true, (k > 'k05') = true, (k <= 'k05') = true, (k >= 'k05') = true,
+    (k IN ('k01')) = true, (k NOT IN ('k01')) = true, (k GLOBAL IN ('k01')) = true, (k GLOBAL NOT IN ('k01')) = true,
+    (k <=> 'k01') = true, (k IS DISTINCT FROM 'k01') = true, isNull(ns) = true, isNotNull(ns) = true,
+    (k LIKE 'k_1') = true, (k NOT LIKE 'k_1') = true, (k ILIKE 'K_1') = true, (k NOT ILIKE 'K_1') = true,
+    match(k, '^k0') = true, fullMatch(k, 'k0.') = true, multiMatchAny(k, ['^k0']) = true, multiSearchAny(k, ['k0']) = true,
+    multiSearchAnyUTF8(k, ['k0']) = true, multiSearchAnyCaseInsensitive(k, ['K0']) = true, multiSearchAnyCaseInsensitiveUTF8(k, ['K0']) = true,
+    startsWith(k, 'k0') = true, startsWithUTF8(k, 'k0') = true, endsWith(k, '1') = true, endsWithUTF8(k, '1') = true,
+    hasToken(s, 'w1') = true, hasTokenCaseInsensitive(s, 'W1') = true, hasAnyTokens(s, ['w1']) = true, hasAllTokens(s, ['w1']) = true,
+    hasPhrase(s, 'w1') = true, has(arr, 'f1') = true, hasAny(arr, ['f1']) = true, hasAll(arr, ['f1']) = true, notHas(arr, 'f1') = true,
+    empty(k) = true, notEmpty(k) = true, (NOT startsWith(k, 'k0')) = true, (startsWith(k, 'k0') AND endsWith(k, '1')) = true,
+    (startsWith(k, 'k0') OR endsWith(k, '1')) = true, mapContains(map(k, 1), 'k01') = true, mapContainsKey(map(k, 1), 'k01') = true,
+    mapContainsValue(map(k, length(s)), 2) = true, mapContainsKeyLike(map(k, 1), 'k0%') = true, mapContainsValueLike(map(k, s), 'w1%') = true,
+    mapContainsKeyValue(map(k, 1), 'k01', 1) = true, pointInPolygon((toFloat64(length(k)), 0.), [(0., 0.), (10., 0.), (10., 10.)]) = true
+FROM t) WHERE explain LIKE '%function_name: equals%';
+SELECT 'all names null_in', count() FROM (EXPLAIN QUERY TREE SELECT
+    (k IN ('k01')) = true, (k NOT IN ('k01')) = true, (k GLOBAL IN ('k01')) = true, (k GLOBAL NOT IN ('k01')) = true FROM t SETTINGS transform_null_in = 1)
+    WHERE explain LIKE '%function_name: equals%';
+-- A key or `bloom_filter` index expression whose values are 0 or 1 is used by the bare predicate, also through the `Dynamic` adaptor.
+CREATE TABLE e_xor (a UInt8, b UInt8) ENGINE = MergeTree ORDER BY xor(a, b)
+SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
+INSERT INTO e_xor SELECT number < 4, number < 2 FROM numbers(16);
+SELECT 'xor key bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT a FROM e_xor WHERE xor(a, b)) WHERE explain LIKE '%Parts: % | Granules: %';
+SELECT 'xor key values', (SELECT count() FROM e_xor WHERE xor(a, b)), (SELECT count() FROM e_xor WHERE NOT xor(a, b));
+CREATE TABLE e_dyn (d Dynamic, INDEX i_d (d = 'x') TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
+INSERT INTO e_dyn SELECT if(number < 4, 'x', toString(number)) FROM numbers(16);
+SELECT 'dynamic bloom_filter expr bare', trimBoth(replaceAll(explain, '│', '')) FROM (EXPLAIN indexes = 1 SELECT d FROM e_dyn WHERE d = 'x') WHERE explain LIKE '%Parts: % | Granules: %';
+SELECT 'dynamic bloom_filter expr values', count() FROM e_dyn WHERE d = 'x';
+-- `f = 0/1` around a Nullable `f` made of JOIN keys of two tables loses the wrapper, and the key is a JOIN key.
+CREATE TABLE t_nk1 (a Nullable(Int32), c Nullable(Int32)) ENGINE = Memory;
+CREATE TABLE t_nk2 (b Nullable(Int32), d Nullable(Int32)) ENGINE = Memory;
+INSERT INTO t_nk1 VALUES (1, 1), (2, 2), (NULL, NULL);
+INSERT INTO t_nk2 VALUES (1, 1), (3, 3), (NULL, NULL);
+SELECT 'nullable join on = 1', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a = t_nk2.b) = 1);
+SELECT 'nullable join on = true', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a = t_nk2.b) = true);
+SELECT 'nullable join on two keys', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) AND (t_nk1.c = t_nk2.d)) = 1);
+SELECT 'nullable comma where', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 1 SETTINGS cross_to_inner_join_rewrite = 1);
+SELECT 'nullable join values', (SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a = t_nk2.b) = 1), (SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 1), (SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 0);
+-- A Nullable `f` on one table keeps its wrapper in JOIN ON too.
+SELECT 'nullable join on one table', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON t_nk1.a = t_nk2.b AND (t_nk1.c = 1) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable comma where = 0', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1, t_nk2 WHERE (t_nk1.a = t_nk2.b) = 0) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable join <=> values', countIf((t_nk1.a = t_nk2.b) <=> 1), countIf((t_nk1.a = t_nk2.b) <=> 0) FROM t_nk1, t_nk2;
+-- A predicate on one table in `f` keeps the wrapper: push-down would move it to direct read from the text index of `t`.
+SELECT 'nullable one-table predicate', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t, t_nk1 WHERE (NOT hasToken(t.ns, 'w4') AND t_nk1.a = 1) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable one-table predicate direct read', count() FROM t, t_nk1 WHERE (NOT hasToken(t.ns, 'w4') AND t_nk1.a = 1) = 1
+    SETTINGS query_plan_direct_read_from_text_index = 1, optimize_move_to_prewhere = 0, query_plan_optimize_count_from_text_index = 0;
+-- A JOIN key on floats matches NaN to NaN, while `nan = nan` is false: `f` keeps the wrapper.
+CREATE TABLE t_nkf1 (x Nullable(Float64)) ENGINE = Memory;
+CREATE TABLE t_nkf2 (y Nullable(Float64)) ENGINE = Memory;
+INSERT INTO t_nkf1 VALUES (nan), (1), (NULL);
+INSERT INTO t_nkf2 VALUES (nan), (1), (NULL);
+SELECT 'nullable float join values', (SELECT count() FROM t_nkf1 JOIN t_nkf2 ON (t_nkf1.x = t_nkf2.y) = 1), (SELECT count() FROM t_nkf1, t_nkf2 WHERE (t_nkf1.x = t_nkf2.y) = 1);
+SELECT 'nullable join on or keys', countIf(explain ILIKE '%Type: inner%'), countIf(explain ILIKE '%Type: cross%') FROM (EXPLAIN PLAN SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) OR (t_nk1.c = t_nk2.d)) = 1);
+-- A key that is not a column keeps the wrapper, as does a pair of keys of different types or with `Dynamic` inside.
+SELECT 'nullable stateful key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a + rowNumberInAllBlocks() = t_nk2.b) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable non-deterministic key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON (t_nk1.a + rand() = t_nk2.b) = 1) WHERE explain LIKE '%function_name: equals%';
+SELECT 'nullable throwing key', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nk2 ON ((t_nk1.a = t_nk2.b) OR (t_nk1.c = intDiv(t_nk2.d, t_nk2.b))) = 1) WHERE explain LIKE '%function_name: equals%';
+CREATE TABLE t_nku (u Nullable(UInt64)) ENGINE = Memory;
+SELECT 'nullable no common type', count() FROM (EXPLAIN QUERY TREE SELECT count() FROM t_nk1 JOIN t_nku ON (t_nk1.a = t_nku.u) = 1) WHERE explain LIKE '%function_name: equals%';
+CREATE TABLE t_nkd1 (arr Array(Dynamic), a Nullable(Int32)) ENGINE = Memory;
+CREATE TABLE t_nkd2 (arr Array(Dynamic), b Nullable(Int32)) ENGINE = Memory;
+INSERT INTO t_nkd1 VALUES ([1], 1), ([2], NULL);
+INSERT INTO t_nkd2 VALUES ([1], 1), ([3], 3);
+SELECT 'nullable nested dynamic join values', count() FROM t_nkd1 JOIN t_nkd2 ON ((t_nkd1.arr = t_nkd2.arr) AND (t_nkd1.a = t_nkd2.b)) = 1;
+-- A JOIN casts keys of different types to a common type, which can throw where `equals` does not.
+CREATE TABLE t_nkdec1 (a Nullable(Int32), c Decimal64(0)) ENGINE = Memory;
+CREATE TABLE t_nkdec2 (b Nullable(Int32), d Decimal64(18)) ENGINE = Memory;
+INSERT INTO t_nkdec1 VALUES (1, 100);
+INSERT INTO t_nkdec2 VALUES (1, 0);
+SELECT 'nullable decimal keys of two scales', count() FROM t_nkdec1 JOIN t_nkdec2 ON ((t_nkdec1.a = t_nkdec2.b) OR (t_nkdec1.c = t_nkdec2.d)) = 1;
+
 DROP TABLE t;
 DROP TABLE m;
 DROP TABLE e_pk;
@@ -185,3 +280,14 @@ DROP TABLE e_and;
 DROP TABLE e_mod;
 DROP TABLE e_tz;
 DROP TABLE e_tz_mm;
+DROP TABLE e_xor;
+DROP TABLE e_dyn;
+DROP TABLE t_nk1;
+DROP TABLE t_nk2;
+DROP TABLE t_nkf1;
+DROP TABLE t_nkf2;
+DROP TABLE t_nku;
+DROP TABLE t_nkd1;
+DROP TABLE t_nkd2;
+DROP TABLE t_nkdec1;
+DROP TABLE t_nkdec2;

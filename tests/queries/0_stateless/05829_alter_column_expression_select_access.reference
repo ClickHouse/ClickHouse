@@ -1,0 +1,22 @@
+-- denied: expressions reading columns without SELECT
+public_1
+-- allowed: granted columns, lambda parameters, columns added by the same statement
+PUBLIC_1	public_11	public_11!	public_1
+-- allowed: a grant on the column covers its subcolumns
+a_1
+-- allowed after GRANT SELECT(secret)
+secret_1
+id		
+d		
+public	ALIAS	secret
+secret		
+t		
+c	ALIAS	secret
+a1	ALIAS	arrayStringConcat(arrayMap(x -> upper(x), [public]))
+a2	DEFAULT	concat(public, toString(id))
+a3	ALIAS	concat(a2, \'!\')
+tup	DEFAULT	tuple(public)
+a4	ALIAS	tup.x
+a5	ALIAS	t.a
+-- denied: a field that an earlier command of the statement adds to a revoked column
+hidden_1

@@ -92,26 +92,27 @@ FROM wiki_queue;
 ## Consultando dados JSON no ClickHouse {#querying-json-data-in-clickhouse}
 
 Em seguida, podemos fazer consultas na tabela `wiki`.
+Os caminhos na coluna `json` têm o tipo `Dynamic`, que, por padrão, não é permitido como chave de `GROUP BY`; por isso, as consultas abaixo leem os caminhos usados no agrupamento como [subcolunas tipadas](/pt-BR/reference/data-types/newjson#reading-json-paths-as-sub-columns).
 Por exemplo, poderíamos contar o número de bots que fizeram alterações:
 
 ```sql
-SELECT json.bot, count()
+SELECT json.bot.:Bool AS bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─json.bot─┬─count()─┐
-1. │ true     │    2526 │
-2. │ false    │    4691 │
-   └──────────┴─────────┘
+   ┌─bot───┬─count()─┐
+1. │ true  │    2526 │
+2. │ false │    4691 │
+   └───────┴─────────┘
 ```
 
 Ou podemos descobrir quais usuários fazem mais alterações na `en.wikipedia.org`:
 
 ```sql
 SELECT
-    json.user,
+    json.user.:String AS user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -121,7 +122,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─json.user──────────────────────────────┬─count()─┐
+    ┌─user───────────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │

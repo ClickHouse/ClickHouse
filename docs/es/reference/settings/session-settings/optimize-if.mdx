@@ -21,12 +21,12 @@ Reemplaza las cadenas de if(cond1, then1, if(cond2, ...)) por multiIf. Actualmen
 
 ## optimize_if_transform_const_strings_to_lowcardinality {#optimize_if_transform_const_strings_to_lowcardinality}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración que permite optimizar los resultados de las ramas constantes de `if`\/`multiIf`\/`transform` a `LowCardinality`. Deshabilitada de forma predeterminada."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Habilitada de forma predeterminada: el resultado se construye como índices en un diccionario de los valores constantes, lo que es más rápido que generar una columna `String`."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración que permite optimizar los resultados de las ramas constantes de `if`\/`multiIf`\/`transform` a `LowCardinality`. Deshabilitada de forma predeterminada."}]}]} />
 
 Si está habilitado, las funciones `if`, `multiIf` y `transform` cuyas ramas de resultado (y valores predeterminados) sean cadenas constantes devolverán `LowCardinality(String)` en lugar de `String`.
-Está deshabilitado de forma predeterminada porque construir un diccionario `LowCardinality` por bloque puede resultar más lento que devolver un `String` simple cuando el diccionario no se reutiliza en etapas posteriores.
+El resultado se construye como índices en un diccionario de los valores constantes, lo que es más rápido que generar una columna `String` y acelera las operaciones posteriores, como `GROUP BY`.
 La optimización no se aplica cuando toda la expresión es constante (es decir, cuando también lo son la condición o la entrada): una constante no se beneficia en nada de `LowCardinality`, y así las funciones que esperan argumentos `String` constantes (p. ej., `arrayReduce`, `joinGet`, `tupleElement`) siguen funcionando.
 
 Todas las ramas de resultado deben ser constantes, por lo que una cadena de `if` anidados como `if(cond1, 'a', if(cond2, 'b', 'c'))` conserva el tipo `String` simple: la rama else del `if` externo es otro `if`, no una constante. Para obtener `LowCardinality(String)`, escríbala como `multiIf(cond1, 'a', cond2, 'b', 'c')`.

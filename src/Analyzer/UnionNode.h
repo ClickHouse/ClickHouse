@@ -154,6 +154,17 @@ public:
         is_recursive_cte = is_recursive_cte_value;
     }
 
+    /// The same as `QueryNode::isRemovalOfUnusedColumnsDeferred`.
+    [[nodiscard]] bool isRemovalOfUnusedColumnsDeferred() const
+    {
+        return is_removal_of_unused_columns_deferred;
+    }
+
+    void setIsRemovalOfUnusedColumnsDeferred(bool value)
+    {
+        is_removal_of_unused_columns_deferred = value;
+    }
+
     /// Returns true if union node has recursive CTE table, false otherwise
     [[nodiscard]] bool hasRecursiveCTETable() const
     {
@@ -269,11 +280,6 @@ public:
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::UNION;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:
@@ -290,6 +296,7 @@ private:
     bool is_cte = false;
     bool is_materialized = false;
     bool is_recursive_cte = false;
+    bool is_removal_of_unused_columns_deferred = false;
     std::optional<RecursiveCTETable> recursive_cte_table;
     Names recursive_cte_key_columns;
     std::string cte_name;

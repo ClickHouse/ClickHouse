@@ -20,8 +20,9 @@ build_dir = "./ci/tmp/build"
 # the cluster's per-user memory limit (Code 241 MEMORY_LIMIT_EXCEEDED). Two
 # representative release builds keep the profile we actually look at (the
 # production binaries) while removing that contention at the source. Uncomment a
-# build below to profile it too; the full set of build names is BuildTypes in
-# ci/defs/defs.py.
+# build below to profile it too, and set -DENABLE_BUILD_PROFILING=1 for it in
+# BUILD_TYPE_TO_CMAKE (ci/jobs/build_clickhouse.py); the full set of build names
+# is BuildTypes in ci/defs/defs.py.
 _PROFILED_BUILDS = (
     "amd_release",
     "arm_release",
@@ -251,7 +252,11 @@ def _upload_profile_artifacts(build_type, start_time, artifacts):
 
 
 def check():
-    is_pr = Info().pr_number > 0
+    info = Info()
+    if info.is_merge_queue_event:
+        print("Build profile telemetry not collected in the merge queue")
+        return
+    is_pr = info.pr_number > 0
     build_type = Info().job_name.split("(")[1].rstrip(")")
     assert build_type
     if not _should_profile(build_type, is_pr=is_pr):

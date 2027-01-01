@@ -364,14 +364,26 @@ void setCollinearIntersection(
     /// The intersection points: the ends of a segment that are on the other segment, in the order of `a`.
     size_t index = 0;
     if (a1_wrt_b >= 1 && a1_wrt_b <= 3 && index < 2)
-        setPoint(result, index++, a1, SegmentRatio::zero(), ra_from);
+    {
+        setPoint(result, index, a1, SegmentRatio::zero(), ra_from);
+        ++index;
+    }
     /// An end of `b` is taken only if it is strictly inside `a`: otherwise it is an end of `a`, already taken.
     if (b1_wrt_a == 2 && index < 2)
-        setPoint(result, index++, b1, rb_from, SegmentRatio::zero());
+    {
+        setPoint(result, index, b1, rb_from, SegmentRatio::zero());
+        ++index;
+    }
     if (a2_wrt_b >= 1 && a2_wrt_b <= 3 && index < 2)
-        setPoint(result, index++, a2, SegmentRatio::one(), ra_to);
+    {
+        setPoint(result, index, a2, SegmentRatio::one(), ra_to);
+        ++index;
+    }
     if (b2_wrt_a == 2 && index < 2)
-        setPoint(result, index++, b2, rb_to, SegmentRatio::one());
+    {
+        setPoint(result, index, b2, rb_to, SegmentRatio::one());
+        ++index;
+    }
 
     /// If both points are ends of `b` and `b` is opposite to `a`, they are swapped to be in the order of `a`.
     if (index == 2 && result.fractions_a[1] < result.fractions_a[0])

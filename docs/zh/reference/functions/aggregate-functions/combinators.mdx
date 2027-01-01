@@ -117,6 +117,10 @@ WITH anySimpleState(number) AS c SELECT toTypeName(c), c FROM numbers(1);
 
 应用此组合器后，聚合函数会将中间聚合状态作为参数，合并这些状态以完成聚合，并返回结果值。
 
+如果将同一聚合函数的状态作为唯一参数传入，则可以省略该组合器：对于类型为 `AggregateFunction(uniq, UInt64)` 的状态，`uniq(state)` 等同于 `uniqMerge(state)`。与其他组合器搭配使用时同样适用：`uniqIf(state, cond)` 等同于 `uniqMergeIf(state, cond)`。此行为由 `implicit_merge_of_aggregate_function_states` 设置控制。
+
+如需在完全不指定聚合函数名称的情况下合并状态，请使用 [`merge`](/zh/reference/functions/aggregate-functions/merge) 聚合函数：它会从参数的类型中获取函数及其参数。
+
 ## -MergeState {#-mergestate}
 
 像 -Merge 组合器一样合并中间聚合状态。不过，它返回的不是结果值，而是中间聚合状态，类似于 -State 组合器。

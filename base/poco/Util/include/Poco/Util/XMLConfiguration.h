@@ -24,7 +24,7 @@
 #ifndef POCO_UTIL_NO_XMLCONFIGURATION
 
 
-#    include <istream>
+#    include <string>
 #    include "Poco/DOM/AutoPtr.h"
 #    include "Poco/DOM/DOMWriter.h"
 #    include "Poco/DOM/Document.h"
@@ -106,15 +106,6 @@ namespace Util
         /// the given InputSource. Uses the given delimiter char instead
         /// of the default '.'.
 
-        XMLConfiguration(std::istream & istr);
-        /// Creates an XMLConfiguration and loads the XML document from
-        /// the given stream.
-
-        XMLConfiguration(std::istream & istr, char delim);
-        /// Creates an XMLConfiguration and loads the XML document from
-        /// the given stream. Uses the given delimiter char instead
-        /// of the default '.'.
-
         XMLConfiguration(const std::string & path);
         /// Creates an XMLConfiguration and loads the XML document from
         /// the given path.
@@ -148,10 +139,6 @@ namespace Util
         /// should be a suitable prime like 251, 509, 1021, 4093) for the
         /// internal DOM Document's name pool.
 
-        void load(std::istream & istr);
-        /// Loads the XML document containing the configuration data
-        /// from the given stream.
-
         void load(const std::string & path);
         /// Loads the XML document containing the configuration data
         /// from the given file.
@@ -172,9 +159,9 @@ namespace Util
         /// Writes the XML document containing the configuration data
         /// to the file given by path.
 
-        void save(std::ostream & str) const;
-        /// Writes the XML document containing the configuration data
-        /// to the given stream.
+        void saveToString(std::string & str) const;
+        /// Appends the XML document containing the configuration data
+        /// to the given string.
 
         void save(Poco::XML::DOMWriter & writer, const std::string & path) const;
         /// Writes the XML document containing the configuration data
@@ -182,9 +169,9 @@ namespace Util
         ///
         /// This can be used to use a DOMWriter with custom options.
 
-        void save(Poco::XML::DOMWriter & writer, std::ostream & str) const;
-        /// Writes the XML document containing the configuration data
-        /// to the given stream.
+        void saveToString(Poco::XML::DOMWriter & writer, std::string & str) const;
+        /// Appends the XML document containing the configuration data
+        /// to the given string, using the given DOMWriter.
         ///
         /// This can be used to use a DOMWriter with custom options.
 

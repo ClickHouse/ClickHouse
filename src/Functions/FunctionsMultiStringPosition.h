@@ -58,7 +58,7 @@ public:
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Illegal type {} of argument of function {}", arguments[1]->getName(), getName());
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t /*input_rows_count*/) const override

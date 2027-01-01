@@ -1,7 +1,7 @@
 -- The writers of the spilled runs and the processors of intermediate merges leave the pipeline when they
--- finish. The pipeline keeps their profiles, which the query logs with those of its other processors: the
--- rows written to temporary files are all read back, and a query that fails after writing its runs logs
--- them with its exception.
+-- finish. Their profiles are logged when they leave, and those of the other processors when the query ends:
+-- the rows written to temporary files are all read back, and a query that fails after writing its runs has
+-- logged the writers, and logs the other processors with its exception.
 SET max_threads = 1, max_block_size = 1024, max_untracked_memory = 0, log_processors_profiles = 1, log_queries = 1;
 SET max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0;
 SET max_bytes_before_external_distinct = 1, max_bytes_ratio_before_external_distinct = 0;
@@ -42,8 +42,9 @@ FROM
 )
 ORDER BY log_comment;
 
--- The failed query logs the writers of its runs too, and none of its profiles lacks the exception.
-SELECT q.log_comment, countIf(p.name = 'BufferingToFileSink') > 0, countIf(p.exception_code = 0)
+-- The failed query logs the writers of its runs too. They left before the query failed, so they lack the exception
+-- that the profiles logged at the end of the query have.
+SELECT q.log_comment, countIf(p.name = 'BufferingToFileSink') > 0, countIf(p.exception_code != 0) > 0
 FROM system.processors_profile_log AS p
 INNER JOIN system.query_log AS q ON p.query_id = q.query_id
 WHERE q.event_date >= yesterday() AND q.current_database = currentDatabase() AND q.type = 'ExceptionWhileProcessing'

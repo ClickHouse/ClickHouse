@@ -28,8 +28,8 @@ ColumnPtr ArrayFilterImpl::execute(const ColumnArray & array, ColumnPtr mapped)
         return ColumnArray::create(array.getDataPtr()->cloneEmpty(), ColumnArray::ColumnOffsets::create(array.size(), 0));
     }
 
-    const IColumn::Filter & filter = column_filter->getData();
-    const IColumn::Offsets & in_offsets = array.getOffsets();
+    IColumn::FilterView filter = column_filter->getData();
+    IColumn::OffsetsView in_offsets = array.getOffsets();
 
     if (filter.size() != array.getData().size())
         throw Exception(

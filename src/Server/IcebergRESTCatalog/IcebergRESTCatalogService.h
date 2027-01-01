@@ -37,7 +37,6 @@ struct IcebergRESTResponse
 };
 
 /// The logic of the Iceberg REST catalog v1 API (RFC: issue #114697).
-/// TODO: Call it directly from `catalog_type = 'clickhouse'`, without HTTP.
 class IcebergRESTCatalogService : private WithContext
 {
 public:
@@ -45,6 +44,10 @@ public:
 
     /// Runs one request of an external client. The catalog checks the user of `user_context`.
     [[nodiscard]] IcebergRESTResponse handleExternalRequest(const IcebergRESTRequest & request, const Context & user_context) const;
+
+    /// Runs one request of a caller inside the server, such as a database with `catalog_type = 'clickhouse'`.
+    /// The catalog checks no user. ClickHouse has already checked the query that caused the request.
+    [[nodiscard]] IcebergRESTResponse handleInternalRequest(const IcebergRESTRequest & request) const;
 
     static IcebergRESTResponse makeIcebergError(Poco::Net::HTTPResponse::HTTPStatus status, const String & type, const String & message);
 
@@ -59,7 +62,8 @@ private:
         const IcebergRESTRouteMatch & match;
         const Poco::URI & uri;
         const String & body;
-        const Context & user_context;
+        /// Null for an internal request.
+        const Context * user_context;
         bool vend_credentials;
 
         /// Names from the URL path: `/v1/{prefix}/namespaces/{namespace}/tables/{table}`.
@@ -67,7 +71,11 @@ private:
         [[nodiscard]] const String & tableFromURL() const;
     };
 
-    [[nodiscard]] IcebergRESTResponse handleExternalRequestImpl(const IcebergRESTRequest & request, const Context & user_context) const;
+    /// `user_context` is null for an internal request.
+    [[nodiscard]] IcebergRESTResponse handleRequest(const IcebergRESTRequest & request, const Context * user_context) const;
+    /// Sets `operation` when the request matches a route.
+    [[nodiscard]] IcebergRESTResponse handleRequestImpl(
+        const IcebergRESTRequest & request, const Context * user_context, std::optional<IcebergRESTOperation> & operation) const;
 
     /// Config.
     [[nodiscard]] IcebergRESTResponse handleGetConfig(const Poco::URI & uri) const;
@@ -88,16 +96,19 @@ private:
     [[nodiscard]] IcebergRESTResponse handleDropTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleUpdateTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleCommitTransaction(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleRegisterTable(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleUnregisterTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleRenameTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleReportMetrics(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleLoadCredentials(const RoutedRequest & request) const;
 
-    /// Warehouse management API (issue #127488).
-    [[nodiscard]] IcebergRESTResponse handleCreateWarehouse(const String & body, const Context & user_context) const;
-    [[nodiscard]] IcebergRESTResponse handleListWarehouses() const;
-    [[nodiscard]] IcebergRESTResponse handleGetWarehouse(const IcebergRESTRouteMatch & match) const;
+    /// Warehouse management API (issue #127488). Each handler checks its `ICEBERG WAREHOUSE` grant.
+    [[nodiscard]] IcebergRESTResponse handleCreateWarehouse(const String & body, const Context * user_context) const;
+    [[nodiscard]] IcebergRESTResponse handleListWarehouses(const Context * user_context) const;
+    [[nodiscard]] IcebergRESTResponse handleGetWarehouse(const IcebergRESTRouteMatch & match, const Context * user_context) const;
     [[nodiscard]] IcebergRESTResponse handleReplaceWarehouseCredential(
-        const IcebergRESTRouteMatch & match, const String & body, const Context & user_context) const;
-    [[nodiscard]] IcebergRESTResponse handleDeleteWarehouse(const IcebergRESTRouteMatch & match, const Context & user_context) const;
+        const IcebergRESTRouteMatch & match, const String & body, const Context * user_context) const;
+    [[nodiscard]] IcebergRESTResponse handleDeleteWarehouse(const IcebergRESTRouteMatch & match, const Context * user_context) const;
 
     /// Finishes a stage-create: a commit with `assert-create` to a table that does not exist yet.
     [[nodiscard]] IcebergRESTResponse handleStagedCreateCommit(
@@ -105,6 +116,14 @@ private:
 
     /// Reads the specified `metadata.json` file from object storage.
     [[nodiscard]] Poco::JSON::Object::Ptr readTableMetadata(const IcebergRESTCatalogWarehouse & warehouse, const IcebergTablePointer & pointer) const;
+
+    /// Gets temporary keys for one table from STS.
+    [[nodiscard]] IcebergRESTCatalog::VendedCredentials vendCredentials(
+        const RoutedRequest & request,
+        const IcebergNamespaceName & ns,
+        const String & table,
+        const String & location,
+        IcebergRESTCatalog::VendedAccessLevel access) const;
 
     /// Vends when the client asked for credentials with the `X-Iceberg-Access-Delegation` header.
     [[nodiscard]] std::optional<IcebergRESTCatalog::VendedCredentials> vendCredentialsIfRequested(
@@ -156,5 +175,7 @@ private:
 };
 
 using IcebergRESTCatalogServicePtr = std::shared_ptr<const IcebergRESTCatalogService>;
+
+IcebergRESTCatalogServicePtr createIcebergRESTCatalogService(ContextPtr global_context);
 
 }

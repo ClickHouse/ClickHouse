@@ -51,7 +51,11 @@ keywords: ['ClickStack', '데모 데이']
 
 이 페이지는 여전히 `NEXT_PUBLIC_ENABLE_ALERT_DETAILS` 플래그를 통해서만 활성화됩니다.
 
-**관련 풀 리퀘스트:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 알림 평가 읽기 모델 및 `GET /alerts/:id/evaluations`, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory에 알림 평가 오류 및 분석 정보 영구 저장, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 평가 이력이 포함된 알림 상세 페이지, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 알림 차트 표식을 평가된 버킷 시작 시점에 정렬, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 알림 상세 페이지에서 알림 편집 및 삭제 지원
+<Note>
+  평가 이력은 알림 상세 페이지에서 확인할 수 있습니다. `GET /alerts/:id/evaluations` 엔드포인트는 UI 내부용이며, 공개 ClickStack API(`/api/v2`)에 포함되지 않고 ClickHouse Cloud API를 통해서도 제공되지 않습니다. 이 엔드포인트를 통해 API Key로 평가 이력을 조회할 수 없습니다.
+</Note>
+
+**관련 풀 리퀘스트:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 알림 평가 읽기 모델 및 내부 UI 엔드포인트, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory에 알림 평가 오류 및 분석 정보 영구 저장, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 평가 이력이 포함된 알림 상세 페이지, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 알림 차트 표식을 평가된 버킷 시작 시점에 정렬, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 알림 상세 페이지에서 알림 편집 및 삭제 지원
 
 ## 알림 조사 및 MCP 도구 어노테이션 {#investigating-alerts-and-mcp-tool-annotations}
 

@@ -6,6 +6,13 @@ SCOPE
 - The checkout is a shallow clone of the merge of the PR into its base (`refs/remotes/pull/<N>/merge`): it has no `master`, no other branch, and none of the PR's own commits, so `git log` and `git diff` cannot reach them. Get history from GitHub with `gh api`, as in the commands below.
 - Pick a binary for the machine's architecture (`uname -m`). The CI `Code Review` job runs on aarch64, so only `arm_*` binaries and the Fast test binary run there.
 
+REPOSITORY
+- Reports and binaries depend on the PR repository. In the commands below, `<reports>` and `<builds>` stand for:
+  - `ClickHouse/ClickHouse`: `https://s3.amazonaws.com/clickhouse-test-reports` and `https://clickhouse-builds.s3.amazonaws.com`, without credentials.
+  - `ClickHouse/clickhouse-private`: `https://d1k2gkhrlfqv31.cloudfront.net/clickhouse-test-reports-private` and `https://d1k2gkhrlfqv31.cloudfront.net/clickhouse-builds-private`, with HTTP Basic auth.
+- In the private repository, every `fetch_ci_report.js` and `curl` command below needs the credentials, as `.claude/CLAUDE.md` there describes. Never print them or write them into a file, a finding, or a comment.
+- Private CI has no `Fast test`, and its `Code Review` job starts only after the `Build (...)` jobs, so the full builds of the head commit exist. Skip PR HEAD: THE FAST TEST BINARY and use FULL BUILDS at the head commit.
+
 DISK SPACE
 - The runner had 49 GB free when the job started (2026-11-26). The Fast test binary is about 100 MB; full builds are 1.4 to 2.1 GB, and a self-extracting binary needs more space when it unpacks next to itself.
 - Use the Fast test binary unless the finding needs a library, a sanitizer, or an assertion it lacks.
@@ -17,7 +24,7 @@ PR HEAD: THE FAST TEST BINARY
 - When the PR changes code that the Fast test depends on (`src`, `contrib`, `cmake`, `base`, `programs`, the stateless tests), the `Code Review` job starts only after `Fast test` has finished, so its binary exists. Get its URL with:
   ```bash
   node .claude/tools/fetch_ci_report.js \
-    "https://s3.amazonaws.com/clickhouse-test-reports/praktika.html?PR=<N>&sha=<head sha>&name_0=PR&name_1=Fast%20test" \
+    "<reports>/praktika.html?PR=<N>&sha=<head sha>&name_0=PR&name_1=Fast%20test" \
     --binary
   ```
 - It prints `.../fast_test/clickhouse-stripped` when the tests passed, `.../fast_test/clickhouse` when they failed, and nothing when the build failed.
@@ -41,7 +48,7 @@ PR HEAD: THE FAST TEST BINARY
 FULL BUILDS: EARLIER COMMITS OF THE PR
 
 **Which builds**
-- The `Build (...)` jobs run in parallel with the `Code Review` job, so builds of the head commit are usually not ready. Earlier commits of the PR, or a build reused from cache, often have them.
+- In the public repository the `Build (...)` jobs run in parallel with the `Code Review` job, so builds of the head commit are usually not ready. Earlier commits of the PR, or a build reused from cache, often have them. In the private repository the head commit has them (see REPOSITORY).
 - These binaries have all libraries, and the sanitizer and debug builds have the checks that the Fast test binary lacks:
   - `Build (arm_release)`, `Build (arm_binary)`: release build with all libraries.
   - `Build (arm_debug)`: debug assertions (`chassert`, `LOGICAL_ERROR` checks).
@@ -53,7 +60,7 @@ FULL BUILDS: EARLIER COMMITS OF THE PR
 2. For each commit, ask for the binary of the job:
    ```bash
    node .claude/tools/fetch_ci_report.js \
-     "https://s3.amazonaws.com/clickhouse-test-reports/praktika.html?PR=<N>&sha=<sha>&name_0=PR&name_1=Build%20(arm_debug)" \
+     "<reports>/praktika.html?PR=<N>&sha=<sha>&name_0=PR&name_1=Build%20(arm_debug)" \
      --binary
    ```
    The binary is `.../build_<job>/clickhouse`; ignore the packages (`.deb`, `.rpm`, `.tgz`) and `clickhouse-examples`. A job `reused from cache` prints the binary of the run it reuses, as for the Fast test.
@@ -61,11 +68,11 @@ FULL BUILDS: EARLIER COMMITS OF THE PR
 - The Evidence line names the job and the commit, for example `✅ Reproduced with Build (arm_asan_ubsan) of 1a2b3c4d (differs from the head only in tests)`.
 
 MASTER
-- To show behavior before the PR, or when the PR has no binary (documentation and CI only), use a master build. Only merge commits of master have them, and not all of them:
+- To show behavior before the PR, or when the PR has no binary (documentation and CI only), use a master build of the PR repository. Only merge commits of master have them, and not all of them:
   ```bash
-  for sha in $(gh api 'repos/ClickHouse/ClickHouse/commits?sha=master&per_page=30' --jq '.[].sha')
+  for sha in $(gh api 'repos/<repo>/commits?sha=master&per_page=30' --jq '.[].sha')
   do
-    url="https://clickhouse-builds.s3.amazonaws.com/REFs/master/$sha/masterci/build_arm_release/clickhouse"
+    url="<builds>/REFs/master/$sha/masterci/build_arm_release/clickhouse"
     curl -sfI "$url" > /dev/null && { echo "$url"; break; }
   done
   ```

@@ -1,0 +1,114 @@
+---
+title: 'Como consultar valores de um array pelas chaves de outro array'
+sidebarTitle: 'Consultar valores de array por chaves'
+slug: /resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap
+description: 'Como converter um array de chaves, ou arrays aninhados de chaves, nos valores correspondentes de um segundo array com mapFromArrays e arrayMap, e o que acontece com chaves ausentes.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions']
+keywords: ['mapFromArrays', 'arrayMap', 'Map', 'consulta em array', 'arrays aninhados', 'mapContains', 'transform']
+---
+
+Quando você tiver um array de chaves e um array com os valores correspondentes, crie um `Map` a partir deles com [`mapFromArrays`](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapFromArrays) e, em seguida, use [`arrayMap`](/pt-BR/reference/functions/regular-functions/array-functions#arrayMap) para substituir cada chave de outro array pelo valor correspondente. No caso de arrays aninhados de chaves, aninhe chamadas de `arrayMap`.
+
+## Exemplo {#example}
+
+O array `k` contém as chaves, `v` contém os valores nas mesmas posições e `r` contém arrays aninhados de chaves a serem traduzidas:
+
+```sql
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS k,
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] AS v,
+    [[1, 3, 5, 7, 9], [2, 4, 6, 8], [1, 10], [2, 9]] AS r,
+    mapFromArrays(k, v) AS m
+SELECT arrayMap(i -> arrayMap(ii -> m[ii], i), r) AS output;
+```
+
+```text
+   ┌─output────────────────────────────────────────────────────────┐
+1. │ [['a','c','e','g','i'],['b','d','f','h'],['a','j'],['b','i']] │
+   └───────────────────────────────────────────────────────────────┘
+```
+
+Como funciona:
+
+1. `mapFromArrays(k, v)` emparelha os elementos dos dois arrays por posição e retorna um `Map`. Os dois arrays devem ter o mesmo tamanho.
+2. O `arrayMap` externo processa cada array interno `i` de `r`.
+3. O `arrayMap` interno processa cada chave `ii` do array interno e a substitui por `m[ii]`, o valor armazenado no map para essa chave.
+
+Para um array plano de chaves, basta um único `arrayMap`: `arrayMap(x -> m[x], keys_to_translate)`.
+
+## Uso com colunas de tabela {#use-it-with-table-columns}
+
+Os arrays podem ser colunas, de modo que cada linha tenha seu próprio mapeamento:
+
+```sql
+CREATE TABLE lookups
+(
+    id UInt32,
+    keys Array(UInt32),
+    labels Array(String),
+    requests Array(Array(UInt32))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO lookups VALUES
+    (1, [1, 2, 3], ['a', 'b', 'c'], [[1, 3], [2]]),
+    (2, [10, 20], ['x', 'y'], [[20, 10, 20], [], [10]]);
+
+WITH mapFromArrays(keys, labels) AS m
+SELECT
+    id,
+    arrayMap(request -> arrayMap(key -> m[key], request), requests) AS output
+FROM lookups
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─output───────────────────┐
+1. │  1 │ [['a','c'],['b']]        │
+2. │  2 │ [['y','x','y'],[],['x']] │
+   └────┴──────────────────────────┘
+```
+
+## Chaves ausentes no map {#keys-that-are-missing-from-the-map}
+
+Se uma chave não existir no map, `m[key]` retorna o valor default do tipo do valor: uma string vazia para `String` e `0` para números. Use [`mapContains`](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsKey) para retornar `NULL` nesses casos ou para ignorar essas chaves:
+
+```sql
+WITH mapFromArrays([1, 2, 3], ['a', 'b', 'c']) AS m
+SELECT
+    arrayMap(x -> m[x], [1, 42, 3]) AS with_default,
+    arrayMap(x -> if(mapContains(m, x), m[x], NULL), [1, 42, 3]) AS with_null,
+    arrayMap(x -> m[x], arrayFilter(x -> mapContains(m, x), [1, 42, 3])) AS skipped;
+```
+
+```text
+   ┌─with_default─┬─with_null──────┬─skipped───┐
+1. │ ['a','','c'] │ ['a',NULL,'c'] │ ['a','c'] │
+   └──────────────┴────────────────┴───────────┘
+```
+
+## Mapeamentos constantes {#constant-mappings}
+
+Se as chaves e os valores forem arrays constantes, a função [`transform`](/pt-BR/reference/functions/regular-functions/other-functions#transform) faz a mesma consulta sem um mapa e permite definir o valor para chaves ausentes:
+
+```sql
+SELECT arrayMap(x -> transform(x, [1, 2, 3], ['a', 'b', 'c'], '?'), [3, 1, 42]) AS output;
+```
+
+```text
+   ┌─output────────┐
+1. │ ['c','a','?'] │
+   └───────────────┘
+```
+
+`transform` exige que o segundo e o terceiro argumentos sejam constantes; por isso, não funciona quando o mapeamento vem de colunas de uma tabela.
+
+## Pontos a considerar {#things-to-keep-in-mind}
+
+* `m[key]` varre o map, portanto o tempo de cada consulta cresce linearmente com o tamanho do map. Isso não é problema para mapeamentos pequenos armazenados em cada linha. Para um mapeamento grande compartilhado por todas as linhas, use um [dicionário](/pt-BR/reference/statements/create/dictionary) e [`dictGet`](/pt-BR/reference/functions/regular-functions/ext-dict-functions#dictGet).
+* Um `Map` pode conter a mesma chave mais de uma vez. Se o array de chaves tiver duplicatas, defina qual valor você quer manter antes de construir o map.
+
+Consulte o [tipo de dado `Map(K, V)`](/pt-BR/reference/data-types/map) para mais detalhes.

@@ -39,6 +39,8 @@ public:
     void validateNamespaceLocation(const String & location) const;
     /// Same rule. A client can also send back the directory that catalog assigned to the table with `uuid`.
     void validateTableLocation(const String & location, const String & uuid) const;
+    /// Location must be inside `base_location`.
+    void validateLocation(const String & location) const;
     [[nodiscard]] String objectKey(const String & location) const;
 
     /// Catalog state. See `KeeperIcebergRESTCatalogStore` for the contracts.
@@ -66,6 +68,9 @@ public:
     [[nodiscard]] bool tableExists(const IcebergNamespaceName & ns, const String & table) const;
     [[nodiscard]] std::optional<Strings> listTables(const IcebergNamespaceName & ns) const;
     [[nodiscard]] bool dropTable(const IcebergNamespaceName & ns, const String & table) const;
+    using RemoveTableResult = KeeperIcebergRESTCatalogStore::RemoveTableResult;
+    [[nodiscard]] RemoveTableResult
+    unregisterTable(const IcebergNamespaceName & ns, const String & table, const IcebergTablePointer & expected) const;
     using RenameTableResult = KeeperIcebergRESTCatalogStore::RenameTableResult;
     [[nodiscard]] RenameTableResult renameTable(
         const IcebergNamespaceName & source_ns, const String & source, const IcebergNamespaceName & dest_ns, const String & dest) const;
@@ -81,8 +86,6 @@ public:
     void checkStorageAccess() const;
 
 private:
-    /// Location must be inside `base_location`.
-    void validateLocation(const String & location) const;
     void validateLocation(const S3Location & location) const;
 
     const KeeperIcebergRESTCatalogStorePtr store;

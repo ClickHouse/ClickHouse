@@ -1,0 +1,124 @@
+---
+title: 'Как переименовать столбец, входящий в ключ сортировки или первичный ключ'
+sidebarTitle: 'Переименование ключевого столбца с помощью столбца ALIAS'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column
+description: 'Столбец, используемый в ORDER BY, PRIMARY KEY или PARTITION BY, нельзя переименовать. Добавьте столбец ALIAS, чтобы обращаться к нему в запросах под новым именем без перезаписи данных, сохранив при этом использование первичного индекса.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Data Modelling', 'Errors and Exceptions']
+keywords: ['RENAME COLUMN', 'ALIAS', 'ORDER BY', 'PRIMARY KEY', 'ALTER_OF_COLUMN_IS_FORBIDDEN', 'ключ сортировки']
+---
+
+Столбец, который используется в выражении `ORDER BY`, `PRIMARY KEY` или `PARTITION BY` таблицы `MergeTree`, нельзя переименовать. Если вам нужно лишь обращаться к нему в запросах под другим именем, добавьте ссылающийся на него столбец [`ALIAS`](/ru/reference/statements/create/table#alias). Это изменение затрагивает только метаданные: данные не перезаписываются, таблица не создаётся заново, а фильтры по псевдониму используют первичный индекс так же, как фильтры по исходному столбцу.
+
+## Ограничение {#the-restriction}
+
+```sql
+CREATE TABLE app_logs
+(
+    svc String,
+    ts DateTime('UTC'),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (svc, ts);
+
+INSERT INTO app_logs
+SELECT
+    ['auth', 'billing', 'checkout', 'search'][number % 4 + 1],
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number,
+    concat('message ', toString(number))
+FROM numbers(100000);
+
+ALTER TABLE app_logs RENAME COLUMN svc TO service_name;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER RENAME key svc column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+Это ограничение описано в справочнике по [`RENAME COLUMN`](/ru/reference/statements/alter/column#rename-column).
+
+## Добавление столбца ALIAS {#add-an-alias-column}
+
+```sql
+ALTER TABLE app_logs ADD COLUMN service_name String ALIAS svc;
+```
+
+Новое имя можно использовать в любом месте запроса:
+
+```sql
+SELECT service_name, count() AS rows, max(ts) AS last_ts
+FROM app_logs
+WHERE service_name = 'search'
+GROUP BY service_name;
+```
+
+```text
+   ┌─service_name─┬──rows─┬─────────────last_ts─┐
+1. │ search       │ 25000 │ 2026-01-02 03:46:39 │
+   └──────────────┴───────┴─────────────────────┘
+```
+
+## Фильтры по псевдониму используют первичный индекс {#filters-on-the-alias-use-the-primary-index}
+
+ClickHouse заменяет столбец-псевдоним его выражением ещё до построения плана запроса. `EXPLAIN indexes = 1` показывает, что условие по `service_name` применяется к ключевому столбцу `svc`:
+
+```sql
+EXPLAIN indexes = 1
+SELECT ts, message
+FROM app_logs
+WHERE service_name = 'search';
+```
+
+```text
+Output: ts, message
+
+ReadFromMergeTree (default.app_logs)
+   Read type: Default
+   Parts: 1 | Granules: 3
+   Output: ts, message
+   Prewhere filter
+   Prewhere filter column:  svc = 'search'
+   Indexes:
+     PrimaryKey
+       Keys:
+         svc
+       Condition: (svc in ['search', 'search'])
+       Parts: 1/1
+       Granules: 3/12
+       Search Algorithm: binary search
+     Ranges: 1
+```
+
+План совпадает с планом того же запроса с `WHERE svc = 'search'`: читаются 3 из 12 гранул. То же относится к отсечению партиций, когда псевдоним ссылается на столбец ключа партиционирования, а также к `ORDER BY service_name, ts`: данные в этом случае читаются в порядке ключа сортировки.
+
+## Что псевдоним не меняет {#what-the-alias-does-not-change}
+
+Сохранённый столбец не меняет своего имени. `svc` по-прежнему остаётся ключевым столбцом в определении таблицы, а новое имя — это выражение над ним:
+
+```sql
+SELECT name, type, default_kind, default_expression, is_in_sorting_key
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'app_logs';
+```
+
+```text
+   ┌─name─────────┬─type────────────┬─default_kind─┬─default_expression─┬─is_in_sorting_key─┐
+1. │ svc          │ String          │              │                    │                 1 │
+2. │ ts           │ DateTime('UTC') │              │                    │                 1 │
+3. │ message      │ String          │              │                    │                 0 │
+4. │ service_name │ String          │ ALIAS        │ svc                │                 0 │
+   └──────────────┴─────────────────┴──────────────┴────────────────────┴───────────────────┘
+```
+
+Из этого следует несколько вещей:
+
+* В запросах работают оба имени, поэтому существующие запросы, использующие `svc`, не затрагиваются.
+* `SELECT *` не возвращает столбцы-псевдонимы. Укажите столбец в запросе явно или включите настройку [`asterisk_include_alias_columns`](/ru/reference/settings/session-settings/asterisk-include#asterisk_include_alias_columns), при которой `SELECT *` возвращает и `svc`, и `service_name`.
+* Вставка в столбец-псевдоним невозможна. Запрос `INSERT INTO app_logs (service_name, ts, message) ...` завершается ошибкой `No such column service_name in table default.app_logs` (`NO_SUCH_COLUMN_IN_TABLE`). Клиенты, выполняющие запись, по-прежнему используют `svc`.
+* Псевдоним можно в любой момент удалить командой `ALTER TABLE app_logs DROP COLUMN service_name`, которая также не затрагивает данные.
+
+## Если сохранённый столбец должен получить новое имя {#if-the-stored-column-must-have-the-new-name}
+
+Чтобы переименовать сохранённый ключевой столбец, потребуется новая таблица. Создайте её с нужными именами столбцов, скопируйте данные с помощью `INSERT INTO ... SELECT` и поменяйте таблицы местами с помощью [`EXCHANGE TABLES`](/ru/reference/statements/exchange). Остановите операции записи в таблицу до начала копирования и возобновите их только после обмена: строки, вставленные в старую таблицу в этот промежуток, в новую не попадут.
