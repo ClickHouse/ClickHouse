@@ -125,6 +125,27 @@ def test_partition_pruning_types(started_cluster_paimon_with_spark, storage_type
         instance, table_expr, "part = 'with%percent'", expected_pruned_files=1
     )
 
+    # CHAR partitions with values longer in bytes than the declared length in characters.
+    table_name = "test_pruning_char_" + storage_type + "_" + get_uuid_str()
+    create_spark_paimon_table(
+        spark, table_name, "id BIGINT, part CHAR(2)", partitioned_by="part"
+    )
+    spark.sql(
+        f"INSERT INTO {spark_table(table_name)} VALUES (1, 'ab'), (2, '中文'), (3, 'éé')"
+    )
+    upload_paimon_table(started_cluster, storage_type, table_name)
+    table_expr = get_creation_expression(
+        storage_type, table_name, started_cluster, table_function=True
+    )
+    assert (
+        instance.query(
+            f"SELECT id, part FROM {table_expr} WHERE part = '中文'",
+            settings={"use_paimon_partition_pruning": 1},
+        )
+        == "2\t中文\n"
+    )
+    _check_pruning(instance, table_expr, "part = '中文'", expected_pruned_files=1)
+
     # DECIMAL partitions exercise the BinaryRow decimal decoding of encoded
     # partition values (a documented supported partition key type).
     table_name = "test_pruning_decimal_" + storage_type + "_" + get_uuid_str()
