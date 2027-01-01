@@ -11,17 +11,22 @@ Each element of a map setting must be a pair of strings
 Query parameter
 Each element of a map setting must be a pair of strings
 Settings that CREATE does not apply
-Syntax error (definition from a JSON AST)
-Syntax error (definition from a JSON AST)
-Syntax error (definition from a JSON AST)
-Syntax error (definition from a JSON AST)
-Syntax error (definition from a JSON AST)
-Syntax error (definition from a JSON AST)
-Syntax error (definition from a JSON AST)
+Syntax error (definition to store)
+Syntax error (definition to store)
+Syntax error (definition to store)
+Syntax error (definition to store)
+Syntax error (definition to store)
+Syntax error (definition to store)
+Syntax error (definition to store)
+Query parameters in SQL
+Syntax error (definition to store)
+Syntax error (definition to store)
+Syntax error (definition to store)
 0
 0
 0
-7	0
+10	0
 Valid definitions
 1	1
+1
 1
