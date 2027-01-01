@@ -119,6 +119,14 @@ void QueryNode::resolveProjectionColumns(NamesAndTypes projection_columns_value)
                 projection_column_names_before_override.push_back(std::move(projection_columns_value[i].name));
             projection_columns_value[i].name = this->projection_aliases_to_override[i];
         }
+
+        /// The names are kept only if they differ, so that a subquery whose columns are renamed to the same names,
+        /// e.g. `(SELECT 1 AS x) AS t(x)`, is the same expression as the subquery without the column aliases.
+        bool has_renamed_columns = false;
+        for (size_t i = 0; i < projection_columns_value.size(); ++i)
+            has_renamed_columns |= projection_column_names_before_override[i] != projection_columns_value[i].name;
+        if (!has_renamed_columns)
+            projection_column_names_before_override.clear();
     }
     else
     {
