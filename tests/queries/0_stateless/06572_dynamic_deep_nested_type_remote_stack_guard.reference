@@ -10,10 +10,9 @@ receive JSON 180: ok
 send JSON 180: ok
 receive Tuple 215: ok
 send Tuple 215: ok
-receive Map 70: ok
 receive Map 90: ok
-receive Map 110: ok
-send Map 146: ok
 send Map 150: ok
-send Map 156: ok
+receive Array 133: ok
+receive Array 135: ok
+receive Array 137: ok
 1

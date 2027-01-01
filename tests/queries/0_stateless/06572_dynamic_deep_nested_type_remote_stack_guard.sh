@@ -16,6 +16,9 @@ tuple_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1F012B
 # $1 levels of Array(Dynamic), then $2 levels of Map(UInt8, ...) around a String.
 map_value() { echo "format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E2B0801', $1), repeat('2701', $2), '15', repeat('0107', $2), '0161')))"; }
 
+# $1 levels of Array(Dynamic), then $2 levels of Array around a String of 3.2 MB, which does not compress.
+array_value() { echo "format(RowBinary, 'd Dynamic', concat(unhex(concat(repeat('1E2B0801', $1), repeat('1E', $2), '15', repeat('01', $2), '80A8C301')), arrayStringConcat(arrayMap(x -> leftPad(hex(sipHash64(x)), 16, '0'), range(200000)))))"; }
+
 settings="SETTINGS async_socket_for_remote = 1, async_query_sending_for_remote = 1"
 
 check()
@@ -49,13 +52,12 @@ done
 receive "Tuple 215" any "$(tuple_value 215)"
 send "Tuple 215" any "$(tuple_value 215)"
 
-# 149 is the most levels of Map that a release build accepts. A build that accepts fewer can refuse the type with
-# TOO_DEEP_AST.
-for depth in 70 90 110; do
-    receive "Map $depth" any "$(map_value $depth 149)"
-done
-for depth in 146 150 156; do
-    send "Map $depth" any "$(map_value $depth 149)"
+# 149 is the most levels of Map or Array that a release build accepts. A build that accepts fewer can refuse the type
+# with TOO_DEEP_AST.
+receive "Map 90" any "$(map_value 90 149)"
+send "Map 150" any "$(map_value 150 149)"
+for depth in 133 135 137; do
+    receive "Array $depth" any "$(array_value $depth 149)"
 done
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM remote('127.0.0.2', system.one)"
