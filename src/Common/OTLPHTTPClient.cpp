@@ -8,27 +8,27 @@
 #include <Poco/DateTime.h>
 #include <Poco/DateTimeParser.h>
 #include <Poco/Exception.h>
+#include <Poco/Net/Context.h>
 #include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/HTTPSClientSession.h>
+#include <Poco/Net/SecureStreamSocketImpl.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
-#include <zlib.h>
 
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#    include <Poco/Net/SecureStreamSocketImpl.h>
-#    include <openssl/bio.h>
-#    if !defined(_WIN32)
-#        include <sys/socket.h>
-#    endif
-#endif
+#include <openssl/bio.h>
+
+#include <zlib.h>
 
 #include <charconv>
 #include <cerrno>
 #include <limits>
+
+#if !defined(_WIN32)
+#    include <sys/socket.h>
+#endif
 
 namespace DB
 {
@@ -36,7 +36,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int ZLIB_DEFLATE_FAILED;
 }
 
@@ -64,7 +63,7 @@ std::optional<std::chrono::milliseconds> parseRetryAfter(const std::string & val
     return std::nullopt;
 }
 
-#if USE_SSL && !defined(_WIN32)
+#if !defined(_WIN32)
 /// The BIO of the fiber-aware sockets of ClickHouse: every read and write returns at once and reports retry.
 Poco::Net::SocketImpl * socketOf(BIO * bio)
 {
@@ -147,7 +146,7 @@ void setNonBlockingBIO(Poco::Net::HTTPClientSession & http)
 {
     static_cast<Poco::Net::SecureStreamSocketImpl *>(http.socket().impl())->setBioMethod(otlpBioMethod());
 }
-#elif USE_SSL
+#else
 /// Without the BIO, on Windows, a record of a TLS endpoint sent in a trickle can hold a request past the timeout.
 void setNonBlockingBIO(Poco::Net::HTTPClientSession &)
 {
@@ -198,13 +197,7 @@ OTLPHTTPClient::OTLPHTTPClient(Settings settings_)
         }
     }())
 {
-    if (uri->getScheme() == "https")
-    {
-#if !USE_SSL
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The OTLP endpoint uses https, but the support of TLS is disabled");
-#endif
-    }
-    else if (uri->getScheme() != "http")
+    if (uri->getScheme() != "http" && uri->getScheme() != "https")
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The OTLP endpoint must use the http or the https scheme");
 }
 
@@ -347,7 +340,6 @@ Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession()
     if (session)
         return *session;
 
-#if USE_SSL
     if (uri->getScheme() == "https")
     {
         /// `VERIFY_STRICT` checks the host name for a loopback address too.
@@ -357,7 +349,6 @@ Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession()
         setNonBlockingBIO(*session);
     }
     else
-#endif
         session = std::make_unique<Poco::Net::HTTPClientSession>(uri->getHost(), uri->getPort());
 
     session->setKeepAlive(true);
