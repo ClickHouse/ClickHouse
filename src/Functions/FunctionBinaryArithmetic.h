@@ -42,6 +42,7 @@
 #include <DataTypes/NumberTraits.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/Utils.h>
+#include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/DivisionUtils.h>
@@ -2888,6 +2889,10 @@ public:
                 && (isNativeInteger(position_type) || isIPv4(position_type)))
                 return true;
         }
+
+        /// The operation on a `Dynamic` or a `Variant` inside a tuple is chosen by the type of each value, so it can throw for some rows only.
+        if (std::ranges::any_of(arguments, [](const auto & argument) { return hasRuntimeTypedType(argument.type); }))
+            return true;
 
         /// A division of a `Decimal` can throw for a zero divisor, also if the `Decimal` is inside a tuple.
         const auto has_decimal = [](const auto & argument)
