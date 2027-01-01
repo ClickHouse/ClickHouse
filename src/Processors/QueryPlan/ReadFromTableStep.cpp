@@ -20,11 +20,13 @@ ReadFromTableStep::ReadFromTableStep(
     String table_name_,
     TableExpressionModifiers table_expression_modifiers_,
     FilterDAGInfoPtr row_level_filter_,
+    PrewhereInfoPtr prewhere_info_,
     bool use_parallel_replicas_)
     : ISourceStep(std::move(header))
     , table_name(std::move(table_name_))
     , table_expression_modifiers(std::move(table_expression_modifiers_))
     , row_level_filter(std::move(row_level_filter_))
+    , prewhere_info(std::move(prewhere_info_))
     , use_parallel_replicas(use_parallel_replicas_)
 {
 }
@@ -55,6 +57,14 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
                 "The peer cannot apply the row policy of table {}: upgrade all nodes", table_name);
         flags |= 16;
     }
+    if (prewhere_info)
+    {
+        /// An older peer ignores `PREWHERE` and returns the rows that it excludes.
+        if (ctx.step_version < 2)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "The peer cannot apply PREWHERE of table {} before FINAL: upgrade all nodes", table_name);
+        flags |= 32;
+    }
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers.hasSampleSizeRatio())
@@ -68,6 +78,9 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
 
     if (row_level_filter)
         row_level_filter->serialize(ctx);
+
+    if (prewhere_info)
+        prewhere_info->serialize(ctx);
 }
 
 QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
@@ -99,9 +112,18 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
     if (flags & 16)
         row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
 
+    PrewhereInfoPtr prewhere_info;
+    if (flags & 32)
+        prewhere_info = std::make_shared<PrewhereInfo>(PrewhereInfo::deserialize(ctx));
+
     TableExpressionModifiers table_expression_modifiers(has_final, sample_size_ratio, sample_offset_ratio);
     return std::make_unique<ReadFromTableStep>(
-        ctx.output_header, table_name, table_expression_modifiers, std::move(row_level_filter), use_parallel_replicas);
+        ctx.output_header,
+        table_name,
+        table_expression_modifiers,
+        std::move(row_level_filter),
+        std::move(prewhere_info),
+        use_parallel_replicas);
 }
 
 QueryPlanStepPtr ReadFromTableStep::clone() const
@@ -112,11 +134,13 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 carries the row policy filter (bit 16 of the flags byte).
+    /// Version 1 carries the row policy filter (bit 16 of the flags byte), version 2 carries `PREWHERE` (bit 32).
     registry.registerStep(
         "ReadFromTable",
         &ReadFromTableStep::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_PREWHERE}});
 }
 
 }
