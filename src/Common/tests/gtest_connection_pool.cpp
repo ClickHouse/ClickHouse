@@ -35,10 +35,8 @@
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Util/MapConfiguration.h>
 
-#if USE_SSL
 #include <Common/tests/gtest_ephemeral_certificate.h>
 #include <Poco/Net/HTTPSClientSession.h>
-#endif
 
 #include <atomic>
 #include <chrono>
@@ -1575,8 +1573,6 @@ TEST_F(ConnectionPoolTest, TransportsDoNotShareConnectionsButShareGroupMetrics)
     ASSERT_EQ(2, DB::CurrentThread::getProfileEvents()[metrics.reused]);
 }
 
-#if USE_SSL
-
 /// `HTTPSClientSession` tunnels through the proxy with ordinary Poco sockets, so a fiber-aware HTTPS connection over a
 /// tunneling proxy is rejected before it connects anywhere instead of blocking the thread of a fiber.
 TEST_F(ConnectionPoolTest, FiberAwareHTTPSThroughTunnelingProxyIsRejected)
@@ -1611,8 +1607,6 @@ TEST_F(ConnectionPoolTest, FiberAwareHTTPSThroughTunnelingProxyIsRejected)
     ASSERT_EQ(0, DB::CurrentThread::getProfileEvents()[metrics.created]);
     ASSERT_EQ(0, DB::CurrentThread::getProfileEvents()[metrics.errors]);
 }
-
-#endif
 
 #endif
 
@@ -2701,7 +2695,6 @@ TEST(HTTPClientSessionProxyTunnel, SkipsInterimResponses)
     }
 }
 
-#if USE_SSL
 TEST_F(ConnectionPoolTest, ProxyTunnelDialsTheCallerResolvedAddress)
 {
     /// The proxy is named 127.0.0.1 but `connect` is handed 127.0.0.99: the tunnel must use
@@ -2733,4 +2726,3 @@ TEST_F(ConnectionPoolTest, ProxyTunnelDialsTheCallerResolvedAddress)
         ASSERT_TRUE(e.displayText().contains("127.0.0.99")) << "The tunnel did not dial the given address: " << e.displayText();
     }
 }
-#endif

@@ -93,7 +93,7 @@ bool dependsOnItsBlock(const ActionsDAG & actions)
 {
     /// Functions with observable side effects (`sleepEachRow`, ...) count as well: the threshold filter
     /// changes the set of rows they are evaluated on.
-    return isSensitiveToEvaluationCount(actions);
+    return actions.hasBlockDependentFunctions() || isSensitiveToEvaluationCount(actions);
 }
 
 /// A deterministic hash of the planning-time parameters of a TopK. The query condition cache keys

@@ -523,6 +523,9 @@ struct BackupsWorker::BackupStarter
         backup_context->setQueryPrivilegesInfo(query_context->getQueryPrivilegesInfoPtr());
 
         backup_info = BackupInfo::fromAST(*backup_query->backup_name);
+        BackupFactory::instance().checkNewLocator(backup_info, backup_context);
+        if (backup_settings.base_backup_info)
+            BackupFactory::instance().checkNewLocator(*backup_settings.base_backup_info, backup_context);
         const bool resumable_backup_from_snapshot = backup_context->getSettingsRef()[Setting::resumable_backup_from_snapshot];
         if (resumable_backup_from_snapshot)
             throw Exception(
@@ -1260,6 +1263,9 @@ struct BackupsWorker::RestoreStarter
         restore_context->setQueryPrivilegesInfo(query_context->getQueryPrivilegesInfoPtr());
 
         backup_info = BackupInfo::fromAST(*restore_query->backup_name);
+        BackupFactory::instance().checkNewLocator(backup_info, restore_context);
+        if (restore_settings.base_backup_info)
+            BackupFactory::instance().checkNewLocator(*restore_settings.base_backup_info, restore_context);
         backup_name_for_logging = backup_info.toStringForLogging();
         is_internal_restore = restore_settings.internal;
 
