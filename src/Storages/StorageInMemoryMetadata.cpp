@@ -14,8 +14,10 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <IO/Operators.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
@@ -1262,6 +1264,16 @@ NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet &
                 if (names.contains(name.substr(0, pos)))
                     return true;
             return false;
+        }
+        /// The formal parameters of a lambda are local to it: `a` in `arrayMap(a -> a + 1, arr)`
+        /// does not reference a column named `a`.
+        if (const auto * function = ast.as<ASTFunction>();
+            function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+        {
+            NameSet body_names = names;
+            for (const auto & parameter : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+                body_names.erase(parameter);
+            return !body_names.empty() && self(*function->arguments->children[1], body_names, self);
         }
         for (const auto & child : ast.children)
             if (self(*child, names, self))
