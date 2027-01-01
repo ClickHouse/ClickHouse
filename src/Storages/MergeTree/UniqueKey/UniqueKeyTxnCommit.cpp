@@ -21,6 +21,7 @@
 #include <Storages/StorageMergeTree.h>
 
 #include <IO/PackedFilesWriter.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 
@@ -97,14 +98,6 @@ public:
 
         auto kills = kills_per_part;
 
-        /// Before the first deref of `own_part`: a write that stages anything must publish the part
-        /// that resolves it, and `own_kills` is a bitmap for that part itself.
-        if (!own_part && (own_kills || !kills.empty()))
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "UNIQUE KEY write staged {} bitmap(s) but publishes no part to resolve them against",
-                kills.size() + (own_kills ? 1 : 0));
-
         if (own_kills && !kills.emplace(own_part->info, own_kills).second)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "UNIQUE KEY write has both a delta and its own bitmap for part {}", own_part->name);
@@ -160,7 +153,7 @@ protected:
     {
         return std::ranges::equal(lhs, rhs, [](const auto & l, const auto & r)
         {
-            return l.first == r.first && l.second->toVector() == r.second->toVector();
+            return l.first == r.first && (l.second == r.second || l.second->toVector() == r.second->toVector());
         });
     }
 
@@ -181,16 +174,27 @@ protected:
 
         /// Syncs the directory on scope exit, after the files are written and synced.
         auto sync_guard = need_sync ? storage.getDirectorySyncGuard() : nullptr;
-        /// One pack holds all of the part's bitmaps.
-        if (pack->hasModifiedFiles())
-            own_part->checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = DeleteBitmapFileOps::writePack(storage, *pack, need_sync);
+        /// Uploaded together: nothing reads the part before `publish`.
+        std::vector<std::unique_ptr<WriteBufferFromFileBase>> files;
+        /// Does nothing to a finalized file
+        SCOPE_EXIT({
+            for (auto & file : files)
+                file->cancel();
+        });
 
+        /// One pack holds all of the part's bitmaps. Before `checksums.txt`, as it adds the pack's entry.
+        if (pack->hasModifiedFiles())
+            files.push_back(DeleteBitmapFileOps::writePack(storage, *pack, own_part->checksums));
+
+        files.push_back(storage.writeFile("checksums.txt", 4096, {}));
+        own_part->checksums.write(*files.back());
+        files.back()->preFinalize();
+
+        for (auto & file : files)
         {
-            auto out = storage.writeFile("checksums.txt", 4096, {});
-            own_part->checksums.write(*out);
+            file->finalize();
             if (need_sync)
-                out->sync();
-            out->finalize();
+                file->sync();
         }
         storage.commitTransaction();
 
@@ -733,6 +737,8 @@ public:
     String partitionId() const override { return request.partition_id; }
     std::string_view writeKind() const override { return "DELETE"; }
 
+    void prepare() override;
+
     size_t committedRows() const
     {
         size_t rows = 0;
@@ -759,23 +765,46 @@ private:
     /// A concurrent operation can drop the part directly, so double-check
     void checkPartExistence();
 
-    /// Create a marker part to carry this commit's csn, and stage the bitmaps for all the target parts.
-    void stageOwnerMarkerPart();
+    /// Create a marker part to carry this commit's csn, under a temporary number.
+    void createOwnerMarkerPart();
 
     StorageMergeTree & storage;
     DeleteRequest & request;
 
-    std::unique_ptr<PlainCommittingBlockHolder> marker_block_holder;
+    std::unique_ptr<BlockAllocation> marker_allocation;
     scope_guard marker_tmp_dir_holder;
 
     std::vector<ResolvedTarget> target_parts;
 };
 
+void UniqueKeyTxnCommit::DeleteCommit::prepare()
+{
+    chassert(!request.rows_by_part.empty());
+    for (const auto & entry : request.rows_by_part)
+    {
+        /// Outdated is no verdict yet: the merge that replaced the part may be uncommitted, and roll back.
+        auto target = storage.getPartIfExists(entry.part_name, {MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+        if (!target)
+            throw Exception(ErrorCodes::ABORTED,
+                "UNIQUE KEY DELETE conflicts with other operation: part {} was removed, rerun the DELETE", entry.part_name);
+
+        target_parts.push_back({std::move(target), entry.rows});
+    }
+    createOwnerMarkerPart();
+
+    for (const auto & t : target_parts)
+        /// The row finder groups by part, so a repeat means the request was built wrong --
+        /// and silently dropping one of the two would under-delete.
+        if (!kills_per_part.emplace(t.part->info, t.kills).second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "UNIQUE KEY DELETE has two row sets for part {}", t.part->name);
+
+    writeKills(kills_per_part);
+}
+
 bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
 {
     checkPartExistence();
-    if (target_parts.empty())
-        return false;
 
     /// The scan skipped rows dead at the snapshot, so a matched row dead now was killed after it.
     for (const auto & t : target_parts)
@@ -795,14 +824,9 @@ bool UniqueKeyTxnCommit::DeleteCommit::resolveConflicts()
         }
     }
 
-    stageOwnerMarkerPart();
-
-    for (const auto & t : target_parts)
-        /// The row finder groups by part, so a repeat means the request was built wrong --
-        /// and silently dropping one of the two would under-delete.
-        if (!kills_per_part.emplace(t.part->info, t.kills).second)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "UNIQUE KEY DELETE has two row sets for part {}", t.part->name);
+    marker_allocation = std::make_unique<BlockAllocation>(
+        log, storage.allocateBlockNumber(CommittingBlock::Op::NewPart), /*deduplication_log_=*/nullptr, *own_part,
+        /*deduplication_hashes=*/std::vector<DeduplicationHash>{});
 
     return true;
 }
@@ -817,7 +841,6 @@ const IMergeTreeDataPart & UniqueKeyTxnCommit::DeleteCommit::publish(
 void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
 {
     const auto & parts_in_partition = request.rows_by_part;
-    target_parts.reserve(parts_in_partition.size());
 
     LOG_TRACE(log, "UNIQUE KEY DELETE (partition {}): resolving {} target part(s)",
         partitionId(), parts_in_partition.size());
@@ -836,35 +859,27 @@ void UniqueKeyTxnCommit::DeleteCommit::checkPartExistence()
                 "UNIQUE KEY DELETE conflicts with other operation on part {}, rerun the DELETE",
                 entry.part_name);
         }
-
-        target_parts.push_back({std::move(target), entry.rows});
     }
 }
 
-void UniqueKeyTxnCommit::DeleteCommit::stageOwnerMarkerPart()
+void UniqueKeyTxnCommit::DeleteCommit::createOwnerMarkerPart()
 {
-    marker_block_holder = storage.allocateBlockNumber(CommittingBlock::Op::NewPart);
-    const Int64 block_number = marker_block_holder->block.number;
-    chassert(block_number >= 0);
+    const Int64 temp_index = storage.insert_increment.get();
 
-    MergeTreePartInfo new_part_info{request.partition_id, block_number, block_number, /*level=*/0};
+    MergeTreePartInfo new_part_info{request.partition_id, temp_index, temp_index, /*level=*/0};
     String new_part_name = new_part_info.getPartNameAndCheckFormat(storage.format_version);
     auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), /*bypass_metadata_cache=*/false);
 
     std::tie(own_part, marker_tmp_dir_holder) = storage.createEmptyPart(
         new_part_info, target_parts.front().part->partition, new_part_name, metadata_snapshot,
         request.transaction.getTransaction(), /*patch_part_index=*/std::nullopt);
-
-    LOG_TRACE(log, "UNIQUE KEY DELETE (partition {}): staged the 0-row marker part {} at block {}",
-        request.partition_id, own_part->name, block_number);
 }
 
 
 size_t UniqueKeyTxnCommit::deleteRows(StorageMergeTree & storage, DeleteRequest request)
 {
     DeleteCommit op(storage, request);
-    if (storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op) == INVALID_CSN)
-        return 0;  /// nothing was staged, so nothing committed
+    storage.uniqueKeyTxnManager().commitTransaction(request.transaction, op);
 
     const size_t rows = op.committedRows();
 
