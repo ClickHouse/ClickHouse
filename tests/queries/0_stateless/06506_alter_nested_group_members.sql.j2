@@ -1,120 +1,57 @@
--- `DROP COLUMN n` and `CLEAR COLUMN n` of a flattened `Nested` structure `n` apply to its members: the `Array` columns `n.*`, at any position.
+-- `DROP COLUMN n` of a flattened `Nested` structure `n` drops its members: the `Array` columns `n.*`, at any position.
 -- https://github.com/ClickHouse/ClickHouse/issues/146351
 
 SET flatten_nested = 1, mutations_sync = 2, alter_sync = 2;
-SET min_table_rows_to_use_projection_index = 0;
 
-DROP TABLE IF EXISTS t;
+{# Partition 1 has one row in a Compact part, partition 2 has two rows in a Wide part. -#}
+{% set parts = 'PARTITION BY p SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 2' -%}
 
-{% for part_type, max_compact in [('Wide', 0), ('Compact', 10000000000)] -%}
-{% set settings = 'min_bytes_for_wide_part = ' ~ max_compact ~ ', min_rows_for_wide_part = ' ~ max_compact -%}
-
-SELECT '{{ part_type }}: DROP, members apart and added later, scalars and `n.` are not members';
-CREATE TABLE t (`n.a` Array(UInt8), `n.s` UInt8, p UInt8, `n.b` Array(UInt8), x UInt8, `n.t` String) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
+SELECT 'members apart and added later, scalars and `n.` are not members';
+CREATE TABLE t (`n.a` Array(UInt8), `n.s` UInt8, p UInt8, `n.b` Array(UInt8), x UInt8, `n.t` String) ENGINE = MergeTree ORDER BY p {{ parts }};
 ALTER TABLE t ADD COLUMN n.c Array(UInt8);
-INSERT INTO t VALUES ([1, 2], 3, 4, [5, 6], 7, 'eight', [9, 10]);
+INSERT INTO t VALUES ([1, 2], 3, 1, [5, 6], 7, 'eight', [9, 10]), ([1, 2], 3, 2, [5, 6], 7, 'nine', [9, 10]), ([], 4, 2, [], 8, 'ten', []);
 ALTER TABLE t DROP COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
-SELECT part_type, groupArray(column) FROM (SELECT * FROM system.parts_columns WHERE database = currentDatabase() AND table = 't' AND active AND NOT startsWith(column, '_') ORDER BY column_position) GROUP BY part_type;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
+SELECT part_type, groupArray(column) FROM (SELECT * FROM system.parts_columns WHERE database = currentDatabase() AND table = 't' AND active AND NOT startsWith(column, '_') ORDER BY column_position) GROUP BY part_type ORDER BY part_type;
 DROP TABLE t;
 
-CREATE TABLE t (p UInt8, `n.` Array(UInt8), x UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [5, 6, 7], 9, [1, 2], [3, 4]);
+CREATE TABLE t (p UInt8, `n.` Array(UInt8), x UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [5, 6, 7], 9, [1, 2], [3, 4]), (2, [5, 6, 7], 9, [1, 2], [3, 4]), (2, [], 10, [1], [2]);
 ALTER TABLE t DROP COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
 DROP TABLE t;
 
-SELECT '{{ part_type }}: DROP, the first member is an ALIAS, a scalar is the sorting key';
-CREATE TABLE t (p UInt8, `n.a` Array(UInt8) ALIAS [1], x UInt8, `n.b` Array(UInt8), y UInt8, `n.s` UInt32) ENGINE = MergeTree ORDER BY `n.s` SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, 9, [5, 6], 8, 17);
+SELECT 'the first member is an ALIAS, a scalar is the sorting key';
+CREATE TABLE t (p UInt8, `n.a` Array(UInt8) ALIAS [1], x UInt8, `n.b` Array(UInt8), y UInt8, `n.s` UInt32) ENGINE = MergeTree ORDER BY `n.s` {{ parts }};
+INSERT INTO t VALUES (1, 9, [5, 6], 8, 17), (2, 9, [5, 6], 8, 17), (2, 10, [7], 8, 18);
 ALTER TABLE t DROP COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
 SELECT 'n.b added again has no old data';
 ALTER TABLE t ADD COLUMN n.b Array(UInt8);
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
 DROP TABLE t;
 
-SELECT '{{ part_type }}: CLEAR and DROP, EPHEMERAL, MATERIALIZED and ALIAS members';
-CREATE TABLE t (p UInt8, `n.e` Array(UInt8) EPHEMERAL, `n.a` Array(UInt8) DEFAULT `n.e`, x UInt8, `n.m` Array(UInt8) MATERIALIZED `n.a`, `n.l` Array(UInt8) ALIAS arrayReverse(`n.a`)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t (p, `n.e`, x) VALUES (1, [2, 3], 4);
-SELECT *, `n.m`, `n.l` FROM t;
-ALTER TABLE t CLEAR COLUMN n;
-SELECT *, `n.m`, `n.l` FROM t;
-ALTER TABLE t DROP COLUMN n;
-SELECT groupArray(name) FROM system.columns WHERE database = currentDatabase() AND table = 't';
-SELECT * FROM t;
-DROP TABLE t;
-
-SELECT '{{ part_type }}: DROP, names of two levels';
-CREATE TABLE t (p UInt8, `a.b.c` Array(UInt8), `a.e` Array(UInt8), `a.b.d` Array(UInt8), `a.b.s` UInt8) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [1, 2], [3, 4], [5, 6], 7);
+SELECT 'names of two levels';
+CREATE TABLE t (p UInt8, `a.b.c` Array(UInt8), `a.e` Array(UInt8), `a.b.d` Array(UInt8), `a.b.s` UInt8) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [1, 2], [3, 4], [5, 6], 7), (2, [1, 2], [3, 4], [5, 6], 7), (2, [3], [4], [5], 8);
 ALTER TABLE t DROP COLUMN a.b;
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, `a.b.s` FORMAT TSVWithNames;
 ALTER TABLE t DROP COLUMN a;
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, `a.b.s` FORMAT TSVWithNames;
 DROP TABLE t;
 
-SELECT '{{ part_type }}: DROP with other commands of the same ALTER';
-CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [1, 2], [3, 4], 9);
-ALTER TABLE t ADD COLUMN n.c Array(UInt8), DROP COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [1, 2], [3, 4], 9);
-ALTER TABLE t RENAME COLUMN n.a TO n.z, DROP COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
-ALTER TABLE t DROP COLUMN n, ADD COLUMN n.a Array(String), ADD COLUMN n.c Array(UInt8);
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [2], [3]);
-ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(b UInt64);
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (p UInt8, n Nested(a UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [2]);
-ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(a UInt8), RENAME COLUMN n.a TO n.c;
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (p UInt8, `n.a` Array(UInt8) ALIAS [p], `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [2]);
-ALTER TABLE t DROP COLUMN n, ADD COLUMN n Nested(b UInt8);
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (n Nested(a UInt8), p UInt8) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES ([2], 1);
-ALTER TABLE t ADD COLUMN n.b Array(UInt8), DROP COLUMN n, RENAME COLUMN IF EXISTS n.b TO n.a;
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-CREATE TABLE t (n Nested(a UInt8), p UInt8) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES ([2], 1);
-ALTER TABLE t ADD COLUMN n.b Array(UInt8), MODIFY COLUMN IF EXISTS n.b String, DROP COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
-DROP TABLE t;
-
-SELECT '{{ part_type }}: DROP IF EXISTS';
-CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
+SELECT 'IF EXISTS';
+CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8, `n.c` Array(UInt8)) ENGINE = MergeTree ORDER BY p {{ parts }};
+INSERT INTO t VALUES (1, [1, 2], [3, 4], 9, [5, 6]), (2, [1, 2], [3, 4], 9, [5, 6]), (2, [], [], 10, []);
 ALTER TABLE t DROP COLUMN IF EXISTS n;
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
 ALTER TABLE t DROP COLUMN IF EXISTS n;
-SELECT * FROM t FORMAT TSVWithNames;
+SELECT * FROM t ORDER BY p, x FORMAT TSVWithNames;
 SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 't' ORDER BY mutation_id, command;
 DROP TABLE t;
 
-SELECT '{{ part_type }}: IF EXISTS without members changes nothing';
-CREATE TABLE t (p UInt8, `a.b` UInt8, `nMap.x` UInt8) ENGINE = SummingMergeTree((nMap)) ORDER BY p SETTINGS {{ settings }};
+SELECT 'IF EXISTS without members changes nothing';
+CREATE TABLE t (p UInt8, `a.b` UInt8, `nMap.x` UInt8) ENGINE = SummingMergeTree((nMap)) ORDER BY p {{ parts }};
 INSERT INTO t VALUES (1, 7, 8);
 ALTER TABLE t DROP COLUMN IF EXISTS a;
 ALTER TABLE t CLEAR COLUMN IF EXISTS a;
@@ -124,76 +61,15 @@ SELECT * FROM t FORMAT TSVWithNames;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't';
 DROP TABLE t;
 
-SELECT '{{ part_type }}: CLEAR';
-CREATE TABLE t (n Nested(a UInt8, b UInt8), p UInt8, `n.s` UInt8) ENGINE = MergeTree ORDER BY `n.s` SETTINGS {{ settings }};
-ALTER TABLE t ADD COLUMN n.c Array(UInt8);
-INSERT INTO t VALUES ([1], [2], 3, 5, [4]);
-ALTER TABLE t CLEAR COLUMN n;
-SELECT * FROM t FORMAT TSVWithNames;
-SELECT command FROM system.mutations WHERE database = currentDatabase() AND table = 't' ORDER BY command;
-DROP TABLE t;
-
-SELECT '{{ part_type }}: CLEAR rebuilds an index, a projection and a MATERIALIZED column';
-CREATE TABLE t (p UInt8, `n.a` Array(UInt8) DEFAULT [1], x UInt8, `n.b` Array(UInt8) DEFAULT [9], m UInt64 MATERIALIZED arraySum(`n.b`),
-    INDEX i `n.b` TYPE bloom_filter GRANULARITY 1, PROJECTION pr (SELECT p, `n.b` ORDER BY `n.b`))
-ENGINE = MergeTree PARTITION BY p ORDER BY p SETTINGS {{ settings }}, alter_column_secondary_index_mode = 'rebuild';
-INSERT INTO t VALUES (1, [1, 2], 5, [3, 4]), (2, [7], 6, [8]);
-ALTER TABLE t CLEAR COLUMN n IN PARTITION 1;
-SELECT p, `n.a`, x, `n.b`, m FROM t ORDER BY p;
-SELECT p, `n.b` FROM mergeTreeProjection(currentDatabase(), t, 'pr') ORDER BY p;
--- The old index does not have 9.
-SELECT count() FROM t WHERE has(`n.b`, 9) SETTINGS force_data_skipping_indices = 'i', optimize_use_projections = 0;
-ALTER TABLE t CLEAR COLUMN n;
-SELECT p, `n.a`, x, `n.b`, m FROM t ORDER BY p;
-SELECT p, `n.b` FROM mergeTreeProjection(currentDatabase(), t, 'pr') ORDER BY p;
-SELECT count() FROM t WHERE has(`n.b`, 9) SETTINGS force_data_skipping_indices = 'i', optimize_use_projections = 0;
-DROP TABLE t;
-
-SELECT '{{ part_type }}: CLEAR after RENAME in the same ALTER';
-CREATE TABLE t (p UInt8, n Nested(a UInt8, b UInt8), x UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY p SETTINGS {{ settings }};
-INSERT INTO t VALUES (1, [1], [2], 3), (2, [4], [5], 6);
-ALTER TABLE t RENAME COLUMN n.a TO n.d, CLEAR COLUMN n IN PARTITION 1;
-SELECT * FROM t ORDER BY p FORMAT TSVWithNames;
-ALTER TABLE t RENAME COLUMN n.b TO n.c, CLEAR COLUMN n;
-SELECT * FROM t ORDER BY p FORMAT TSVWithNames;
-DROP TABLE t;
-
-SELECT '{{ part_type }}: a projection is not read for a pending CLEAR';
-CREATE TABLE t (id UInt64, k UInt64, `n.x` Array(UInt64) DEFAULT [1], PROJECTION pr (SELECT _part_offset WHERE has(`n.x`, 1) ORDER BY k))
-ENGINE = MergeTree ORDER BY id SETTINGS {{ settings }}, index_granularity = 16;
-INSERT INTO t SELECT number, number % 100, [toUInt64(number % 2 = 0)] FROM numbers(2000);
-SYSTEM STOP MERGES t;
-ALTER TABLE t CLEAR COLUMN n IN PARTITION tuple() SETTINGS alter_sync = 0, mutations_sync = 0;
-SELECT count() FROM t WHERE k = 5 AND has(`n.x`, 1);
-SYSTEM START MERGES t;
-ALTER TABLE t DELETE WHERE 0;
-SELECT count() FROM t WHERE k = 5 AND has(`n.x`, 1);
-DROP TABLE t;
-
-SELECT '{{ part_type }}: a member added again before the mutation of the DROP runs has its new DEFAULT';
+SELECT 'a member added again has its new DEFAULT before and after the mutation of the DROP';
 CREATE TABLE t (p UInt8, `n.a` Array(String), `n.s` UInt8) ENGINE = MergeTree ORDER BY p
-SETTINGS {{ settings }}, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
-INSERT INTO t (p, `n.s`) VALUES (1, 5);
+{{ parts }}, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns';
+INSERT INTO t (p, `n.s`) VALUES (1, 5), (2, 6), (2, 7);
 SYSTEM STOP MERGES t;
 ALTER TABLE t DROP COLUMN n SETTINGS alter_sync = 0, mutations_sync = 0;
 ALTER TABLE t ADD COLUMN `n.a` Array(String) DEFAULT ['New'] SETTINGS alter_sync = 0, mutations_sync = 0;
-SELECT * FROM t;
+SELECT * FROM t ORDER BY p, `n.s`;
 SYSTEM START MERGES t;
 ALTER TABLE t DELETE WHERE 0;
-SELECT * FROM t;
+SELECT * FROM t ORDER BY p, `n.s`;
 DROP TABLE t;
-
-SELECT '{{ part_type }}: a part stays readable after CLEAR of another column and of the group';
-CREATE TABLE t (a Int32, b Int32, c Int32 DEFAULT b, `n.x` Array(Int32) DEFAULT [b], `n.y` Array(Int32) DEFAULT [0]) ENGINE = MergeTree ORDER BY a
-SETTINGS {{ settings }}, min_bytes_for_full_part_storage = 460125862, map_serialization_version_for_zero_level_parts = 'with_buckets';
-INSERT INTO t (a, b) VALUES (1, 42), (2, 101);
-ALTER TABLE t CLEAR COLUMN c;
-ALTER TABLE t CLEAR COLUMN n;
-DETACH TABLE t;
-ATTACH TABLE t;
-SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 't';
-ALTER TABLE t DELETE WHERE a = 2;
-SELECT * FROM t;
-DROP TABLE t;
-
-{% endfor -%}

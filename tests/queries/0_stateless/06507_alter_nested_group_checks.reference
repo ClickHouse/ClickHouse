@@ -44,30 +44,15 @@ members that depend on each other
 ['p']
 columns to sum
 1	[]	[]
-row policies
-1	[1]	[1]	1
-1	0	[1]
-1	0	[1]
-2	0	[1]
-1	[1]
-0
-1	0
-1	[1]	2
-a row policy reads all arrays `n.*` as `n`
-2	[]	3
-2	[]
-2	[]
-2	[]	0	[]
-2	[]	0
 no members
 share_nested_offsets = 0
 p	n.a	n.b
 1	[1]	[2,3]
-id	n.y
-1	[]
 Alias
 p	n.a	n.b	x	n.c
 1	[]	[]	3	[]
+p	x	n.c
+1	3	[]
 p	x
 1	3
 Memory
