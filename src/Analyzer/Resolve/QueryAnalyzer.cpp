@@ -5471,7 +5471,8 @@ bool convertNestedGroupByKeysToNullable(
     }
     else if (auto * lambda_node = node->as<LambdaNode>())
     {
-        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
+        const auto lambda_result_type = lambda_node->getResultType();
+        const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_result_type.get());
         if (!lambda_type)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Lambda node {} result type is not a function type",
@@ -5674,7 +5675,8 @@ void updateLambdaArgumentTypes(FunctionNode & function_node, const ContextPtr & 
             continue;
 
         const auto * new_lambda_type = typeid_cast<const DataTypeFunction *>(argument_types[i].get());
-        const auto * old_lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node->getResultType().get());
+        const auto old_lambda_result_type = lambda_node->getResultType();
+        const auto * old_lambda_type = typeid_cast<const DataTypeFunction *>(old_lambda_result_type.get());
         if (!new_lambda_type || !old_lambda_type || new_lambda_type->getArgumentTypes().size() != old_lambda_type->getArgumentTypes().size())
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Cannot recalculate the types of the arguments of lambda {} of function {}",
@@ -5802,7 +5804,8 @@ bool restoreNullableGroupByKeysImpl(
             if (!is_changed)
                 return false;
 
-            const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_node.getResultType().get());
+            const auto lambda_result_type = lambda_node.getResultType();
+            const auto * lambda_type = typeid_cast<const DataTypeFunction *>(lambda_result_type.get());
             if (!lambda_type)
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Lambda node {} result type is not a function type",

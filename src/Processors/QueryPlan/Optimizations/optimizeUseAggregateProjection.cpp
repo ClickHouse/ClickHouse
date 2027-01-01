@@ -102,7 +102,8 @@ struct AggregateProjectionInfo
 /// The parser represents `INTERVAL 5 MINUTE` as `toIntervalMinute(5)`. Only allow a literal number of units.
 static bool isLiteralInterval(const ConstantNode & constant)
 {
-    const auto * interval = typeid_cast<const DataTypeInterval *>(constant.getResultType().get());
+    const auto result_type = constant.getResultType();
+    const auto * interval = typeid_cast<const DataTypeInterval *>(result_type.get());
     const auto * function = constant.getSourceExpression()->as<FunctionNode>();
     if (!interval || !function || function->getFunctionName() != interval->getKind().toNameOfFunctionToIntervalDataType())
         return false;
