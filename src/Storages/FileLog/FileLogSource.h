@@ -19,7 +19,7 @@ public:
         StorageFileLog & storage_,
         const StorageSnapshotPtr & storage_snapshot_,
         const ContextPtr & context_,
-        const Names & columns,
+        SharedHeader header,
         size_t max_block_size_,
         size_t poll_time_out_,
         size_t stream_number_,
@@ -58,7 +58,6 @@ private:
     StorageFileLog & storage;
     StorageSnapshotPtr storage_snapshot;
     ContextPtr context;
-    Names column_names;
     UInt64 max_block_size;
 
     size_t poll_time_out;

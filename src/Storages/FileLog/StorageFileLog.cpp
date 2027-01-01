@@ -114,7 +114,6 @@ public:
         SelectQueryInfo & query_info,
         ContextPtr context_)
         : ReadFromStreamLikeEngine{column_names_, storage_snapshot_, query_info.storage_limits, context_}
-        , column_names{column_names_}
         , storage{storage_}
         , storage_snapshot{storage_snapshot_}
     {
@@ -142,8 +141,7 @@ private:
         if (file_log.file_infos.file_names.empty())
         {
             LOG_WARNING(file_log.log, "There is a idle table named {}, no files need to parse.", getName());
-            return Pipe(
-                std::make_unique<NullSource>(std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names))));
+            return Pipe(std::make_unique<NullSource>(getOutputHeader()));
         }
 
         auto modified_context = configureContext(getContext(), *file_log.filelog_settings);
@@ -161,7 +159,7 @@ private:
                 file_log,
                 storage_snapshot,
                 modified_context,
-                column_names,
+                getOutputHeader(),
                 file_log.getMaxBlockSize(),
                 file_log.getPollTimeoutMillisecond(),
                 stream_number,
@@ -173,7 +171,6 @@ private:
         return Pipe::unitePipes(std::move(pipes));
     }
 
-    const Names column_names;
     StoragePtr storage;
     StorageSnapshotPtr storage_snapshot;
 };
@@ -1032,6 +1029,8 @@ bool StorageFileLog::streamToViews()
     /// Each stream responsible for closing it's files and store meta
     openFilesAndSetPos();
 
+    /// resolving the insert header by name can pick an `ALIAS` instead of a virtual column.
+    const auto header = block_io.pipeline.getSharedHeader();
     Pipes pipes;
     pipes.reserve(max_streams_number);
     for (size_t stream_number = 0; stream_number < max_streams_number; ++stream_number)
@@ -1040,7 +1039,7 @@ bool StorageFileLog::streamToViews()
             *this,
             storage_snapshot,
             parsing_context,
-            block_io.pipeline.getHeader().getNames(),
+            header,
             getPollMaxBatchSize(),
             getPollTimeoutMillisecond(),
             stream_number,
@@ -1051,13 +1050,9 @@ bool StorageFileLog::streamToViews()
         pipes.emplace_back(std::move(source));
     }
 
-    auto input= Pipe::unitePipes(std::move(pipes));
-
-    assertBlocksHaveEqualStructure(input.getHeader(), block_io.pipeline.getHeader(), "StorageFileLog streamToViews");
-
     std::atomic<size_t> rows = 0;
     {
-        block_io.pipeline.complete(std::move(input));
+        block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
         block_io.pipeline.setNumThreads(max_streams_number);
         block_io.pipeline.setConcurrencyControl(new_context->getSettingsRef()[Setting::use_concurrency_control]);
         block_io.pipeline.setProgressCallback([&](const Progress & progress) { rows += progress.read_rows.load(); });
