@@ -14,6 +14,7 @@ namespace DB
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 class AccessRightsElements;
+struct QualifiedTableName;
 
 /// Assignment expression in TTL with GROUP BY
 struct TTLAggregateDescription
@@ -85,6 +86,14 @@ struct TTLDescription
 {
     TTLMode mode{};
 
+    /// Destination type, only valid for table TTLs.
+    /// For example DISK or VOLUME
+    DataDestinationType destination_type{};
+
+    /// If true, do nothing if DISK or VOLUME doesn't exist .
+    /// Only valid for table MOVE TTLs.
+    bool if_exists = false;
+
     /// Expression part of TTL AST:
     /// TTL d + INTERVAL 1 DAY
     ///    ^~~~~~~~~~~~~~~~~~~^
@@ -136,19 +145,12 @@ struct TTLDescription
     /// the other. Refused by `MergeTreeData::checkTTLExpressionNamesForCollision`.
     Names columns_named_like_expressions;
 
-    /// Destination type, only valid for table TTLs.
-    /// For example DISK or VOLUME
-    DataDestinationType destination_type{};
-
-    /// Name of destination disk, volume or table
+    /// Name of destination disk or volume
     String destination_name;
 
-    /// Database of the destination table of `TO TABLE`
-    String destination_database;
-
-    /// If true, do nothing if DISK or VOLUME doesn't exist .
-    /// Only valid for table MOVE TTLs.
-    bool if_exists = false;
+    /// Destination of `TO TABLE`, null for the other rules. Every copy of the metadata of a table has a `TTLDescription`,
+    /// so the two names are not stored in it.
+    std::shared_ptr<const QualifiedTableName> destination_table;
 
     /// Codec name which will be used to recompress data
     ASTPtr recompression_codec;

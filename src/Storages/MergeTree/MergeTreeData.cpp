@@ -9401,8 +9401,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkTTLToTableDefinition(new_metadata.table_ttl, getStorageID(), new_metadata.hasUniqueKey(), local_context);
         if (const auto * rule = new_metadata.table_ttl.getTTLToTable())
         {
-            const StorageID dest_id(
-                rule->destination_database.empty() ? getStorageID().database_name : rule->destination_database, rule->destination_name);
+            StorageID dest_id(*rule->destination_table);
+            if (dest_id.database_name.empty())
+                dest_id.database_name = getStorageID().database_name;
             auto dest_table = DatabaseCatalog::instance().tryGetTable(dest_id, local_context);
             if (auto dest_data = castStorage<MergeTreeData>(dest_table, DeferredTable::Load); dest_data && isReplicaOfThisTable(*dest_data))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -17626,7 +17627,7 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
     state.scheduled = true;
 
     return assignee.scheduleMoveTask(std::make_shared<ExecutableLambdaAdapter>(
-        [this, partition_id = due_partition_id, destination = StorageID(rule->destination_database, rule->destination_name),
+        [this, partition_id = due_partition_id, destination = StorageID(*rule->destination_table),
          reset_scheduled = std::move(scheduled_guard)]
         {
             return moveExpiredPartitionToTable(partition_id, destination);
@@ -17711,7 +17712,7 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
 bool MergeTreeData::isTTLToTableDestination(const StorageInMemoryMetadata & metadata, const StorageID & dest_table)
 {
     const auto * rule = metadata.table_ttl.getTTLToTable();
-    return rule && rule->destination_database == dest_table.database_name && rule->destination_name == dest_table.table_name;
+    return rule && *rule->destination_table == dest_table.getQualifiedName();
 }
 
 bool MergeTreeData::areAllRowsExpiredForTTLToTable(const DataPartsVector & parts, const StorageInMemoryMetadata & metadata, time_t now)
@@ -17779,8 +17780,9 @@ void MergeTreeData::checkTTLToTableDefinition(
     if (has_unique_key)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL TO TABLE is not supported for a table with UNIQUE KEY");
 
-    const String & database = rule->destination_database.empty() ? table_id.database_name : rule->destination_database;
-    if (database == table_id.database_name && rule->destination_name == table_id.table_name)
+    const auto & destination = *rule->destination_table;
+    const String & database = destination.database.empty() ? table_id.database_name : destination.database;
+    if (database == table_id.database_name && destination.table == table_id.table_name)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The destination of the TTL TO TABLE rule of table {} is the table itself", table_id.getNameForLogs());
 }

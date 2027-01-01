@@ -10839,7 +10839,7 @@ bool StorageReplicatedMergeTree::canMovePartitionsToTableByTTL(const TTLDescript
     ttl_to_table_executor_node.reset();
     ttl_to_table_executor_zookeeper.reset();
 
-    if (!DatabaseCatalog::instance().isTableExist(StorageID(rule.destination_database, rule.destination_name), getContext()))
+    if (!DatabaseCatalog::instance().isTableExist(StorageID(*rule.destination_table), getContext()))
         return false;
 
     auto zookeeper = tryGetZooKeeper();

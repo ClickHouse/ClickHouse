@@ -10,6 +10,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnVariant.h>
 #include <Compression/CompressionFactory.h>
+#include <Core/QualifiedTableName.h>
 #include <Core/Settings.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -1267,6 +1268,8 @@ ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
 
 TTLDescription::TTLDescription(const TTLDescription & other)
     : mode(other.mode)
+    , destination_type(other.destination_type)
+    , if_exists(other.if_exists)
     , expression_ast(other.expression_ast ? other.expression_ast->clone() : nullptr)
     , expression_columns(other.expression_columns)
     , expression_source_columns(other.expression_source_columns)
@@ -1279,10 +1282,8 @@ TTLDescription::TTLDescription(const TTLDescription & other)
     , set_parts(other.set_parts)
     , aggregate_descriptions(other.aggregate_descriptions)
     , columns_named_like_expressions(other.columns_named_like_expressions)
-    , destination_type(other.destination_type)
     , destination_name(other.destination_name)
-    , destination_database(other.destination_database)
-    , if_exists(other.if_exists)
+    , destination_table(other.destination_table)
     , recompression_codec(other.recompression_codec)
 {
 }
@@ -1316,7 +1317,7 @@ TTLDescription & TTLDescription::operator=(const TTLDescription & other)
     columns_named_like_expressions = other.columns_named_like_expressions;
     destination_type = other.destination_type;
     destination_name = other.destination_name;
-    destination_database = other.destination_database;
+    destination_table = other.destination_table;
     if_exists = other.if_exists;
 
     if (other.recompression_codec)
@@ -1615,8 +1616,10 @@ TTLDescription TTLDescription::getTTLFromAST(
     {
         result.mode = ttl_element->mode;
         result.destination_type = ttl_element->destination_type;
-        result.destination_name = ttl_element->destination_name;
-        result.destination_database = ttl_element->destination_database;
+        if (result.destination_type == DataDestinationType::TABLE)
+            result.destination_table = std::make_shared<const QualifiedTableName>(ttl_element->destination_database, ttl_element->destination_name);
+        else
+            result.destination_name = ttl_element->destination_name;
         result.if_exists = ttl_element->if_exists;
 
         if (ttl_element->mode == TTLMode::DELETE)
