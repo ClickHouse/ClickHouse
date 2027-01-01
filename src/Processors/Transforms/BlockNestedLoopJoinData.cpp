@@ -1,7 +1,10 @@
 #include <Columns/ColumnSparse.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <Processors/Chunk.h>
 #include <Processors/Transforms/BlockNestedLoopJoinData.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
@@ -94,15 +97,28 @@ std::optional<BlockNestedLoopJoinRules> BlockNestedLoopJoinRules::forJoin(JoinKi
 namespace
 {
 
+/// Applies `transform` to each column. Positions that share a column share its result too.
+template <typename Transform>
+Columns transformColumns(const Columns & columns, Transform && transform)
+{
+    Columns result;
+    result.reserve(columns.size());
+    UnorderedMapWithMemoryTracking<const IColumn *, ColumnPtr> transformed;
+    for (const auto & column : columns)
+    {
+        auto [it, inserted] = transformed.try_emplace(column.get());
+        if (inserted)
+            it->second = transform(column);
+        result.push_back(it->second);
+    }
+    return result;
+}
+
 /// The same rows, with every column decompressed. A block that was never compressed is returned as
 /// it is, so this is cheap to call on a store that outgrew nothing.
 BuildBlockPtr decompressBuildBlock(const BuildBlock & build_block)
 {
-    Columns columns;
-    columns.reserve(build_block.columns.size());
-    for (const auto & column : build_block.columns)
-        columns.push_back(column->decompress());
-
+    Columns columns = transformColumns(build_block.columns, [](const ColumnPtr & column) { return column->decompress(); });
     return std::make_shared<const BuildBlock>(BuildBlock{std::move(columns), build_block.num_rows, build_block.index});
 }
 
@@ -113,18 +129,15 @@ BuildBlockPtr decompressBuildBlock(const BuildBlock & build_block)
 /// short - for no saving at all.
 std::optional<BuildBlock> compressBuildBlock(const BuildBlock & build_block)
 {
-    Columns columns;
-    columns.reserve(build_block.columns.size());
     bool any_compressed = false;
-    for (const auto & column : build_block.columns)
+    Columns columns = transformColumns(build_block.columns, [&](const ColumnPtr & column)
     {
         auto compressed_column = column->compress(/*force_compression=*/ false);
         if (compressed_column->byteSize() >= column->byteSize())
-            compressed_column = column;
-        else
-            any_compressed = true;
-        columns.push_back(std::move(compressed_column));
-    }
+            return column;
+        any_compressed = true;
+        return compressed_column;
+    });
 
     if (!any_compressed)
         return {};
@@ -182,9 +195,12 @@ BlockNestedLoopJoinRules rulesForSupportedJoin(JoinKind kind, JoinStrictness str
 
 size_t BuildBlock::allocatedBytes() const
 {
+    /// Positions that share a column share its memory.
+    UnorderedSetWithMemoryTracking<const IColumn *> counted;
     size_t bytes = 0;
     for (const auto & column : columns)
-        bytes += column->allocatedBytes();
+        if (counted.insert(column.get()).second)
+            bytes += column->allocatedBytes();
     return bytes;
 }
 
@@ -230,9 +246,10 @@ bool BlockNestedLoopJoinData::addBlock(Block block, size_t num_rows, size_t stre
     /// The step outputs the concatenation of the input headers, whose columns are all full, and the
     /// probe builds its tiles by indexing into the stored columns. Const and Sparse cannot serve
     /// either purpose; Replicated can, and is kept as it is because unwrapping it would copy.
-    Columns columns = block.getColumns();
-    for (auto & column : columns)
-        column = recursiveRemoveSparse(column->convertToFullColumnIfConst());
+    Columns columns = transformColumns(block.getColumns(), [](const ColumnPtr & column)
+    {
+        return recursiveRemoveSparse(column->convertToFullColumnIfConst());
+    });
 
     BuildBlock build_block{std::move(columns), num_rows, /*index=*/ 0};
 
@@ -244,7 +261,8 @@ bool BlockNestedLoopJoinData::addBlock(Block block, size_t num_rows, size_t stre
     size_t slice_rows = num_rows;
     if (mayMaterializeBlocks())
     {
-        if (const size_t bytes_per_row = build_block.allocatedBytes() / num_rows; bytes_per_row != 0)
+        /// Counted per position, because a spilled block is read back with a column of its own at each.
+        if (const size_t bytes_per_row = Chunk(build_block.columns, num_rows).allocatedBytes() / num_rows; bytes_per_row != 0)
             slice_rows = std::clamp<size_t>(MAX_STORED_BUILD_BLOCK_BYTES / bytes_per_row, 1, num_rows);
     }
 
@@ -258,10 +276,7 @@ bool BlockNestedLoopJoinData::addBlock(Block block, size_t num_rows, size_t stre
         for (size_t offset = 0; offset < num_rows; offset += slice_rows)
         {
             const size_t length = std::min(slice_rows, num_rows - offset);
-            Columns slice;
-            slice.reserve(build_block.columns.size());
-            for (const auto & column : build_block.columns)
-                slice.push_back(column->cut(offset, length));
+            Columns slice = transformColumns(build_block.columns, [&](const ColumnPtr & column) { return column->cut(offset, length); });
             store_size = appendBlock(BuildBlock{std::move(slice), length, /*index=*/ 0}, stream_index);
         }
     }
