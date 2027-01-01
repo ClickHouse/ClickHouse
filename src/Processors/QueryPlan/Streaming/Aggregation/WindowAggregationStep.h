@@ -3,7 +3,7 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
 
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 
 namespace DB
 {
