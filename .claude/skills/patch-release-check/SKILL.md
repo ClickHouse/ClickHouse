@@ -18,11 +18,10 @@ modes, and they need different fixes:
 
 - **Guard failure** — `AutoReleaseInfo` aborts before releasing anything because an
   open "version bump" PR trips a guard in `ci/jobs/auto_release_job.py`. Repo/PR side.
-- **Runner failure** — runs can't start at all because no runner is available. Two
-  pools can be at fault, and they need different escalations: the `AutoReleases` driver
-  runs on `[self-hosted, arm-tiny]` (`config_workflow`) and `[self-hosted, arm-small]`
-  (`AutoReleaseInfo`), while the `CreateRelease` runs it dispatches queue on
-  `[self-hosted, amd-release-maker]`. Infra side, not a repo change.
+- **Runner failure** — a job waits for a runner. The `AutoReleases` driver uses
+  `[self-hosted, arm-tiny]` for `Config Workflow` and `[self-hosted, arm-small]` for
+  `AutoReleaseInfo`. The `Create Release` job in each dispatched `CreateRelease`
+  workflow uses `[self-hosted, amd-release-maker]`.
 
 ## Arguments
 
@@ -126,18 +125,18 @@ result is non-empty. The guard runs before any per-branch dispatch, so a guard f
 > that recurs in the alert **every day** — typically an orphaned `robot-clickhouse`
 > `auto/v*` bump PR whose release is already superseded.
 
-**`RUNNER`** — a **completed**, `cancelled` run whose first job never got a runner
-(no `runner_name`, zero `steps`); it sat queued ~24h and was cancelled the instant the
-next day's cron fired. Means no runner picked up the *driver*: `arm-tiny` for `config_workflow`, `arm-small`
-for `AutoReleaseInfo` (see `.github/workflows/auto_releases.yml`). Do not chase
-`amd-release-maker` here: it serves the dispatched `CreateRelease` runs, so it explains
-a release that starts and never finishes, not a scheduler that never starts.
-This is **infra, not a repo change** — escalate in `#core-ci-info` and check the
-org/repo Actions runner settings of the pool that stalled. Note: clearing a `GUARD` blocker does nothing if
-`RUNNER` is also failing, and vice versa — both must be healthy for a release to
-happen. A run that is still `queued`/`in_progress` (empty conclusion) is **not**
-`RUNNER` — the script prints its live status instead, since a queued daily run has no
-runner/steps yet but is not an outage.
+**`RUNNER`** — a completed, cancelled `AutoReleases` run in which a driver job was
+cancelled with no `runner_name` and zero `steps`. The script prints the job name
+beside the run ID. Check `arm-tiny` for `Config Workflow` (`config_workflow` in
+`.github/workflows/auto_releases.yml`) or `arm-small` for `AutoReleaseInfo`, which
+can stall even after `Config Workflow` succeeds. Skipped jobs do not count. Runs
+still `queued` or `in_progress` show their live status.
+
+Check how long the job waited and whether someone cancelled it manually. A job
+that waited until the next scheduled run suggests a runner shortage. Check the
+pool's Actions runner settings and escalate in `#core-ci-info`. Clearing a `GUARD`
+blocker will not restore runner capacity. Investigate `amd-release-maker` only
+when the `Create Release` job in a dispatched `CreateRelease` run stalls.
 
 **`OTHER`** — the run failed for some reason other than the guard or a missing runner.
 Any unexpected conclusion (`startup_failure`, `timed_out`, `action_required`, …) also
