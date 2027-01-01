@@ -10,13 +10,13 @@ SET optimize_trivial_insert_select = 0;
 SET parallelize_output_from_storages = 1, input_format_parquet_preserve_order = 0;
 SET max_block_size = 1000, min_insert_block_size_rows = 4000, min_insert_block_size_bytes = 0;
 
--- 64 row groups. An object smaller than 8 MiB is not split.
+-- 64 row groups, the last 4 are the largest. An object smaller than 8 MiB is not split.
 INSERT INTO FUNCTION file(currentDatabase() || '_06571.parquet', Parquet)
-SELECT number AS id, randomPrintableASCII(200) AS s FROM numbers(64000)
+SELECT number AS id, randomPrintableASCII(number < 60000 ? 150 : 2000) AS s FROM numbers(64000)
 SETTINGS engine_file_truncate_on_insert = 1, output_format_parquet_row_group_size = 1000, output_format_parquet_compression_method = 'none';
 
 INSERT INTO FUNCTION s3(s3_conn, filename = currentDatabase() || '_06571.parquet', format = Parquet)
-SELECT number AS id, randomPrintableASCII(200) AS s FROM numbers(64000)
+SELECT number AS id, randomPrintableASCII(number < 60000 ? 150 : 2000) AS s FROM numbers(64000)
 SETTINGS s3_truncate_on_insert = 1, output_format_parquet_row_group_size = 1000, output_format_parquet_compression_method = 'none';
 
 SELECT num_row_groups FROM file(currentDatabase() || '_06571.parquet', ParquetMetadata);
@@ -33,10 +33,10 @@ INSERT INTO t_file SELECT id FROM file(currentDatabase() || '_06571.parquet', Pa
 INSERT INTO t_s3 SELECT id FROM s3(s3_conn, filename = currentDatabase() || '_06571.parquet', format = Parquet) SETTINGS log_comment = '06571_s3';
 INSERT INTO t_file_filter SELECT id FROM file(currentDatabase() || '_06571.parquet', Parquet) WHERE id < 1000000;
 
--- The rows of the second half of the file in the parts written first.
+-- The rows of the second half of the file in the parts written first. With a filter, the largest row groups may come first, so they are not counted.
 SELECT 'file', countIf(id >= 32000) FROM (SELECT id FROM t_file ORDER BY _block_number LIMIT 16000);
 SELECT 's3', countIf(id >= 32000) FROM (SELECT id FROM t_s3 ORDER BY _block_number LIMIT 16000);
-SELECT 'file, filter', countIf(id >= 32000) > 0 FROM (SELECT id FROM t_file_filter ORDER BY _block_number LIMIT 16000);
+SELECT 'file, filter', countIf(id BETWEEN 32000 AND 59999) > 0 FROM (SELECT id FROM t_file_filter ORDER BY _block_number LIMIT 16000);
 
 -- The reads without a filter were split.
 SET max_block_size = DEFAULT;
