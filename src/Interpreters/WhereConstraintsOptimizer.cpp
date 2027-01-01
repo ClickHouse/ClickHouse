@@ -64,7 +64,9 @@ bool checkIfGroupAlwaysTrueFullMatch(const CNFQuery::OrGroup & group, const Cons
             {
                 if (match(constraint_atoms[i], atom) == MatchState::FULL_MATCH)
                 {
-                    if ((--found[(*constraint_atom_ids)[i].group_id]) == 0)
+                    size_t & group_found = found[(*constraint_atom_ids)[i].group_id];
+                    --group_found;
+                    if (group_found == 0)
                         return true;
                 }
             }

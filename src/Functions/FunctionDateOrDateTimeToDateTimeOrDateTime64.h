@@ -33,21 +33,30 @@ public:
     {
     }
 
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        /// `Date` is clamped to the range of `DateTime`, and the functions can throw for `Date32` and `DateTime64`.
+        return isDateTime(removeLowCardinalityAndNullable(sample_columns[0].type));
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         /// When extended results are enabled, Date32 and DateTime64 inputs get a DateTime64 return
         /// whose scale comes from the source (or default 3 for Date32). Other inputs return DateTime.
         if (enable_extended_results_for_datetime_functions)
         {
+            const String date = transformSupportsDate<Transform>() ? "Date | " : "";
+            const String date32 = transformSupportsDate<Transform>() ? "Date32 | " : "";
             return
-                "(T : Date | DateTime) -> DateTime(timezoneOf(T))"
-                " OR (Date | DateTime, const tz String) -> DateTime(tz)"
-                " OR (T : Date32 | DateTime64) -> DateTime64(scaleOf(T), timezoneOf(T))"
-                " OR (T : Date32 | DateTime64, const tz String) -> DateTime64(scaleOf(T), tz)";
+                "(T : " + date + "DateTime) -> DateTime(timezoneOf(T))"
+                " OR (" + date + "DateTime, const tz String) -> DateTime(tz)"
+                " OR (T : " + date32 + "DateTime64) -> DateTime64(scaleOf(T), timezoneOf(T))"
+                " OR (T : " + date32 + "DateTime64, const tz String) -> DateTime64(scaleOf(T), tz)";
         }
+        const String arg{firstArgumentTypeClass<Transform>()};
         return
-            "(T : DateOrDateTime) -> DateTime(timezoneOf(T))"
-            " OR (DateOrDateTime, const tz String) -> DateTime(tz)";
+            "(T : " + arg + ") -> DateTime(timezoneOf(T))"
+            " OR (" + arg + ", const tz String) -> DateTime(tz)";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

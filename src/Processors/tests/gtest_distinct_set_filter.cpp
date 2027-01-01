@@ -62,7 +62,7 @@ void checkExtractionRoundTrip(
     const Block & header, std::vector<Columns> chunks, size_t max_batch_rows = 1)
 {
     std::optional<DistinctSetFilter> filter(
-        std::in_place, header, Names{}, SizeLimits{});
+        std::in_place, header, ColumnNumbers{}, SizeLimits{});
 
     RowsMultiset emitted;
     size_t emitted_count = 0;
@@ -897,7 +897,7 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesEveryInput)
         for (const bool populated : {false, true})
         {
             SCOPED_TRACE(populated);
-            DistinctSetFilter filter(header, {"k"}, SizeLimits{});
+            DistinctSetFilter filter(header, {header.getPositionByName("k")}, SizeLimits{});
             if (populated)
                 filter.filter(Chunk({makeColumn({0}), makeStringColumn({"first"})}, 1));
 
@@ -932,7 +932,7 @@ TEST(DistinctSetFilterConstants, PreservesHeaderConstants)
 
         for (const bool prepare : {false, true})
         {
-            for (const Names & keys : {Names{}, Names{"k"}})
+            for (const ColumnNumbers & keys : {ColumnNumbers{}, ColumnNumbers{header.getPositionByName("k")}})
             {
                 SCOPED_TRACE(::testing::Message() << type->getName() << ", prepare=" << prepare << ", keys=" << keys.size());
                 DistinctSetFilter filter(header, keys, SizeLimits{});
@@ -989,7 +989,7 @@ TEST(DistinctSetFilterGrowth, RetainedStringsGrowWithSpareTableCapacity)
                     keys->insert(isArray(type) ? Field(Array{Field(value)}) : Field(value));
                 return Chunk(Columns{ColumnUInt64::create(values.size()), std::move(keys)}, values.size());
             };
-            DistinctSetFilter filter(header, {"key"}, SizeLimits{});
+            DistinctSetFilter filter(header, {header.getPositionByName("key")}, SizeLimits{});
             if (populated)
                 filter.filter(make_input({"seed"}));
 
@@ -1045,7 +1045,7 @@ TEST(DistinctSetFilterGrowth, PreparationMaterializesRetainedStringKeys)
             {
                 SCOPED_TRACE(::testing::Message() << type->getName() << ", " << keys->getName()
                     << ", populated=" << populated);
-                DistinctSetFilter filter(header, {"key"}, SizeLimits{});
+                DistinctSetFilter filter(header, {header.getPositionByName("key")}, SizeLimits{});
                 if (populated)
                 {
                     auto seed = type->createColumn();
@@ -1164,12 +1164,12 @@ TEST(DistinctSetFilterInsertion, CheckedPrefixPreservesKeysAndPayloads)
         {
             Block header;
             Columns columns;
-            Names keys;
+            ColumnNumbers keys;
             for (size_t pos = 0; pos < types.size(); ++pos)
             {
                 const auto & type = types[pos];
-                keys.push_back("k" + std::to_string(pos));
-                header.insert(ColumnWithTypeAndName(type, keys.back()));
+                keys.push_back(pos);
+                header.insert(ColumnWithTypeAndName(type, "k" + std::to_string(pos)));
                 auto column = type->createColumn();
                 for (const UInt64 value : {1, 1, 2, 2, 3, 3})
                 {
@@ -1193,7 +1193,12 @@ TEST(DistinctSetFilterInsertion, CheckedPrefixPreservesKeysAndPayloads)
             filter.prepareForInsert(input);
             SCOPED_TRACE(::testing::Message() << input.dumpStructure() << ", allowed_keys=" << allowed_keys);
             size_t checks = 0;
-            auto result = filter.filterWithInsertionCheck(input.clone(), [&](size_t) { return checks++ < allowed_keys; });
+            auto result = filter.filterWithInsertionCheck(input.clone(), [&](size_t)
+            {
+                const bool res = checks < allowed_keys;
+                ++checks;
+                return res;
+            });
             EXPECT_EQ(result.processed_rows, allowed_keys * 2);
             ASSERT_EQ(result.chunk.getNumRows(), allowed_keys);
             for (size_t row = 0; row < allowed_keys; ++row)
@@ -1231,7 +1236,7 @@ TEST(DistinctSetFilterInsertion, CheckedStringGrowthUsesCurrentRow)
     column->insert(Field(String(4 << 20, 'x')));
     column->insert(Field("y"));
     Chunk input(Columns{std::move(column)}, 2);
-    DistinctSetFilter filter(header, Names{}, SizeLimits{});
+    DistinctSetFilter filter(header, ColumnNumbers{}, SizeLimits{});
     filter.prepareForInsert(input);
     std::vector<size_t> estimates;
     auto result = filter.filterWithInsertionCheck(std::move(input), [&](size_t growth)
@@ -1255,7 +1260,12 @@ TEST(DistinctSetFilterInsertion, CheckedPrefixRespectsSizeLimits)
         Chunk input({makeColumn({1, 2, 3, 4})}, 4);
         filter.prepareForInsert(input);
         size_t checks = 0;
-        const auto can_insert = [&](size_t) { return checks++ < 3; };
+        const auto can_insert = [&](size_t)
+        {
+            const bool res = checks < 3;
+            ++checks;
+            return res;
+        };
         if (mode == OverflowMode::THROW)
             EXPECT_THROW(filter.filterWithInsertionCheck(std::move(input), can_insert), Exception);
         else
