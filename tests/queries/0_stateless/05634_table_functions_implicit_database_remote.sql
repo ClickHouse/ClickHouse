@@ -37,10 +37,12 @@ SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT coun
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM mergeTreeCodecBlockCounts('', t_implicit_db));
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM mergeTreeTextIndex('', t_implicit_db, idx));
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM timeSeriesSamples(ts_implicit_db));
+SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM timeSeriesFindMetricFamilies(ts_implicit_db));
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM timeSeriesSelector(ts_implicit_db, 'up', min_time = 0, max_time = 1000, return_columns = 'id_samples'));
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM timeSeriesSelector(table = ts_implicit_db, selector = 'up'));
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM timeSeriesSelector(selector = 'up', database = '', table = ts_implicit_db));
 SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM prometheusQuery(ts_implicit_db, 'up', time = 1000));
+SELECT count() FROM remote('127.0.0.2', numbers(1)) WHERE number IN (SELECT count() * 0 FROM prometheusQuery(table = ts_implicit_db, query = 'up', time = 1000));
 
 -- Parallel replicas are sent the query as well.
 SELECT metric_name FROM timeSeriesTags(ts_implicit_db)
