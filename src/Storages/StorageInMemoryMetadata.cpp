@@ -1252,14 +1252,17 @@ void StorageInMemoryMetadata::dropImplicitIndicesOverLossyColumns()
 
 NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet & redefined_columns) const
 {
-    /// `bound` holds the formal parameters of the enclosing lambdas: `a` in `arrayMap(a -> a + 1, arr)` and
-    /// `a.b` in `arrayMap(a -> a.b, arr)` are local to the lambda and do not reference the columns `a` and `a.b`.
+    /// `bound` holds the formal parameters of the enclosing lambdas: `a` in `arrayMap(a -> a + 1, arr)`, `a.b` in
+    /// `arrayMap(a -> a.b, arr)` and `` `a.b` `` in ``arrayMap(`a.b` -> `a.b` + 1, arr)`` are local to the lambda and do
+    /// not reference the columns `a` and `a.b`. The components of the identifier are taken from the AST, not from its
+    /// text, because a quoted name may contain a dot.
     const auto references_any = [](const IAST & ast, const NameSet & names, const NameSet & bound, const auto & self) -> bool
     {
         if (const auto * identifier = ast.as<ASTIdentifier>())
         {
             const auto & name = identifier->name();
-            if (!bound.empty() && bound.contains(name.substr(0, name.find('.'))))
+            if (!bound.empty()
+                && (bound.contains(name) || (identifier->compound() && bound.contains(identifier->name_parts.front()))))
                 return false;
             if (names.contains(name))
                 return true;

@@ -50,3 +50,27 @@ SELECT c FROM t_lambda_dotted_alias WHERE c = 42 SETTINGS force_data_skipping_in
 SELECT d FROM t_lambda_dotted_alias WHERE d = 44;
 
 DROP TABLE t_lambda_dotted_alias;
+
+-- A quoted lambda parameter may contain a dot: `a.b` in ``arrayMap(`a.b` -> `a.b` + 1, arr)`` is the parameter, not the column `a.b`.
+DROP TABLE IF EXISTS t_lambda_quoted_dotted_parameter;
+CREATE TABLE t_lambda_quoted_dotted_parameter
+(
+    x UInt64,
+    arr Array(UInt64),
+    `a.b` UInt64 ALIAS x + 1,
+    c UInt64 ALIAS arraySum(arrayMap(`a.b` -> `a.b` + 1, arr)),
+    d UInt64 ALIAS arraySum(arrayMap(y -> y + `a.b`, arr))
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 1, auto_statistics_types = '', index_granularity = 1000;
+
+INSERT INTO t_lambda_quoted_dotted_parameter (x, arr) SELECT number, [number] FROM numbers(100000);
+
+ALTER TABLE t_lambda_quoted_dotted_parameter MODIFY COLUMN `a.b` UInt64 ALIAS x + 1000000;
+
+SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_lambda_quoted_dotted_parameter' ORDER BY name;
+
+SELECT c FROM t_lambda_quoted_dotted_parameter WHERE c = 43 SETTINGS force_data_skipping_indices = 'auto_minmax_index_c';
+SELECT d FROM t_lambda_quoted_dotted_parameter WHERE d = 1000044;
+
+DROP TABLE t_lambda_quoted_dotted_parameter;
