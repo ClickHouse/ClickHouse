@@ -1,5 +1,6 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-msan
 -- no-parallel-replicas: the EXPLAIN output below differs with parallel replicas.
+-- no-msan: ~290 statements cost ~170 s under MSan; 05847 and 05894 run these functions with the text index under MSan.
 -- `position(s, 'x') > 0` and the similar `countSubstrings` checks must use the text index like `s LIKE '%x%'`.
 -- Every query must return the same rows with and without the index.
 

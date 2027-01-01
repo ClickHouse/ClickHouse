@@ -6,6 +6,8 @@
 #include <Formats/ParseError.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
+#include <memory>
+#include <optional>
 
 #include <limits>
 
@@ -34,7 +36,7 @@ static bool isConnectionError(int code)
 IRowInputFormat::IRowInputFormat(SharedHeader header, ReadBuffer & in_, Params params_)
     : IInputFormat(std::move(header), &in_)
     , serializations(getPort().getHeader().getSerializations())
-    , params(params_)
+    , params(std::move(params_))
     , block_missing_values(getPort().getHeader().columns())
 {}
 
@@ -112,8 +114,11 @@ Chunk IRowInputFormat::read()
     if (got_connection_exception)
         return {};
 
+    /// Offset of the source data before the prefix was read, if it was read in this call.
+    std::optional<size_t> offset_before_prefix;
     if (everySegmentHasPrefix() ? !prefix_read : total_rows == 0)
     {
+        offset_before_prefix = getDataOffsetMaybeCompressed(getReadBuffer());
         try
         {
             readPrefix();
@@ -134,7 +139,21 @@ Chunk IRowInputFormat::read()
 
     size_t num_rows = 0;
     size_t total_rows_before_read = total_rows;
-    size_t chunk_start_offset = getDataOffsetMaybeCompressed(getReadBuffer());
+
+    /// A row can be consumed without being emitted to the chunk: a parse error
+    /// tolerated by `input_format_allow_errors_*` is rolled back, and e.g.
+    /// `format_regexp_skip_unmatched` makes `readRow` consume an unmatched line
+    /// without inserting it. Remember which of the consumed rows were emitted, so
+    /// that `_row_number` keeps the physical row numbers of the emitted rows (see
+    /// `ChunkInfoRowNumbers`). Stays empty while no row is skipped - the common case.
+    IColumnFilter emitted_row_mask;
+
+    /// Charge the bytes consumed by the prefix (e.g. the header of `CSVWithNames`) to the first chunk,
+    /// otherwise they are never accounted in `read_bytes`. When the source is decoded through an intermediate
+    /// buffer (decompression, UTF-16/UTF-32 conversion), reading the prefix may also consume much more of the
+    /// source than the prefix itself: the decoded data stays in the intermediate buffer and later chunks read it
+    /// without advancing the source offset.
+    size_t chunk_start_offset = offset_before_prefix ? *offset_before_prefix : getDataOffsetMaybeCompressed(getReadBuffer());
     try
     {
         /// `countRows` skips rows without parsing them, so it cannot skip bad rows as allowed by `input_format_allow_errors_*`.
@@ -226,7 +245,10 @@ Chunk IRowInputFormat::read()
             try
             {
                 info.read_columns.clear();
+                chassert(columns.empty() || columns.front()->size() == num_rows);
+                const size_t first_column_size_before = num_rows;
                 continue_reading = readRow(columns, info);
+                const size_t first_column_size_after = columns.empty() ? 0 : columns.front()->size();
                 size_t column_size = 0;
                 for (size_t column_idx = 0; column_idx < info.read_columns.size(); ++column_idx)
                 {
@@ -243,12 +265,28 @@ Chunk IRowInputFormat::read()
                     }
                 }
 
+                /// A consumed row that was not emitted: `readRow` returned true (the line
+                /// was consumed) but inserted nothing into `columns`, e.g. because
+                /// `format_regexp_skip_unmatched` skipped an unmatched line.
+                bool row_emitted = columns.empty() ? continue_reading : first_column_size_after > first_column_size_before;
+                if (continue_reading || row_emitted)
+                {
+                    size_t row_idx = total_rows - total_rows_before_read;
+                    if (!emitted_row_mask.empty() || !row_emitted)
+                    {
+                        /// `resize_fill` pads the rows before the first skipped one with `1`s,
+                        /// and is a no-op once the mask is being maintained.
+                        emitted_row_mask.resize_fill(row_idx, 1);
+                        emitted_row_mask.push_back(row_emitted);
+                    }
+                }
+
                 ++total_rows;
 
                 /// Some formats may read row AND say the read is finished.
                 /// For such a case, get the number or rows from first column.
                 if (!columns.empty())
-                    num_rows = columns.front()->size();
+                    num_rows = first_column_size_after;
 
                 if (!continue_reading)
                     break;
@@ -257,7 +295,7 @@ Chunk IRowInputFormat::read()
                 if (columns.empty())
                     ++num_rows;
 
-                if (need_total_bytes)
+                if (need_total_bytes && row_emitted)
                 {
                     for (const auto & column : columns)
                         total_bytes += column->byteSizeAt(column->size() - 1);
@@ -302,6 +340,12 @@ Chunk IRowInputFormat::read()
                     e.addMessage("(Input format doesn't allow to skip errors)");
                     throw;
                 }
+
+                /// The bad row is consumed (counted in `total_rows` above) but, after the
+                /// rollback below, is not emitted to the chunk. Remember it in the mask of
+                /// emitted rows, so that `_row_number` skips it (see `ChunkInfoRowNumbers`).
+                emitted_row_mask.resize_fill(total_rows - total_rows_before_read - 1, 1);
+                emitted_row_mask.push_back(static_cast<UInt8>(0));
 
                 syncAfterError();
 
@@ -373,7 +417,10 @@ Chunk IRowInputFormat::read()
         column->finalize();
 
     Chunk chunk(std::move(columns), num_rows);
-    chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(total_rows_before_read));
+    std::optional<IColumnFilter> applied_filter;
+    if (!emitted_row_mask.empty())
+        applied_filter = std::move(emitted_row_mask);
+    chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(total_rows_before_read, std::move(applied_filter)));
     approx_bytes_read_for_chunk = getDataOffsetMaybeCompressed(getReadBuffer()) - chunk_start_offset;
 
 

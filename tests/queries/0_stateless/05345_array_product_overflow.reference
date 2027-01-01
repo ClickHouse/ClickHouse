@@ -1,0 +1,29 @@
+Integer product beyond the integer range
+1e36
+-1e36
+18446744073709552000
+8e27
+1e40
+2.5822498780869086e120
+1e36
+1e40
+Integer product within the integer range
+9223372030926249000
+-9223372030926249000
+9223372030926249000
+A zero product of integers is zero, not negative zero or NaN
+0
+0
+0
+0
+Decimal product is exact
+1.21
+1.21
+0.006
+1.21
+Decimal product of large factors within the range of the decimal type
+300000000000000000000
+-300000000000000000000
+1e38
+-7e41
+Decimal product beyond the range of the decimal type

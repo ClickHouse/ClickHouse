@@ -32,6 +32,8 @@ public:
             const MaterializedPostgreSQLSettings & replication_settings,
             bool is_materialized_postgresql_database_);
 
+    ~PostgreSQLReplicationHandler();
+
     /// Activate task to be run from a separate thread: wait until connection is available and call startReplication().
     void startup(bool delayed);
 

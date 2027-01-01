@@ -101,9 +101,15 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         if constexpr (StatFunc::num_args == 2)
-            this->data(place).add(
-                static_cast<ResultType>(static_cast<const ColVecT1 &>(*columns[0]).getData()[row_num]),
-                static_cast<ResultType>(static_cast<const ColVecT2 &>(*columns[1]).getData()[row_num]));
+        {
+            /// Fallback for pairs of types without a dedicated instantiation: the columns can be of any numeric type.
+            if constexpr (is_decimal<T1>)
+                this->data(place).add(columns[0]->getFloat64(row_num), columns[1]->getFloat64(row_num));
+            else
+                this->data(place).add(
+                    static_cast<ResultType>(static_cast<const ColVecT1 &>(*columns[0]).getData()[row_num]),
+                    static_cast<ResultType>(static_cast<const ColVecT2 &>(*columns[1]).getData()[row_num]));
+        }
         else
         {
             if constexpr (is_decimal<T1>)
@@ -353,6 +359,8 @@ AggregateFunctionPtr createAggregateFunctionStatisticsBinary(
     assertBinary(name, argument_types);
 
     AggregateFunctionPtr res(createWithTwoBasicNumericTypes<FunctionTemplate>(*argument_types[0], *argument_types[1], argument_types, kind));
+    if (!res && isNumber(argument_types[0]) && isNumber(argument_types[1]))
+        res.reset(new FunctionTemplate<Decimal256, Decimal256>(argument_types, kind));
     if (!res)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal types {} and {} of arguments for aggregate function {}",
             argument_types[0]->getName(), argument_types[1]->getName(), name);

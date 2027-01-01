@@ -2,7 +2,6 @@
 description: 'This engine provides an integration with existing Delta Lake tables
   in Amazon S3, GCS and Azure Blob Storage, supporting both reads and writes.'
 sidebarTitle: 'DeltaLake'
-slug: /engines/table-engines/integrations/deltalake
 title: 'DeltaLake table engine'
 doc_type: 'reference'
 ---
@@ -103,11 +102,11 @@ ENGINE = DeltaLake(gcs_creds, url = 'https://storage.googleapis.com/<bucket>/<pa
 ```sql
 -- Account key
 CREATE TABLE table_name
-ENGINE = DeltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression])
+ENGINE = DeltaLakeAzure(connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format])
 
 -- Workload identity (mutually exclusive with account_name / account_key)
 CREATE TABLE table_name
-ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format, compression])
+ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_credentials(client_id=, tenant_id=) [, format])
 ```
 
 **Arguments**
@@ -119,6 +118,10 @@ ENGINE = DeltaLakeAzure(storage_account_url, container_name, blobpath, extra_cre
 - `account_name` — Azure storage account name
 - `account_key` — Azure storage account key
 - `extra_credentials` — Optional alternative to `account_name` / `account_key`. Use `client_id` and `tenant_id` for Azure workload identity authentication. Cannot be combined with account credentials. This is not the S3 `role_arn` form of `extra_credentials`.
+
+`format` accepts only `Parquet`; any other value is rejected with `BAD_ARGUMENTS`. Omitting the argument or passing `auto` selects `Parquet`.
+
+Data lake engines do not accept a `compression_method` (or `compression`) argument other than `auto` (the default; an empty string means the same) or `none`: the data files use the format's own internal codec, so the outer codec would be silently dropped on write and misinterpreted on read. Control file compression with the format-specific setting (for example, `output_format_parquet_compression_method`) instead.
 
 Engine parameters can be specified using [Named Collections](/concepts/features/configuration/server-config/named-collections). Named collections accept the same `client_id` and `tenant_id` keys.
 
@@ -166,6 +169,8 @@ Delta Lake writes are a Beta feature disabled by default and must be enabled wit
 Writing using the table engine is supported only through delta kernel.
 Writes work for S3 and GCS, and for Azure from version 26.9.
 </Note>
+
+Since version 26.12, an `INSERT` writes a checkpoint every `delta.checkpointInterval` commits (10 by default), so reading the table does not replay its whole log.
 
 ### Data cache {#data-cache}
 
