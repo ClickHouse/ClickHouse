@@ -5544,7 +5544,8 @@ ASTExplainQuery::ExplainKind QueryFuzzer::fuzzExplainKind(ASTExplainQuery::Expla
            ASTExplainQuery::ExplainKind::TableOverride,
            ASTExplainQuery::ExplainKind::CurrentTransaction,
            ASTExplainQuery::ExplainKind::WhatIf,
-           ASTExplainQuery::ExplainKind::Substrait};
+           ASTExplainQuery::ExplainKind::Substrait,
+           ASTExplainQuery::ExplainKind::AI};
     return explain_kinds[fuzz_rand() % explain_kinds.size()];
 }
 
@@ -5607,7 +5608,8 @@ void QueryFuzzer::fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuer
         {ASTExplainQuery::ExplainKind::TableOverride, {}},
         {ASTExplainQuery::ExplainKind::CurrentTransaction, {}},
         {ASTExplainQuery::ExplainKind::WhatIf, {"empirical", "projection_scan_budget_rows", "index_scan_budget_rows"}},
-        {ASTExplainQuery::ExplainKind::Substrait, {}}};
+        {ASTExplainQuery::ExplainKind::Substrait, {}},
+        {ASTExplainQuery::ExplainKind::AI, {"bytes_per_token", "output_tokens"}}};
 
     const auto & settings = settings_by_kind.at(kind);
     if (fuzz_rand() % 50 == 0 && !changes.empty())
@@ -5615,11 +5617,11 @@ void QueryFuzzer::fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuer
         changes.erase(changes.begin() + fuzz_rand() % changes.size());
     }
 
-    /// `passes` (QUERY TREE), `query_tree_passes` (SYNTAX) and the WHATIF row budgets are the only
+    /// `passes` (QUERY TREE), `query_tree_passes` (SYNTAX), the WHATIF row budgets and `bytes_per_token` (AI) are the only
     /// integer EXPLAIN settings; the rest are booleans. Exercise the 0 case for booleans and boundary
     /// values for the integers, instead of always forcing 1. Small budgets make WHATIF sample granules.
     static const std::unordered_set<String> integer_settings
-        = {"passes", "query_tree_passes", "projection_scan_budget_rows", "index_scan_budget_rows"};
+        = {"passes", "query_tree_passes", "projection_scan_budget_rows", "index_scan_budget_rows", "bytes_per_token", "output_tokens"};
     static const std::array<Int64, 7> integer_values = {-10, -1, 0, 1, 2, 10, 1000000};
     for (const auto & setting : settings)
     {

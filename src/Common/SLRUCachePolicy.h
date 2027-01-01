@@ -3,7 +3,6 @@
 #include <Common/ICachePolicy.h>
 #include <Common/CurrentMetrics.h>
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <list>
 #include <unordered_map>
 
@@ -198,6 +197,12 @@ public:
         return cells.count(key) != 0;
     }
 
+    MappedPtr peek(const Key & key) const
+    {
+        auto it = cells.find(key);
+        return it == cells.end() ? nullptr : it->second.value;
+    }
+
     void set(const Key & key, const MappedPtr & mapped) override
     {
         const size_t old_size_in_bytes = current_size_in_bytes;
@@ -244,34 +249,6 @@ public:
         removeOverflow(protected_queue, max_protected_size, current_protected_size, /*is_protected=*/true);
         removeOverflow(probationary_queue, max_size_in_bytes, current_size_in_bytes, /*is_protected=*/false);
         updateMetrics(old_size_in_bytes, old_count);
-    }
-
-    struct Snapshot
-    {
-        struct Entry
-        {
-            Key key;
-            size_t weight;
-            bool is_protected;
-        };
-
-        size_t capacity;
-        VectorWithMemoryTracking<Entry> entries;
-    };
-
-    template <typename Keep>
-    Snapshot snapshot(Keep keep) const
-    {
-        Snapshot result{max_size_in_bytes, {}};
-        result.entries.reserve(cells.size());
-        for (const auto * queue : {&probationary_queue, &protected_queue})
-            for (const auto & key : *queue)
-            {
-                const auto & cell = cells.at(key);
-                if (keep(*cell.value))
-                    result.entries.push_back({key, cell.size, cell.is_protected});
-            }
-        return result;
     }
 
     std::vector<KeyMapped> dump() const override

@@ -12,6 +12,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <Functions/AI/AIQuotaTracker.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <IO/Operators.h>
@@ -47,6 +48,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int NOT_IMPLEMENTED;
     extern const int UNKNOWN_TABLE;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_FUNCTION;
@@ -344,6 +346,15 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
     restrictSQLSecurityOverriddenSettings(*new_context);
+    if (context->isExplain() && context->hasQueryContext())
+    {
+        if (auto estimator = context->getAIQuotaTracker()->getUsageEstimator())
+        {
+            if (sql_security_type == SQLSecurityType::NONE || new_context->getUserID() != context->getUserID())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot expose inputs of a view running under different privileges");
+            new_context->getAIQuotaTracker()->setUsageEstimator(std::move(estimator));
+        }
+    }
     return new_context;
 }
 

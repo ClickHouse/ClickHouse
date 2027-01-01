@@ -77,7 +77,7 @@ Float32 cosineSimilarity(
     return static_cast<Float32>(cosine);
 }
 
-class FunctionAiSimilarity final : public IFunction
+class FunctionAiSimilarity final : public IFunctionAI
 {
 public:
     static constexpr auto name = "aiSimilarity";
@@ -99,9 +99,6 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-
-    /// func has side effects, f.e. each call updates quota, makes potentially expensive outside call, etc.
-    [[nodiscard]] bool isStateful() const override { return true; }
 
     /// Like `aiEmbed`, folding calls with identical args together is preferable.
     [[nodiscard]] bool isDeterministic() const override { return true; }
@@ -160,7 +157,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);
 
-        if (input_rows_count == 0)
+        if (input_rows_count == 0 && !getContext()->isExplain())
             return result_type->createColumn();
 
         size_t max_batch_size = static_cast<size_t>(settings[Setting::ai_function_embedding_max_batch_size].value);
@@ -213,10 +210,12 @@ public:
 
         FunctionBaseAI::EmbeddingResult embedding_result;
         FunctionBaseAI::embedTexts(
-            provider, model, dimensions, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
+            provider, model, dimensions, *this, getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
             inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
             FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
 
+        if (embedding_result.estimated)
+            return result_type->createColumnConstWithDefaultValue(input_rows_count)->convertToFullColumnIfConst();
         const auto & embeddings = embedding_result.embeddings;
 
         /// The simplest implementation would be a wrapper that embeds both operands and reuses the

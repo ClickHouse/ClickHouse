@@ -11,6 +11,7 @@
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SipHash.h>
 
 namespace DB
 {
@@ -31,6 +32,7 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_analyze(Keyword::ANALYZE);
     ParserKeyword s_whatif(Keyword::WHATIF);
     ParserKeyword s_substrait(Keyword::SUBSTRAIT);
+    ParserKeyword s_ai(Keyword::AI);
 
     if (s_explain.ignore(pos, expected))
     {
@@ -58,6 +60,8 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             kind = ASTExplainQuery::ExplainKind::WhatIf;
         else if (s_substrait.ignore(pos, expected))
             kind = ASTExplainQuery::ExplainKind::Substrait;
+        else if (s_ai.ignore(pos, expected))
+            kind = ASTExplainQuery::ExplainKind::AI;
     }
     else
         return false;
@@ -80,6 +84,7 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserInsertQuery insert_p(end, allow_settings_after_format_in_insert);
     ParserSystemQuery system_p;
     ASTPtr query;
+    const auto query_begin = pos;
     if (kind == ASTExplainQuery::ExplainKind::ParsedAST)
     {
         ParserQuery p(end, allow_settings_after_format_in_insert);
@@ -189,6 +194,11 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         return false;
     }
 
+    if (kind == ASTExplainQuery::AI)
+    {
+        const auto text = textBetween(query_begin, pos);
+        explain_query->explained_query_hash = sipHash64(text.data(), text.size());
+    }
     node = std::move(explain_query);
     return true;
 }
@@ -220,7 +230,7 @@ Shows the execution plan of a statement.
 Syntax:
 
 ```sql
-EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
+EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | AI | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
     [
       SELECT ... |
       tableFunction(...) [COLUMNS (...)] [ORDER BY ...] [PARTITION BY ...] [PRIMARY KEY] [SAMPLE BY ...] [TTL ...]
@@ -383,12 +393,6 @@ Dump query plan steps.
 Settings:
 
 - `optimize` — Controls whether query plan optimizations are applied before displaying the plan. Default: 1.
-- `show_ai_functions` — Shows which AI functions appear in expression and filter steps of a local optimized text plan. Default: 0.
-- `estimate_ai_calls` — Reads the inputs of `aiGenerate`, `aiClassify` and `aiFilter` to estimate calls and tokens without contacting the model. Default: 0.
-- `ai_sample` — Keeps one in N input keys for distinct counts. ClickHouse still reads the input rows. A sample factor greater than 1 disables the request and cost estimates. Default: 1.
-- `ai_response_bytes` — Overrides the estimated response size used to simulate cache eviction. Default: 0 (automatic).
-- `ai_output_tokens` — Overrides the expected number of output tokens per request. Default: 0 (automatic).
-- `ai_input_cents_per_million` and `ai_output_cents_per_million` — Prices in US cents per million tokens. A zero rate makes that direction free. Both default to 0.
 - `header` — Prints output header for step. Default: 0.
 - `description` — Prints step description. Default: 1.
 - `indexes` — Shows used indexes, the number of filtered parts and the number of filtered granules for every index applied. Default: 0. Supported for [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables. Starting from ClickHouse >= v25.9, this statement only shows reasonable output when used with `SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0`.
@@ -412,18 +416,6 @@ Prior to ClickHouse 26.7 the defaults for `actions`, `compact`, and `pretty` wer
 
 The `json` and `distributed` options do not enable the `pretty` defaults (`actions`, `compact`, and `pretty`), even when `explain_query_plan_default = 'pretty'`. To include action details in their output, set `actions = 1` manually.
 </Note>
-
-With `estimate_ai_calls = 1`, estimates depend on the input, the current result cache and the scheduling of concurrent requests. The estimate can read as much data as the query. It supports local final projections. Retries and provider discounts are excluded.
-
-For a single `aiGenerate` projection, `EXPLAIN` can estimate output length from up to 32 matching successful queries from the past seven days in the local query log. It uses the current user and database and requires access to the log and recorded token counts. When no matching history or override is available, `cost_at_max_output_usd` assumes the configured output limit for each estimated request.
-
-Example:
-
-```sql
-EXPLAIN PLAN estimate_ai_calls = 1, ai_input_cents_per_million = 50, ai_output_cents_per_million = 200
-SELECT aiGenerate(toString(number % 10), map('credentials', 'my_model', 'temperature', '0'))
-FROM numbers(100);
-```
 
 Example:
 
@@ -1545,6 +1537,33 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 └──────────┴───────┴───────┴──────┴───────┘
 ```
 
+### EXPLAIN AI {#explain-ai}
+
+Runs the local `SELECT` with stand-ins for AI responses and returns a table of estimated requests, tokens and cost. It reads the data and applies the query's filters, joins and limits without calling the AI provider.
+
+`inputs` counts non-null inputs, excluding empty strings for embeddings. `unique_inputs` and `cached_inputs` count distinct inputs and distinct fresh cache hits. `requests` includes estimated misses due to eviction. `requests_without_reuse` counts requests if every input is sent. Both count embedding batches per block and exclude retries.
+
+`estimated_eviction_misses` counts extra inputs expected to miss the cache. An embedding request can include several such inputs. The estimate compares the size of responses accessed between repeats with the cache capacity. Repeats within one group of concurrent requests share a response. For unknown response sizes, the estimate uses the average size of matching cached responses if available. The column is `NULL` without caching, with sampling or when response sizes are unknown. The estimate assumes each group of calls can use the full cache. Concurrent queries, cache expiry and retention of frequently used entries can change the result.
+
+`sample_rate` is 1 until the set reaches 1,048,576 distinct keys. A value of 2 means that each sampled key represents two inputs. With sampling, the estimate packs embedding misses into full batches across blocks and can undercount requests.
+
+`depends_on_ai_result` is 1 when a call's inputs or the rows reaching it can depend on another AI response. For example, `WHERE NOT aiFilter(...)` discards every row with a non-null input in the estimate, so a later `aiGenerate` can report zero requests. A group of calls sharing one estimate is marked if any call depends on an AI response.
+
+`bytes_per_token` (default 4) converts the size of the message, instruction and response schema to estimated input tokens. The estimate uses the longest category for `aiClassify`, a match for `aiFilter`, the input text for `aiTranslate` and `aiRedact`, and a zero vector for `aiEmbed` with explicit `dimensions`. Other responses are empty.
+
+For a single `aiGenerate` or `aiExtract`, the estimate uses the average output tokens per request from up to 32 successful executions of the same SQL text by the same user and database in the last seven days. It reads the local `system.query_log` when available and accessible. Executions with retries, failures or no reported output tokens are excluded. Set `output_tokens` to override the average. Without a match or an override the length is unknown.
+
+The named collection can specify `price_per_million_input_tokens` and `price_per_million_output_tokens` in the same currency. `cost_without_reuse` assumes every input is sent. The cost is `NULL` if a required price or response length is unknown. A model override does not inherit the collection's prices.
+
+```sql title="Query"
+EXPLAIN AI
+SELECT aiClassify(toString(number % 3), ['spam', 'normal'], map('credentials', 'test'))
+FROM numbers(8)
+SETTINGS use_ai_call_result_cache = 1;
+```
+
+With a cold cache, the eight inputs yield three requests. `EXPLAIN AI` rejects remote execution and views that run under a different user's privileges or with `SQL SECURITY NONE`.
+
 ### EXPLAIN WHATIF {#explain-whatif}
 
 Estimates the benefit a hypothetical skip index would have on a `SELECT` query, *without* materializing the index on disk. Define one or more candidates with [`CREATE HYPOTHETICAL INDEX`](/reference/statements/hypothetical-index#create-hypothetical-index), then run `EXPLAIN WHATIF SELECT ...` to see whether each candidate applies. An estimate that reads granules also gives the estimated marks read, estimated bytes and skip ratio. An estimate from column statistics gives `row_selectivity` instead.
@@ -1852,7 +1871,7 @@ Root[id]
 ```
 )DOCS_MD",
         .syntax = R"(
-EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
+EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | AI | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
     [
       SELECT ... |
       tableFunction(...) [COLUMNS (...)] [ORDER BY ...] [PARTITION BY ...] [PRIMARY KEY] [SAMPLE BY ...] [TTL ...]

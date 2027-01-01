@@ -35,7 +35,7 @@ class FunctionAiRedact final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiRedact";
 
-    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiRedact) {}
+    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiRedact, ExpectedResponse{.same_as_input = true}) {}
 
     static FunctionPtr create(ContextPtr context_)
     {

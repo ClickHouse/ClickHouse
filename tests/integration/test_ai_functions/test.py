@@ -3483,104 +3483,6 @@ def same_text_classify(rows, model, credentials="ai_mock"):
     )
 
 
-def test_explain_ai_cache_and_history(started_cluster):
-    model = unique_model()
-    params = _chat_params(model, system_prompt="Summarize in 120 words")
-    sql = f"SELECT aiGenerate(toString(number % 2 + 0x78), {params}) FROM numbers(8)"
-    explain = "EXPLAIN PLAN estimate_ai_calls=1 " + sql
-    qid = unique_query_id("explain_ai")
-    cold = instance.query(explain, settings=CACHE_ON, query_id=qid)
-    assert "estimated_calls=2 " in cold
-    counters = get_profile_events(qid)
-    assert counters["api_calls"] == counters["cache_hits"] == counters["cache_misses"] == 0
-
-    events = run_with_cache(sql, "explain_ai_execute")
-    assert int(events["api_calls"]) == 2
-    assert "estimated_calls=0 " in instance.query(explain, settings=CACHE_ON)
-    settings = {**CACHE_ON, "use_ai_call_result_cache": 0}
-    without_cache = instance.query(explain.replace("0x78", "120"), settings=settings)
-    assert "output_source=query_log" in without_cache
-    assert f"estimated_output_tokens={4 * int(events['output_tokens'])} " in without_cache
-    assert "output_source=query_log" not in instance.query(explain.replace("0x78", "121"), settings=settings)
-
-
-def test_explain_ai_cost_and_sample(started_cluster):
-    params = _chat_params(unique_model(), system_prompt="Hi")
-    sql = f"SELECT aiGenerate('x', {params}) FROM numbers(8)"
-    price = "ai_input_cents_per_million=100, ai_output_cents_per_million=200"
-    estimates = instance.query(f"EXPLAIN PLAN estimate_ai_calls=1, ai_output_tokens=8, {price} {sql}", settings=CACHE_ON)
-    assert "estimated_input_tokens=12 " in estimates
-    assert "estimated_output_tokens=8 " in estimates
-    assert "estimated_cost_usd=0.0000280000 " in estimates
-
-    sample = "EXPLAIN PLAN estimate_ai_calls=1, ai_sample=2"
-    estimates = instance.query(f"{sample} SELECT aiGenerate(toString(number), {params}) FROM numbers(4096)")
-    assert "unique_inputs_estimate=" in estimates
-    assert "estimated_calls=" not in estimates and "estimated_cost_usd=" not in estimates
-    assert "BAD_ARGUMENTS" in instance.query_and_get_error(f"{sample}, {price} {sql}")
-
-
-def test_explain_ai_separates_temperature_and_projections(started_cluster):
-    embedding = f"SELECT {EMBED_CALL} FROM (SELECT 'x' AS x)"
-    assert "aiEmbed in Expression" in instance.query(f"EXPLAIN PLAN show_ai_functions=1 {embedding}")
-    assert "NOT_IMPLEMENTED" in instance.query_and_get_error(f"EXPLAIN PLAN estimate_ai_calls=1 {embedding}")
-    model = unique_model()
-    text = "toString(number % 2)"
-    cached = f"aiGenerate({text}, {_chat_params(model)})"
-    uncached = f"aiGenerate({text}, map('credentials', 'ai_mock', 'model', '{model}'))"
-    sql = f"SELECT {cached} AS a, {cached} AS b FROM numbers(8)"
-    explain = "EXPLAIN PLAN estimate_ai_calls=1 "
-    estimates = instance.query(explain + sql, settings=CACHE_ON)
-    assert estimates.count("estimated_calls=2 ") == 1
-    assert "calls_range=2..8" in estimates
-    assert int(run_with_cache(sql, "explain_ai_shared")["api_calls"]) == 2
-    sql = f"SELECT {uncached} AS a, {uncached} AS b FROM numbers(8)"
-    estimates = instance.query(explain + sql, settings=CACHE_ON)
-    assert estimates.count("estimated_calls=8 ") == 1
-    assert "calls_range=8..8" in estimates
-    assert int(run_with_cache(sql, "explain_ai_no_cache")["api_calls"]) == 8
-
-
-def test_explain_ai_call_limit_across_projections(started_cluster):
-    params = _chat_params(unique_model())
-    first = f"aiGenerate(toString(number % 2), {params})"
-    other = f"aiGenerate(toString(number % 2 + 2), {params})"
-    settings = {**CACHE_ON, "ai_function_max_api_calls_per_query": 3}
-    overlap = f"aiGenerate(toString((number + 1) % 2), {params})"
-    for second, expected in [(overlap, "uncertain"), (other, "over")]:
-        sql = f"EXPLAIN PLAN estimate_ai_calls=1 SELECT {first}, {second} FROM numbers(8)"
-        assert f"budget_no_retries={expected}" in instance.query(sql, settings=settings)
-
-
-def test_explain_ai_constant_inputs(started_cluster):
-    params = _chat_params(unique_model())
-    sql = f"EXPLAIN PLAN estimate_ai_calls=1 SELECT aiGenerate('hello', {params}) FROM numbers(24)"
-    estimates = instance.query(sql, settings=CACHE_ON)
-    assert "calls_without_cache=24 " in estimates
-    assert "estimated_calls=1 " in estimates
-    assert "block_distinct_estimate=3 " in estimates
-
-    oversized = sql.replace("estimate_ai_calls=1", "estimate_ai_calls=1, ai_response_bytes=4294967296")
-    settings = {**CACHE_ON, "ai_function_max_concurrent_requests_per_thread": 2}
-    assert "estimated_calls=12 " in instance.query(oversized, settings=settings)
-
-
-def test_explain_ai_does_not_run_scalar_subqueries(started_cluster):
-    params = _chat_params(unique_model())
-    inner = f"SELECT aiGenerate('inner', {params})"
-    run_with_cache(inner, "explain_ai_warm")
-    for source in (
-        inner,
-        f"SELECT text FROM url('http://localhost:{MOCK_PORT}/health', 'TSV', 'text String')",
-    ):
-        query = f"EXPLAIN PLAN estimate_ai_calls=1 SELECT aiGenerate(({source}), {params})"
-        qid = unique_query_id("explain_ai_nested")
-        error = instance.query_and_get_error(query, settings=CACHE_ON, query_id=qid)
-        assert "NOT_IMPLEMENTED" in error
-        counters = get_profile_events(qid, "ExceptionBeforeStart")
-        assert counters["api_calls"] == counters["cache_hits"] == counters["cache_misses"] == 0
-
-
 def test_result_cache_chat_across_blocks(started_cluster):
     """Copies of one text in several blocks cost one request. The mock bills 10 input and 5 output tokens per call."""
     qid = unique_query_id("result_cache_blocks")
@@ -3614,6 +3516,81 @@ def test_result_cache_is_shared_between_queries(started_cluster):
     assert int(events["cache_hits"]) == 4
     assert int(events["cache_misses"]) == 0
     assert int(events["rows_processed"]) == 4
+
+
+def test_explain_ai_counts_cached_responses(started_cluster):
+    params = f"map('credentials', 'ai_mock', 'model', '{unique_model()}')"
+    sql = f"SELECT aiClassify(toString(number % 3), ['positive', 'negative'], {params}) FROM numbers(6)"
+    for cached in (0, 2):
+        qid = unique_query_id("explain_ai")
+        result = instance.query(f"SELECT inputs, unique_inputs, cached_inputs, requests FROM (EXPLAIN AI {sql})", settings=CACHE_ON, query_id=qid)
+        assert result.split() == ["6", "3", str(cached), str(3 - cached)]
+        assert int(get_profile_events(qid)["api_calls"]) == 0
+        if not cached:
+            instance.query(sql.replace("number % 3", "number % 2"), settings=CACHE_ON)
+
+
+def test_explain_ai_history(started_cluster):
+    sql = f"SELECT aiGenerate(toString(number % 2), {_chat_params(unique_model())}) FROM numbers(6)"
+    assert int(run_with_cache(sql, "explain_ai_history", {"use_ai_call_result_cache": 0})["output_tokens"]) == 30
+    for options, tokens in [("", "10"), ("output_tokens=7", "14")]:
+        qid = unique_query_id("explain_ai_history")
+        result = instance.query(f"EXPLAIN AI {options} {sql}", settings=CACHE_ON, query_id=qid).split()
+        assert result[5:8:2] == ["2", tokens]
+        assert int(get_profile_events(qid)["api_calls"]) == 0
+    assert instance.query(f"EXPLAIN AI {sql.replace('% 2', '% 3')}", settings=CACHE_ON).split()[7] == "\\N"
+
+
+def test_explain_ai_dependencies(started_cluster):
+    params = f"map('credentials', 'ai_mock', 'model', '{unique_model()}')"
+    generate = f"aiGenerate(toString(number), {params})"
+    predicate = f"aiFilter(toString(number), 'is spam', {params})"
+    embed = f"aiEmbed({{}}, '{unique_model()}', map('credentials', 'ai_embed'))"
+    scalar = f"(SELECT {generate} FROM numbers(1))"
+    for sql, expected in (
+        (f"SELECT {generate}, {predicate} FROM numbers(6)", ["aiFilter\t0", "aiGenerate\t0"]),
+        (f"SELECT {generate} FROM numbers(6) WHERE NOT {predicate}", ["aiFilter\t0", "aiGenerate\t1"]),
+        (f"SELECT {embed.format(generate)} FROM numbers(6)", ["aiEmbed\t1", "aiGenerate\t0"]),
+        (f"SELECT {embed.format(scalar)}", ["aiEmbed\t1", "aiGenerate\t0"]),
+    ):
+        result = instance.query(f"SELECT function, depends_on_ai_result FROM (EXPLAIN AI {sql}) ORDER BY function")
+        assert result.splitlines() == expected
+
+
+def test_explain_ai_embedding_batches(started_cluster):
+    settings = {**CACHE_ON, "ai_function_embedding_max_batch_size": 100}
+    sql = (
+        f"SELECT cosineDistance([1., 2., 3., 4.], aiEmbed(toString(number % 17), '{unique_model()}', "
+        "map('credentials', 'ai_embed', 'dimensions', '4'))) FROM numbers(24)"
+    )
+    for cached, requests in [(0, 3), (17, 0)]:
+        result = instance.query(
+            f"SELECT cached_inputs, requests, requests_without_reuse, sample_rate FROM (EXPLAIN AI {sql})",
+            settings=settings,
+        )
+        assert result.split() == [str(cached), str(requests), "3", "1"]
+        assert int(run_with_cache(sql, "explain_ai_embedding", settings)["api_calls"]) == requests
+
+
+def test_explain_ai_merge_tree(started_cluster):
+    params = f"map('credentials', 'ai_mock', 'model', '{unique_model()}')"
+    instance.query("CREATE TABLE explain_messages (id UInt64, text Nullable(String)) ENGINE = MergeTree ORDER BY id")
+    try:
+        instance.query("INSERT INTO explain_messages SELECT number, if(number % 10 = 0, NULL, toString(number % 4)) FROM numbers(100)")
+        sql = (
+            f"SELECT id, lower(aiClassify(text, ['spam', 'normal'], {params})) FROM explain_messages "
+            f"WHERE id < 50 AND aiFilter(text, 'is spam', {params})"
+        )
+        qid = unique_query_id("explain_ai_merge_tree")
+        result = instance.query(
+            f"SELECT function, inputs, unique_inputs, requests FROM (EXPLAIN AI {sql}) ORDER BY function",
+            settings={**CACHE_ON, "max_threads": 4},
+            query_id=qid,
+        )
+        assert result.splitlines() == ["aiClassify\t45\t4\t4", "aiFilter\t45\t4\t4"]
+        assert int(get_profile_events(qid)["api_calls"]) == 0
+    finally:
+        instance.query("DROP TABLE explain_messages")
 
 
 def test_result_cache_key_covers_the_request(started_cluster):
@@ -3819,13 +3796,6 @@ def test_result_cache_is_per_user(started_cluster):
             qid = unique_query_id(prefix)
             instance.query(sql, settings=CACHE_ON, query_id=qid, **credentials)
             assert int(get_profile_events(qid)["api_calls"]) == api_calls
-
-        instance.query(f"GRANT SELECT ON system.query_log TO {user}")
-        sql = f"SELECT aiGenerate('same', {_chat_params(unique_model())})"
-        run_with_cache(sql, "explain_ai_history")
-        explain = "EXPLAIN PLAN estimate_ai_calls=1 " + sql
-        assert "output_source=query_log" in instance.query(explain)
-        assert "output_source=query_log" not in instance.query(explain, **other_user)
     finally:
         instance.query(f"DROP USER IF EXISTS {user}")
 
@@ -4056,15 +4026,23 @@ def test_result_cache_clear_ttl_and_evictions(started_cluster):
         assert (int(events["api_calls"]), int(events["evictions"])) == (1, 1)
         assert int(run_with_cache(first, "result_cache_evict_again")["api_calls"]) == 1
 
-        # A block of short answers evicts the long answer before the next block reads it.
-        instance.query("SYSTEM CLEAR AI CALL RESULT CACHE")
-        params = _chat_params(unique_model())
-        seed = f"SELECT aiGenerate(if(number = 0, 'short', repeat('x', 3000)), {params}) FROM numbers(2)"
-        assert int(run_with_cache(seed, "explain_ai_seed")["api_calls"]) == 2
-        sql = f"SELECT aiGenerate(if(number < 8, toString(number), repeat('x', 3000)), {params}) FROM numbers(9)"
-        explain = "EXPLAIN PLAN estimate_ai_calls=1, ai_response_bytes=22, ai_output_tokens=1 " + sql
-        assert "estimated_calls=9 " in instance.query(explain, settings=CACHE_ON)
-        assert int(run_with_cache(sql, "explain_ai_eviction")["api_calls"]) == 9
+        # A repeat in the same wave shares the response even when it would be evicted on insertion.
+        for pattern, wave, requests in [("AABB", 1, 2), ("ABAB", 1, 4), ("ABAB", 2, 3), ("A_BA", 2, 2)]:
+            prompt = f"repeat(nullIf(substring('{pattern}', number + 1, 1), '_'), 3000)"
+            sql = f"SELECT aiGenerate({prompt}, {_chat_params(unique_model(), max_tokens=1024)}) FROM numbers(4)"
+            settings = {**CACHE_ON, "ai_function_max_concurrent_requests_per_thread": wave}
+            result = instance.query(
+                f"SELECT requests, estimated_eviction_misses FROM (EXPLAIN AI output_tokens=750 {sql})",
+                settings=settings,
+            )
+            assert result.split() == [str(requests), str(requests - 2)]
+            assert int(run_with_cache(sql, "explain_ai_eviction", settings)["api_calls"]) == requests
+
+        # A cached reply supplies a size estimate even without an output token hint.
+        result = instance.query(
+            f"SELECT requests, estimated_eviction_misses FROM (EXPLAIN AI {sql})", settings=settings
+        )
+        assert result.split() == ["2", "1"]
     finally:
         instance.exec_in_container(["rm", "-f", AI_RESULT_CACHE_CONFIG])
         instance.query("SYSTEM RELOAD CONFIG")

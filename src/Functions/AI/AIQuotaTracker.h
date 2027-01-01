@@ -11,6 +11,7 @@ namespace DB
 {
 
 class QueryStatus;
+class AIUsageEstimator;
 
 /// Tracks AI-function quota usage for one query. A single instance is shared by every AI function
 /// call in the query context (owned by the query `Context`) and updated concurrently from the
@@ -42,9 +43,8 @@ public:
     /// `recordApiCall` would refuse anyway. The API-call limit is enforced separately by `recordApiCall`.
     bool checkQuotas();
 
-    bool isExplaining() const { return explain_depth != 0; }
-    void enterExplain() { ++explain_depth; }
-    void leaveExplain() { --explain_depth; }
+    void setUsageEstimator(std::shared_ptr<AIUsageEstimator> estimator);
+    std::shared_ptr<AIUsageEstimator> getUsageEstimator() const;
 
     /// Count one outbound API call against the request quota, only while under the limit. Should be
     /// called before each provider request (including retries), so a misbehaving
@@ -74,8 +74,8 @@ private:
     /// Sticky: used to check for requests submitted by a cancelled query (may outlive its `QueryStatus`).
     mutable std::atomic<bool> cancelled = false;
 
-    std::atomic<UInt64> explain_depth = 0;
-    std::mutex mutex;
+    mutable std::mutex mutex;
+    std::shared_ptr<AIUsageEstimator> usage_estimator TSA_GUARDED_BY(mutex);
     bool quota_exceeded TSA_GUARDED_BY(mutex) = false;
     UInt64 input_tokens TSA_GUARDED_BY(mutex) = 0;
     UInt64 output_tokens TSA_GUARDED_BY(mutex) = 0;

@@ -3,6 +3,7 @@
 #include <Interpreters/InterpreterExplainQuery.h>
 
 #include <Analyzer/Utils.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <QueryPipeline/BlockIO.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -12,6 +13,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
+#include <Interpreters/QueryLog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TableOverrideUtils.h>
 #include <Interpreters/MergeTreeTransaction.h>
@@ -23,6 +25,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ParserSelectWithUnionQuery.h>
+#include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -33,8 +37,7 @@
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/AI/AIQuotaTracker.h>
-#include <Interpreters/ExplainAI.h>
-#include <Common/scope_guard_safe.h>
+#include <Functions/AI/AIUsageEstimator.h>
 #include <Parsers/parseQuery.h>
 
 #include <Access/Common/AccessFlags.h>
@@ -116,6 +119,7 @@ namespace Setting
     extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
+    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
     extern const SettingsExplainQueryPlanDefault explain_query_plan_default;
 }
 
@@ -544,6 +548,19 @@ BlockIO InterpreterExplainQuery::execute()
 
 Block InterpreterExplainQuery::getSampleBlock(const ASTExplainQuery::ExplainKind kind)
 {
+    if (kind == ASTExplainQuery::AI)
+    {
+        const auto text = make_intrusive<DataTypeString>();
+        const auto count = make_intrusive<DataTypeUInt64>();
+        const auto cost = makeNullable(make_intrusive<DataTypeFloat64>());
+        return Block({
+            {text, "function"}, {text, "model"}, {count, "inputs"}, {count, "unique_inputs"},
+            {count, "cached_inputs"}, {count, "requests"}, {count, "input_tokens"},
+            {makeNullable(count), "output_tokens"}, {cost, "cost"}, {cost, "cost_without_reuse"},
+            {count, "requests_without_reuse"}, {count, "sample_rate"},
+            {make_intrusive<DataTypeUInt8>(), "depends_on_ai_result"}, {makeNullable(count), "estimated_eviction_misses"}});
+    }
+
     if (kind == ASTExplainQuery::ExplainKind::QueryEstimates)
     {
         auto cols = NamesAndTypes{
@@ -664,15 +681,12 @@ struct QueryPlanSettings
     /// Apply query plan optimizations.
     bool optimize = true;
     bool keep_logical_steps = false;
-    ExplainAISettings ai;
     bool json = false;
 
     constexpr static char name[] = "PLAN";
 
     std::unordered_map<std::string, std::reference_wrapper<bool>> boolean_settings =
     {
-            {"show_ai_functions", ai.show_functions},
-            {"estimate_ai_calls", ai.estimate_calls},
             {"header", query_plan_options.header},
             {"description", query_plan_options.description},
             {"actions", query_plan_options.actions},
@@ -693,14 +707,7 @@ struct QueryPlanSettings
             {"estimates", query_plan_options.estimates},
     };
 
-    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings =
-    {
-        {"ai_sample", ai.sample},
-        {"ai_response_bytes", ai.response_bytes},
-        {"ai_output_tokens", ai.output_tokens},
-        {"ai_input_cents_per_million", ai.input_cents_per_million},
-        {"ai_output_cents_per_million", ai.output_cents_per_million},
-    };
+    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings;
 };
 
 struct QueryPipelineSettings
@@ -722,6 +729,56 @@ struct QueryPipelineSettings
 
     std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings;
 };
+
+struct QueryAISettings
+{
+    static constexpr char name[] = "AI";
+    Int64 bytes_per_token = 4;
+    Int64 output_tokens = 0;
+    std::unordered_map<String, std::reference_wrapper<bool>> boolean_settings;
+    std::unordered_map<String, std::reference_wrapper<Int64>> integer_settings{
+        {"bytes_per_token", bytes_per_token}, {"output_tokens", output_tokens}};
+};
+
+/// Profile events cover the entire query. Only a single generation call can use their totals.
+AIUsageEstimator::OutputLength readOutputLength(const ContextPtr & context, const ASTExplainQuery & ast)
+{
+    const auto log = context->getQueryLog();
+    if (!log || !ast.explained_query_hash)
+        return {};
+    const auto & id = log->getTableID();
+    if (!context->getAccess()->isGranted(AccessType::SELECT, id.database_name, id.table_name))
+        return {};
+    const auto table = DatabaseCatalog::instance().tryGetTable(id, context);
+    if (!table || !table->isMergeTree())
+        return {};
+
+    const auto & client = context->getClientInfo();
+    const auto sql = fmt::format(R"(
+        SELECT sum(calls), sum(tokens) FROM
+        (
+            SELECT ProfileEvents['AIAPICalls'] AS calls, ProfileEvents['AIOutputTokens'] AS tokens
+            FROM {}
+            PREWHERE event_date >= today() - 7 AND type = 'QueryFinish' AND is_initial_query AND NOT is_internal
+                AND user = {} AND initial_user = {} AND current_database = {} AND sipHash64(query) = {}
+            WHERE calls > 0 AND tokens > 0
+                AND ProfileEvents['AIAPICallsRetried'] = 0 AND ProfileEvents['AIAPICallsFailed'] = 0
+            ORDER BY event_date DESC, event_time DESC, event_time_microseconds DESC LIMIT 32
+        ))", id.getFullTableName(), quoteString(client.current_user), quoteString(client.initial_user),
+        quoteString(context->getCurrentDatabase()), *ast.explained_query_hash);
+
+    ParserSelectWithUnionQuery parser;
+    auto query = parseQueryFromText(parser, sql);
+    InterpreterSelectQueryAnalyzer interpreter(query, context, SelectQueryOptions().subquery());
+    auto io = interpreter.execute();
+    PullingPipelineExecutor executor(io.pipeline);
+    Chunk chunk;
+    if (!executor.pull(chunk) || !chunk.getNumRows())
+        return {};
+    const auto & columns = chunk.getColumns();
+    const auto calls = columns[0]->getUInt(0);
+    return {columns[1]->getUInt(0), std::max<UInt64>(calls, 1), calls != 0};
+}
 
 struct QueryAnalyzeSettings
 {
@@ -1023,6 +1080,8 @@ static void formatHeaderExplainAnalyze(
 
 struct InterpreterExplainQuery::AnalyzedInnerQuery
 {
+    ContextMutablePtr ai_context;
+    AIUsageEstimatorPtr estimator;
     QueryPlan plan;
     ContextPtr context;
     QueryPlanWithParallelReplicasBuilder parallel_replicas_builder;
@@ -1042,13 +1101,13 @@ InterpreterExplainQuery::InterpreterExplainQuery(const ASTPtr & query_, ContextP
 
 InterpreterExplainQuery::~InterpreterExplainQuery() = default;
 
-bool InterpreterExplainQuery::isExecutableAnalyze() const
+bool InterpreterExplainQuery::executesInnerSelect() const
 {
     const auto & ast = query->as<const ASTExplainQuery &>();
-    if (ast.getKind() != ASTExplainQuery::Analyze)
+    if (!ast.executesExplainedQuery())
         return false;
 
-    /// Only an inner SELECT is executed by EXPLAIN ANALYZE; other inner queries are rejected in executeImpl.
+    /// Only an inner SELECT is executed.
     if (!dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
         return false;
 
@@ -1077,15 +1136,28 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
 
     auto result = std::make_unique<AnalyzedInnerQuery>();
 
-    const auto analyze_settings = checkAndGetSettings<QueryAnalyzeSettings>(ast.getSettings());
-    result->query_plan_options = analyze_settings.query_plan_options;
-    result->query_plan_options.mask_secrets = !canDisplaySecrets(getContext());
-    result->time = analyze_settings.query_plan_options.time;
+    if (ast.getKind() == ASTExplainQuery::AI)
+    {
+        const auto settings = checkAndGetSettings<QueryAISettings>(ast.getSettings());
+        if (settings.bytes_per_token <= 0 || settings.output_tokens < 0)
+            throw Exception(ErrorCodes::INVALID_SETTING_VALUE, "EXPLAIN AI requires bytes_per_token > 0 and output_tokens >= 0");
 
-    /// Turns join statistics on for this query. It must happen before any interpreter is built: every
-    /// join of the query reads the mode from the context, so joins in nested plans get it as well.
-    planning_context->setJoinAnalyzeMode(
-        result->query_plan_options.matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
+        /// Scope the estimator to this SELECT, including subqueries evaluated during planning.
+        result->ai_context = planning_context;
+        planning_context->setQueryContext(planning_context);
+        result->estimator = std::make_shared<AIUsageEstimator>(settings.bytes_per_token, settings.output_tokens);
+        planning_context->getAIQuotaTracker()->setUsageEstimator(result->estimator);
+    }
+    else
+    {
+        const auto analyze_settings = checkAndGetSettings<QueryAnalyzeSettings>(ast.getSettings());
+        result->query_plan_options = analyze_settings.query_plan_options;
+        result->query_plan_options.mask_secrets = !canDisplaySecrets(getContext());
+        result->time = analyze_settings.query_plan_options.time;
+        /// Joins in nested plans also read the mode from the context.
+        planning_context->setJoinAnalyzeMode(
+            result->query_plan_options.matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
+    }
 
     Stopwatch watch;
     {
@@ -1099,6 +1171,12 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
         interpreter.getQueryPlan();
         result->ignore_quota = interpreter.ignoreQuota();
         result->ignore_limits = interpreter.ignoreLimits();
+        if (result->estimator)
+        {
+            const auto mode = result->context->getSettingsRef()[Setting::short_circuit_function_evaluation];
+            result->estimator->analyze(*interpreter.getQueryTree(), mode != ShortCircuitFunctionEvaluation::DISABLE,
+                [&] { return readOutputLength(getContext(), ast); });
+        }
         result->plan = std::move(interpreter).extractQueryPlan();
     }
 
@@ -1110,14 +1188,14 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
 
 bool InterpreterExplainQuery::ignoreQuota() const
 {
-    if (!isExecutableAnalyze())
+    if (!executesInnerSelect())
         return IInterpreter::ignoreQuota();
     return getAnalyzedInnerQuery().ignore_quota;
 }
 
 bool InterpreterExplainQuery::ignoreLimits() const
 {
-    if (!isExecutableAnalyze())
+    if (!executesInnerSelect())
         return IInterpreter::ignoreLimits();
     return getAnalyzedInnerQuery().ignore_limits;
 }
@@ -1148,7 +1226,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     /// Hence disable any optimizations that stagger the planning or introduce variablility due to caches.
     auto explain_query_context = Context::createCopy(query_context);
 
-    if (ast.getKind() != ASTExplainQuery::Analyze)
+    if (!ast.executesExplainedQuery())
     {
         /// `EXPLAIN WHATIF` turns the setting off only for its baseline plan: the optimizer weighs a projection as the query runs
         if (ast.getKind() != ASTExplainQuery::WhatIf)
@@ -1254,17 +1332,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
             settings.query_plan_options.mask_secrets = !canDisplaySecrets(query_context);
 
-            settings.ai.validate(*ast.getExplainedQuery(), query_context,
-                settings.optimize && !settings.json && !settings.query_plan_options.tree
-                && !settings.query_plan_options.fragments && !settings.query_plan_options.distributed);
-            auto ai_quota = settings.ai.enabled() ? query_context->getAIQuotaTracker() : nullptr;
-            if (ai_quota)
-                ai_quota->enterExplain();
-            SCOPE_EXIT({
-                if (ai_quota)
-                    ai_quota->leaveExplain();
-            });
-
             if (settings.query_plan_options.tree)
             {
                 if (settings.query_plan_options.fragments)
@@ -1328,12 +1395,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 plan.optimize(optimization_settings);
-
-                if (settings.ai.enabled())
-                {
-                    settings.ai.explain(plan, *ast.getExplainedQuery(), context, buf);
-                    break;
-                }
 
                 if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
                 {
@@ -1566,10 +1627,11 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 ErrorCodes::SUPPORT_IS_DISABLED, "EXPLAIN SUBSTRAIT requires a build with Substrait support (ENABLE_SUBSTRAIT)");
 #endif
         }
+        case DB::ASTExplainQuery::AI:
         case DB::ASTExplainQuery::Analyze:
         {
             if (!dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only SELECT is currently supported for EXPLAIN ANALYZE query");
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only SELECT is supported for {}", ASTExplainQuery::toString(ast.getKind()));
 
             /// Plan the inner SELECT. This is cached when ignoreQuota / ignoreLimits already triggered
             /// it during quota charging in executeQuery, so the inner query is never planned twice.
@@ -1587,7 +1649,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             if (analyzed.plan.staysDistributed())
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
-                    "EXPLAIN ANALYZE doesn't support queries executed in distributed mode");
+                    "{} doesn't support queries executed in distributed mode", ASTExplainQuery::toString(ast.getKind()));
 
             auto outer_thread_group = CurrentThread::getGroup();
             if (!outer_thread_group)
@@ -1617,8 +1679,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             /// Build the per-plan pretty-names registry now: buildQueryPipeline below moves the ActionsDAGs
             /// out of the plan steps, so the names must be snapshotted before the pipeline consumes the plan.
             /// EXPLAIN ANALYZE rejects distributed plans above, so this covers the whole plan tree.
-            PrettyNamesPerPlan precomputed_pretty_names
-                = QueryPlanFormat::buildPrettyNamesPerPlan(plan, /*only_built_child_plans=*/ false);
+            PrettyNamesPerPlan precomputed_pretty_names;
+            if (!analyzed.estimator)
+                precomputed_pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(plan, /*only_built_child_plans=*/ false);
 
             plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
@@ -1662,15 +1725,18 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                         || dynamic_cast<const RemoteExtremesSource *>(proc_ptr)
                         || dynamic_cast<const DelayedSource *>(proc_ptr))
                         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                            "EXPLAIN ANALYZE doesn't support queries executed in distributed mode");
+                            "{} doesn't support queries executed in distributed mode", ASTExplainQuery::toString(ast.getKind()));
                 }
 
                 planning_ns += watch.elapsed();
 
-                const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ false);
-                chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
-                step_profiler = std::make_shared<StepProfiler>(walk, analyzed.time);
-                pipeline.setStepProfiler(step_profiler);
+                if (!analyzed.estimator)
+                {
+                    const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ false);
+                    chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
+                    step_profiler = std::make_shared<StepProfiler>(walk, analyzed.time);
+                    pipeline.setStepProfiler(step_profiler);
+                }
 
                 CompletedPipelineExecutor executor(pipeline);
 
@@ -1682,6 +1748,15 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 watch.restart();
                 executor.execute();
                 execute_ns = watch.elapsed();
+            }
+
+            if (analyzed.estimator)
+            {
+                for (const auto & row : analyzed.estimator->getEstimates())
+                    for (size_t i = 0; i < row.size(); ++i)
+                        res_columns[i]->insert(row[i]);
+                insert_buf = false;
+                break;
             }
 
             UInt64 total_time_ns = planning_ns + execute_ns;

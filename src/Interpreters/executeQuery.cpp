@@ -3323,14 +3323,14 @@ static BlockIO executeQueryImpl(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Transaction {} is in a committing state", txn->tid);
             if (txn->getState() == MergeTreeTransaction::COMMITTED)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Transaction {} has been already committed", txn->tid);
-            /// `EXPLAIN ANALYZE` executes the inner `SELECT`, so after a transaction has failed it must
-            /// be rejected exactly like the query it wraps. Other `EXPLAIN` kinds do not execute the
+            /// `EXPLAIN ANALYZE` and `EXPLAIN AI` execute the inner `SELECT`, so after a transaction has failed they must
+            /// be rejected exactly like the query they wrap. Other `EXPLAIN` kinds do not execute the
             /// inner query (they only print a plan) and stay special, as do transaction-control
             /// statements so that a failed transaction can still be rolled back.
             const auto * explain_query = out_ast ? out_ast->as<ASTExplainQuery>() : nullptr;
-            const bool is_executing_explain_analyze = explain_query && explain_query->getKind() == ASTExplainQuery::Analyze;
+            const bool is_executing_explain = explain_query && explain_query->executesExplainedQuery();
             bool is_special_query = out_ast
-                && (out_ast->as<ASTTransactionControl>() || (explain_query && !is_executing_explain_analyze));
+                && (out_ast->as<ASTTransactionControl>() || (explain_query && !is_executing_explain));
             if (txn->getState() == MergeTreeTransaction::ROLLED_BACK && !is_special_query)
                 throw Exception(
                     ErrorCodes::INVALID_TRANSACTION,
@@ -3959,18 +3959,18 @@ static BlockIO executeQueryImpl(
                     quota = context->getQuota();
                     if (quota)
                     {
-                        /// EXPLAIN ANALYZE executes the inner SELECT only when it is an executable
-                        /// analyze (inner SELECT, non-distributed), in which case it must be charged
+                        /// EXPLAIN ANALYZE and EXPLAIN AI execute the inner SELECT only when it is a
+                        /// non-distributed SELECT, in which case it must be charged
                         /// against the select-query quota just like a normal SELECT. Rejected forms such
                         /// as EXPLAIN ANALYZE INSERT, EXPLAIN ANALYZE SYSTEM, or distributed EXPLAIN
                         /// ANALYZE never run an inner SELECT and stay counted as generic queries only, so
                         /// reuse the same predicate that gates execution instead of the AST kind alone.
                         const auto * explain_interpreter = dynamic_cast<const InterpreterExplainQuery *>(interpreter.get());
-                        const bool is_executable_analyze = explain_interpreter && explain_interpreter->isExecutableAnalyze();
+                        const bool executes_inner_select = explain_interpreter && explain_interpreter->executesInnerSelect();
                         const bool charge_as_select = query_plan
                             || out_ast->as<ASTSelectQuery>()
                             || out_ast->as<ASTSelectWithUnionQuery>()
-                            || is_executable_analyze;
+                            || executes_inner_select;
 
                         std::optional<QuotaType> query_kind;
                         if (charge_as_select)

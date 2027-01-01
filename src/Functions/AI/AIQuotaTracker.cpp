@@ -8,6 +8,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LIMIT_EXCEEDED;
+    extern const int NOT_IMPLEMENTED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int TIMEOUT_EXCEEDED;
 }
@@ -76,11 +77,25 @@ bool AIQuotaTracker::checkQuotas()
     return quotasExceededLocked();
 }
 
+void AIQuotaTracker::setUsageEstimator(std::shared_ptr<AIUsageEstimator> estimator)
+{
+    std::lock_guard lock(mutex);
+    usage_estimator = std::move(estimator);
+}
+
+std::shared_ptr<AIUsageEstimator> AIQuotaTracker::getUsageEstimator() const
+{
+    std::lock_guard lock(mutex);
+    return usage_estimator;
+}
+
 bool AIQuotaTracker::recordApiCall()
 {
     throwIfCancelled();
 
     std::lock_guard lock(mutex);
+    if (usage_estimator)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI cannot send requests to a provider");
 
     /// Don't start a new request once any quota is known-exhausted (e.g. another thread's response
     /// just pushed the token budget over), even though the API-call count itself is still under its

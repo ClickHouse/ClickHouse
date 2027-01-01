@@ -15,6 +15,7 @@
 #include <Common/logger_useful.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
+#include <Functions/AI/AIQuotaTracker.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -652,6 +653,9 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
 
     if (sent_query || was_cancelled)
         return;
+
+    if (context->isExplain() && context->hasQueryContext() && context->getAIQuotaTracker()->getUsageEstimator())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN AI doesn't support queries executed in distributed mode");
 
     /// On the asynchronous sending path the fragment span is already open and this code runs inside
     /// it (in the read context fiber); on the synchronous path it is opened here.

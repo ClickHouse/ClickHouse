@@ -11,6 +11,7 @@
 #include <Common/Exception.h>
 #include <Common/RemoteHostFilter.h>
 
+#include <base/arithmeticOverflow.h>
 #include <base/scope_guard.h>
 
 #include <Columns/ColumnArray.h>
@@ -26,6 +27,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
+#include <limits>
 #include <string_view>
 
 namespace ProfileEvents
@@ -47,12 +49,13 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace
 {
 
-class FunctionAiEmbed final : public IFunction
+class FunctionAiEmbed final : public IFunctionAI
 {
 public:
     static constexpr auto name = "aiEmbed";
@@ -74,9 +77,6 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-
-    /// func has side effects, f.e. each call updates quota, makes potentially expensive outside call, etc.
-    [[nodiscard]] bool isStateful() const override { return true; }
 
     /// Unlike the other AI funcs, it's ok and actually preferable for
     /// optimizer to fold calls with same args together
@@ -128,7 +128,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);
 
-        if (input_rows_count == 0)
+        if (input_rows_count == 0 && !getContext()->isExplain())
             return result_type->createColumn();
 
         size_t max_batch_size = static_cast<size_t>(settings[Setting::ai_function_embedding_max_batch_size].value);
@@ -177,7 +177,7 @@ public:
         });
 
         FunctionBaseAI::embedTexts(
-            provider, model, dimensions, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
+            provider, model, dimensions, *this, getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
             inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
             FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
 
@@ -187,9 +187,13 @@ public:
         auto & offsets_vec = offsets_col->getData();
         offsets_vec.reserve(input_rows_count);
 
-        /// If dimensions is set we can reserve, otherwise we don't know what the dimension will be
-        if (dimensions > 0)
-            data_vec.reserve(live_rows.size() * dimensions);
+        size_t elements = 0;
+        if (common::mulOverflow(live_rows.size(), dimensions, elements) || elements > std::numeric_limits<size_t>::max() / sizeof(Float32))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many embedding elements for {} rows of dimension {}", live_rows.size(), dimensions);
+        if (embedding_result.estimated)
+            data_vec.resize_fill(elements, 0.f);
+        else if (dimensions)
+            data_vec.reserve(elements);
 
         UInt64 current_offset = 0;
         size_t cursor = 0;
@@ -200,9 +204,14 @@ public:
                 offsets_vec.push_back(current_offset);
 
             /// a skipped input (quota/error) has an empty embedding, so its row also becomes `[]`
-            const auto & v = embedding_result.embeddings[k];
-            data_vec.insert(data_vec.end(), v.begin(), v.end());
-            current_offset += v.size();
+            if (embedding_result.estimated)
+                current_offset += dimensions;
+            else
+            {
+                const auto & v = embedding_result.embeddings[k];
+                data_vec.insert(data_vec.end(), v.begin(), v.end());
+                current_offset += v.size();
+            }
             offsets_vec.push_back(current_offset);
             ++cursor;
         }
