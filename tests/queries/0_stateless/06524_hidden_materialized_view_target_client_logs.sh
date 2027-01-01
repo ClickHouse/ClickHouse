@@ -61,10 +61,8 @@ done
 echo "-- The definer can only insert into a column that the view does not have"
 query_with_logs "INSERT INTO view_with_other_column SETTINGS async_insert = 1, wait_for_async_insert = 1, async_insert_busy_timeout_max_ms = 50 VALUES (1)"
 
-echo "-- With the right to read the view"
-${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON view TO $reader"
-query_with_logs "DESCRIBE TABLE view"
-query_with_logs "SELECT count() FROM view"
+echo "-- A synchronous insert shows the address of the server that it writes to"
+query_with_logs "INSERT INTO view_with_other_column SETTINGS async_insert = 0 VALUES (1)"
 
 rm "$logs"
 ${CLICKHOUSE_CLIENT} -m -q "
