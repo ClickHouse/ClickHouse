@@ -1933,10 +1933,11 @@ CREATE TABLE sample_oid
 ) ENGINE = MongoDB('mongodb://user:pass@host/db', 'sample_oid');
 
 SELECT count() FROM sample_oid WHERE _id = '67bf6cc44ebc466d33d42fb2'; --will output 1.
-SELECT count() FROM sample_oid WHERE another_oid_column = '67bf6cc40000000000ea41b1'; --will output 0
+SELECT count() FROM sample_oid WHERE another_oid_column = '67bf6cc40000000000ea41b1'; --will output 1.
 ```
 
-In this case the output will be `0`, because ClickHouse doesn't know that `another_oid_column` has `oid` type, so let's fix it:
+A regular `String` filter retains BSON `ObjectId` values and ClickHouse compares their hexadecimal text locally.
+To compare `another_oid_column` directly as an `ObjectId` in MongoDB, include it in `oid_columns`:
 
 ```sql
 CREATE TABLE sample_oid
@@ -1953,7 +1954,7 @@ CREATE TABLE sample_oid
     another_oid_column String
 ) ENGINE = MongoDB('host', 'db', 'sample_oid', 'user', 'pass', '', '_id,another_oid_column');
 
-SELECT count() FROM sample_oid WHERE another_oid_column = '67bf6cc40000000000ea41b1'; -- will output 1 now
+SELECT count() FROM sample_oid WHERE another_oid_column = '67bf6cc40000000000ea41b1'; --will output 1.
 ```
 
 ## Supported clauses {#supported-clauses}
@@ -1979,8 +1980,9 @@ Such filters need `mongodb_throw_on_unsupported_query = 0`, and ClickHouse reads
 A filter on a `Decimal` column is sent to MongoDB as a wider range, and ClickHouse checks the rows again.
 `LIMIT` is then applied by ClickHouse.
 
-To filter by a `Decimal128` field, use a `Decimal` column.
-On a `Float` column MongoDB compares the exact stored value, and the decimal `0.1` is not equal to the `Float64` `0.1`.
+Use a `Decimal` column when you need decimal precision for a `Decimal128` field.
+For equality on a `Float` column, the remote filter retains values that can round to the requested float.
+For example, ClickHouse converts a BSON `Decimal128` value of `0.1` to `Float64` before checking equality with `0.1`.
 
 <Note>
 It's always better to explicitly set type of literal because Mongo requires strict typed filters.\
