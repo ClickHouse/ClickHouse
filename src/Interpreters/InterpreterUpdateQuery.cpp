@@ -173,7 +173,7 @@ BlockIO InterpreterUpdateQuery::execute()
                 visitor.substituteDatabaseInTableFunctions(*update_query.predicate);
             if (update_query.assignments)
                 visitor.substituteDatabaseInTableFunctions(*update_query.assignments);
-            const String mutation_database = InterpreterAlterQuery::getMutationDatabase(resolved_table_id, table_for_access);
+            const String mutation_database = InterpreterAlterQuery::getMutationDatabase(resolved_table_id, table_for_access, getContext());
             AddDefaultDatabaseVisitor(getContext(), mutation_database, /* only_replace_current_database_function */ true)
                 .visitDDL(query_ptr);
         }

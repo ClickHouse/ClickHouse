@@ -8,6 +8,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/PreparedSets.h>
 #include <Common/ErrorCodes.h>
 #include <Common/FailPoint.h>
@@ -307,8 +308,10 @@ ContextMutablePtr MutatePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMutate(*storage.getSettings());
-    /// The background context has no current database, and a mutation runs with the database of its table as the current one.
-    context->setCurrentDatabaseUnchecked(storage.getStorageID().getDatabaseName());
+    /// The background context has no current database, and a mutation runs with the database of its table as the current one,
+    /// except the database of temporary tables, which has the tables of all sessions.
+    if (const auto table_id = storage.getStorageID(); table_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE)
+        context->setCurrentDatabaseUnchecked(table_id.getDatabaseName());
     /// Called from the constructor, hence the qualified name.
     auto queryId = MutatePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(queryId);

@@ -244,7 +244,7 @@ BlockIO InterpreterDeleteQuery::execute()
                 visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.predicate);
             if (mutable_delete_query.partition)
                 visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.partition);
-            const String mutation_database = InterpreterAlterQuery::getMutationDatabase(table_id, table);
+            const String mutation_database = InterpreterAlterQuery::getMutationDatabase(table_id, table, getContext());
             AddDefaultDatabaseVisitor(getContext(), mutation_database, /* only_replace_current_database_function */ true)
                 .visitDDL(query_ptr);
 

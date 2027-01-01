@@ -66,6 +66,18 @@ SYSTEM START MERGES t_ren;
 ALTER TABLE t_ren DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT groupArray(id) FROM (SELECT id FROM t_ren ORDER BY id);
 
+-- For a temporary table `merge` uses the database of the session, and the database of temporary tables is never the current one.
+CREATE TEMPORARY TABLE t_tmp (id UInt64, s String) ENGINE = Memory;
+INSERT INTO t_tmp VALUES (1, ''), (9, '');
+ALTER TABLE t_tmp UPDATE s = currentDatabase() WHERE id = 1;
+ALTER TABLE t_tmp DELETE WHERE id IN (SELECT id FROM merge('', '^t_src$'));
+SELECT id, s = currentDatabase() FROM t_tmp;
+CREATE TEMPORARY TABLE t_tmp_mt (id UInt64, s String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_tmp_mt VALUES (1, ''), (9, '');
+ALTER TABLE t_tmp_mt UPDATE s = if(currentDatabase() = '_temporary_and_external_tables', 'temporary', 'u') WHERE id = 1 SETTINGS mutations_sync = 2;
+ALTER TABLE t_tmp_mt DELETE WHERE id IN (SELECT id FROM merge('', '^t_src$')) SETTINGS mutations_sync = 2;
+SELECT id, s FROM t_tmp_mt;
+
 DROP VIEW v_merge;
 DROP TABLE t_ren;
 DROP TABLE t_alias;

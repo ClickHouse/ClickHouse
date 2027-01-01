@@ -464,8 +464,10 @@ void bindCurrentDatabase(const ASTAlterQuery & alter, const StorageID & table_id
     if (!table_id)
         return;
 
-    AddDefaultDatabaseVisitor(context, table_id.getDatabaseName()).substituteDatabaseInTableFunctions(*alter.command_list);
-    const String database = InterpreterAlterQuery::getMutationDatabase(table_id, table);
+    const String database = InterpreterAlterQuery::getMutationDatabase(table_id, table, context);
+    const bool is_temporary = table_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE;
+    AddDefaultDatabaseVisitor(context, is_temporary ? database : table_id.getDatabaseName())
+        .substituteDatabaseInTableFunctions(*alter.command_list);
     AddDefaultDatabaseVisitor visitor(context, database, /* only_replace_current_database_function */ true);
     for (auto & child : alter.command_list->children)
     {
@@ -1322,8 +1324,11 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
         : RowExistsColumnKind::Regular;
 }
 
-String InterpreterAlterQuery::getMutationDatabase(const StorageID & table_id, const StoragePtr & table)
+String InterpreterAlterQuery::getMutationDatabase(const StorageID & table_id, const StoragePtr & table, const ContextPtr & context_)
 {
+    /// The database of temporary tables is never the current one: it has the tables of all sessions.
+    if (table_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return context_->getCurrentDatabase();
     if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Load))
         return alias->getTargetChain().back().first;
     return table_id.getDatabaseName();
@@ -1332,7 +1337,9 @@ String InterpreterAlterQuery::getMutationDatabase(const StorageID & table_id, co
 ContextMutablePtr InterpreterAlterQuery::createMutationContext(const StoragePtr & table, const ContextPtr & context_)
 {
     auto mutation_context = Context::createCopy(context_);
-    mutation_context->setCurrentDatabase(getMutationDatabase(table->getStorageID(), table));
+    const String database = getMutationDatabase(table->getStorageID(), table, context_);
+    if (database != context_->getCurrentDatabase())
+        mutation_context->setCurrentDatabase(database);
     return mutation_context;
 }
 
