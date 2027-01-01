@@ -3605,7 +3605,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
                 /*collect_exact_ranges=*/ false);
         }
 
-        res = std::move(search_result.ranges);
+        /// The search merges ranges over small gaps to avoid seeks. A gap between two of the given ranges is not to be read.
+        res = intersectMarkRanges(search_result.ranges, part_ranges);
         res.search_algorithm = MarkRanges::SearchAlgorithm::GenericExclusionSearch;
         ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchAlgorithm);
         if (search_result.reached_step_limit)
@@ -3980,7 +3981,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         const size_t max_granules_in_batch = reader_settings.bulk_filtering_chunk_size;
 
         /// Bulk evaluation does not write the per-atom bits for partial-disjunction merging. Report a rejected
-        /// granule instead: a later index may restore its marks by merging the ranges across a seek gap, and
+        /// granule instead: its marks may stay in the result when ranges are merged across a seek gap, and
         /// the final merge must still exclude them.
         const bool report_rejected_granules = use_skip_indexes_for_disjunctions && key_condition_rpn_template;
 
@@ -4202,7 +4203,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         }
     }
 
-    return {res, read_hints};
+    return {intersectMarkRanges(res, ranges), read_hints};
 }
 
 RangesInDataParts MergeTreeDataSelectExecutor::selectPartsToRead(
@@ -4453,7 +4454,7 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
             }
         }
     }
-    return res;
+    return intersectMarkRanges(res, ranges);
 }
 
 }
