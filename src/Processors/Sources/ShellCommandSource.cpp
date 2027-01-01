@@ -46,6 +46,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 #include <Common/UDFProcessSubtreeSampler.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -69,6 +70,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #include <boost/circular_buffer.hpp>
 #include <fmt/ranges.h>
 
+#include <algorithm>
 #include <csignal>
 #include <ranges>
 
@@ -194,6 +196,17 @@ static bool pollFd(int fd, size_t timeout_milliseconds, int events)
     pfd.revents = 0;
 
     return pollWithTimeout(&pfd, 1, timeout_milliseconds) > 0;
+}
+
+/// Less than 64 bytes of whitespace do not count: `JSONEachRow` does not read the line feed after the last row.
+static bool hasUnreadOutput(int fd)
+{
+    if (!pollFd(fd, 0, POLLIN))
+        return false;
+
+    char buffer[64];
+    const ssize_t res = ::read(fd, buffer, sizeof(buffer));
+    return res == static_cast<ssize_t>(sizeof(buffer)) || (res > 0 && !std::all_of(buffer, buffer + res, isWhitespaceASCII));
 }
 
 class TimeoutReadBufferFromFileDescriptor : public BufferWithOwnMemory<ReadBuffer>
@@ -503,8 +516,18 @@ public:
         : func(std::move(func_))
     {}
 
-    std::unique_ptr<ShellCommand> buildCommand()
+    /// Without input, the output that waits in the pipe is the result of the next read.
+    std::unique_ptr<ShellCommand> buildCommand(bool has_input)
     {
+        if (returned_command && has_input && hasUnreadOutput(returned_command->out.getFD()))
+        {
+            LOG_WARNING(
+                getLogger("ShellCommandSource"),
+                "Process with pid {} wrote more output than its last request needed, starting a new process",
+                returned_command->getPid());
+            returned_command.reset();
+        }
+
         if (returned_command)
             return std::move(returned_command);
 
@@ -948,7 +971,9 @@ Pipe ShellCommandSourceCoordinator::createPipe(
                 "Could not get process from pool, max command execution timeout exceeded {} seconds",
                 configuration.max_command_execution_time_seconds);
 
-        process = process_holder->buildCommand();
+        /// The input pipe of a function without arguments has no columns, so its process gets no input either.
+        const bool has_input = !input_pipes.empty() && input_pipes.front().getHeader().columns() != 0;
+        process = process_holder->buildCommand(has_input);
 
         /// Borrow acquired: capture pid for procfs sampling. The pre-snapshot
         /// runs here so `clear_refs` and the utime/stime baseline cover only

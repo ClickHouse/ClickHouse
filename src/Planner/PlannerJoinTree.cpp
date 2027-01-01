@@ -3962,7 +3962,8 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     /// hash table read as is, so it cannot be filtered at all.
     bool right_table_has_row_policy = !right_join_tree_query_plan.used_row_policies.empty();
 
-    PreparedJoinStorage prepared_join = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), planner_context);
+    PreparedJoinStorage prepared_join
+        = tryGetStorageInTableJoin(join_node.getRightTableExpressionNode(), right_join_tree_query_plan.query_plan, planner_context);
     if (prepared_join.storage_join && right_table_has_row_policy)
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot join table {} with the Join engine because a row policy is applied on it",
@@ -3994,9 +3995,12 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());
-        auto join_lookup_step = std::make_unique<JoinStepLogicalLookup>(std::move(right_join_tree_query_plan.query_plan), std::move(prepared_join), use_nulls);
-        right_join_tree_query_plan.query_plan = {};
-        right_join_tree_query_plan.query_plan.addStep(std::move(join_lookup_step));
+        QueryPlan lookup_plan;
+        /// The target of an `Alias` is locked only by the replaced plan.
+        lookup_plan.takeResourcesFrom(right_join_tree_query_plan.query_plan);
+        lookup_plan.addStep(std::make_unique<JoinStepLogicalLookup>(
+            std::move(right_join_tree_query_plan.query_plan), std::move(prepared_join), use_nulls));
+        right_join_tree_query_plan.query_plan = std::move(lookup_plan);
     }
     else
     {
