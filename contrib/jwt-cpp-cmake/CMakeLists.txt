@@ -10,12 +10,6 @@ if (NOT ENABLE_JWT_CPP)
     return()
 endif()
 
-if(ENABLE_JWT_CPP)
-    if(NOT TARGET OpenSSL::Crypto)
-        message (${RECONFIGURE_MESSAGE_LEVEL} "Can't use jwt-cpp without OpenSSL")
-    endif()
-endif()
-
 set (JWT_CPP_INCLUDE_DIR "${ClickHouse_SOURCE_DIR}/contrib/jwt-cpp/include")
 
 add_library (_jwt-cpp INTERFACE)

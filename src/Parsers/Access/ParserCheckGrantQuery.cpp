@@ -38,6 +38,8 @@ MapWithMemoryTracking<String, Documentation> ParserCheckGrantQuery::getDocumenta
         .description = R"DOCS_MD(
 The `CHECK GRANT` query is used to check whether the current user/role has been granted a specific privilege.
 
+Since version 27.1, the result depends only on the grants, not on the settings `readonly`, `allow_ddl` and `allow_introspection_functions`.
+
 ## Syntax {#syntax}
 
 The basic syntax of the query is as follows:
