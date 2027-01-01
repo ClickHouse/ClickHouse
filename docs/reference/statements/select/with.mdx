@@ -188,12 +188,13 @@ WITH <expression> AS <identifier>
 **Example 1:** Using constant expression as "variable"
 
 ```sql
-WITH '2019-08-01 15:23:00' AS ts_upper_bound
-SELECT *
-FROM hits
+WITH '2014-03-17 15:23:00' AS ts_upper_bound
+SELECT EventTime, URL
+FROM datasets.metrica_hits
 WHERE
     EventDate = toDate(ts_upper_bound) AND
-    EventTime <= ts_upper_bound;
+    EventTime <= ts_upper_bound
+LIMIT 10;
 ```
 
 **Example 2:** Using higher-order functions to bound the identifiers
