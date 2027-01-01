@@ -52,3 +52,8 @@ SELECT DISTINCT _part FROM d_part ORDER BY _part DESC LIMIT 3; -- { serverError 
 
 CREATE TABLE d_json (`j.x` UInt64) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_json);
 SELECT DISTINCT `j.x` FROM d_json ORDER BY `j.x` DESC LIMIT 3; -- { serverError INCOMPATIBLE_COLUMNS }
+
+DROP TABLE m_dotted, m_tuple, m_part, m_json;
+DROP TABLE d_dotted, d_tuple, d_part, d_json;
+DROP TABLE dist_tup, dist_dotted, dist_part, dist_json;
+DROP TABLE t_tup, t_dotted, t_part, t_json;
