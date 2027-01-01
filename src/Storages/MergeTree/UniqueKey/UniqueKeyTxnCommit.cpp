@@ -21,6 +21,7 @@
 #include <Storages/StorageMergeTree.h>
 
 #include <IO/PackedFilesWriter.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 
@@ -173,16 +174,27 @@ protected:
 
         /// Syncs the directory on scope exit, after the files are written and synced.
         auto sync_guard = need_sync ? storage.getDirectorySyncGuard() : nullptr;
-        /// One pack holds all of the part's bitmaps.
-        if (pack->hasModifiedFiles())
-            own_part->checksums.files[DeleteBitmapFileOps::PACKED_FILE_NAME] = DeleteBitmapFileOps::writePack(storage, *pack, need_sync);
+        /// Uploaded together: nothing reads the part before `publish`.
+        std::vector<std::unique_ptr<WriteBufferFromFileBase>> files;
+        /// Does nothing to a finalized file
+        SCOPE_EXIT({
+            for (auto & file : files)
+                file->cancel();
+        });
 
+        /// One pack holds all of the part's bitmaps. Before `checksums.txt`, as it adds the pack's entry.
+        if (pack->hasModifiedFiles())
+            files.push_back(DeleteBitmapFileOps::writePack(storage, *pack, own_part->checksums));
+
+        files.push_back(storage.writeFile("checksums.txt", 4096, {}));
+        own_part->checksums.write(*files.back());
+        files.back()->preFinalize();
+
+        for (auto & file : files)
         {
-            auto out = storage.writeFile("checksums.txt", 4096, {});
-            own_part->checksums.write(*out);
+            file->finalize();
             if (need_sync)
-                out->sync();
-            out->finalize();
+                file->sync();
         }
         storage.commitTransaction();
 
