@@ -506,7 +506,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryP
         || (limit_above_reading && analyzed_result && limit_above_reading < analyzed_result->selected_rows);
 
     /// The set-building plan re-reads rows by address, which a table column `_part_offset` or `_part_starting_offset` hides.
-    const bool can_read_rows_again = reading_step->canComputeGlobalRowIndex();
+    const auto & columns = metadata_snapshot->getColumns();
+    const bool can_read_rows_again = !(columns.has("_part_offset") || columns.has("_part_starting_offset"));
 
     /// Split parts into non-intersecting (unique key ranges, no FINAL needed) and
     /// intersecting (overlapping, need FINAL). This avoids running the expensive
