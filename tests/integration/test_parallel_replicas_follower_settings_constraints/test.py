@@ -122,13 +122,12 @@ def test_readonly_replica_user_with_local_plan():
     ), error
 
 
-def test_replica_takes_initiator_defaults():
+@pytest.mark.parametrize("plan_based", [0, 1])
+def test_replica_takes_initiator_defaults(plan_based):
     # The initiator does not change `max_parallel_replicas`, the profile of the replica user does.
     query_id = str(uuid.uuid4())
-    assert (
-        node.query(COUNT_AND_SUM, settings={**PARALLEL_REPLICAS, "cluster_for_parallel_replicas": "max1_pr"}, query_id=query_id)
-        == "1000\t499500\n"
-    )
+    settings = {**PARALLEL_REPLICAS, "cluster_for_parallel_replicas": "max1_pr", "parallel_replicas_plan_based": plan_based}
+    assert node.query(COUNT_AND_SUM, settings=settings, query_id=query_id) == "1000\t499500\n"
     assert followers(query_id) in (1, 2)
 
 
