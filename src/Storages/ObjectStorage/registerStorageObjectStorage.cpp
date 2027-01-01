@@ -26,6 +26,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Poco/Logger.h>
 #include <Disks/DiskType.h>
 
@@ -185,7 +186,9 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         && args.mode == LoadingStrictnessLevel::CREATE && !configuration->is_replayed_definition && !context->getParentTable())
     {
         const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
-        KeyDescription::getKeyFromAST(partition_by, metadata_snapshot->columns, metadata_snapshot->virtuals, context);
+        /// Without the Hive partition columns of the path: the storage knows them only after it has listed the path.
+        auto columns = metadata_snapshot->columns;
+        KeyDescription::getKeyFromAST(partition_by, columns, VirtualColumnUtils::getVirtualsForFileLikeStorage(columns, context), context);
     }
 
     if (configuration->isDataLakeConfiguration() && args.storage_def->settings)

@@ -36,5 +36,9 @@ $CLICKHOUSE_CLIENT --send_logs_level=error -m -q "
     CREATE TABLE t_invalid $engine_glob PARTITION BY nonexistent; -- { serverError UNKNOWN_IDENTIFIER }
     CREATE TABLE t_inferred $engine_glob PARTITION BY v;
 
+    -- A Hive partition column of the path must be in the column list, also if the path is listed to detect the format.
+    INSERT INTO FUNCTION s3(s3_conn, filename = '${CLICKHOUSE_TEST_UNIQUE_NAME}/year=2020/data', format = Parquet) SELECT 1::UInt64 AS id;
+    CREATE TABLE t_invalid (id UInt64) ENGINE = S3(s3_conn, filename = '${CLICKHOUSE_TEST_UNIQUE_NAME}/year=*/data') PARTITION BY year; -- { serverError UNKNOWN_IDENTIFIER }
+
     DROP TABLE rmv, t_inferred, t_old_restored, t_old, t_valid;
 "
