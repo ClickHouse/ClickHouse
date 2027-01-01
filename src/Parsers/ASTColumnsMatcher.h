@@ -25,6 +25,12 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &expression);
+        f(nullptr, &transformers);
+    }
+
     ASTPtr expression;
     ASTPtr transformers;
 
@@ -52,6 +58,13 @@ public:
     void appendColumnName(WriteBuffer & ostr) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &expression);
+        f(nullptr, &column_list);
+        f(nullptr, &transformers);
+    }
 
     ASTPtr expression;
     ASTPtr column_list;

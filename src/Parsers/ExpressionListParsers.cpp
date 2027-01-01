@@ -4452,21 +4452,19 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
         if (asterisk_parser.parse(pos, tmp, expected)
             || columns_matcher_parser.parse(pos, tmp, expected))
         {
+            ASTPtr operand;
+            if (!layers.back()->popOperand(operand))
+                return Action::NONE;
+
+            /// The first child, the same as in `clone` and `readJSON`.
+            tmp->children.insert(tmp->children.begin(), operand);
+
             if (auto * asterisk = tmp->as<ASTAsterisk>())
-            {
-                if (!layers.back()->popOperand(asterisk->expression))
-                    return Action::NONE;
-            }
+                asterisk->expression = std::move(operand);
             else if (auto * columns_list_matcher = tmp->as<ASTColumnsListMatcher>())
-            {
-                if (!layers.back()->popOperand(columns_list_matcher->expression))
-                    return Action::NONE;
-            }
+                columns_list_matcher->expression = std::move(operand);
             else if (auto * columns_regexp_matcher = tmp->as<ASTColumnsRegexpMatcher>())
-            {
-                if (!layers.back()->popOperand(columns_regexp_matcher->expression))
-                    return Action::NONE;
-            }
+                columns_regexp_matcher->expression = std::move(operand);
 
             layers.back()->pushOperand(std::move(tmp));
             return Action::OPERATOR;

@@ -18,6 +18,12 @@ public:
     void readJSON(const Poco::JSON::Object & json) override;
     void appendColumnName(WriteBuffer & ostr) const override;
 
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &expression);
+        f(nullptr, &transformers);
+    }
+
     ASTPtr expression;
     ASTPtr transformers;
 
