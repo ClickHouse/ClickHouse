@@ -770,6 +770,8 @@ void KeeperDispatcher::clusterUpdateThread()
 
             const auto res = server->applyConfigUpdate(action, last_command_was_leader_change);
             last_command_was_leader_change = res == WaitBeforeChangingLeader;
+            if (res == JoinStarted)
+                ++update.joins_started;
 
             /// `rcfg` waits for the configuration and queues the add again by itself.
             if (res == Accepted || (res == JoinStarted && update.accepted))
@@ -779,7 +781,7 @@ void KeeperDispatcher::clusterUpdateThread()
                     update.accepted->store(true);
             }
             else if (res == JoinStarted
-                && ++update.joins_started >= keeper_context->getCoordinationSettings()[CoordinationSetting::configuration_change_tries_count])
+                && update.joins_started >= keeper_context->getCoordinationSettings()[CoordinationSetting::configuration_change_tries_count])
             {
                 LOG_WARNING(log, "Not waiting for config update {} anymore: started {} joins (configuration_change_tries_count), "
                     "the server is added only if the last one succeeds", action, update.joins_started);

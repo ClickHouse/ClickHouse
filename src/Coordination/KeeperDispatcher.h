@@ -40,7 +40,7 @@ private:
         ClusterUpdateAction action;
         /// Set by `clusterUpdateThread` once the update is accepted, if the producer waits for that.
         std::shared_ptr<std::atomic<bool>> accepted;
-        /// Joins started for an add nobody waits for, see `clusterUpdateThread`
+        /// Joins started for an add, see `clusterUpdateThread`
         UInt64 joins_started = 0;
         /// For an add nobody waits for: log index of the state machine's configuration when it was queued
         std::optional<UInt64> config_log_idx_when_queued = {};
