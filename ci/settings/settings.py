@@ -70,6 +70,17 @@ GH_AUTH_LAMBDA_REGION: str = "us-east-1"
 
 INSTALL_PYTHON_REQS_FOR_NATIVE_JOBS = ""
 
+# Native-engine per-job GitHub check runs: post a per-job check-run ONLY for jobs
+# that fail; passing/skipped/queued/in-progress jobs post none. The full per-job
+# table still renders in the top-level workflow check. Cuts GitHub check-run API
+# calls sharply on our large CI (hundreds of jobs per run).
+JOB_CHECKS_MODE = "minimal"
+
+# Minimum gap between two PATCHes of the top-level workflow check. Raised from the
+# 20s default to coalesce top-level check updates and further cut GitHub API calls
+# on large runs; terminal transitions bypass it, so completion still lands promptly.
+TOP_CHECK_MIN_PATCH_INTERVAL_S = 60
+
 DISABLED_WORKFLOWS = [
     # ""
 ]
