@@ -1,0 +1,7 @@
+<test>
+    <!-- GROUP BY of fixed-width keys and one `String` with aggregates of fixed-size arguments. Nearly every row misses
+         the frozen table of its thread and is staged as a record that holds the key, the string and the arguments. -->
+    <query>SELECT UserID, SearchPhrase, count() AS c, sum(CounterID) FROM hits_100m_single GROUP BY UserID, SearchPhrase ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, SearchPhrase, sum(CounterID) AS c FROM hits_100m_single GROUP BY UserID, SearchPhrase ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, URL, count() AS c, max(EventTime) FROM hits_100m_single GROUP BY UserID, URL ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+</test>

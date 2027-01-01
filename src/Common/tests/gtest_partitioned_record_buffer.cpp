@@ -419,3 +419,45 @@ TEST(PartitionedRecordBuffer, AppendFixedMatchesAppend)
         }
     }
 }
+
+TEST(PartitionedRecordBuffer, AppendBatchMatchesAppend)
+{
+    /// `appendBatch` with records of different sizes stores what one `append` per record stores, also when a record
+    /// starts a chunk or is too large for the chunks of its partition.
+    constexpr size_t num_partitions = 7;
+    constexpr size_t count = 5000;
+    std::vector<std::string> records(count);
+    std::vector<size_t> partitions(count);
+    UInt64 state = 42;
+    for (size_t i = 0; i < count; ++i)
+    {
+        state = common::addIgnoreOverflow(common::mulIgnoreOverflow(state, 6364136223846793005ULL), 1442695040888963407ULL);
+        partitions[i] = (state >> 33) % num_partitions;
+        const size_t bytes = i % 501 == 500 ? 700 : 1 + (state >> 40) % 90;
+        records[i] = std::to_string(i) + std::string(bytes, static_cast<char>('a' + i % 26));
+    }
+
+    PartitionedRecordBuffer expected(num_partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes, 512);
+    for (size_t i = 0; i < count; ++i)
+        appendRecord(expected, partitions[i], records[i]);
+
+    PartitionedRecordBuffer actual(num_partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes, 512);
+    actual.appendBatch(
+        0,
+        count,
+        /*prefetch_distance=*/4,
+        [&](size_t i) { return partitions[i]; },
+        [&](size_t i) { return records[i].size(); },
+        [&](size_t i, char * to, size_t bytes) { std::memcpy(to, records[i].data(), bytes); },
+        [](size_t) { return false; },
+        [](size_t, size_t) {});
+
+    expected.finishAppending();
+    actual.finishAppending();
+    EXPECT_EQ(actual.allocatedChunkBytes(), expected.allocatedChunkBytes());
+    for (size_t partition = 0; partition < num_partitions; ++partition)
+    {
+        EXPECT_EQ(actual.recordsOf(partition), expected.recordsOf(partition));
+        EXPECT_EQ(readPartition(actual, partition), readPartition(expected, partition));
+    }
+}
