@@ -1121,10 +1121,16 @@ static void flattenArraySubqueryOnRightOfIn(
         return;
 
     /// Wrap the subquery in `SELECT arrayJoin(<column>) FROM (<subquery>)`.
-    auto array_column_node = std::make_shared<ColumnNode>(subquery_projection_columns.front(), static_pointer_cast<ITableExpressionNode>(in_second_argument));
+    QueryTreeNodePtr array_node = std::make_shared<ColumnNode>(subquery_projection_columns.front(), static_pointer_cast<ITableExpressionNode>(in_second_argument));
+
+    /// A projection column cannot have the type `Nothing`, which is the element type of an untyped `[]`.
+    /// `Nullable(Nothing)`, the type of `NULL`, can be one.
+    if (isNothing(rhs_array_type->getNestedType()))
+        array_node = createCastFunction(
+            std::move(array_node), make_intrusive<DataTypeArray>(makeNullable(rhs_array_type->getNestedType())), context);
 
     auto array_join_function = std::make_shared<FunctionNode>("arrayJoin");
-    array_join_function->getArguments().getNodes().push_back(std::move(array_column_node));
+    array_join_function->getArguments().getNodes().push_back(std::move(array_node));
     resolveOrdinaryFunctionNodeByName(*array_join_function, "arrayJoin", context);
 
     auto element_type = array_join_function->getResultType();
