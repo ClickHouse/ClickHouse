@@ -1,0 +1,30 @@
+t
+t_disk
+t_url
+1
+2
+t
+t_disk
+t_parked
+t_url
+1
+3
+3
+CREATE DATABASE d_s3
+ENGINE = S3('http://localhost:11111/test/', 'NOSIGN')
+2
+1
+1
+url warning
+2
+rejected table
+rejected url table
+rejected database
+rejected disk
+rejected disk in a full ATTACH
+rejected restore	0
+a
+1
+0
+rejected move destination
+1

@@ -28,6 +28,7 @@
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
 #include <Interpreters/AggregationCommon.h>
 
 /// The representation of the records the adaptive aggregation stages for its merge: their formats, the layout of
@@ -240,6 +241,16 @@ using AdaptiveRecordKey = std::remove_cvref_t<decltype(keyHolderGetKey(std::decl
 template <typename Format>
 using StagedRecordKey = decltype(std::declval<const Format &>().readKey(nullptr, 0));
 
+/// Restores the routing hash for byte-staged keys. Fixed-width keys are cheap to hash again.
+template <typename Format, typename Table>
+UInt64 ALWAYS_INLINE stagedRecordHash(const Format & format, const Table & table, const char * record, size_t bucket)
+{
+    if constexpr (adaptive_key_stages_bytes<StagedRecordKey<Format>>)
+        return format.routingHash(record, bucket);
+    else
+        return table.hash(format.readKey(record, 0));
+}
+
 /// The two-level bucket table of `Method`, into which the merge emplaces the staged keys. The staging and the merge
 /// both take from it the form in which the records store the hash (see `AdaptiveStagedHash`), so they agree on it.
 template <typename Method>
@@ -417,35 +428,40 @@ inline bool isStagedString(const DataTypePtr & type)
     return isString(type);
 }
 
-/// The routing hash in the records of a byte-staged key, with which the merge emplaces the key: rehashing the key
-/// bytes would take a pass over them. A record stores what the hash function of the bucket table computes beyond what
-/// the key determines. The hash functions of byte keys mostly compute 32 bits, and their 64-bit value is the 32 bits
-/// either zero-extended or repeated in the high half, as the key's size and last byte decide, so a record stores the 32
-/// bits and the merge restores the rest. The staging checks that the restored hash is the computed one. Each form below
-/// is named after the hash function whose value it stores.
-
-/// Any other hash function: the whole 64-bit hash.
-struct StagedFullHash
+/// The merge reuses the routing hash of a byte-staged key to avoid hashing the key bytes again.
+/// Every record in a partition has the same bits 24..31 of the hash, the bucket number (see
+/// `AdaptivePartitionLayout`). The record stores the other three bytes of a 32-bit hash or seven
+/// bytes of a 64-bit hash. Rotating by 32 bits puts the bucket byte last in little-endian order
+/// for both widths. It leaves a 32-bit hash unchanged and swaps the halves of a 64-bit hash.
+///
+/// The caller writes at least one byte after the hash, even for an empty key. That field overwrites
+/// the bucket byte of the full-width store. The reader replaces it with the partition's bucket.
+template <typename T>
+struct StagedHash
 {
-    using Stored = UInt64;
-    static Stored store(UInt64 hash) { return hash; }
-    static UInt64 restore(Stored stored, std::string_view) { return stored; }
-};
+    static_assert(ADAPTIVE_AGGREGATION_NUM_BUCKETS == 256);
+    static constexpr size_t bytes = sizeof(T) - 1;
 
-/// `DefaultHash<PackedStringRef>`: the packed key's 32-bit content hash, zero-extended to 64 bits.
-struct StagedPackedStringHash
-{
-    using Stored = UInt32;
-    static Stored store(UInt64 hash) { return static_cast<UInt32>(hash); }
-    static UInt64 restore(Stored stored, std::string_view) { return stored; }
+    static void write(char * pos, UInt64 hash)
+    {
+        unalignedStoreLittleEndian<T>(pos, std::rotl(static_cast<T>(hash), 32));
+    }
+
+    static T read(const char * pos, size_t bucket)
+    {
+        constexpr size_t shift = bytes * 8;
+        constexpr T mask = (T{1} << shift) - 1;
+        const T stored = unalignedLoadLittleEndian<T>(pos) & mask;
+        return std::rotr(stored | (static_cast<T>(bucket) << shift), 32);
+    }
+
+    static UInt64 restore(T hash, std::string_view) { return hash; }
 };
 
 /// `CRC32Hash`: the CRC repeats in the high half for a key of at least 8 bytes.
-struct StagedCRC32Hash
+struct StagedCRC32Hash : StagedHash<UInt32>
 {
-    using Stored = UInt32;
-    static Stored store(UInt64 hash) { return static_cast<UInt32>(hash); }
-    static UInt64 restore(Stored stored, std::string_view key)
+    static UInt64 restore(UInt32 stored, std::string_view key)
     {
         return key.size() >= 8 ? (UInt64{stored} << 32) | stored : stored;
     }
@@ -454,11 +470,9 @@ struct StagedCRC32Hash
 /// `StringHashTableHash`, the hash of `StringHashTable`: a key of up to 24 bytes that does not end with a zero byte
 /// takes the 32-bit CRC of its fixed-size form, and the other keys take `CRC32Hash` (see
 /// `StringHashTable::dispatchOnKeyClass`).
-struct StagedStringHashTableHash
+struct StagedStringHashTableHash : StagedHash<UInt32>
 {
-    using Stored = UInt32;
-    static Stored store(UInt64 hash) { return static_cast<UInt32>(hash); }
-    static UInt64 restore(Stored stored, std::string_view key)
+    static UInt64 restore(UInt32 stored, std::string_view key)
     {
         const size_t size = key.size();
         const bool repeated = size >= 8 && (size > 24 || key[size - 1] == 0);
@@ -471,17 +485,17 @@ namespace staged_records_detail
     template <typename Key, typename Table>
     auto stagedHashOf()
     {
-        /// The CRC forms hold on the platforms with a CRC instruction, where `StringViewHash` is `CRC32Hash`. A table
-        /// of another hash function stores the whole hash.
+        /// A packed string has a 32-bit content hash. On platforms with a CRC instruction, `StringViewHash`
+        /// uses `CRC32Hash`, whose upper half follows from the key. Other hashes need all 64 bits.
         constexpr bool crc = std::is_base_of_v<CRC32Hash, StringViewHash>;
         if constexpr (std::is_same_v<Key, PackedStringRef> && std::is_base_of_v<DefaultHash<PackedStringRef>, Table>)
-            return StagedPackedStringHash{};
+            return StagedHash<UInt32>{};
         else if constexpr (std::is_same_v<Key, std::string_view> && crc && requires(Table & table) { table.emptyStringSlot(); })
             return StagedStringHashTableHash{};
         else if constexpr (std::is_same_v<Key, std::string_view> && crc && std::is_base_of_v<CRC32Hash, Table>)
             return StagedCRC32Hash{};
         else
-            return StagedFullHash{};
+            return StagedHash<UInt64>{};
     }
 }
 
@@ -540,12 +554,12 @@ size_t stagedFixedKeyBytes(size_t packed_key_bytes, bool has_nullable_keys)
 /// than the bytes of a hash in a record of a dozen or two, written by the staging, read by the merge, and written to
 /// disk and read back by a spill. A record of a byte-staged key stores the hash in the form of its `Hash` (see
 /// `AdaptiveStagedHash`) and the size of the key as a staged `UInt`. A record of a key of fixed-width values and a
-/// string stores the 32-bit hash only with a non-empty string, and the size of the string instead of that of the key.
+/// string stores a hash only for a non-empty string, and the size of the string instead of that of the key.
 ///
 /// Every format offers the readers the same interface: `bytes(record)`, the size of the record;
 /// `key(record)`, the position and the size of its stored key; `readKey(record, hash)`, the key as the table
-/// takes it; and `hash(table, record)`, the routing hash of the key, which `table` hashes as the producer's
-/// table did. A count format also has `count(record)`; `max_count`, the largest count of one record; and
+/// takes it. A byte-staged key also has `routingHash(record, bucket)`, which restores the key's hash.
+/// A count format also has `count(record)`; `max_count`, the largest count of one record; and
 /// `addToCount(record, rows)`, which grows the count of a written record while the count keeps its stored
 /// width (see `AdaptivePartitionTails`), and returns whether it did. An argument format tells with
 /// `with_multiplicity` whether it reads the number of rows that its records stand for (see
@@ -576,8 +590,7 @@ struct StagedByteKeyRecord
     static constexpr bool with_count = with_count_;
     static constexpr bool with_arguments = false;
     static constexpr UInt32 max_count = std::numeric_limits<UInt32>::max();
-    using StoredHash = typename Hash::Stored;
-    static constexpr size_t count_offset = sizeof(StoredHash);
+    static constexpr size_t count_offset = Hash::bytes;
 
     static size_t bytesForKey(size_t key_size, UInt32 count)
     {
@@ -588,7 +601,7 @@ struct StagedByteKeyRecord
 
     static char * writeHeader(char * record, UInt64 routing_hash, size_t key_size, UInt32 count)
     {
-        unalignedStore<StoredHash>(record, Hash::store(routing_hash));
+        Hash::write(record, routing_hash);
         char * pos = record + count_offset;
         if constexpr (with_count)
             pos = writeStagedUInt(pos, count);
@@ -614,14 +627,11 @@ struct StagedByteKeyRecord
         return static_cast<size_t>(pos + size - record);
     }
 
-    static UInt64 routingHash(const char * record)
+    static UInt64 routingHash(const char * record, size_t bucket)
     {
         const auto [pos, size] = key(record);
-        return Hash::restore(unalignedLoad<StoredHash>(record), std::string_view(pos, size));
+        return Hash::restore(Hash::read(record, bucket), std::string_view(pos, size));
     }
-
-    template <typename Table>
-    static UInt64 hash(const Table &, const char * record) { return routingHash(record); }
 
     static Key readKey(const char * record, UInt64 routing_hash)
     {
@@ -645,8 +655,8 @@ struct StagedByteKeyRecord
 /// at the record's `offset`: {lead, [hash,] [string size,] packed values, string}. The lead is a staged
 /// `UInt`. In a count record it holds the count, as in `StagedByteKeyRecord`, above a low bit that tells
 /// whether the string is non-empty, and the size of a non-empty string follows the hash as a staged `UInt`.
-/// In any other record the lead is the size of the string. Only a non-empty string has the 32-bit hash that
-/// the key stores. A key with an empty string, the common form of a missing value, is hashed by its packed
+/// In any other record the lead is the size of the string. Only a non-empty string stores a hash (see
+/// `StagedHash`). A key with an empty string, the common form of a missing value, is hashed by its packed
 /// values alone (see `KeysAndPackedStringHashTable::hash`), which the readers hash again in a few
 /// instructions. The packed values take the bytes that the key columns fill (see `StagedFixedKey`), followed
 /// by the string. So a count record with an empty string and a count below 128 takes one byte more than its
@@ -670,8 +680,10 @@ struct StagedKeysAndPackedStringKey
         /// The packed values, followed by the string.
         const char * key = nullptr;
         size_t string_size = 0;
-        /// The hash that the key stores, if its string is non-empty.
-        UInt32 hash = 0;
+
+        /// Only a non-empty string has a stored hash.
+        const char * hash = nullptr;
+
         /// The count of a count record.
         UInt32 count = 0;
     };
@@ -683,7 +695,7 @@ struct StagedKeysAndPackedStringKey
         const size_t string_size = stringSize(key_size);
         size_t bytes = offset + stagedUIntBytes(lead(count, string_size)) + fixed_key.bytes + string_size;
         if (string_size)
-            bytes += sizeof(UInt32) + (with_count ? stagedUIntBytes(string_size) : 0);
+            bytes += StagedHash<UInt32>::bytes + (with_count ? stagedUIntBytes(string_size) : 0);
         return bytes;
     }
 
@@ -697,8 +709,8 @@ struct StagedKeysAndPackedStringKey
         if (!string_size)
             return pos;
         chassert(routing_hash <= std::numeric_limits<UInt32>::max());
-        unalignedStore<UInt32>(pos, static_cast<UInt32>(routing_hash));
-        pos += sizeof(UInt32);
+        StagedHash<UInt32>::write(pos, routing_hash);
+        pos += StagedHash<UInt32>::bytes;
         if constexpr (with_count)
             pos = writeStagedUInt(pos, string_size);
         return pos;
@@ -728,9 +740,9 @@ struct StagedKeysAndPackedStringKey
             fields.string_size = lead_value;
         if (leadHasString(lead_value))
         {
-            checkStagedBytes(pos, end, sizeof(UInt32));
-            fields.hash = unalignedLoad<UInt32>(pos);
-            pos += sizeof(UInt32);
+            checkStagedBytes(pos, end, StagedHash<UInt32>::bytes);
+            fields.hash = pos;
+            pos += StagedHash<UInt32>::bytes;
             if constexpr (with_count)
                 fields.string_size = readStagedUInt(pos, end);
         }
@@ -746,11 +758,11 @@ struct StagedKeysAndPackedStringKey
         return {fields.key, size};
     }
 
-    UInt64 routingHash(const char * record) const
+    UInt64 routingHash(const char * record, size_t bucket) const
     {
         const Fields fields = read(record);
         if (fields.string_size)
-            return fields.hash;
+            return StagedHash<UInt32>::read(fields.hash, bucket);
         return Table::hash(Key::withEmptyString(fixed_key.read(fields.key)));
     }
 
@@ -847,10 +859,7 @@ struct StagedKeysAndPackedStringRecord
         return static_cast<size_t>(pos + size - record);
     }
 
-    UInt64 routingHash(const char * record) const { return key_layout.routingHash(record); }
-
-    template <typename AnyTable>
-    UInt64 hash(const AnyTable &, const char * record) const { return routingHash(record); }
+    UInt64 routingHash(const char * record, size_t bucket) const { return key_layout.routingHash(record, bucket); }
 
     Key readKey(const char * record, UInt64 routing_hash) const { return key_layout.readKey(record, routing_hash); }
 
@@ -1281,10 +1290,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
         }
     }
 
-    UInt64 routingHash(const char * record) const { return key_layout.routingHash(record); }
-
-    template <typename AnyTable>
-    UInt64 hash(const AnyTable &, const char * record) const { return routingHash(record); }
+    UInt64 routingHash(const char * record, size_t bucket) const { return key_layout.routingHash(record, bucket); }
 
     Key readKey(const char * record, UInt64 routing_hash) const { return key_layout.readKey(record, routing_hash); }
 
@@ -1340,9 +1346,6 @@ struct StagedFixedKeyRecord
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
-    template <typename Table>
-    UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
-
     static UInt32 count(const char * record) requires with_count { return static_cast<UInt8>(record[0]); }
 
     static bool addToCount(char * record, UInt32 rows) requires with_count
@@ -1392,9 +1395,6 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
-    template <typename Table>
-    UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
-
     [[no_unique_address]] const Slots slots;
     /// The key follows the fixed-size arguments, whose area has one size for the query.
     const size_t key_offset;
@@ -1442,9 +1442,6 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
-    template <typename Table>
-    UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
-
     [[no_unique_address]] const Slots slots;
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
@@ -1489,9 +1486,6 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
 
     Key readKey(const char * record, UInt64) const { return fixed_key.read(record + key_offset); }
 
-    template <typename Table>
-    UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
-
     [[no_unique_address]] const Slots slots;
     const size_t size_offset;
     const size_t key_offset;
@@ -1508,13 +1502,12 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
     static constexpr bool with_variable_arguments = true;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
-    using StoredHash = typename Hash::Stored;
 
     explicit StagedByteKeyStringArgumentRecord(const AdaptiveArgumentLayout & layout)
         : StagedRecordMultiplicity<multiplicity_>(layout)
         , slots(layout)
         , hash_offset(layout.fixed_bytes)
-        , size_offset(hash_offset + sizeof(StoredHash))
+        , size_offset(hash_offset + Hash::bytes)
         , strings(layout.variable_fields.size())
     {
     }
@@ -1528,7 +1521,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
 
     char * writeHeader(char * record, UInt64 routing_hash, size_t key_size, size_t) const
     {
-        unalignedStore<StoredHash>(record + hash_offset, Hash::store(routing_hash));
+        Hash::write(record + hash_offset, routing_hash);
         return writeStagedUInt(record + size_offset, key_size);
     }
 
@@ -1548,14 +1541,11 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
         return static_cast<size_t>(slots.end(record, value) - record);
     }
 
-    UInt64 routingHash(const char * record) const
+    UInt64 routingHash(const char * record, size_t bucket) const
     {
         const auto [pos, size] = key(record);
-        return Hash::restore(unalignedLoad<StoredHash>(record + hash_offset), std::string_view(pos, size));
+        return Hash::restore(Hash::read(record + hash_offset, bucket), std::string_view(pos, size));
     }
-
-    template <typename Table>
-    UInt64 hash(const Table &, const char * record) const { return routingHash(record); }
 
     Key readKey(const char * record, UInt64 routing_hash) const
     {
@@ -1582,13 +1572,12 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
     static constexpr bool with_variable_arguments = true;
     static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
-    using StoredHash = typename Hash::Stored;
 
     explicit StagedByteKeyGeneralArgumentRecord(const AdaptiveArgumentLayout & layout)
         : StagedRecordMultiplicity<multiplicity_>(layout)
         , slots(layout)
         , hash_offset(layout.fixed_bytes)
-        , record_size_offset(hash_offset + sizeof(StoredHash))
+        , record_size_offset(hash_offset + Hash::bytes)
         , size_offset(record_size_offset + sizeof(UInt32))
     {
     }
@@ -1602,7 +1591,7 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
 
     char * writeHeader(char * record, UInt64 routing_hash, size_t key_size, size_t record_bytes) const
     {
-        unalignedStore<StoredHash>(record + hash_offset, Hash::store(routing_hash));
+        Hash::write(record + hash_offset, routing_hash);
         unalignedStore<UInt32>(record + record_size_offset, static_cast<UInt32>(record_bytes));
         return writeStagedUInt(record + size_offset, key_size);
     }
@@ -1616,14 +1605,11 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
 
     size_t bytes(const char * record) const { return unalignedLoad<UInt32>(record + record_size_offset); }
 
-    UInt64 routingHash(const char * record) const
+    UInt64 routingHash(const char * record, size_t bucket) const
     {
         const auto [pos, size] = key(record);
-        return Hash::restore(unalignedLoad<StoredHash>(record + hash_offset), std::string_view(pos, size));
+        return Hash::restore(Hash::read(record + hash_offset, bucket), std::string_view(pos, size));
     }
-
-    template <typename Table>
-    UInt64 hash(const Table &, const char * record) const { return routingHash(record); }
 
     Key readKey(const char * record, UInt64 routing_hash) const
     {
@@ -1639,7 +1625,7 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
 
 /// The format of the records of `Method`'s keys that hold no arguments: count records or key-only ones. A key
 /// of fixed-width values and a string stores the packed values and any null flags in the width given
-/// by `stagedFixedKeyBytes`. Only a non-empty string needs the 32-bit hash.
+/// by `stagedFixedKeyBytes`. Only a non-empty string needs a stored hash.
 template <typename Method, bool with_count>
 ALWAYS_INLINE auto stagedKeyRecordFormat(size_t packed_key_bytes, bool has_nullable_keys)
 {
