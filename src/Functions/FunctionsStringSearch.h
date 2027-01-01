@@ -223,12 +223,13 @@ private:
     /// Not inlined, to keep this case out of the code of the search.
     NO_INLINE ColumnPtr executeOverElements(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
-        /// A value can have no elements. The other arguments are then checked as for a column of strings without rows.
-        ColumnsWithTypeAndName no_strings = arguments;
-        no_strings[0] = {ColumnString::create(), make_intrusive<DataTypeString>(), ""};
-        for (size_t i = 1; i < no_strings.size(); ++i)
-            no_strings[i].column = arguments[i].column->cloneResized(0);
-        std::ignore = executeImpl(no_strings, result_type, 0);
+        /// A value can have no elements. `ESCAPE` and the patterns are then checked as for a column of empty strings.
+        if (arguments.size() >= 3)
+        {
+            ColumnsWithTypeAndName empty_strings = arguments;
+            empty_strings[0] = {ColumnString::create()->cloneResized(input_rows_count), make_intrusive<DataTypeString>(), ""};
+            std::ignore = executeImpl(empty_strings, result_type, input_rows_count);
+        }
 
         return executeLikeOverElements(std::make_shared<FunctionsStringSearch>(*this), Impl::negate, arguments, input_rows_count);
     }

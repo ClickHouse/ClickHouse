@@ -39,6 +39,7 @@ SELECT number, [[number, 10], []] LIKE toString(number) || '%', [1, 2] LIKE toSt
 SELECT '{}'::JSON LIKE '%' ESCAPE 'ab'; -- { serverError BAD_ARGUMENTS }
 SELECT [] LIKE '%' ESCAPE 'ab'; -- { serverError BAD_ARGUMENTS }
 SELECT tuple() NOT LIKE '%' ESCAPE 'ab'; -- { serverError BAD_ARGUMENTS }
+SELECT '{}'::JSON LIKE 'a#b' ESCAPE '#'; -- { serverError CANNOT_PARSE_ESCAPE_SEQUENCE }
 SELECT '{}'::JSON LIKE '%' ESCAPE '#', [] NOT LIKE '#%' ESCAPE '#';
 
 SELECT 'JSONAllValues text index: the strings inside of an array or an object are escaped there';

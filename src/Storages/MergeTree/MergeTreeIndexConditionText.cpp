@@ -1303,8 +1303,8 @@ static bool searchesOnlyStrings(const String & function_name)
 }
 
 /// `JSONAllValues` holds an array or an object as one text, in which the strings are escaped, while `LIKE` matches its elements.
-/// Replaces the characters of the pattern that can be escaped there by `%`: if an element matches `pattern`, its part of the
-/// text matches the result.
+/// Replaces the characters of the pattern that can be escaped there by `%`. If an element matches `pattern`, its part of the text
+/// has all the literal parts of the result.
 static String replaceCharactersEscapedInElements(std::string_view pattern, bool ignores_punctuation)
 {
     String result;
