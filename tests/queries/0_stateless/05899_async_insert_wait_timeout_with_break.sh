@@ -24,8 +24,13 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&${URL_SETTINGS}" --data-binary "INSERT
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO t_async_wait_break SETTINGS $SETTINGS VALUES (2)" 2>&1 \
     | grep -m1 -o "Wait for async insert timeout (1000 ms) exceeded"
 
+# Both rows are still queued, not in the table.
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_async_wait_break"
+${CLICKHOUSE_CLIENT} -q "SELECT sum(length(entries.query_id)) FROM system.asynchronous_inserts
+    WHERE database = currentDatabase() AND table = 't_async_wait_break'"
+
+# The flush runs with the entries' settings, so `max_execution_time` can stop a slow flush (on a remote disk) and
+# roll its part back: the rows are not checked after it. It only drains the queue before the table is dropped.
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t_async_wait_break"
-${CLICKHOUSE_CLIENT} -q "SELECT n FROM t_async_wait_break ORDER BY n"
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_async_wait_break"
