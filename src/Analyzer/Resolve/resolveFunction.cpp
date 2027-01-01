@@ -1123,16 +1123,16 @@ static void flattenArraySubqueryOnRightOfIn(
     /// Wrap the subquery in `SELECT arrayJoin(<column>) FROM (<subquery>)`.
     QueryTreeNodePtr array_node = std::make_shared<ColumnNode>(subquery_projection_columns.front(), static_pointer_cast<ITableExpressionNode>(in_second_argument));
 
-    /// A projection column cannot have the type `Nothing`, the element type of an untyped `[]`: take the type of the left argument.
+    /// A projection column cannot have the type `Nothing`, the element type of an untyped `[]`.
     if (isNothing(rhs_array_type->getNestedType()))
     {
-        /// `group_by_use_nulls` can add `Nullable` to the left argument in one clause and not in another, so leave it out.
-        /// In a composite type it can be nested: use the type of `NULL` there (`Tuple()` has no subtypes), and for a `NULL` on the left.
+        /// `group_by_use_nulls` can add `Nullable` to the left argument, also nested in a composite type, in one clause and not in another.
+        /// `Tuple()` has no subtypes.
         auto set_element_type = removeLowCardinalityAndNullable(lhs_type);
         if (isNothing(set_element_type) || isTuple(set_element_type) || set_element_type->haveSubtypes())
             set_element_type = makeNullable(rhs_array_type->getNestedType());
 
-        /// An element of type `Nothing` is equal to no value, but the cast would make a default value from it: remove the elements.
+        /// An element of type `Nothing` is equal to no value, but a cast makes a default value from it.
         auto array_resize_function = std::make_shared<FunctionNode>("arrayResize");
         array_resize_function->getArguments().getNodes() = {std::move(array_node), std::make_shared<ConstantNode>(static_cast<UInt64>(0))};
         resolveOrdinaryFunctionNodeByName(*array_resize_function, "arrayResize", context);
