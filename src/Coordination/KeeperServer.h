@@ -189,7 +189,7 @@ public:
     /// Return set of the non-active sessions
     std::vector<int64_t> getDeadSessions();
 
-    const nuraft::ptr<KeeperStateMachine> & getKeeperStateMachine() const { return state_machine; }
+    const nuraft::ptr<KeeperStateMachine> & getKeeperStateMachine() const [[clang::lifetimebound]] { return state_machine; }
 
     void forceRecovery();
 

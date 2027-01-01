@@ -1322,7 +1322,7 @@ public:
     /// Whether a function of the query took the collector: the functions over time series tags do so when they are built.
     bool hasTimeSeriesTagsCollector() const;
 
-    const QueryAccessInfo & getQueryAccessInfo() const { return *query_access_info; }
+    const QueryAccessInfo & getQueryAccessInfo() const [[clang::lifetimebound]] { return *query_access_info; }
     QueryAccessInfoPtr getQueryAccessInfoPtr() const { return query_access_info; }
     void setQueryAccessInfo(QueryAccessInfoPtr other) { query_access_info = other; }
 
@@ -1408,7 +1408,7 @@ public:
         bool prev;
     };
 
-    const QueryPrivilegesInfo & getQueryPrivilegesInfo() const { return *query_privileges_info; }
+    const QueryPrivilegesInfo & getQueryPrivilegesInfo() const [[clang::lifetimebound]] { return *query_privileges_info; }
     QueryPrivilegesInfoPtr getQueryPrivilegesInfoPtr() const { return query_privileges_info; }
     /// Share the privilege-accounting object with another context, so privileges checked on this context are
     /// reported for the same query in `system.query_log`. Used when a background worker (e.g. RESTORE) runs on

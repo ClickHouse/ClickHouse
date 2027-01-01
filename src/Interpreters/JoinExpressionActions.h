@@ -229,7 +229,7 @@ public:
     JoinActionRef addInput(const String & column_name, const DataTypePtr & type, JoinInputSlot slot);
 
     [[nodiscard]] std::shared_ptr<ActionsDAG> getActionsDAG() const;
-    [[nodiscard]] const ActionsDAG & getActionsDAGReference() const;
+    [[nodiscard]] const ActionsDAG & getActionsDAGReference() const [[clang::lifetimebound]];
 
     [[nodiscard]] const InputSlots & getInputSlots() const;
     [[nodiscard]] JoinInputSlot getInputSlot(NodeRawPtr input) const;
