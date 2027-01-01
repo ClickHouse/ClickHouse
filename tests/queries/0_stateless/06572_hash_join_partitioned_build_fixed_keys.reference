@@ -1,0 +1,4 @@
+Each right row matches two left rows, one per clause
+262144	17179738112
+A pair matching both clauses counts once
+196608	12884836352

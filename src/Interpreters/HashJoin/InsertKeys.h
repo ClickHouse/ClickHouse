@@ -20,8 +20,8 @@ extern const Event JoinPackedStringKeysHashed;
 namespace DB
 {
 
-/// A two-level map skips the size check of `shouldUseJoinPrefetch`: summing its buckets would race with the resizes that
-/// other threads do under their own slot locks.
+/// A two-level map skips the size check of `shouldUseJoinPrefetch`: it would add up the sizes of all the buckets for
+/// every block.
 template <typename KeyGetter, typename Map>
 bool insertPrefetches(bool enable_prefetch, const Map & map)
 {
@@ -32,24 +32,21 @@ bool insertPrefetches(bool enable_prefetch, const Map & map)
 }
 
 /// Keeping this loop out of line preserves the overlap of cache misses with software prefetch.
-template <typename Maps, bool row_list, typename Map, typename KeyGetter>
+template <typename Maps, typename Map, typename KeyGetter>
 bool HashJoinTable::InsertContext::insert(
-    Map & map, KeyGetter & getter, const JoinGrowthStop & stop, const UInt8 * skip_data, std::atomic<size_t> & key_count,
-    std::span<const UInt32> indexes)
+    Map & map, KeyGetter & getter, const JoinGrowthStop & stop, const UInt8 * skip_data, std::atomic<size_t> & key_count)
 {
     using Mapped = typename Maps::MappedType;
 
     /// A local copy avoids reloading the getter after an out-of-line list insertion.
     std::conditional_t<std::is_trivially_copyable_v<KeyGetter>, KeyGetter, KeyGetter &> key_getter = getter;
 
-    const size_t size = row_list ? indexes.size() : keys.join_mask_column.getSize();
-    const auto row_of = [&](size_t i) __attribute__((always_inline)) { return row_list ? indexes[i] : i; };
+    const size_t size = keys.join_mask_column.getSize();
     constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
     const bool use_prefetch = insertPrefetches<KeyGetter>(enable_software_prefetch, map);
 
-    /// The parallel scatter already prepared every key. A serial insert prepares them in order.
     constexpr bool prepared = PreparedKeyGetter<KeyGetter>;
-    if constexpr (prepared && !row_list)
+    if constexpr (prepared)
         key_getter.prepareRange({0, size}, skip_data);
 
     auto prefetcher = makeJoinPrefetcher(
@@ -59,10 +56,9 @@ bool HashJoinTable::InsertContext::insert(
         {
             if constexpr (can_prefetch)
             {
-                const size_t row = row_of(k);
-                if (prepared && !row_list && skip_data[row])
+                if (prepared && skip_data[k])
                     return;
-                map.prefetch(key_getter.getKeyHolder(row, pool));
+                map.prefetch(key_getter.getKeyHolder(k, pool));
             }
         });
 
@@ -81,14 +77,12 @@ bool HashJoinTable::InsertContext::insert(
         referenced |= new_keys != 0 || !unique;
     });
 
-    for (size_t i = 0; i < size; ++i)
+    for (size_t ind = 0; ind < size; ++ind)
     {
         if constexpr (can_prefetch)
-            prefetcher.prefetchAt(i);
+            prefetcher.prefetchAt(ind);
 
-        const size_t ind = row_of(i);
-
-        if (!row_list && skip_data && skip_data[ind])
+        if (skip_data && skip_data[ind])
             continue;
 
         if constexpr (join_map_copies_key<Map>)
@@ -181,61 +175,38 @@ bool HashJoinTable::insertTyped(InsertContext & context)
     Map & map = typedMap<TYPE, Maps>(*this);
 
     const size_t num_rows = keys.join_mask_column.getSize();
-    const bool scatters = Map::NUM_BUCKETS > 1 && slots.size() > 1 && num_rows;
-    if constexpr (Map::NUM_BUCKETS == 1)
-        chassert(slots.size() == 1);
-
-    auto insert_rows = [&]<typename Getter>(Getter key_getter) -> bool
-    {
-        PODArray<UInt32> indexes;
-        VectorWithMemoryTracking<std::span<const UInt32>> per_slot;
-        IColumn::Filter mask;
-        const UInt8 * skip = keys.buildRowSkipData(mask);
-        if constexpr (PreparedKeyGetter<Getter>)
-            skip = key_getter.skipOrAllSelected(skip);
-
-        if constexpr (Map::NUM_BUCKETS > 1)
-            if (scatters)
-                per_slot = scatterBySlot(map, key_getter, num_rows, skip, indexes);
-
-        auto insert_slot = [&](size_t slot) -> bool
-        {
-            if (const size_t growth = slots.prepareSlot(map, slot))
-                context.reportAllocation(growth);
-            const auto & stop = slots.growthStop(slot);
-            /// Another worker may have filled this slot. A lookup still needs a free cell.
-            if (stop.growth_refused)
-                return false;
-            if constexpr (Map::NUM_BUCKETS > 1)
-                if (!per_slot.empty())
-                    return context.insert<Maps, true>(map, key_getter, stop, skip, num_keys, per_slot[slot]);
-            return context.insert<Maps, false>(map, key_getter, stop, skip, num_keys);
-        };
-
-        const bool complete = !num_rows || (per_slot.empty() ? insert_slot(0) : slots.insert(per_slot, insert_slot));
-
-        if constexpr (requires { key_getter.hashed_keys; })
-        {
-            /// The slot loops update this getter by reference, so the counts cover all slots.
-            static_assert(!std::is_trivially_copyable_v<Getter>);
-            ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysInline, key_getter.emplaced_keys - key_getter.hashed_keys);
-            ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysHashed, key_getter.hashed_keys);
-        }
-        if constexpr (is_asof_join || std::is_same_v<Maps, HashJoin::MapsAll>)
-            context.referenced = true;
-        return complete;
-    };
-
-    /// Each slot of a parallel build inserts a fraction of the block, and packing its keys in chunks would jump past them.
-    if constexpr (Map::NUM_BUCKETS > 1 && !std::is_same_v<ColumnsHashing::SparseState<KeyGetter>, KeyGetter>)
-        if (scatters)
-            return insert_rows(createJoinKeyGetter<ColumnsHashing::SparseState<KeyGetter>, is_asof_join>(
-                keys.key_columns, key_sizes, {}, {.skips_rows = true}));
+    chassert(slots.size() == 1);
 
     const bool prefetches = insertPrefetches<KeyGetter>(context.enable_software_prefetch, map);
-    return insert_rows(createJoinKeyGetter<KeyGetter, is_asof_join>(
+    auto key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(
         keys.key_columns, key_sizes, {},
-        joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(num_rows), prefetches)));
+        joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector(num_rows), prefetches));
+
+    IColumn::Filter mask;
+    const UInt8 * skip = keys.buildRowSkipData(mask);
+    if constexpr (PreparedKeyGetter<KeyGetter>)
+        skip = key_getter.skipOrAllSelected(skip);
+
+    bool complete = true;
+    if (num_rows)
+    {
+        if (const size_t growth = slots.prepareSlot(map, 0))
+            context.reportAllocation(growth);
+        const auto & stop = slots.growthStop(0);
+        /// An earlier block may have filled the slot. A lookup still needs a free cell.
+        complete = !stop.growth_refused && context.insert<Maps>(map, key_getter, stop, skip, num_keys);
+    }
+
+    if constexpr (requires { key_getter.hashed_keys; })
+    {
+        /// The insert loop updates this getter by reference.
+        static_assert(!std::is_trivially_copyable_v<KeyGetter>);
+        ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysInline, key_getter.emplaced_keys - key_getter.hashed_keys);
+        ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysHashed, key_getter.hashed_keys);
+    }
+    if constexpr (is_asof_join || std::is_same_v<Maps, HashJoin::MapsAll>)
+        context.referenced = true;
+    return complete;
 }
 
 }

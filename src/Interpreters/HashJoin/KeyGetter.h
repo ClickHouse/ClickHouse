@@ -205,8 +205,8 @@ struct LowCardinalityKeyGetterForJoin
 ///   key of row `i` for the rows [begin, end). `skip` is the skip bytes of the block: the keys of the rows `i` with
 ///   `skip[i] != 0` may be left unset.
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
-/// - after `buildAllKeys`, the keys of all the rows that the skip bytes do not mark. The slot scatter of a parallel
-///   build calls it, and the slot inserts read the same keys;
+/// - after `buildAllKeys`, the keys of all the rows that the skip bytes do not mark. `JoinPartitionedBuild` calls it,
+///   and reads the keys in both of its passes over a block;
 /// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
 ///   built ones. Each serial insert of the build and each key search of the probe prepares its rows before it creates
 ///   its prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row
@@ -264,8 +264,7 @@ struct PreparedJoinKeys
         return unlisted_skip.data();
     }
 
-    /// Builds the key of every row that `skip` does not mark. The slot scatter of a parallel insert and the slot inserts
-    /// read them.
+    /// Builds the key of every row that `skip` does not mark. Both passes of `JoinPartitionedBuild` over a block read them.
     void buildAllKeys(const UInt8 * skip)
     {
         prepared_keys.resize_exact(num_rows);
