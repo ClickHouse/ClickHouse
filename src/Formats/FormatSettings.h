@@ -122,6 +122,7 @@ struct FormatSettings : FormatSettingsEnums
     bool with_names_use_header = false;
     bool with_types_use_header = false;
     bool write_statistics = true;
+    bool write_utf8_bom = false;
     bool into_outfile_create_parent_directories = false;
     bool import_nested_json = false;
     bool null_as_default = true;
@@ -136,6 +137,8 @@ struct FormatSettings : FormatSettingsEnums
     bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
+    bool detect_utf_bom = true;
+    bool utf_replace_invalid_sequences = true;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
     /// settings built by hand, which then keep the zone of the parsed type.
@@ -197,6 +200,12 @@ struct FormatSettings : FormatSettingsEnums
     DateTimeOverflowBehavior date_time_overflow_behavior = DateTimeOverflowBehavior::Ignore;
 
     [[nodiscard]] bool throwOnDateTimeOverflow() const { return date_time_overflow_behavior == DateTimeOverflowBehavior::Throw; }
+
+    /// Sets the settings that change the text a value is written as (`bool_true_representation`, `float_precision`,
+    /// `date_time_output_format`, the `json` settings an object is written with and a few more) to the values of `FormatSettings{}`.
+    void useDefaultValueOutputSettings();
+    /// Whether these settings have the values of `FormatSettings{}`.
+    [[nodiscard]] bool hasDefaultValueOutputSettings() const;
 
     bool input_format_ipv4_default_on_conversion_error = false;
     bool input_format_ipv6_default_on_conversion_error = false;
@@ -386,6 +395,7 @@ struct FormatSettings : FormatSettingsEnums
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         size_t local_read_min_bytes_for_seek = 8192;
+        bool adaptive_remote_min_bytes_for_seek = true;
         size_t filesystem_cache_min_bytes_for_seek = 8192;
         size_t filesystem_cache_min_column_chunk_bytes_for_page_read = 4ul << 20;
         size_t memory_low_watermark = 2ul << 20;
@@ -422,6 +432,11 @@ struct FormatSettings : FormatSettingsEnums
         bool write_file_logical_type = false;
         size_t max_dictionary_size = 1024 * 1024;
     } parquet{};
+
+    struct MCAP
+    {
+        bool allow_truncated_file = false;
+    } mcap{};
 
     struct PCAP
     {

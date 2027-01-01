@@ -134,7 +134,7 @@ bool deserializeFieldByEscapingRule(
 {
     return deserializeFieldByEscapingRule(
         type, serialization, column, buf, escaping_rule, format_settings,
-        format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type));
+        format_settings.null_as_default && !canContainNull(*type));
 }
 
 bool deserializeFieldByEscapingRule(

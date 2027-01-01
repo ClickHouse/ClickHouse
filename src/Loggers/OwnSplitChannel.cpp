@@ -237,14 +237,22 @@ void pushExtendedMessageToInternalTCPTextLogQueue(
     MutableColumns columns = InternalTextLogsQueue::getSampleColumns();
 
     size_t i = 0;
-    columns[i++]->insert(msg_ext.time_seconds);
-    columns[i++]->insert(msg_ext.time_microseconds);
-    columns[i++]->insert(DNSResolver::instance().getHostName());
-    columns[i++]->insert(msg_ext.query_id);
-    columns[i++]->insert(msg_ext.thread_id);
-    columns[i++]->insert(static_cast<Int64>(msg.getPriority()));
-    columns[i++]->insert(msg.getSource());
-    columns[i++]->insert(msg.getText());
+    columns[i]->insert(msg_ext.time_seconds);
+    ++i;
+    columns[i]->insert(msg_ext.time_microseconds);
+    ++i;
+    columns[i]->insert(DNSResolver::instance().getHostName());
+    ++i;
+    columns[i]->insert(msg_ext.query_id);
+    ++i;
+    columns[i]->insert(msg_ext.thread_id);
+    ++i;
+    columns[i]->insert(static_cast<Int64>(msg.getPriority()));
+    ++i;
+    columns[i]->insert(msg.getSource());
+    ++i;
+    columns[i]->insert(msg.getText());
+    ++i;
 
     logs_queue->pushOrDrop(std::move(columns));
 }

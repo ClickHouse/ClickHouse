@@ -1,0 +1,23 @@
+<test>
+    <!-- Large two-level hash tables in the Robin Hood mode whose keys are not spread evenly: every insert into a pile of keys moves it,
+         unless the hash table notices that and grows sooner.
+         A single thread uses two-level hash tables only when the aggregation may be external, so the limit is set and never reached.
+         The adaptive aggregator does not fill its hash tables this way, and with the hash table statistics the later runs
+         create the hash tables with their final sizes. -->
+    <settings>
+        <max_threads>1</max_threads>
+        <enable_adaptive_aggregator>0</enable_adaptive_aggregator>
+        <collect_hash_table_stats_during_aggregation>0</collect_hash_table_stats_during_aggregation>
+        <max_bytes_before_external_group_by>1000000000000</max_bytes_before_external_group_by>
+        <max_bytes_ratio_before_external_group_by>0</max_bytes_ratio_before_external_group_by>
+    </settings>
+
+    <!-- The outer GROUP BY gets the keys in the order of the cells of the inner hash table, which is two times larger at that time. -->
+    <query>SELECT count(), sum(s) FROM (SELECT k, sum(c) AS s FROM (SELECT number AS k, count() AS c FROM numbers(17000000) GROUP BY k) GROUP BY k) FORMAT Null</query>
+
+    <!-- The hash function of a pair of 64-bit keys spreads these keys unevenly. -->
+    <query>SELECT count() FROM (SELECT toInt64(number % 1000) AS a, toInt64(intDiv(number, 1000)) AS b FROM numbers(16000000) GROUP BY a, b) FORMAT Null</query>
+
+    <!-- Evenly spread keys: the hash table stays in the Robin Hood mode up to its max load factor. -->
+    <query>SELECT count() FROM (SELECT intHash64(number) AS k FROM numbers(28000000) GROUP BY k) FORMAT Null</query>
+</test>

@@ -100,6 +100,33 @@ public:
 #endif
     }
 
+    Strings getSupportedDataLakeFormats() const override
+    {
+#if USE_AVRO
+        if constexpr (std::is_same_v<DataLakeMetadata, IcebergMetadata>)
+        {
+            /// Iceberg records the format of every data file in its manifest and honours it on
+            /// read: the three data file formats of the Iceberg specification, plus `Vortex`.
+            return {"Parquet", "ORC", "Avro", "Vortex"};
+        }
+        if constexpr (std::is_same_v<DataLakeMetadata, PaimonMetadata>)
+        {
+            /// The data file formats of the Paimon specification.
+            return {"Parquet", "ORC", "Avro"};
+        }
+#endif
+        if constexpr (std::is_same_v<DataLakeMetadata, HudiMetadata>)
+        {
+            /// `format` selects the extension of the base files that are listed, and Hudi base
+            /// files are columnar.
+            return {"Parquet", "ORC"};
+        }
+        /// Delta Lake. Its log carries no per-file format, so the reader always falls back to the
+        /// configured one: writing anything but `Parquet` corrupts the table for every reader,
+        /// and reading with anything but `Parquet` silently returns garbage.
+        return {"Parquet"};
+    }
+
     bool isDeltaLakeConfiguration() const override
     {
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
@@ -294,11 +321,11 @@ public:
         getMetadata()->alter(params, context, storage_id, catalog);
     }
 
-    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageObjectStorageConfiguration::CredentialsConfigurationCallback refresh_credentials_callback) override
+    ObjectStoragePtr createObjectStorage(ContextPtr context, bool is_readonly, StorageCredentialsProviderPtr credentials_provider) override
     {
         if (ready_object_storage)
             return ready_object_storage;
-        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, refresh_credentials_callback);
+        return BaseStorageConfiguration::createObjectStorage(context, is_readonly, credentials_provider);
     }
 
     void check(ContextPtr context) override
