@@ -1,3 +1,4 @@
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/timespanFromSeconds.h>
 #include <base/pathToString.h>
 #include <DataTypes/DataTypeString.h>
@@ -38,6 +39,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
+#include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
@@ -13827,7 +13829,55 @@ static DataTypes getPartitionConstructorTypes(const ASTFunction & function, size
     return {};
 }
 
-static std::pair<QueryTreeNodePtr, ASTPtr> resolvePartitionConstructor(const ASTPtr & ast, const ContextPtr & context)
+/// An identity lambda can return the literal or projection node unchanged.
+/// Follow short identifier aliases as well, without following cycles.
+static bool isPartitionLambda(const ScopeAliases & aliases, const String & name)
+{
+    const auto & lambdas = aliases.alias_name_to_lambda_node;
+    auto it = lambdas.find(name);
+    for (size_t i = 0; i < lambdas.size() && it != lambdas.end(); ++i)
+    {
+        if (it->second->as<LambdaNode>())
+            return true;
+        const auto * identifier = it->second->as<IdentifierNode>();
+        if (!identifier)
+            break;
+        it = lambdas.find(identifier->getIdentifier().getFullName());
+    }
+    return false;
+}
+
+/// Remember the literal nodes before `untuple` changes argument positions.
+/// Stop at other expressions: a literal selected by folding `if` is computed,
+/// even if it references a sibling alias with the same original AST.
+using PartitionLiterals = UnorderedMapWithMemoryTracking<QueryTreeNodePtr, ASTPtr>;
+
+static void indexPartitionLiterals(
+    const ASTPtr & ast, const QueryTreeNodePtr & node, const ScopeAliases & aliases, PartitionLiterals & literals)
+{
+    checkStackSize();
+    if (ast->as<ASTLiteral>() && node->as<ConstantNode>())
+    {
+        literals.emplace(node, ast);
+        return;
+    }
+
+    const auto * function = ast->as<ASTFunction>();
+    const auto * copy = node->as<FunctionNode>();
+    if (!function || !copy || function->name != copy->getFunctionName() || !function->arguments
+        || (function->name != "array" && function->name != "tuple" && function->name != "map" && function->name != "untuple")
+        || isPartitionLambda(aliases, function->name))
+        return;
+
+    const auto & arguments = function->arguments->children;
+    const auto & nodes = copy->getArguments().getNodes();
+    if (arguments.size() == nodes.size())
+        for (size_t i = 0; i < arguments.size(); ++i)
+            indexPartitionLiterals(arguments[i], nodes[i], aliases, literals);
+}
+
+static std::pair<QueryTreeNodePtr, ASTPtr> resolvePartitionConstructor(
+    const ASTPtr & ast, const ContextPtr & context, PartitionLiterals & literals)
 {
     /// Analyze the whole constructor to validate parameters, resolve aliases and expand
     /// `untuple`. Keep the original AST for literals with more precision than `Float64`.
@@ -13838,6 +13888,9 @@ static std::pair<QueryTreeNodePtr, ASTPtr> resolvePartitionConstructor(const AST
     auto expression = buildQueryTree(copy, analysis_context);
     /// `buildQueryTree` clones its input. Remember that exact root before folding.
     auto analysis_ast = expression->getOriginalAST();
+    ScopeAliases aliases;
+    QueryExpressionsAliasVisitor(aliases, analysis_context).visit(expression);
+    indexPartitionLiterals(ast, expression, aliases, literals);
     QueryAnalyzer analyzer(/*only_analyze=*/ false);
     analyzer.resolveConstantExpression(expression, nullptr, analysis_context);
     return {std::move(expression), std::move(analysis_ast)};
@@ -13868,10 +13921,55 @@ static const IQueryTreeNode & getPartitionSource(const QueryTreeNodePtr & resolv
     return *source;
 }
 
+/// The analyzer expands `untuple` into one synthetic `tupleElement` per
+/// element name. Follow these projections back to the tuple's inputs without
+/// looking through user-written calls, casts or arithmetic.
+static std::pair<ASTPtr, QueryTreeNodePtr> getPartitionArgument(const QueryTreeNodePtr & node, const PartitionLiterals & literals)
+{
+    checkStackSize();
+    if (auto it = literals.find(node); it != literals.end())
+        return {it->second, node};
+
+    const auto & source = getPartitionSource(node);
+    if (source.hasOriginalAST())
+    {
+        const auto & origin = source.getOriginalAST();
+        return {origin->as<ASTFunction>() ? origin : ASTPtr{}, node};
+    }
+
+    const auto * projection = source.as<FunctionNode>();
+    if (!projection || projection->getFunctionName() != "tupleElement")
+        return {ASTPtr{}, node};
+    const auto & args = projection->getArguments().getNodes();
+    if (args.size() != 2)
+        return {ASTPtr{}, node};
+    const auto * name = args[1]->as<ConstantNode>();
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(args[0]->getResultType().get());
+    if (!name || !tuple_type || !isString(name->getResultType()))
+        return {ASTPtr{}, node};
+
+    const size_t index = tuple_type->getPositionByName(name->getDataAt());
+    auto [tuple_ast, tuple_node] = getPartitionArgument(args[0], literals);
+    const auto & tuple = getPartitionSource(tuple_node);
+    if (const auto * function = tuple.as<FunctionNode>(); function && function->getFunctionName() == "tuple")
+    {
+        const auto & elements = function->getArguments().getNodes();
+        if (index < elements.size())
+            return getPartitionArgument(elements[index], literals);
+    }
+    else if (tuple_ast)
+    {
+        if (const auto * literal = tuple_ast->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::Tuple)
+            return {make_intrusive<ASTLiteral>(literal->value.safeGet<Tuple>().at(index)), node};
+    }
+    return {ASTPtr{}, node};
+}
+
 /// Check constructor source types with the normal function resolver, while converting
 /// each argument with its own source type so a common Float64 type cannot widen it.
 static EvaluatedPartitionValue evaluatePartitionValue(
-    const ASTPtr & ast, const DataTypePtr & type, const ContextPtr & context, QueryTreeNodePtr resolved = {})
+    const ASTPtr & ast, const DataTypePtr & type, const ContextPtr & context, QueryTreeNodePtr resolved = {},
+    const PartitionLiterals * literals = nullptr)
 {
     checkStackSize();
 
@@ -13889,8 +13987,12 @@ static EvaluatedPartitionValue evaluatePartitionValue(
             && (function->name == "array" || function->name == "tuple" || function->name == "map"))
         {
             ASTPtr analysis_ast;
+            PartitionLiterals original_literals;
             if (!resolved)
-                std::tie(resolved, analysis_ast) = resolvePartitionConstructor(ast, context);
+            {
+                std::tie(resolved, analysis_ast) = resolvePartitionConstructor(ast, context, original_literals);
+                literals = &original_literals;
+            }
 
             /// A lambda alias can shadow the constructor name. In that case use
             /// the resolved expression's typed result, without substituting its inputs.
@@ -13898,29 +14000,16 @@ static EvaluatedPartitionValue evaluatePartitionValue(
             if (constructor && constructor->getFunctionName() == function->name
                 && (!analysis_ast || constructor->getOriginalAST() == analysis_ast))
             {
-                const auto & arguments = function->arguments->children;
                 const auto & resolved_arguments = constructor->getArguments().getNodes();
                 const auto types = getPartitionConstructorTypes(*function, resolved_arguments.size(), type);
                 if (!types.empty())
                 {
-                    const auto * syntax = constructor->hasOriginalAST() ? constructor->getOriginalAST()->as<ASTFunction>() : nullptr;
                     Row values;
                     values.reserve(types.size());
                     for (size_t i = 0; i < types.size(); ++i)
                     {
-                        ASTPtr argument;
-                        const auto & resolved_argument = resolved_arguments[i];
-                        const auto & origin = getPartitionSource(resolved_argument).getOriginalAST();
-                        /// `untuple` can shift arguments even when the total arity stays the same.
-                        /// Only reuse exact literals from the corresponding node in the analysis copy.
-                        if (origin && syntax && syntax->arguments && i < arguments.size() && i < syntax->arguments->children.size()
-                            && origin == syntax->arguments->children[i])
-                            argument = arguments[i];
-                        else if (origin && origin->as<ASTFunction>())
-                            /// An alias can name a constructor used with a different destination scale.
-                            argument = origin;
-
-                        auto [value, value_type, source_column] = evaluatePartitionValue(argument, types[i], context, resolved_argument);
+                        auto [argument, resolved_argument] = getPartitionArgument(resolved_arguments[i], *literals);
+                        auto [value, value_type, source_column] = evaluatePartitionValue(argument, types[i], context, resolved_argument, literals);
                         values.push_back(convertPartitionFieldToType(value, value_type, types[i], source_column.get()));
                     }
 

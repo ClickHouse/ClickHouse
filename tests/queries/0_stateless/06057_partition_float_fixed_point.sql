@@ -164,3 +164,34 @@ ALTER TABLE t_partition_constructor DROP PARTITION tuple(array(untuple(tuple(1, 
 ALTER TABLE t_partition_constructor DROP PARTITION tuple(array(untuple(tuple(3, 4)) AS x));
 SELECT id FROM t_partition_constructor ORDER BY id;
 DROP TABLE t_partition_constructor;
+
+-- Expansion shifts the last literal and projects the tuple's own literals.
+DROP TABLE IF EXISTS t_partition_expanded;
+CREATE TABLE t_partition_expanded (p Array(Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_expanded VALUES (['0.00', '1.00', '0.28'], 1), (['0.00', '1.00', '0.29'], 2);
+ALTER TABLE t_partition_expanded DROP PARTITION tuple(array(untuple(tuple(0, 1)), 0.290000000000000001)); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded DROP PARTITION tuple(array(0, untuple(tuple(1, 0.290000000000000001)))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded DROP PARTITION tuple(array(0, untuple(untuple(tuple(tuple(1, 0.290000000000000001)))))); -- { serverError INVALID_PARTITION_VALUE }
+-- A replicated database can reject a non-literal mutation before partition conversion.
+ALTER TABLE t_partition_expanded UPDATE id = 0 IN PARTITION tuple(array(untuple(tuple(0, 1)), 0.290000000000000001)) WHERE 1 SETTINGS mutations_sync = 2; -- { serverError INVALID_PARTITION_VALUE, NOT_IMPLEMENTED }
+SELECT id FROM t_partition_expanded ORDER BY id;
+DROP TABLE t_partition_expanded;
+
+DROP TABLE IF EXISTS t_partition_expanded_map;
+CREATE TABLE t_partition_expanded_map (p Map(String, Decimal(38, 2)), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_expanded_map VALUES (map('a', '1.00', 'b', '0.29'), 1);
+ALTER TABLE t_partition_expanded_map DROP PARTITION tuple(map(untuple(tuple('a', 1)), 'b', 0.290000000000000001)); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded_map DROP PARTITION tuple(map('a', 1, untuple(('b', 0.290000000000000001)))); -- { serverError INVALID_PARTITION_VALUE }
+SELECT id FROM t_partition_expanded_map;
+DROP TABLE t_partition_expanded_map;
+
+DROP TABLE IF EXISTS t_partition_expanded_time;
+CREATE TABLE t_partition_expanded_time (p Array(DateTime64(9, 'UTC')), id UInt8) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_partition_expanded_time VALUES (['2024-01-01 00:00:00.500000001'], 1), (['2024-01-01 00:00:00.500000002'], 2);
+ALTER TABLE t_partition_expanded_time DROP PARTITION tuple(array(untuple(1704067200.500000002), toUInt8(length(arrayMap((n -> n) AS untuple, [1]))))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded_time DROP PARTITION tuple(array(map(untuple(tuple(1704067200.500000002))), toUInt8(length(arrayMap((n -> n) AS map, [1]))))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded_time DROP PARTITION tuple(array(1704067200.500000002 AS x, if(1, x, missing_identifier))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded_time DROP PARTITION tuple(array(untuple(tuple(CAST(1704067200.500000002 AS Float64))))); -- { serverError INVALID_PARTITION_VALUE }
+ALTER TABLE t_partition_expanded_time DROP PARTITION tuple(array(untuple(tuple(1704067200.500000002))));
+SELECT id FROM t_partition_expanded_time;
+DROP TABLE t_partition_expanded_time;
