@@ -5739,6 +5739,18 @@ void Changelog::discardAllEntries(uint64_t last_log_index)
     flush();
 
     {
+        /// The removal below unlinks only the registered changelog and its retained recovery copies. A failed move of
+        /// a changelog can leave a complete copy on the destination disk that matches its move marker, if removing
+        /// that copy failed too: the copy would survive the discard, and restart would replay its discarded entries
+        /// above the installed snapshot. Wait for the moves, and fail the discard before modifying anything if one of
+        /// them left such a copy, as `writeAt` does. The changelog on disk is then unchanged, so restart sees the
+        /// conflict with the snapshot again.
+        std::lock_guard lock(writer_mutex);
+        for (const auto & [_, changelog_description] : existing_changelogs)
+            changelog_description->waitAllAsyncOperations();
+    }
+
+    {
         std::lock_guard lock{durable_idx_mutex};
         ++durable_idx_epoch;
         last_durable_idx = std::min(last_durable_idx, last_log_index);

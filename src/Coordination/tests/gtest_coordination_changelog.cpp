@@ -11042,6 +11042,74 @@ TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfSupersededBackgroundMoveFai
     EXPECT_EQ(restarted_again.entryAt(3)->get_term(), 2);
 }
 
+TYPED_TEST(CoordinationChangelogTest, FailedCleanupOfBackgroundMoveFailsDiscardAllEntries)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "the move failure behavior is independent of compression";
+
+    /// Installing a snapshot whose history conflicts with the local log discards all entries. A complete copy left
+    /// on the destination disk by a failed move, whose removal failed too, is not known to the discard: removing
+    /// the source would leave the copy, and restart would replay its discarded entries above the snapshot.
+    ChangelogDirTest regular("./logs_failed_move_cleanup_discard_regular");
+    ChangelogDirTest latest("./logs_failed_move_cleanup_discard_latest");
+    auto regular_disk = std::make_shared<ChangelogSizeFailingDisk>("regular", regular.path);
+    DB::DiskPtr latest_disk = std::make_shared<DB::DiskLocal>("latest", latest.path);
+    const DB::LogFileSettings log_file_settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 5,
+        .startup_read_max_streams = 4,
+    };
+    constexpr std::string_view first_path = "changelog_1_5.bin";
+    constexpr std::string_view stale_path = "changelog_6_10.bin";
+
+    this->keeper_context->setLogDisk(regular_disk);
+    this->keeper_context->setLatestLogDisk(latest_disk);
+    {
+        DB::Changelog changelog(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.readChangelogAndInitWriter(0, 0);
+
+        /// The rotation after entry 5 moves the first changelog successfully.
+        for (uint64_t index = 1; index <= 6; ++index)
+            changelog.appendEntry(index, getLogEntry("entry_" + std::to_string(index), 1));
+        changelog.flush();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (latest_disk->existsFile(String(first_path)) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ASSERT_FALSE(latest_disk->existsFile(String(first_path)));
+
+        /// The rotation after entry 10 copies the second changelog, but the validation of the copy and its
+        /// removal fail, so a complete copy matching its move marker stays on the regular disk.
+        regular_disk->remaining_failures = 1;
+        regular_disk->remaining_remove_failures = 1;
+        for (uint64_t index = 7; index <= 11; ++index)
+            changelog.appendEntry(index, getLogEntry("entry_" + std::to_string(index), index <= 5 ? 1 : 3));
+        changelog.flush();
+
+        /// The discard must not proceed: it would remove the registered changelog and leave the stale copy.
+        EXPECT_THROW(changelog.discardAllEntries(5), std::exception);
+        EXPECT_EQ(regular_disk->failed_size_requests.load(), 1);
+        EXPECT_EQ(regular_disk->failed_remove_requests.load(), 1);
+        EXPECT_TRUE(regular_disk->existsFile(String(stale_path)));
+        EXPECT_TRUE(latest_disk->existsFile(String(stale_path)));
+    }
+
+    {
+        /// Keeper terminates after the failed discard. The log on disk is unchanged, so startup sees the conflict
+        /// with the snapshot again, and the repeated discard retires the stale copy with the registered changelog.
+        DB::Changelog restarted(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        ASSERT_NO_THROW(restarted.readChangelogAndInitWriter(0, 0));
+        EXPECT_EQ(restarted.getNextEntryIndex(), 12);
+        restarted.discardAllEntries(5);
+        /// The new changelog starts at 6 on the latest disk, with the name of the discarded one.
+        EXPECT_FALSE(regular_disk->existsFile(String(stale_path)));
+    }
+
+    DB::Changelog restarted_again(this->log, log_file_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    ASSERT_NO_THROW(restarted_again.readChangelogAndInitWriter(5, 0));
+    EXPECT_EQ(restarted_again.getNextEntryIndex(), 6);
+}
+
 TYPED_TEST(CoordinationChangelogTest, FailedMoveOfActiveChangelogSupersededByRewriteLeavesNoCopy)
 {
     if (this->enable_compression)

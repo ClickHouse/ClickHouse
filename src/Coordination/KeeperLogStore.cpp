@@ -251,7 +251,18 @@ bool KeeperLogStore::discard_all(uint64_t last_log_index)
 {
     {
         ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-        changelog.discardAllEntries(last_log_index);
+        try
+        {
+            changelog.discardAllEntries(last_log_index);
+        }
+        catch (...)
+        {
+            /// NuRaft has already installed the snapshot that conflicts with the log. Terminate, so that startup
+            /// detects the conflict again and repeats the discard, see `write_at`.
+            tryLogCurrentException(
+                log, fmt::format("Failed to discard all changelog entries up to index {}, terminating", last_log_index), LogsLevel::fatal);
+            std::terminate();
+        }
     }
 
     if (discard_all_callback)
