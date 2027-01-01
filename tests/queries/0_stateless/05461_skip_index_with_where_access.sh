@@ -84,6 +84,7 @@ done
 echo "an alias that a stored partial index expands"
 # `ALTER` rebuilds the stored index with the server context, which would probe `default.hidden` instead.
 $CLICKHOUSE_CLIENT -q "GRANT ALTER MODIFY COLUMN ON $CLICKHOUSE_DATABASE.aliased TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE.aliased TO $user"
 for index in "p TYPE minmax WHERE p = intDiv(1, a)" "p + intDiv(1, a) TYPE minmax WHERE p > 0"
 do
     $CLICKHOUSE_CLIENT --allow_experimental_partial_skip_indexes=1 -q "
