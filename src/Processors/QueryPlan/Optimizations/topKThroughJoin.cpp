@@ -54,6 +54,9 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
         if (isSensitiveToEvaluationCount(logical->getActionsDAG()))
             return {};
         const auto & op = logical->getJoinOperator();
+        /// the residual filter runs after the join and can drop every output row of a preserved row
+        if (!op.residual_filter.empty())
+            return {};
         return JoinSemantics{op.kind, op.strictness};
     }
     return {};

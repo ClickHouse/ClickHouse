@@ -1,0 +1,14 @@
+-- the plan has a residual filter and a distributed read
+1	1
+-- LEFT JOIN
+500	1
+501	1
+502	1
+503	1
+504	1
+-- RIGHT JOIN
+500	1
+501	1
+502	1
+503	1
+504	1
