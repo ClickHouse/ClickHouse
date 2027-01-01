@@ -1,0 +1,57 @@
+-- { echoOn }
+
+SELECT b._shard_num FROM system.one AS a INNER JOIN remote('127.0.0.{1,2}', system.one) AS b ON a.dummy = b.dummy ORDER BY 1;
+1
+2
+SELECT count() FROM system.one AS a INNER JOIN remote('127.0.0.{1,2}', system.one) AS b ON a.dummy = b.dummy WHERE b._shard_num = 1;
+1
+SELECT d._shard_num AS s, count() FROM l INNER JOIN d ON l.id = d.id GROUP BY s ORDER BY s;
+1	2
+2	2
+SELECT d._shard_num AS s, count() FROM l INNER JOIN d ON l.id = d.id GROUP BY s ORDER BY s SETTINGS prefer_localhost_replica = 0;
+1	2
+2	2
+SELECT count() FROM l INNER JOIN d ON l.id = d.id WHERE d._shard_num = 1;
+2
+SELECT count() FROM l INNER JOIN d ON l.id = d.id AND d._shard_num = 2;
+2
+SELECT d.id, d._shard_num FROM l INNER JOIN d ON l.id = d.id PREWHERE d._shard_num = 2 ORDER BY ALL;
+1	2
+2	2
+SELECT l.id, d._shard_num FROM l, d WHERE l.id = d.id ORDER BY ALL;
+1	1
+1	2
+2	1
+2	2
+SELECT l.id, d._shard_num FROM l LEFT JOIN d ON l.id = d.id AND d.id = 1 AND d._shard_num = 1 ORDER BY ALL SETTINGS join_use_nulls = 0;
+1	1
+2	0
+SELECT l.id, d._shard_num FROM l LEFT JOIN d ON l.id = d.id AND d.id = 1 AND d._shard_num = 1 ORDER BY ALL SETTINGS join_use_nulls = 1;
+1	1
+2	\N
+-- Both tables are read from shards.
+SELECT a._shard_num, b._shard_num, count() FROM d AS a GLOBAL INNER JOIN d AS b ON a.id = b.id GROUP BY ALL ORDER BY ALL;
+1	1	2
+1	2	2
+2	1	2
+2	2	2
+SELECT a._shard_num, b._shard_num, count() FROM d AS a INNER JOIN d AS b ON a.id = b.id GROUP BY ALL ORDER BY ALL SETTINGS distributed_product_mode = 'allow';
+1	1	2
+1	2	2
+2	1	2
+2	2	2
+SELECT a._shard_num, b._shard_num, count() FROM d AS a INNER JOIN d AS b ON a.id = b.id GROUP BY ALL ORDER BY ALL SETTINGS distributed_product_mode = 'local';
+1	1	2
+2	2	2
+-- The query is not sent for the left table.
+SELECT d._shard_num, count() FROM d GLOBAL RIGHT JOIN l ON d.id = l.id GROUP BY ALL ORDER BY ALL;
+1	2
+2	2
+SELECT d._shard_num, count() FROM d GLOBAL FULL JOIN l ON d.id = l.id GROUP BY ALL ORDER BY ALL;
+1	2
+2	2
+SELECT a._shard_num, b._shard_num, count() FROM d AS a GLOBAL RIGHT JOIN d AS b ON a.id = b.id GROUP BY ALL ORDER BY ALL;
+1	1	2
+1	2	2
+2	1	2
+2	2	2

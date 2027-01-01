@@ -11,6 +11,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
+#include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Core/Block.h>
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -319,9 +321,20 @@ public:
         size_t subquery_depth = 0;
     };
 
+    struct TableReplacedWithLocal
+    {
+        QueryTreeNodePtr table_node;
+        QueryTreeNodePtr parent_query_node;
+    };
+
     [[nodiscard]] const IQueryTreeNode::ReplacementMap & getReplacementMap() const
     {
         return replacement_map;
+    }
+
+    [[nodiscard]] const std::vector<TableReplacedWithLocal> & getTablesReplacedWithLocal() const
+    {
+        return tables_replaced_with_local;
     }
 
     [[nodiscard]] const std::vector<InFunctionOrJoin> & getGlobalInOrJoinNodes() const
@@ -422,6 +435,7 @@ private:
             if (auto table_expression_modifiers = table_node_typed.getTableExpressionModifiers())
                 replacement_table_expression->setTableExpressionModifiers(*table_expression_modifiers);
             replacement_map.emplace(&table_node_typed, std::move(replacement_table_expression));
+            tables_replaced_with_local.emplace_back(table_node, query_node_stack.empty() ? nullptr : query_node_stack.back());
         }
         else if ((distributed_product_mode == DistributedProductMode::GLOBAL || getSettings()[Setting::prefer_global_in_and_join]) &&
             !in_function_or_join_stack.empty())
@@ -473,6 +487,7 @@ private:
     std::vector<InFunctionOrJoin> in_function_or_join_stack;
     std::vector<QueryTreeNodePtr> query_node_stack;
     IQueryTreeNode::ReplacementMap replacement_map;
+    std::vector<TableReplacedWithLocal> tables_replaced_with_local;
     std::vector<InFunctionOrJoin> global_in_or_join_nodes;
     bool allow_global_join_for_right_table = false;
     bool enforce_distributed_product_mode = true;
@@ -878,6 +893,34 @@ QueryTreeNodePtr getSubqueryFromTableExpression(
     return subquery_node;
 }
 
+/// Build the subquery that reads a joined table apart from the query sent to the shards, with the `PREWHERE` bound to that table.
+QueryTreeNodePtr buildSubqueryForJoinedTable(
+    const TableExpressionNodePtr & join_table_expression,
+    const QueryTreeNodePtr & parent_query_node,
+    const std::unordered_map<QueryTreeNodePtr, CollectColumnSourceToColumnsVisitor::Columns> & column_source_to_columns,
+    const ContextPtr & context)
+{
+    auto subquery_node = getSubqueryFromTableExpression(join_table_expression, column_source_to_columns, context);
+
+    auto * parent_query_node_typed = parent_query_node ? parent_query_node->as<QueryNode>() : nullptr;
+    if (parent_query_node_typed && parent_query_node_typed->hasPrewhere())
+    {
+        auto prewhere_table_expression = getPrewhereTableExpression(parent_query_node_typed->getPrewhere());
+
+        if (prewhere_table_expression && isNodePartOfTree(prewhere_table_expression.get(), join_table_expression.get()))
+        {
+            auto * subquery_query_node = subquery_node->as<QueryNode>();
+            if (!subquery_query_node || subquery_query_node->hasPrewhere())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot move PREWHERE into the subquery of a joined table");
+
+            subquery_query_node->getPrewhere() = std::exchange(parent_query_node_typed->getPrewhere(), {});
+        }
+    }
+
+    ShardNumColumnToFunctionPass{}.run(subquery_node, context);
+    return subquery_node;
+}
+
 /// Does `query_node` expose `name` as a top-level projection column?
 bool hasProjectionColumn(const QueryNode & query_node, const String & name)
 {
@@ -1074,25 +1117,8 @@ QueryTreeNodePtr buildQueryTreeForShard(const PlannerContextPtr & planner_contex
                 throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "Unexpected global join kind: {}", toString(join_kind));
             }
 
-            auto subquery_node = getSubqueryFromTableExpression(join_table_expression, column_source_to_columns, planner_context->getQueryContext());
-
-            auto * parent_query_node = global_in_or_join_node.parent_query_node
-                ? global_in_or_join_node.parent_query_node->as<QueryNode>()
-                : nullptr;
-            if (parent_query_node && parent_query_node->hasPrewhere())
-            {
-                auto prewhere_table_expression = getPrewhereTableExpression(parent_query_node->getPrewhere());
-
-                if (prewhere_table_expression && isNodePartOfTree(prewhere_table_expression.get(), join_table_expression.get()))
-                {
-                    auto * subquery_query_node = subquery_node->as<QueryNode>();
-                    if (!subquery_query_node || subquery_query_node->hasPrewhere())
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot move PREWHERE into GLOBAL JOIN subquery");
-
-                    subquery_query_node->getPrewhere() = parent_query_node->getPrewhere()->clone();
-                    parent_query_node->getPrewhere() = {};
-                }
-            }
+            auto subquery_node = buildSubqueryForJoinedTable(
+                join_table_expression, global_in_or_join_node.parent_query_node, column_source_to_columns, planner_context->getQueryContext());
 
             auto temporary_table_expression_node = executeSubqueryNode(subquery_node,
                 planner_context->getMutableQueryContext(),
@@ -1168,6 +1194,29 @@ QueryTreeNodePtr buildQueryTreeForShard(const PlannerContextPtr & planner_contex
                 "Expected global IN or JOIN query node. Actual {}",
                 global_in_or_join_node.query_node->formatASTForErrorMessage());
         }
+    }
+
+    /** A local table has no `_shard_num`, so a joined table that reads it is replaced with a subquery that computes it on the shard.
+      * The subquery takes the `PREWHERE` bound to its table, and a table inside of that `PREWHERE` is recorded later, so go backwards
+      * to have its replacement ready.
+      */
+    for (const auto & [table_node, parent_query_node] : std::views::reverse(visitor.getTablesReplacedWithLocal()))
+    {
+        auto columns_it = column_source_to_columns.find(table_node);
+        if (columns_it == column_source_to_columns.end())
+            continue;
+
+        const auto & table_node_typed = table_node->as<const TableNode &>();
+        const bool reads_shard_num = std::ranges::any_of(columns_it->second.columns, [&](const auto & column)
+        {
+            return isShardNumVirtualColumn(*table_node_typed.getStorage(), *table_node_typed.getStorageSnapshot(), column.name);
+        });
+        if (!reads_shard_num)
+            continue;
+
+        auto subquery_node = buildSubqueryForJoinedTable(
+            static_pointer_cast<ITableExpressionNode>(table_node), parent_query_node, column_source_to_columns, planner_context->getQueryContext());
+        replacement_map[&table_node_typed] = static_pointer_cast<ITableExpressionNode>(subquery_node->cloneAndReplace(replacement_map));
     }
 
     if (!replacement_map.empty())

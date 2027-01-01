@@ -159,6 +159,11 @@ bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root
     return false;
 }
 
+bool isShardNumVirtualColumn(const IStorage & storage, const StorageSnapshot & storage_snapshot, const String & column_name)
+{
+    return column_name == "_shard_num" && storage.isRemote() && storage_snapshot.metadata->isVirtualColumn(column_name);
+}
+
 bool isNameOfInFunction(const std::string & function_name)
 {
     bool is_special_function_in = function_name == "in" ||

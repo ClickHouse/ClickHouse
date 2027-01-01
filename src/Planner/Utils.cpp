@@ -840,7 +840,11 @@ NameSet checkAccessRights(
     if (isInsertedDataOfTableFunction(storage, storage_id, query_context))
         return {};
 
-    if (column_names.empty())
+    /// The number of a shard is not data of the table, so it needs no grant.
+    Names column_names_to_check = column_names;
+    std::erase_if(column_names_to_check, [&](const auto & name) { return isShardNumVirtualColumn(*storage, *storage_snapshot, name); });
+
+    if (column_names_to_check.empty())
     {
         /** For a trivial queries like "SELECT count() FROM table", "SELECT 1 FROM table" access is granted if at least
           * one table column is accessible.
@@ -870,7 +874,7 @@ NameSet checkAccessRights(
         query_context->checkAccess(
             AccessType::SELECT,
             storage_id,
-            storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, query_context, storage_id));
+            storage_snapshot->getColumnNamesForSelectAccessCheck(column_names_to_check, query_context, storage_id));
     }
 
     return {};

@@ -13,6 +13,8 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 
+#include <Planner/PlannerJoinTree.h>
+
 namespace DB
 {
 
@@ -25,8 +27,15 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<ShardNumColumnToFunctionVisitor>;
     using Base::Base;
 
-    void enterImpl(QueryTreeNodePtr & node) const
+    void enterImpl(QueryTreeNodePtr & node)
     {
+        if (const auto * query_node = node->as<QueryNode>())
+        {
+            if (!isLeftDistributedTableReadSeparately(query_node->getJoinTreeNode(), getSettings()))
+                tables_queries_are_sent_for.insert(extractLeftTableExpression(query_node->getJoinTreeNodeTyped()).get());
+            return;
+        }
+
         auto * column_node = node->as<ColumnNode>();
         if (!column_node)
             return;
@@ -42,12 +51,12 @@ public:
         if (!table_node && !table_function_node)
             return;
 
-        const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
-        if (!storage->isRemote())
+        if (!tables_queries_are_sent_for.contains(column_source.get()))
             return;
 
+        const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
-        if (!storage_snapshot->metadata->isVirtualColumn(column.name))
+        if (!isShardNumVirtualColumn(*storage, *storage_snapshot, column.name))
             return;
 
         const auto column_type = column_node->getColumnType();
@@ -65,6 +74,9 @@ public:
         if (column_type->isNullable())
             node = createCastFunction(node, column_type, getContext());
     }
+
+private:
+    std::unordered_set<const IQueryTreeNode *> tables_queries_are_sent_for;
 };
 
 }

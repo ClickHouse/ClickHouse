@@ -9,6 +9,9 @@ namespace DB
   *
   * Example: SELECT _shard_num FROM distributed_table;
   * Result: SELECT shardNum() FROM distributed_table;
+  *
+  * shardNum() is the number of the shard that runs the query, so only the table that the query is sent for is rewritten.
+  * Any other table of a JOIN is read by a separate subquery, which needs this pass once it is built.
   */
 class ShardNumColumnToFunctionPass final : public IQueryTreePass
 {

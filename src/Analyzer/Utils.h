@@ -20,6 +20,7 @@ namespace DB
 {
 
 struct StorageID;
+struct StorageSnapshot;
 class FunctionNode;
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
@@ -41,6 +42,9 @@ bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root);
 
 /// Returns true if storage is used in tree, false otherwise
 bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root);
+
+/// Returns true if column name is name of the virtual column with the shard number of a remote table, false otherwise
+bool isShardNumVirtualColumn(const IStorage & storage, const StorageSnapshot & storage_snapshot, const String & column_name);
 
 /// Returns true if function name is name of IN function or its variations, false otherwise
 bool isNameOfInFunction(const std::string & function_name);
