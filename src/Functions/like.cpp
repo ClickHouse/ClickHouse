@@ -8,7 +8,10 @@ namespace DB
 REGISTER_FUNCTION(Like)
 {
     FunctionDocumentation::Description description = R"(
-Returns whether string `haystack` matches the `LIKE` expression `pattern`.
+Returns whether `haystack` matches the `LIKE` expression `pattern`.
+
+By default, `LIKE`, `NOT LIKE`, `ILIKE`, and `NOT ILIKE` cast non-string values to `String` before matching.
+Set `allow_implicit_string_conversion_in_like = 0` to accept only `String`, `FixedString`, and `Enum` values.
 
 A `LIKE` expression can contain normal characters and the following metasymbols:
 
@@ -42,7 +45,7 @@ like(haystack, pattern[, escape_character])
 -- haystack LIKE pattern [ESCAPE 'escape_character']
     )";
     FunctionDocumentation::Arguments arguments = {
-        {"haystack", "String in which the search is performed.", {"String", "FixedString"}},
+        {"haystack", "Value to match against the pattern.", {"Any"}},
         {"pattern", "`LIKE` pattern to match against. Can contain `%` (matches any number of characters), `_` (matches single character), and `\\` for escaping.", {"String"}},
         {"escape_character", "Optional single-character string to use as the escape character instead of `\\`. Default: `\\`.", {"String"}}
     };
