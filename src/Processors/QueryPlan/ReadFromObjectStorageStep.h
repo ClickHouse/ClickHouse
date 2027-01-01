@@ -68,6 +68,8 @@ public:
     /// threshold of the TopN filter, so the read must neither consult nor write the TopK cache entries.
     void disableTopKQueryConditionCache() { allow_top_k_query_condition_cache = false; }
 
+    bool supportsMinMaxFromStatistics() const override;
+    void setMinMaxFromStatistics() override { read_min_max_from_statistics = true; }
     bool canSkipDataByFilterOn(const ColumnWithTypeAndName & column) const override;
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
@@ -145,6 +147,7 @@ private:
     const size_t max_num_streams;
     const bool distributed_processing;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
+    bool read_min_max_from_statistics = false;
     bool allow_top_k_query_condition_cache = true;
     /// The table's answer, from its own format settings: `format_settings` may be changed for the data lake reader.
     bool parallelize_output_after_reading = true;
