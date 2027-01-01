@@ -23,6 +23,9 @@ FROM numbers(50000);
 
 SET min_count_to_compile_aggregate_expression = 0;
 SET optimize_aggregation_in_order = 0;
+-- Without these a shard can send single-level blocks in the two-level cases.
+SET max_bytes_before_external_group_by = 10000000000, max_bytes_ratio_before_external_group_by = 0,
+    enable_memory_bound_merging_of_aggregation_results = 1;
 
 SELECT '-- two-level, distributed_aggregation_memory_efficient = 1';
 SET group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1, distributed_aggregation_memory_efficient = 1;
