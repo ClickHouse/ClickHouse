@@ -90,7 +90,7 @@ for _ in $(seq 1 50); do
 done
 
 QUERY="SELECT count() FROM url('http://127.0.0.1:${HTTP_PORT}/data/*.parquet', Parquet) WHERE b = 3
-    SETTINGS use_query_condition_cache = 1, allow_url_wildcard_from_index_pages = 1, http_max_tries = 1"
+    SETTINGS use_query_condition_cache = 1, http_max_tries = 1"
 ${CLICKHOUSE_LOCAL} --send_logs_level=test --query "${QUERY}" 2> "${WORKING_FOLDER}/stderr" \
     || cat "${WORKING_FOLDER}/stderr"
 

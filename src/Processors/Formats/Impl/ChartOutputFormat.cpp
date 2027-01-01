@@ -200,7 +200,7 @@ void registerOutputFormatChart(FormatFactory & factory)
 
 ## Description {#description}
 
-Draws the result of a query as a chart: a line chart, a bar chart, a scatter plot, or a heatmap.
+Draws the result of a query as a line chart, a bar chart, a scatter plot, a heatmap, sparklines, or a horizon chart.
 
 The chart is written in one of two representations:
 
@@ -266,8 +266,40 @@ The type is set by `chart_type`. With the default value `auto`, it is chosen by 
   of the categories at the left and the values at the ends of the bars. Otherwise the bars are vertical.
   The rows of a series with the same X are one bar: of the sum of their values.
 - `scatter` draws a point for every row.
+- `sparkline` draws a compact line in a separate row for each series.
+- `horizon` draws the area between each line and zero in overlapping bands of color.
 - `heatmap` divides the plot into tiles and shows with the color of every tile how many rows are in it,
   or what the sum of their values is. It is never chosen by `auto`.
+
+## Sparklines and horizon charts {#sparklines-and-horizon-charts}
+
+Use these charts to compare many series without drawing them on top of each other.
+Each series has a labeled row. All rows share the same X scale, so events at the same time line up.
+The points in each row are sorted by X as in a line chart.
+
+- `sparkline` scales each row from its own minimum to its own maximum. This makes it easy to compare
+  the shapes of series with different units. A constant series runs through the middle of its row.
+  A single sparkline omits the X axis and fits on one line of a terminal.
+- `horizon` uses the same scale for all rows. The distance from zero to the largest absolute value
+  is divided into three equal bands. Each band starts at the bottom of the row and covers the previous
+  band with a stronger color. For example, if the largest magnitude is 90, a value of 45 fills the row
+  with the first shade and the lower half with the second shade. Positive values are blue.
+  Negative values are reflected above zero and shown in orange. In a terminal without colors,
+  the key shows the characters used for each band.
+
+```sql
+SELECT
+    toDate('2026-01-01') + number AS day,
+    sin(number / 8) AS first,
+    cos(number / 5) AS second
+FROM numbers(90)
+FORMAT Chart
+SETTINGS chart_type = 'horizon'
+```
+
+Change `chart_type` to `sparkline` to see the same series as lines. For a result such as `day, topic, views`,
+the format draws a row per topic. You can also use the settings of a heatmap with a row per category.
+With `chart_value = 'views'`, `chart_y = 'topic'` names the rows, just like `chart_series = 'topic'`.
 
 ## Heatmaps {#heatmaps}
 
@@ -358,7 +390,8 @@ In the text, the distance between the ticks of an axis is a whole number of char
 from each other. For that, the chart can take a few characters and lines less than requested.
 It is not so for the ticks that are not at equal distances in time, as the beginnings of months are,
 and for the bars that are thinner than a character: there the ticks are where their values are.
-A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap with a row for every category.
+The automatic height depends on the number of rows for horizontal bars, heatmaps with a row per category,
+sparklines and horizon charts.
 A chart is also larger than requested if something has no place in it: the plot (it is at least eight characters wide
 and has a place for two labels of the vertical axis), the bars of many series of one value of X
 (a bar is not thinner than half a pixel of an image or one character of a text), or the key of the colors of a heatmap
@@ -383,21 +416,7 @@ FORMAT Chart
 SETTINGS chart_output = 'unicode', chart_text_width = 67, chart_text_height = 14
 ```
 
-```text
-y
-1000 ┤
-     │⠢⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⡠⠂
-     │⠀⠈⠑⢄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⠔⠁
-     │⠀⠀⠀⠀⠑⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡠⠔⠁
- 500 ┤⠀⠀⠀⠀⠀⠀⠈⠢⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡠⠔⠊
-     │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠢⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⡠⠔⠊
-     │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠑⠢⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⡠⠔⠊⠁
-     │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠑⠢⠤⢄⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡠⠤⠔⠊⠁
-   0 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠑⠒⠒⠒⠒⠢⠔⠒⠒⠒⠒⠊⠉⠁
-     └┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┬
-      0        10        20        30        40        50        60
-                                    x
-```
+![Terminal line chart showing a parabola from (0, 900) through (30, 0) to (60, 900)](/images/formats/chart-line-terminal.webp)
 
 ### A bar chart of categories {#bar-chart-of-categories}
 
@@ -508,17 +527,17 @@ SETTINGS chart_x = 'day', chart_y = 'avg(duration)', chart_series = 'region'
 
 | Setting          | Description                                                                 | Default   |
 |------------------|-----------------------------------------------------------------------------|-----------|
-| `chart_type`      | The type of the chart: `auto`, `line`, `bar`, `scatter`, `heatmap`.                   | `auto`    |
+| `chart_type`      | The type of the chart. See [Types of charts](#types-of-charts).                       | `auto`    |
 | `chart_output`    | The representation: `auto`, `unicode`, `svg`.                                         | `auto`    |
 | `chart_x`         | The column for the X axis.                                                            | `` (empty)|
 | `chart_y`         | The columns for the Y axis, separated by commas. For a heatmap, a single column.      | `` (empty)|
 | `chart_series`    | The column that splits the rows into series.                                          | `` (empty)|
-| `chart_value`     | The columns of the values of a heatmap, separated by commas.                          | `` (empty)|
+| `chart_value`     | Value columns for a heatmap, sparklines or a horizon chart, separated by commas.       | `` (empty)|
 | `chart_title`     | The title of the chart.                                                               | `` (empty)|
 | `chart_text_width`   | The width of the text (`unicode`) in characters. 0 means auto.                     | `0`       |
 | `chart_text_height`  | The height of the text (`unicode`) in lines. 0 means auto.                         | `0`       |
 | `chart_image_width`  | The width of the image (`svg`) in pixels. 0 means 800.                             | `0`       |
-| `chart_image_height` | The height of the image (`svg`) in pixels. 0 means 400.                            | `0`       |
+| `chart_image_height` | The height of the image (`svg`) in pixels. 0 means auto.                           | `0`       |
 | `chart_grid_size` | The number of tiles along the horizontal axis of a heatmap for `svg`. 0 means auto.   | `0`       |
 | `chart_max_rows`  | The maximum number of rows in the result. 0 means no limit.                           | `1000000` |
 

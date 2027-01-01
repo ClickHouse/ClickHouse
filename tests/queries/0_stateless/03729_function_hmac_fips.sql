@@ -1,5 +1,3 @@
--- Tags: no-fasttest
--- The function HMAC requires the openssl library, disabled in fasttest builds.
 -- This test covers only FIPS-approved algorithms, so it runs in all builds including FIPS.
 
 -- HMAC basic function with FIPS-safe algorithms, test case insensitivity and correctness with known values
