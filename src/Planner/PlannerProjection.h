@@ -34,6 +34,9 @@ public:
     [[nodiscard]] const Names & getAggregationKeys() const { return aggregation_keys; }
     [[nodiscard]] const AggregateDescriptions & getAggregates() const { return aggregates; }
 
+    /// the stored columns that are expressions; an expression can have the name of a column that the query reads
+    [[nodiscard]] NameSet getStoredExpressionNames() const;
+
     /// calculates the aggregation keys and the aggregate function arguments from the source columns
     /// stored_keys gets the keys under the names that the part stores, they are not outputs of the actions
     ActionsDAG buildBeforeAggregationActions(ActionsDAG::NodeRawConstPtrs & stored_keys);
