@@ -48,6 +48,8 @@ public:
     {
         /// The parts a staged bitmap was written for
         std::vector<MergeTreePartInfo> targets;
+        /// Whether a bitmap was staged for the part of this write itself
+        bool kills_own_rows = false;
         /// The bitmaps this write carried from its sources (`DeleteBitmapStore::selectCarriedBitmaps`)
         std::vector<DeleteBitmapStore::BitmapLink> carried;
 
