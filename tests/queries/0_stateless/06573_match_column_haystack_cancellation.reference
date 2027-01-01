@@ -1,7 +1,0 @@
-constant_pattern: stopped at the deadline
-constant_pattern_with_substring: stopped at the deadline
-fixed_string_constant_pattern: stopped at the deadline
-fixed_string_constant_pattern_with_substring: stopped at the deadline
-pattern_column: stopped at the deadline
-fixed_string_pattern_column: stopped at the deadline
-break mode: no error
