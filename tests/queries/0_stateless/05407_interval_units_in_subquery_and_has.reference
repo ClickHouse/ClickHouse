@@ -39,6 +39,11 @@ accurate casts
 0
 2	12
 1
+accurate casts inside a nullable tuple
+(2)	\N
+([2])	({1:2})
+([2])	({1:2})
+([2,NULL])
 has
 1	0	1
 1	1	0

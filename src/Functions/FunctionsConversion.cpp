@@ -548,33 +548,31 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
                 conversionCanRejectValue(*from_type, DataTypeInterval(kind), settings.date_time_overflow_behavior)); \
         }
 
-FunctionCast::WrapperType FunctionCast::createIntervalWrapper(const DataTypePtr & from_type, IntervalKind kind) const
+FunctionCast::WrapperType FunctionCast::createIntervalWrapper(const DataTypePtr & from_type, IntervalKind kind, bool requested_result_is_nullable) const
 {
     const auto * from_interval = checkAndGetDataType<DataTypeInterval>(from_type.get());
-    if ((cast_type == CastType::accurate || cast_type == CastType::accurateOrNull) && from_interval && from_interval->getKind() != kind)
+    if (cast_type != CastType::nonAccurate && from_interval && from_interval->getKind() != kind)
     {
+        const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
+
         if (from_interval->getKind().isFixedLength() != kind.isFixedLength())
         {
-            if (cast_type == CastType::accurateOrNull)
+            if (reports_failures)
                 return createToNullableColumnWrapper();
             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                 "Conversion from {} to {} is not exact because the number of days in a month is not fixed",
                 from_type->getName(), DataTypeInterval(kind).getName());
         }
 
-        if (cast_type == CastType::accurate)
-            return [this](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
+        return [this, reports_failures](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
+        {
+            auto convert = [&](auto additions)
             {
                 return ConvertImpl<DataTypeInterval, DataTypeInterval, FunctionCastName>::execute(
-                    arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings,
-                    AccurateConvertStrategyAdditions());
+                    arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, additions);
             };
 
-        return [this](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t input_rows_count)
-        {
-            return ConvertImpl<DataTypeInterval, DataTypeInterval, FunctionCastName>::execute(
-                arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings,
-                AccurateOrNullConvertStrategyAdditions());
+            return reports_failures ? convert(AccurateOrNullConvertStrategyAdditions()) : convert(AccurateConvertStrategyAdditions());
         };
     }
 
@@ -5174,7 +5172,7 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
         case TypeIndex::AggregateFunction:
             return createAggregateFunctionWrapper(from_type, checkAndGetDataType<DataTypeAggregateFunction>(to_type.get()), requested_result_is_nullable);
         case TypeIndex::Interval:
-            return createIntervalWrapper(from_type, checkAndGetDataType<DataTypeInterval>(to_type.get())->getKind());
+            return createIntervalWrapper(from_type, checkAndGetDataType<DataTypeInterval>(to_type.get())->getKind(), requested_result_is_nullable);
         default:
             break;
     }

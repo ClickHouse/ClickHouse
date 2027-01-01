@@ -67,6 +67,16 @@ SELECT accurateCast(toIntervalSecond(90), 'IntervalMinute'); -- { serverError CA
 SELECT accurateCast(INTERVAL 1 MONTH, 'IntervalDay'); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT CAST(toIntervalSecond(90), 'IntervalMinute');
 
+SELECT 'accurate casts inside a nullable tuple';
+SET enable_nullable_tuple_type = 1;
+SELECT accurateCastOrNull(tuple(toIntervalSecond(120)), 'Nullable(Tuple(IntervalMinute))'), accurateCastOrNull(tuple(toIntervalSecond(90)), 'Nullable(Tuple(IntervalMinute))');
+SELECT accurateCastOrNull(tuple([toIntervalSecond(120)]), 'Nullable(Tuple(Array(IntervalMinute)))'), accurateCastOrNull(tuple(map(1, toIntervalSecond(120))), 'Nullable(Tuple(Map(UInt8, IntervalMinute)))');
+SELECT accurateCastOrDefault(tuple(materialize([toIntervalSecond(120)])), 'Nullable(Tuple(Array(IntervalMinute)))'), accurateCastOrDefault(tuple(materialize(map(1, toIntervalSecond(120)))), 'Nullable(Tuple(Map(UInt8, IntervalMinute)))');
+SELECT accurateCastOrNull(tuple([toIntervalSecond(120), toIntervalSecond(90)]), 'Nullable(Tuple(Array(Nullable(IntervalMinute))))');
+SELECT accurateCastOrNull(tuple([toIntervalSecond(90)]), 'Nullable(Tuple(Array(IntervalMinute)))'); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT accurateCastOrNull(tuple(map(1, toIntervalSecond(90))), 'Nullable(Tuple(Map(UInt8, IntervalMinute)))'); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT accurateCastOrNull(tuple([INTERVAL 28 DAY]), 'Nullable(Tuple(Array(IntervalMonth)))'); -- { serverError CANNOT_CONVERT_TYPE }
+
 SELECT 'has';
 SELECT has([INTERVAL 1 MINUTE], toIntervalSecond(60)), has([INTERVAL 1 MINUTE], toIntervalSecond(61)), has([toIntervalSecond(60)], INTERVAL 1 MINUTE);
 SELECT has(materialize([INTERVAL 1 MINUTE]), materialize(toIntervalSecond(60))), has([INTERVAL 1 MINUTE, NULL], toIntervalSecond(60)), has([INTERVAL 1 MINUTE, NULL], toIntervalSecond(90));

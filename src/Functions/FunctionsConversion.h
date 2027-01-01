@@ -6668,7 +6668,7 @@ private:
     WrapperType createFixedStringWrapper(const DataTypePtr & from_type, size_t N, bool requested_result_is_nullable) const;
 
 
-    WrapperType createIntervalWrapper(const DataTypePtr & from_type, IntervalKind kind) const;
+    WrapperType createIntervalWrapper(const DataTypePtr & from_type, IntervalKind kind, bool requested_result_is_nullable) const;
 
     template <typename ToDataType>
     requires IsDataTypeDecimal<ToDataType>
