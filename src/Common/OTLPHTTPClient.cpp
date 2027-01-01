@@ -19,9 +19,15 @@
 #if USE_SSL
 #    include <Poco/Net/Context.h>
 #    include <Poco/Net/HTTPSClientSession.h>
+#    include <Poco/Net/SecureStreamSocketImpl.h>
+#    include <openssl/bio.h>
+#    if !defined(_WIN32)
+#        include <sys/socket.h>
+#    endif
 #endif
 
 #include <charconv>
+#include <cerrno>
 #include <limits>
 
 namespace DB
@@ -57,6 +63,98 @@ std::optional<std::chrono::milliseconds> parseRetryAfter(const std::string & val
     }
     return std::nullopt;
 }
+
+#if USE_SSL && !defined(_WIN32)
+/// Every read and write of the socket returns at once and reports retry, so that OpenSSL hands the control back after
+/// every one of them: the fiber-aware sockets of ClickHouse have the same BIO.
+Poco::Net::SocketImpl * socketOf(BIO * bio)
+{
+    return static_cast<Poco::Net::SocketImpl *>(BIO_get_data(bio));
+}
+
+int otlpBioRead(BIO * bio, char * buffer, int length)
+{
+    BIO_clear_retry_flags(bio);
+    const int n = static_cast<int>(::recv(socketOf(bio)->sockfd(), buffer, length, MSG_DONTWAIT));
+    if (n < 0 && BIO_sock_non_fatal_error(errno))
+        BIO_set_retry_read(bio);
+    if (n == 0)
+        BIO_set_flags(bio, BIO_FLAGS_IN_EOF);
+    return n;
+}
+
+int otlpBioWrite(BIO * bio, const char * buffer, int length)
+{
+    BIO_clear_retry_flags(bio);
+    const int n = static_cast<int>(::send(socketOf(bio)->sockfd(), buffer, length, MSG_DONTWAIT | MSG_NOSIGNAL));
+    if (n < 0 && BIO_sock_non_fatal_error(errno))
+        BIO_set_retry_write(bio);
+    return n;
+}
+
+long otlpBioCtrl(BIO * bio, int cmd, long, void * arg) // NOLINT(google-runtime-int)
+{
+    switch (cmd)
+    {
+        case BIO_C_SET_FD:
+            /// The fd is taken from the socket when it is needed.
+            BIO_set_init(bio, 1);
+            return 1;
+        case BIO_C_GET_FD: {
+            const int fd = socketOf(bio)->sockfd();
+            if (arg)
+                *static_cast<int *>(arg) = fd;
+            return fd;
+        }
+        case BIO_CTRL_FLUSH:
+            return 1;
+        case BIO_CTRL_EOF:
+            return BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
+        default:
+            return 0;
+    }
+}
+
+int otlpBioCreate(BIO * bio)
+{
+    BIO_set_init(bio, 0);
+    BIO_set_data(bio, nullptr);
+    return 1;
+}
+
+int otlpBioDestroy(BIO *)
+{
+    return 1;
+}
+
+const BIO_METHOD * otlpBioMethod()
+{
+    static const BIO_METHOD * method = []
+    {
+        BIO_METHOD * m = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "otlp-exporter");
+        BIO_meth_set_read(m, otlpBioRead);
+        BIO_meth_set_write(m, otlpBioWrite);
+        BIO_meth_set_ctrl(m, otlpBioCtrl);
+        BIO_meth_set_create(m, otlpBioCreate);
+        BIO_meth_set_destroy(m, otlpBioDestroy);
+        return m;
+    }();
+    return method;
+}
+
+/// Poco waits between the reads of one TLS record by the timeouts of the socket, which the hooks keep equal to the
+/// time left to the deadline. With the default BIO a blocking `SSL_read` reads the whole record inside one call, each
+/// receive limited by the socket timeout alone: a record sent in a trickle held a request past the deadline.
+void setNonBlockingBIO(Poco::Net::HTTPClientSession & http)
+{
+    static_cast<Poco::Net::SecureStreamSocketImpl *>(http.socket().impl())->setBioMethod(otlpBioMethod());
+}
+#elif USE_SSL
+/// Without the BIO, on Windows, a record of a TLS endpoint sent in a trickle can hold a request past the timeout.
+void setNonBlockingBIO(Poco::Net::HTTPClientSession &)
+{
+}
+#endif
 
 /// Throws when the deadline is past; limits the socket operations of the session by the time left to it.
 void checkDeadline(Poco::Net::HTTPClientSession & http, std::chrono::steady_clock::time_point deadline)
@@ -258,6 +356,7 @@ Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession()
         Poco::Net::Context::Ptr context = new Poco::Net::Context(
             Poco::Net::Context::CLIENT_USE, settings.ca_path, Poco::Net::Context::VERIFY_STRICT, 9, /* loadDefaultCAs = */ settings.ca_path.empty());
         session = std::make_unique<Poco::Net::HTTPSClientSession>(uri->getHost(), uri->getPort(), context);
+        setNonBlockingBIO(*session);
     }
     else
 #endif
