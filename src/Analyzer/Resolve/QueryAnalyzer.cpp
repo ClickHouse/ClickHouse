@@ -7692,6 +7692,9 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             return;
         }
 
+        if (join_node_typed.getKind() == JoinKind::Full && join_node_typed.getStrictness() == JoinStrictness::Any)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ANY FULL JOINs are not implemented");
+
         join_node_typed.getJoinExpression() = std::make_shared<ListNode>(std::move(using_nodes));
         join_node_typed.setUsingJoinExpression();
 
