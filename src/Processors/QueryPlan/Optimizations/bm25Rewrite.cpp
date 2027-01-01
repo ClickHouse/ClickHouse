@@ -238,7 +238,9 @@ private:
             /// No default expression: only a part with the materialized index can score, and `buildBM25State` rejects the others.
             auto score_type = make_intrusive<DataTypeFloat32>();
             it->second = &dag.addInput(score_column_name, score_type);
-            index_read_tasks.at(index_name).columns.push_back({score_column_name, std::move(score_type), search_query, nullptr});
+            /// The reader fills the score column in the same pass over the postings as the match column.
+            index_read_tasks.at(index_name).columns.push_back(
+                {score_column_name, std::move(score_type), search_query, nullptr, /*read_together_with=*/ node->result_name});
         }
 
         return it->second;

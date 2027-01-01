@@ -83,6 +83,7 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     , phrase_chunks(columns_.size())
 {
     search_queries.reserve(columns_.size());
+    scoring_filter_columns.reserve(columns_.size());
 
     for (const auto & column : columns_)
     {
@@ -110,34 +111,23 @@ MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is not in the read task of the text index '{}'", column.name, index_read_task.index.index->index.name);
 
         search_queries.push_back(task_column_it->search_query);
-    }
+        auto & match_idx = scoring_filter_columns.emplace_back();
 
-    /// The match column of a scoring predicate is filled in the same pass over the scoring cursors as its
-    /// score column: a row matches exactly when it receives a score contribution (any token for the union
-    /// scorer, all tokens for the intersection scorer), so the postings are decoded once for both columns.
-    /// The planner reads the score column only along with the match column of the same predicate.
-    scoring_filter_columns.resize(columns_to_read.size());
-
-    for (size_t score_idx = 0; score_idx < columns_to_read.size(); ++score_idx)
-    {
-        if (!isScoreColumn(columns_to_read[score_idx]))
+        if (!isScoreColumn(column))
             continue;
 
-        const auto & score_query = *search_queries[score_idx];
-        auto & match_idx = scoring_filter_columns[score_idx];
-
-        for (size_t i = 0; i < columns_to_read.size(); ++i)
-        {
-            if (!isScoreColumn(columns_to_read[i]) && search_queries[i]->getHash() == score_query.getHash())
-                match_idx = i;
-        }
-
-        if (!match_idx)
+        /// The match column of a scoring predicate is filled in the same pass over the scoring cursors as its
+        /// score column: a row matches exactly when it receives a score contribution (any token for the union
+        /// scorer, all tokens for the intersection scorer), so the postings are decoded once for both columns.
+        auto match_column_it = std::ranges::find(columns_, task_column_it->read_together_with, &NameAndTypePair::name);
+        if (match_column_it == columns_.end())
         {
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Score column {} of the text index '{}' is read without the match column of its predicate {}",
-                columns_to_read[score_idx].name, index_read_task.index.index->index.name, score_query.getFunctionName());
+                column.name, index_read_task.index.index->index.name, task_column_it->search_query->getFunctionName());
         }
+
+        match_idx = std::distance(columns_.begin(), match_column_it);
     }
 
     auto data_part = getDataPart();

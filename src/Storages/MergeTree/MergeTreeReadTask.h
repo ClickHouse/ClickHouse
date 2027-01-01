@@ -86,6 +86,9 @@ struct IndexReadTask
         DataTypePtr type;
         TextSearchQueryPtr search_query;
         ASTPtr default_expression;
+        /// Name of another column of the task that the index reader fills in the same pass, so both must be read in one step.
+        /// Empty if the column is filled on its own.
+        String read_together_with = {};
     };
 
     std::vector<Column> columns;
