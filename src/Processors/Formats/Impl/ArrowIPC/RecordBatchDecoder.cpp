@@ -3630,14 +3630,14 @@ namespace
 /// not for extraction, so a field that differs from it only by case is what the name is bound to.
 /// `dynamic` is set when the name goes through a key lookup of a map: such a subcolumn is not declared by the type, so
 /// extraction takes a declared subcolumn that differs from the whole name only by case before it.
-bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn, size_t list_depth, bool & dynamic)
+/// The null map is a subcolumn only of a field whose type is `Nullable`: not of a list or a map, and not of a struct
+/// (nor of an interval read as a `Tuple`) unless `nullable_tuples` (`enable_nullable_tuple_type`), as in `fieldToCHType`.
+bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn, size_t list_depth, bool nullable_tuples, bool & dynamic)
 {
     const size_t dot = subcolumn.find('.');
     const bool last = dot == std::string_view::npos;
     const std::string_view part = subcolumn.substr(0, dot);
     const std::string_view rest = last ? std::string_view{} : subcolumn.substr(dot + 1);
-    if (last && part == "null" && field.nullable)
-        return true;
 
     const ArrowType * type = &field.type;
     while (type->kind == TypeKind::RunEndEncoded)
@@ -3645,6 +3645,11 @@ bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn,
     const bool is_list = type->kind == TypeKind::List || type->kind == TypeKind::LargeList || type->kind == TypeKind::FixedSizeList
         || type->kind == TypeKind::ListView || type->kind == TypeKind::LargeListView;
     const bool is_map = type->kind == TypeKind::Map;
+    const bool is_tuple = type->kind == TypeKind::Struct
+        || (type->kind == TypeKind::Interval && type->unit != flatbuf::IntervalUnit_YEAR_MONTH);
+
+    if (last && part == "null" && field.nullable && !is_list && !is_map && (!is_tuple || nullable_tuples))
+        return true;
 
     if (last && part.starts_with("size") && part.size() > 4)
     {
@@ -3672,7 +3677,7 @@ bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn,
         case TypeKind::FixedSizeList:
         case TypeKind::ListView:
         case TypeKind::LargeListView:
-            return namesDerivedSubcolumn(type->children.at(0), subcolumn, list_depth + 1, dynamic);
+            return namesDerivedSubcolumn(type->children.at(0), subcolumn, list_depth + 1, nullable_tuples, dynamic);
         case TypeKind::Map:
         {
             /// A key can have a dot in it, so whatever follows a key lookup is taken as it is.
@@ -3686,7 +3691,7 @@ bool namesDerivedSubcolumn(const ArrowField & field, std::string_view subcolumn,
             if (last)
                 return true;
             const ArrowType & entries = type->children.at(0).type;
-            return namesDerivedSubcolumn(entries.children.at(part == "keys" ? 0 : 1), rest, list_depth + 1, dynamic);
+            return namesDerivedSubcolumn(entries.children.at(part == "keys" ? 0 : 1), rest, list_depth + 1, nullable_tuples, dynamic);
         }
         default:
             return false;
@@ -3699,6 +3704,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
 {
     RequestedTypes types;
     const bool case_insensitive = settings.arrow.case_insensitive_column_matching;
+    const bool nullable_tuples = settings.schema_inference_allow_nullable_tuple_type;
     if (!case_insensitive)
     {
         /// The names of the header columns are distinct, so no field is read by several columns of the same name.
@@ -3834,7 +3840,8 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             /// A name spelled exactly as a subcolumn of the root is taken before any that differs from it only by
             /// case, as `NestedColumnExtractHelper` resolves it: `s.size` is the size of the string field `s`, not a
             /// field `S.size` of the same struct. A key lookup (`m.key_a`) is not declared by the type, so a field that
-            /// differs from the whole rest only by case (`M.key_a`) is taken before it.
+            /// differs from the whole rest only by case (`M.key_a`), or a subcolumn of such a field that is declared
+            /// (`M.key_a.size`), is taken before it.
             std::optional<String> key_lookup_path;
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
             {
@@ -3846,7 +3853,8 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                 const auto field_it = nested_fields.field_by_path.find(exact);
                 bool dynamic = false;
                 if (field_it == nested_fields.field_by_path.end()
-                    || !namesDerivedSubcolumn(*field_it->second.field, rest.substr(end + 1), field_it->second.list_depth, dynamic))
+                    || !namesDerivedSubcolumn(
+                        *field_it->second.field, rest.substr(end + 1), field_it->second.list_depth, nullable_tuples, dynamic))
                     continue;
                 if (!dynamic)
                     return exact + String(rest.substr(end));
@@ -3855,8 +3863,21 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
             }
             if (key_lookup_path)
             {
-                if (auto path = nested_fields.find(prefix, rest))
-                    return *path;
+                for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
+                {
+                    const auto path = nested_fields.find(prefix, rest.substr(0, end));
+                    if (!path)
+                        continue;
+                    if (end == rest.size())
+                        return *path;
+                    const auto field_it = nested_fields.field_by_path.find(*path);
+                    bool dynamic = false;
+                    if (field_it != nested_fields.field_by_path.end()
+                        && namesDerivedSubcolumn(
+                            *field_it->second.field, rest.substr(end + 1), field_it->second.list_depth, nullable_tuples, dynamic)
+                        && !dynamic)
+                        return *path + String(rest.substr(end));
+                }
                 return *key_lookup_path;
             }
             for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))

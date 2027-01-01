@@ -1549,46 +1549,54 @@ DataTypePtr requestedSubcolumnPathType(
         return nullptr;
     /// The elements of an unnamed tuple are named by their positions (`t.1`).
     const Strings & names = tuple->getElementNames();
-    /// A field name that is a prefix of the name up to a dot (a field can have a dot in its name) and below which the
-    /// rest of the name resolves, the longest one first: a longer field that does not resolve the rest (a field
-    /// `u.NULL` of type `UInt8` for `u.NULL.s`) does not hide a shorter one that does. As `NestedColumnExtractHelper`
-    /// resolves the name, a field spelled exactly is taken before any that differs from the name only by case, and of
-    /// several fields that differ from the prefix only by case (`aa` and `AA` for `aA.NULL`) the only one below which
-    /// the rest resolves is taken: the name differs only by case from one declared subcolumn then.
+    /// A field name that is the name or a prefix of it up to a dot (a field can have a dot in its name) and below which
+    /// the rest of the name resolves: a field that does not resolve the rest (a field `u.NULL` of type `UInt8` for
+    /// `u.NULL.s`) does not hide another one that does. Of several fields that resolve it, the first declared one is
+    /// taken, as `SubcolumnResolution::findSubcolumn` keeps the first declared subcolumn of a name: the field `NULL` of
+    /// an earlier struct field `a` before a later field `a.NULL` for `a.NULL`. As `NestedColumnExtractHelper` resolves
+    /// the name, a field spelled exactly is taken before any that differs from the name only by case, and of several
+    /// fields that differ from the same prefix only by case (`aa` and `AA` for `aA.NULL`) the only one below which the
+    /// rest resolves is taken: the name differs only by case from one declared subcolumn then.
+    auto matches_prefix = [&](const String & name, bool folded)
+    {
+        if (name.size() > subcolumn.size() || (name.size() < subcolumn.size() && subcolumn[name.size()] != '.'))
+            return false;
+        const std::string_view part = subcolumn.substr(0, name.size());
+        return folded ? name != part && boost::iequals(name, part) : name == part;
+    };
     for (const bool folded : {false, true})
     {
         if (folded && !case_insensitive)
             break;
-        for (size_t end = subcolumn.size(); end != std::string_view::npos && end > 0; end = subcolumn.rfind('.', end - 1))
+        std::optional<size_t> found;
+        DataTypePtr element;
+        for (size_t i = 0; i < names.size(); ++i)
         {
-            const std::string_view part = subcolumn.substr(0, end);
-            const std::string_view rest = end == subcolumn.size() ? std::string_view{} : subcolumn.substr(end + 1);
-            std::optional<size_t> found;
-            DataTypePtr element;
-            for (size_t i = 0; i < names.size(); ++i)
-            {
-                /// A field spelled exactly was tried in the first pass.
-                if (folded ? (names[i] == part || !boost::iequals(names[i], part)) : names[i] != part)
-                    continue;
-                auto candidate = requestedSubcolumnPathType(tuple->getElement(i), rest, subcolumn_type, case_insensitive);
-                if (!candidate)
-                    continue;
-                /// The names are distinct, so only folding can match several of them.
-                if (found)
-                    return nullptr;
-                found = i;
-                element = std::move(candidate);
-            }
-            if (!found)
+            /// A field spelled exactly was tried in the first pass.
+            if (!matches_prefix(names[i], folded))
                 continue;
-            if (tuple->hasExplicitNames())
-                return make_intrusive<DataTypeTuple>(DataTypes{element}, Strings{names[*found]});
-            /// The elements of an unnamed tuple are matched by position, so the ones before the selected element are
-            /// requested as a type that asks for no null map.
-            DataTypes elements(*found, make_intrusive<DataTypeUInt8>());
-            elements.push_back(element);
-            return make_intrusive<DataTypeTuple>(std::move(elements));
+            /// The first declared field is kept; a later one only matters when it differs from it only by case.
+            if (found && (!folded || !boost::iequals(names[*found], names[i])))
+                continue;
+            const std::string_view rest = names[i].size() == subcolumn.size() ? std::string_view{} : subcolumn.substr(names[i].size() + 1);
+            auto candidate = requestedSubcolumnPathType(tuple->getElement(i), rest, subcolumn_type, case_insensitive);
+            if (!candidate)
+                continue;
+            /// The names are distinct, so only folding can match several of them.
+            if (found)
+                return nullptr;
+            found = i;
+            element = std::move(candidate);
         }
+        if (!found)
+            continue;
+        if (tuple->hasExplicitNames())
+            return make_intrusive<DataTypeTuple>(DataTypes{element}, Strings{names[*found]});
+        /// The elements of an unnamed tuple are matched by position, so the ones before the selected element are
+        /// requested as a type that asks for no null map.
+        DataTypes elements(*found, make_intrusive<DataTypeUInt8>());
+        elements.push_back(element);
+        return make_intrusive<DataTypeTuple>(std::move(elements));
     }
     return nullptr;
 }
