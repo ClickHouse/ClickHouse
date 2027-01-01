@@ -20,6 +20,8 @@ SELECT 46 * col1 AS col2, col2, 1 AS x, 2 AS x FROM (SELECT 1 AS col1, 2 AS col2
 SELECT 1 AS y, 1 AS y, * REPLACE (x + 1 AS x), * REPLACE (x + 2 AS x) FROM (SELECT 1 AS x) FORMAT TSVWithNames;
 SELECT 1 AS y, tuple(1 AS y), t.* REPLACE (toUInt8(x + 1) AS x), t.* REPLACE (toUInt8(x + 2) AS x) FROM (SELECT number AS x FROM numbers(1)) AS t FORMAT TSVWithNames;
 SELECT 1 AS y, 1 AS y, t.* REPLACE (toUInt8(x + 1) AS x), t.* REPLACE (toUInt8(x + 2) AS x) FROM (SELECT number AS x FROM numbers(1)) AS t WHERE (1 AS y) = 1 FORMAT TSVWithNames;
+WITH c + 1 AS b SELECT 1 AS c, 2 AS c, 3 AS b FORMAT TSVWithNames;
+WITH a + 1 AS b SELECT 1 AS a, 2 AS a, 3 AS b, tuple(1 AS z), tuple(2 AS z) FORMAT TSVWithNames;
 SELECT number FROM (SELECT 1 AS x, 2 AS x, number + 5 AS number, * FROM numbers(1));
 SELECT number FROM (SELECT number + 5 AS number, * FROM numbers(1));
 
@@ -99,6 +101,8 @@ SELECT t.x FROM (SELECT 1 AS x, 2 AS x) AS t, (SELECT 1 AS x) AS u; -- { serverE
 SELECT arrayMap(n -> x, [1]) FROM (SELECT 1 AS x, 'a' AS x); -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT 1 FROM (SELECT 1 AS x, 'a' AS x) AS t WHERE EXISTS (SELECT 1 FROM numbers(1) WHERE number + 1 = t.x); -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT x FROM (SELECT 'a' AS x, * FROM (SELECT 1 AS x)); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT a FROM (WITH a + 1 AS b SELECT 1 AS a, 2 AS a, 3 AS b); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT c FROM (WITH c + 1 AS b SELECT 1 AS c, 2 AS c, 3 AS b); -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT 'through *';
 SELECT x FROM (SELECT * FROM (SELECT 1 AS x, 2 AS x)); -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT x FROM (SELECT * FROM (SELECT 1 AS x, * FROM (SELECT 300 AS x))); -- { serverError AMBIGUOUS_IDENTIFIER }

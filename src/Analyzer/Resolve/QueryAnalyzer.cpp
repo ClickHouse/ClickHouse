@@ -9313,6 +9313,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// The same for an alias of a result column, if its definitions differ and one of them is not a result column.
     bool has_unused_projection_aliases = false;
 
+    /// The definitions below are resolved only to compare them, and this adds the aliases that they read to the set of the scope.
+    /// The query itself does not read these aliases.
+    const auto used_alias_names = scope.used_alias_names;
+
     for (const auto & [node_alias, other_definitions] : scope.aliases.alias_name_to_other_definitions)
     {
         for (auto node : other_definitions)
@@ -9338,7 +9342,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * column: only if they differ, different expressions can get one name that is built from this alias.
               * If all of them are result columns, they are compared after this loop.
               */
-            const bool is_used = scope.used_alias_names.contains(node_alias);
+            const bool is_used = used_alias_names.contains(node_alias);
             if (!is_used)
             {
                 if (!projection_alias_names.contains(node_alias))
@@ -9432,7 +9436,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// The definitions of a used alias are the same expression: they are compared above.
     std::erase_if(alias_name_to_projection_nodes, [&](const auto & alias_and_nodes)
     {
-        return alias_and_nodes.second.size() < 2 || scope.used_alias_names.contains(alias_and_nodes.first);
+        return alias_and_nodes.second.size() < 2 || used_alias_names.contains(alias_and_nodes.first);
     });
     for (auto & [alias, nodes] : alias_name_to_projection_nodes)
     {
