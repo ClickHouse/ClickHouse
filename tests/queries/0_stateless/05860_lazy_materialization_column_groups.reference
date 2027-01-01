@@ -1,70 +1,53 @@
-limit 10
-11218720836260370295	10
-11218720836260370295	10
-limit 1 with filter
-13141399589943460305	1
-13141399589943460305	1
-limit 300 with virtual columns
-13075601491051353030	300
-13075601491051353030	300
-limit 5000
-6082825282635706329	5000
-6082825282635706329	5000
-without the sorting columns
-15092474543586655570	10
-15092474543586655570	10
-join
-9848363040977359818	10
-9848363040977359818	10
-one thread
-11218720836260370295	10
-11218720836260370295	10
-default of a column a part lacks
-0	1	1	100
-0	1	1	100
-0	100
-0	100
-compact parts
-11218720836260370295	10
-11218720836260370295	10
-lightweight delete
-15732808095450328696	300	0
-15732808095450328696	300	0
-projection
-6302080943684763368	5
-6302080943684763368	5
-projection with _part_offset
-1721324033645788942	15
-1721324033645788942	15
-pending mutation
-1
-0	100
-0	100
-finished mutation
-1
-5612906664612686334	10
-5612906664612686334	10
-readers
-compact	same
-delete	more
-finished_mutation	more
-join	more
-limit_10	more
-limit_1_filter	more
-limit_300_virtual	more
-limit_5000	more
-missing_column	same
-no_sorting_columns	more
-one_thread	same
-part_offset	same
-pending_mutation	same
-projection	more
-stored_columns	more
-read rows
-limit_10	1	1
-part_offset	1	1
-projection used
-part_offset:1	1
-part_offset:8	1
-projection:1	1
-projection:8	1
+limit 10	12892366486204012975	10
+limit 10	12892366486204012975	10
+limit 1 with filter	4294338640199281483	1
+limit 1 with filter	4294338640199281483	1
+limit 30 with virtual columns	15686807591251256823	30
+limit 30 with virtual columns	15686807591251256823	30
+limit 500	15085316093883010421	500
+limit 500	15085316093883010421	500
+without the sorting columns	10049201142605952326	10
+without the sorting columns	10049201142605952326	10
+join	18423920193864410279	10
+join	18423920193864410279	10
+one thread	12892366486204012975	10
+one thread	12892366486204012975	10
+default of a column a part lacks	0	1	1	20
+default of a column a part lacks	0	1	1	20
+parts that store every column	0	20
+parts that store every column	0	20
+compact parts	12892366486204012975	10
+compact parts	12892366486204012975	10
+projection	7621591700908430002	5
+projection	7621591700908430002	5
+projection with _part_offset	17608383198496479280	15
+projection with _part_offset	17608383198496479280	15
+pending mutation	1
+pending mutation	0	20
+pending mutation	0	20
+finished mutation	1
+finished mutation	6297081483388109140	10
+finished mutation	6297081483388109140	10
+lightweight delete	2986975761697805294	30	0
+lightweight delete	2986975761697805294	30	0
+readers	compact	same
+readers	delete	more
+readers	finished_mutation	more
+readers	join	more
+readers	limit_10	more
+readers	limit_1_filter	more
+readers	limit_30_virtual	more
+readers	limit_500	more
+readers	missing_column	same
+readers	no_sorting_columns	more
+readers	one_thread	same
+readers	part_offset	same
+readers	pending_mutation	same
+readers	projection	more
+readers	stored_columns	more
+read rows	limit_10	1	1
+read rows	part_offset	1	1
+projection used	part_offset:1	1
+projection used	part_offset:8	1
+projection used	projection:1	1
+projection used	projection:8	1

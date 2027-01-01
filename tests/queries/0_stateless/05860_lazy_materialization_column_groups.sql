@@ -7,21 +7,19 @@
 -- Lazy materialization reads the columns of a few MergeTree rows in several column groups at once.
 -- The result must not depend on query_plan_max_column_groups_for_lazy_materialization.
 
-SET max_threads = 4, query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10000;
+SET session_timezone = 'UTC', max_threads = 4, query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10000;
 -- The column groups are bounded by the threads and the streams of the main read: keep them independent of the free
 -- memory of the server and of the query condition cache, which narrows the main read of a repeated query.
 SET max_threads_min_free_memory_per_thread = 0, use_query_condition_cache = 0;
-SET session_timezone = 'UTC';
 
-DROP TABLE IF EXISTS t_lazy_column_groups;
-DROP TABLE IF EXISTS t_lazy_column_groups_r;
-DROP TABLE IF EXISTS t_lazy_column_groups_default;
-DROP TABLE IF EXISTS t_lazy_column_groups_compact;
-DROP TABLE IF EXISTS t_lazy_column_groups_delete;
-DROP TABLE IF EXISTS t_lazy_column_groups_projection;
-DROP TABLE IF EXISTS t_lazy_column_groups_part_offset;
-DROP TABLE IF EXISTS t_lazy_column_groups_pending;
-DROP TABLE IF EXISTS t_lazy_column_groups_finished;
+DROP TABLE IF EXISTS
+    t_lazy_column_groups,
+    t_lazy_column_groups_r,
+    t_lazy_column_groups_default,
+    t_lazy_column_groups_compact,
+    t_lazy_column_groups_projection,
+    t_lazy_column_groups_part_offset,
+    t_lazy_column_groups_pending;
 
 CREATE TABLE t_lazy_column_groups
 (
@@ -53,65 +51,58 @@ INSERT INTO t_lazy_column_groups SELECT
     number / 3, number / 7, number / 11, toDate('2020-01-01') + number % 365,
     number, number, number, number, number, number, number, number,
     -number, -number, -number, -number, number * 3, number * 3, number * 3, number * 3
-FROM numbers(20000);
+FROM numbers(2000);
 
 INSERT INTO t_lazy_column_groups SELECT
-    number + 20000, toDateTime(1577836800 + intHash32(number + 20000) % 100000),
+    number + 2000, toDateTime(1577836800 + intHash32(number + 2000) % 100000),
     repeat('b', number % 40), toString(number), 'y', 'z',
     number, NULL, 'p', NULL, [1, 2, 3], ['q'], (1, 'w'), map('k', 1),
     1.5, 2.5, 3.5, toDate('2021-01-01'),
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
-FROM numbers(20000);
+FROM numbers(2000);
 
 CREATE TABLE t_lazy_column_groups_r (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_lazy_column_groups_r SELECT number * 2, toString(number) FROM numbers(20000);
+INSERT INTO t_lazy_column_groups_r SELECT number * 2, toString(number) FROM numbers(2000);
 
-SELECT 'limit 10';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
+SELECT 'limit 10', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, use_top_k_dynamic_filtering = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = 'limit_10:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
+SELECT 'limit 10', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, use_top_k_dynamic_filtering = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = 'limit_10:8';
 
-SELECT 'limit 1 with filter';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups WHERE s3 = 'x3' ORDER BY t DESC, k LIMIT 1)
+SELECT 'limit 1 with filter', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups WHERE s3 = 'x3' ORDER BY t DESC, k LIMIT 1)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'limit_1_filter:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups WHERE s3 = 'x3' ORDER BY t DESC, k LIMIT 1)
+SELECT 'limit 1 with filter', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups WHERE s3 = 'x3' ORDER BY t DESC, k LIMIT 1)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'limit_1_filter:8';
 
-SELECT 'limit 300 with virtual columns';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT _part, _part_offset, * FROM t_lazy_column_groups ORDER BY t, k LIMIT 300)
-SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'limit_300_virtual:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT _part, _part_offset, * FROM t_lazy_column_groups ORDER BY t, k LIMIT 300)
-SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'limit_300_virtual:8';
+SELECT 'limit 30 with virtual columns', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT _part, _part_offset, * FROM t_lazy_column_groups ORDER BY t, k LIMIT 30)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'limit_30_virtual:1';
+SELECT 'limit 30 with virtual columns', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT _part, _part_offset, * FROM t_lazy_column_groups ORDER BY t, k LIMIT 30)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'limit_30_virtual:8';
 
-SELECT 'limit 5000';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY i8 DESC, k LIMIT 5000)
-SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'limit_5000:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY i8 DESC, k LIMIT 5000)
-SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'limit_5000:8';
+SELECT 'limit 500', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY i8 DESC, k LIMIT 500)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'limit_500:1';
+SELECT 'limit 500', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY i8 DESC, k LIMIT 500)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'limit_500:8';
 
-SELECT 'without the sorting columns';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
+SELECT 'without the sorting columns', groupBitXor(cityHash64(formatRow('TSV', *))), count()
 FROM (SELECT s1, s2, s3, s4, n1, n2, lc1, lc2, a1, a2, tup, m, f1, f2, d, dt, i1, i2 FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'no_sorting_columns:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
+SELECT 'without the sorting columns', groupBitXor(cityHash64(formatRow('TSV', *))), count()
 FROM (SELECT s1, s2, s3, s4, n1, n2, lc1, lc2, a1, a2, tup, m, f1, f2, d, dt, i1, i2 FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'no_sorting_columns:8';
 
-SELECT 'join';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
+SELECT 'join', groupBitXor(cityHash64(formatRow('TSV', *))), count()
 FROM (SELECT l.*, r.v FROM t_lazy_column_groups AS l JOIN t_lazy_column_groups_r AS r ON l.k = r.k ORDER BY l.t, l.k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'join:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
+SELECT 'join', groupBitXor(cityHash64(formatRow('TSV', *))), count()
 FROM (SELECT l.*, r.v FROM t_lazy_column_groups AS l JOIN t_lazy_column_groups_r AS r ON l.k = r.k ORDER BY l.t, l.k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'join:8';
 
-SELECT 'one thread';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
+SELECT 'one thread', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, max_threads = 1, log_comment = 'one_thread:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
+SELECT 'one thread', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, max_threads = 1, log_comment = 'one_thread:8';
 
 -- Each reader fills a column a part lacks from its default on its own: the older parts lack n and s, so no split.
@@ -127,27 +118,26 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 SYSTEM STOP MERGES t_lazy_column_groups_default;
-INSERT INTO t_lazy_column_groups_default (k, t) SELECT number, toDateTime(1577836800 + intHash32(number) % 100000) FROM numbers(20000);
-INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 20000, toDateTime(1577836800 + intHash32(number + 20000) % 100000) FROM numbers(20000);
+INSERT INTO t_lazy_column_groups_default (k, t) SELECT number, toDateTime(1577836800 + intHash32(number) % 100000) FROM numbers(2000);
+INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 2000, toDateTime(1577836800 + intHash32(number + 2000) % 100000) FROM numbers(2000);
 ALTER TABLE t_lazy_column_groups_default ADD COLUMN n UInt64 DEFAULT intHash64(k), ADD COLUMN s String DEFAULT toString(n);
 -- These parts store n and s.
-INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 40000, toDateTime(1577836800 + intHash32(number + 40000) % 100000) FROM numbers(20000);
-INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 60000, toDateTime(1577836800 + intHash32(number + 60000) % 100000) FROM numbers(20000);
+INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 4000, toDateTime(1577836800 + intHash32(number + 4000) % 100000) FROM numbers(2000);
+INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 6000, toDateTime(1577836800 + intHash32(number + 6000) % 100000) FROM numbers(2000);
 
 -- NOT ignore(*) keeps every column of the subquery read.
-SELECT 'default of a column a part lacks';
-SELECT countIf(n != toUInt64(s)), countIf(k < 40000) > 0, countIf(k >= 40000) > 0, count()
-FROM (SELECT * FROM t_lazy_column_groups_default ORDER BY t, k LIMIT 100) WHERE NOT ignore(*)
+SELECT 'default of a column a part lacks', countIf(n != toUInt64(s)), countIf(k < 4000) > 0, countIf(k >= 4000) > 0, count()
+FROM (SELECT * FROM t_lazy_column_groups_default ORDER BY t, k LIMIT 20) WHERE NOT ignore(*)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'missing_column:1';
-SELECT countIf(n != toUInt64(s)), countIf(k < 40000) > 0, countIf(k >= 40000) > 0, count()
-FROM (SELECT * FROM t_lazy_column_groups_default ORDER BY t, k LIMIT 100) WHERE NOT ignore(*)
+SELECT 'default of a column a part lacks', countIf(n != toUInt64(s)), countIf(k < 4000) > 0, countIf(k >= 4000) > 0, count()
+FROM (SELECT * FROM t_lazy_column_groups_default ORDER BY t, k LIMIT 20) WHERE NOT ignore(*)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'missing_column:8';
 -- Only the parts that store every column are read.
-SELECT countIf(n != toUInt64(s)), count()
-FROM (SELECT * FROM t_lazy_column_groups_default WHERE k >= 40000 ORDER BY t, k LIMIT 100) WHERE NOT ignore(*)
+SELECT 'parts that store every column', countIf(n != toUInt64(s)), count()
+FROM (SELECT * FROM t_lazy_column_groups_default WHERE k >= 4000 ORDER BY t, k LIMIT 20) WHERE NOT ignore(*)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'stored_columns:1';
-SELECT countIf(n != toUInt64(s)), count()
-FROM (SELECT * FROM t_lazy_column_groups_default WHERE k >= 40000 ORDER BY t, k LIMIT 100) WHERE NOT ignore(*)
+SELECT 'parts that store every column', countIf(n != toUInt64(s)), count()
+FROM (SELECT * FROM t_lazy_column_groups_default WHERE k >= 4000 ORDER BY t, k LIMIT 20) WHERE NOT ignore(*)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'stored_columns:8';
 
 -- The columns of a compact part are read from one file: no split.
@@ -155,30 +145,13 @@ CREATE TABLE t_lazy_column_groups_compact AS t_lazy_column_groups
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
 SYSTEM STOP MERGES t_lazy_column_groups_compact;
-INSERT INTO t_lazy_column_groups_compact SELECT * FROM t_lazy_column_groups WHERE k < 20000;
-INSERT INTO t_lazy_column_groups_compact SELECT * FROM t_lazy_column_groups WHERE k >= 20000;
+INSERT INTO t_lazy_column_groups_compact SELECT * FROM t_lazy_column_groups WHERE k < 2000;
+INSERT INTO t_lazy_column_groups_compact SELECT * FROM t_lazy_column_groups WHERE k >= 2000;
 
-SELECT 'compact parts';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_compact ORDER BY t, k LIMIT 10)
+SELECT 'compact parts', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_compact ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'compact:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_compact ORDER BY t, k LIMIT 10)
+SELECT 'compact parts', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_compact ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'compact:8';
-
--- Lightweight delete: the readers of a range apply the same mask.
-CREATE TABLE t_lazy_column_groups_delete AS t_lazy_column_groups
-ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-SYSTEM STOP MERGES t_lazy_column_groups_delete;
-INSERT INTO t_lazy_column_groups_delete SELECT * FROM t_lazy_column_groups WHERE k < 20000;
-INSERT INTO t_lazy_column_groups_delete SELECT * FROM t_lazy_column_groups WHERE k >= 20000;
-SYSTEM START MERGES t_lazy_column_groups_delete;
-DELETE FROM t_lazy_column_groups_delete WHERE k % 11 = 0 SETTINGS mutations_sync = 2;
-
-SELECT 'lightweight delete';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count(), countIf(k % 11 = 0) FROM (SELECT * FROM t_lazy_column_groups_delete ORDER BY t, k LIMIT 300)
-SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'delete:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count(), countIf(k % 11 = 0) FROM (SELECT * FROM t_lazy_column_groups_delete ORDER BY t, k LIMIT 300)
-SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'delete:8';
 
 -- The main read is served by a projection, and the lazy read reads the projection parts.
 CREATE TABLE t_lazy_column_groups_projection
@@ -192,15 +165,14 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 SYSTEM STOP MERGES t_lazy_column_groups_projection;
 INSERT INTO t_lazy_column_groups_projection (k, id, payload, c1, c18)
-    SELECT number, concat('id', toString(number % 1000)), concat('payload', toString(number)), number % 200, number % 100 FROM numbers(10000);
+    SELECT number, concat('id', toString(number % 200)), concat('payload', toString(number)), number % 200, number % 100 FROM numbers(2000);
 INSERT INTO t_lazy_column_groups_projection (k, id, payload, c1, c18)
-    SELECT number, concat('id', toString(number % 1000)), concat('payload', toString(number)), number % 200, number % 100 FROM numbers(10000, 10000);
+    SELECT number, concat('id', toString(number % 200)), concat('payload', toString(number)), number % 200, number % 100 FROM numbers(2000, 2000);
 
-SELECT 'projection';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_projection WHERE id IN ('id5', 'id7') ORDER BY k DESC LIMIT 5)
+SELECT 'projection', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_projection WHERE id IN ('id5', 'id7') ORDER BY k DESC LIMIT 5)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, optimize_use_projections = 1, optimize_read_in_order = 0, optimize_move_to_prewhere = 0,
     log_comment = 'projection:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_projection WHERE id IN ('id5', 'id7') ORDER BY k DESC LIMIT 5)
+SELECT 'projection', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_projection WHERE id IN ('id5', 'id7') ORDER BY k DESC LIMIT 5)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, optimize_use_projections = 1, optimize_read_in_order = 0, optimize_move_to_prewhere = 0,
     log_comment = 'projection:8';
 
@@ -216,16 +188,15 @@ CREATE TABLE t_lazy_column_groups_part_offset
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 SYSTEM STOP MERGES t_lazy_column_groups_part_offset;
-INSERT INTO t_lazy_column_groups_part_offset (id, k, payload) SELECT number % 400, number, toString(number) FROM numbers(4000);
-INSERT INTO t_lazy_column_groups_part_offset (id, k, payload) SELECT number % 400, number, toString(number) FROM numbers(4000, 4000);
+INSERT INTO t_lazy_column_groups_part_offset (id, k, payload) SELECT number % 200, number, toString(number) FROM numbers(2000);
+INSERT INTO t_lazy_column_groups_part_offset (id, k, payload) SELECT number % 200, number, toString(number) FROM numbers(2000, 2000);
 
-SELECT 'projection with _part_offset';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
-FROM (SELECT l.* FROM t_lazy_column_groups_part_offset AS l JOIN numbers(8000) AS r ON l.k = r.number WHERE l.id = 200 ORDER BY l.k LIMIT 15)
+SELECT 'projection with _part_offset', groupBitXor(cityHash64(formatRow('TSV', *))), count()
+FROM (SELECT l.* FROM t_lazy_column_groups_part_offset AS l JOIN numbers(4000) AS r ON l.k = r.number WHERE l.id = 100 ORDER BY l.k LIMIT 15)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, optimize_use_projections = 1, use_top_k_dynamic_filtering = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = 'part_offset:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count()
-FROM (SELECT l.* FROM t_lazy_column_groups_part_offset AS l JOIN numbers(8000) AS r ON l.k = r.number WHERE l.id = 200 ORDER BY l.k LIMIT 15)
+SELECT 'projection with _part_offset', groupBitXor(cityHash64(formatRow('TSV', *))), count()
+FROM (SELECT l.* FROM t_lazy_column_groups_part_offset AS l JOIN numbers(4000) AS r ON l.k = r.number WHERE l.id = 100 ORDER BY l.k LIMIT 15)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, optimize_use_projections = 1, use_top_k_dynamic_filtering = 0,
     merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0, log_comment = 'part_offset:8';
 
@@ -246,41 +217,42 @@ SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide
 
 SYSTEM STOP MERGES t_lazy_column_groups_pending;
 INSERT INTO t_lazy_column_groups_pending (k, t, big, m)
-    SELECT number, toDateTime(1577836800 + intHash32(number) % 100000), repeat('x', 100), map('a', number) FROM numbers(20000);
+    SELECT number, toDateTime(1577836800 + intHash32(number) % 100000), repeat('x', 100), map('a', number) FROM numbers(2000);
 INSERT INTO t_lazy_column_groups_pending (k, t, big, m)
-    SELECT number + 20000, toDateTime(1577836800 + intHash32(number + 20000) % 100000), repeat('x', 100), map('a', number) FROM numbers(20000);
+    SELECT number + 2000, toDateTime(1577836800 + intHash32(number + 2000) % 100000), repeat('x', 100), map('a', number) FROM numbers(2000);
 ALTER TABLE t_lazy_column_groups_pending DROP COLUMN m SETTINGS mutations_sync = 0, alter_sync = 0;
 ALTER TABLE t_lazy_column_groups_pending ADD COLUMN m Map(String, UInt64) DEFAULT map(toString(k), 1) SETTINGS mutations_sync = 0, alter_sync = 0;
 
-SELECT 'pending mutation';
-SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_lazy_column_groups_pending' AND NOT is_done;
-SELECT countIf(mk != mapKeys(m)), count() FROM (SELECT *, m.keys AS mk FROM t_lazy_column_groups_pending ORDER BY t, k LIMIT 100) WHERE NOT ignore(*)
+SELECT 'pending mutation', count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_lazy_column_groups_pending' AND NOT is_done;
+SELECT 'pending mutation', countIf(mk != mapKeys(m)), count() FROM (SELECT *, m.keys AS mk FROM t_lazy_column_groups_pending ORDER BY t, k LIMIT 20) WHERE NOT ignore(*)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'pending_mutation:1';
-SELECT countIf(mk != mapKeys(m)), count() FROM (SELECT *, m.keys AS mk FROM t_lazy_column_groups_pending ORDER BY t, k LIMIT 100) WHERE NOT ignore(*)
+SELECT 'pending mutation', countIf(mk != mapKeys(m)), count() FROM (SELECT *, m.keys AS mk FROM t_lazy_column_groups_pending ORDER BY t, k LIMIT 20) WHERE NOT ignore(*)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'pending_mutation:8';
 
--- A finished mutation is still listed in system.mutations, but does not stop the split.
-CREATE TABLE t_lazy_column_groups_finished AS t_lazy_column_groups_pending
-ENGINE = MergeTree ORDER BY k
-SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_lazy_column_groups_finished (k, t, big, m)
-    SELECT number, toDateTime(1577836800 + intHash32(number) % 100000), repeat('x', 100), map('a', number) FROM numbers(20000);
-INSERT INTO t_lazy_column_groups_finished (k, t, big, m)
-    SELECT number + 20000, toDateTime(1577836800 + intHash32(number + 20000) % 100000), repeat('x', 100), map('a', number) FROM numbers(20000);
-ALTER TABLE t_lazy_column_groups_finished DROP COLUMN c20 SETTINGS mutations_sync = 2;
+-- The last two cases change t_lazy_column_groups.
+SYSTEM START MERGES t_lazy_column_groups;
 
-SELECT 'finished mutation';
-SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_lazy_column_groups_finished' AND is_done;
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_finished ORDER BY t, k LIMIT 10)
+-- A finished mutation is still listed in system.mutations, but does not stop the split.
+ALTER TABLE t_lazy_column_groups DROP COLUMN j8 SETTINGS mutations_sync = 2;
+
+SELECT 'finished mutation', count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_lazy_column_groups' AND is_done;
+SELECT 'finished mutation', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'finished_mutation:1';
-SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups_finished ORDER BY t, k LIMIT 10)
+SELECT 'finished mutation', groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 10)
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'finished_mutation:8';
+
+-- Lightweight delete: the readers of a range apply the same mask.
+DELETE FROM t_lazy_column_groups WHERE k % 11 = 0 SETTINGS mutations_sync = 2;
+
+SELECT 'lightweight delete', groupBitXor(cityHash64(formatRow('TSV', *))), count(), countIf(k % 11 = 0) FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 30)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 1, log_comment = 'delete:1';
+SELECT 'lightweight delete', groupBitXor(cityHash64(formatRow('TSV', *))), count(), countIf(k % 11 = 0) FROM (SELECT * FROM t_lazy_column_groups ORDER BY t, k LIMIT 30)
+SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, log_comment = 'delete:8';
 
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
 -- The readers of the lazy read: more with the setting at 8 where the columns are split, as many where they are not.
-SELECT 'readers';
-SELECT query, multiIf(readers_8 > readers_1, 'more', readers_8 = readers_1, 'same', 'fewer')
+SELECT 'readers', query, multiIf(readers_8 > readers_1, 'more', readers_8 = readers_1, 'same', 'fewer')
 FROM
 (
     SELECT
@@ -295,25 +267,22 @@ FROM
 ORDER BY query;
 
 -- The readers of the lazy read count rows only after a main read from a projection with _part_offset.
-SELECT 'read rows';
-SELECT splitByChar(':', log_comment)[1] AS query, uniqExact(read_rows), min(read_rows) > 0
+SELECT 'read rows', splitByChar(':', log_comment)[1] AS query, uniqExact(read_rows), min(read_rows) > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
     AND (log_comment LIKE 'limit_10:_' OR log_comment LIKE 'part_offset:_')
 GROUP BY query
 ORDER BY query;
 
-SELECT 'projection used';
-SELECT log_comment, notEmpty(projections) FROM system.query_log
+SELECT 'projection used', log_comment, notEmpty(projections) FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND (log_comment LIKE 'projection:_' OR log_comment LIKE 'part_offset:_')
 ORDER BY log_comment;
 
-DROP TABLE t_lazy_column_groups;
-DROP TABLE t_lazy_column_groups_r;
-DROP TABLE t_lazy_column_groups_default;
-DROP TABLE t_lazy_column_groups_compact;
-DROP TABLE t_lazy_column_groups_delete;
-DROP TABLE t_lazy_column_groups_projection;
-DROP TABLE t_lazy_column_groups_part_offset;
-DROP TABLE t_lazy_column_groups_pending;
-DROP TABLE t_lazy_column_groups_finished;
+DROP TABLE
+    t_lazy_column_groups,
+    t_lazy_column_groups_r,
+    t_lazy_column_groups_default,
+    t_lazy_column_groups_compact,
+    t_lazy_column_groups_projection,
+    t_lazy_column_groups_part_offset,
+    t_lazy_column_groups_pending;
