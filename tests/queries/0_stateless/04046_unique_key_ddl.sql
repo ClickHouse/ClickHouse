@@ -328,6 +328,14 @@ INSERT INTO uk_src_for_plain VALUES (1, 10, 'a');
 ALTER TABLE plain_dst_from_uk ATTACH PARTITION 10 FROM uk_src_for_plain;  -- { serverError SUPPORT_IS_DISABLED }
 ALTER TABLE plain_dst_from_uk REPLACE PARTITION 10 FROM uk_src_for_plain; -- { serverError SUPPORT_IS_DISABLED }
 
+CREATE TABLE replicated_dst_from_uk (id UInt64, user_id UInt32, v String)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/04046/replicated_dst_from_uk', '1')
+PARTITION BY user_id
+ORDER BY (id, user_id)
+SETTINGS storage_policy = 'default';
+ALTER TABLE replicated_dst_from_uk REPLACE PARTITION 10 FROM uk_src_for_plain; -- { serverError SUPPORT_IS_DISABLED }
+DROP TABLE replicated_dst_from_uk SYNC;
+
 -- 22. Regression for https://github.com/ClickHouse/ClickHouse/issues/104963:
 -- CREATE combining UNIQUE KEY and TTL aborted the debug server with `Inconsistent
 -- AST formatting` (ParserStorage::parseImpl / ASTStorage::clone / formatImpl set

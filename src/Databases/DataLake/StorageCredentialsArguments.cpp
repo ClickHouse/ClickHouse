@@ -48,7 +48,7 @@ void addCredentialsToEngineArgs(DB::ASTs & engine_args, const DB::StorageCredent
     if (engine_args.size() != 1)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Storage credentials specified in AST already");
 
-    std::visit([&](const auto & value) { addArguments(engine_args, value); }, credentials);
+    std::visit([&](const auto & value) { addArguments(engine_args, value); }, credentials.value);
 }
 
 }

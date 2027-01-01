@@ -418,6 +418,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"merge_selector_small_parts_threshold", bytesRangeSetting},
     {"merge_selector_window_size", rowsRangeSetting},
+    {"merge_text_indexes_and_projections_on_delete_only_merges", trueOrFalseSetting},
     {"merge_total_max_bytes_to_prewarm_cache", bytesRangeSetting},
     {"merge_tree_clear_old_parts_interval_seconds", highRangeSetting},
     {"merge_tree_clear_old_temporary_directories_interval_seconds", highRangeSetting},
@@ -542,6 +543,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"object_shared_data_buckets_for_compact_part", bucketsRangeNonZeroSetting},
     {"object_shared_data_buckets_for_wide_part", bucketsRangeNonZeroSetting},
+    {"object_shared_data_max_paths_in_statistics", CHSetting(rowsRangeNonZero, {"1", "2", "16", "1024", "10000"}, false)},
     {"object_shared_data_serialization_version",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
@@ -562,7 +564,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"object_shared_data_target_chunk_rows",
      CHSetting(rowsRangeNonZero, {"1", "2", "4", "8", "32", "64", "1024", "2048", "4096", "16384"}, false)},
-    {"object_typed_shared_data_serialization_version", CHSetting([](RandomGenerator &, FuzzConfig &) { return "'v1'"; }, {"'v1'"}, false)},
+    {"object_typed_shared_data_serialization_version",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return rg.nextBool() ? "'v1'" : "'v2'"; }, {"'v1'", "'v2'"}, false)},
     {"old_parts_lifetime",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 10, 8 * 60)); },
@@ -657,6 +660,11 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          },
          {"'basic'", "'with_types'", "'with_missing_columns'"},
          false)},
+    {"serialization_spill_error_mode",
+     CHSetting([](RandomGenerator & rg, FuzzConfig &) { return rg.nextBool() ? "'throw'" : "'skip'"; }, {"'throw'", "'skip'"}, false)},
+    {"serialization_spill_max_bytes_to_buffer", bytesRangeSetting},
+    {"serialization_spill_max_temporary_data_size", bytesRangeSetting},
+    {"serialization_spill_to_part_disk_only", trueOrFalseSetting},
     {"serialize_statistics_bounds_with_column_type", trueOrFalseSetting},
     {"share_nested_offsets", trueOrFalseSetting},
     {"shared_merge_tree_activate_coordinated_merges_tasks", trueOrFalseSetting},
@@ -771,12 +779,13 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
          {
-             static const DB::Strings choices = {"'v0_initial'", "'v1_with_codec'", "'v2_with_positions'"};
+             static const DB::Strings choices = {"'v0_initial'", "'v1_with_codec'", "'v2_with_positions'", "'v3_with_scoring'"};
              return rg.pickRandomly(choices);
          },
          {},
          false)},
     {"try_fetch_recompressed_part_timeout", highRangeSetting},
+    {"ttl_group_by_only_fully_expired_parts", trueOrFalseSetting},
     {"ttl_only_drop_parts", trueOrFalseSetting},
     {"unique_key_conflict_action",
      CHSetting(
@@ -869,6 +878,8 @@ std::unordered_map<String, CHSetting> projectionSettings;
 
 std::unordered_map<String, CHSetting> refreshSettings
     = {{"all_replicas", trueOrFalseSettingNoOracle},
+       /// Off stops the refreshes, so mostly on
+       {"allow_refresh", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return rg.nextSmallNumber() < 3 ? "0" : "1"; }, {}, false)},
        {"refresh_retries", highRangeSetting},
        {"refresh_retry_initial_backoff_ms", highRangeSetting},
        {"refresh_retry_max_backoff_ms", highRangeSetting}};
@@ -946,7 +957,7 @@ static std::unordered_map<String, CHSetting> cachedLayoutSettings = {
 
 static std::unordered_map<String, CHSetting> ipTreeLayoutSettings = {{"ACCESS_TO_KEY_FROM_ATTRIBUTES", trueOrFalseSettingNoOracle}};
 
-static std::unordered_map<String, CHSetting> dataLakeSettings;
+static std::unordered_map<String, CHSetting> dataLakeSettings = {{"delta_lake_read_through_object_storage", trueOrFalseSetting}};
 
 static const auto icebergSecondsSetting = CHSetting(
     [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.3, 0.2, 0, 10800)); }, {}, false);
@@ -959,7 +970,22 @@ static std::unordered_map<String, CHSetting> icebergTableOnlySettings
        {"iceberg_compaction_delay_bias", icebergSecondsSetting},
        {"iceberg_compaction_lock_lease_seconds", icebergSecondsSetting},
        {"iceberg_compaction_max_bytes_in_data_file", bytesRangeSetting},
+       {"iceberg_compaction_max_download_threads",
+        CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(1, 8)); }, {}, false)},
+       {"iceberg_compaction_max_parsing_threads",
+        CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(1, 8)); }, {}, false)},
        {"iceberg_compaction_max_rows_in_data_file", rowsRangeSetting},
+       {"iceberg_compaction_parquet_memory_high_watermark", bytesRangeNonZeroSetting},
+       {"iceberg_compaction_parquet_row_group_size_bytes", bytesRangeNonZeroSetting},
+       {"iceberg_compaction_vertical_merge", trueOrFalseSetting},
+       {"iceberg_compaction_vertical_merge_min_bytes_to_activate", bytesRangeSetting},
+       {"iceberg_compaction_vertical_merge_min_columns_to_activate",
+        CHSetting(
+            [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 16)); },
+            {},
+            false)},
+       {"iceberg_compaction_vertical_merge_min_rows_to_activate", rowsRangeSetting},
+       {"iceberg_compaction_vertical_merge_range_rows", CHSetting(rowsRangeNonZero, {}, false)},
        {"iceberg_data_file_size_lower_threshold_compaction", bytesRangeSetting},
        {"iceberg_data_file_size_upper_threshold_compaction", bytesRangeSetting},
        {"iceberg_format_version",
@@ -1296,6 +1322,25 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
     {"recent_samples_partition_by", timeSeriesPartitionBySetting},
     {"recent_samples_ttl_seconds", timeSeriesSecondsSetting},
     {"samples_bucket_step_seconds", timeSeriesSecondsSetting},
+    {"samples_downsampling_periods",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             /// The short offsets need a small or zero `recent_samples_ttl_seconds`
+             static const DB::Strings choices
+                 = {"''",
+                    "'1s:1s'",
+                    "'1s:1m'",
+                    "'10s:1s,1m:5s'",
+                    "'1m:10s,1h:1m'",
+                    "'5d:1m'",
+                    "'5d:1m,30d:5m'",
+                    "'5d:1s,10d:1m'",
+                    "'30d:5m,180d:1h'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
     {"samples_index_granularity", highRangeNonZeroSetting},
     {"samples_index_granularity_bytes", indexGranularityBytesSetting},
     {"samples_partition_by", timeSeriesPartitionBySetting},
@@ -1324,7 +1369,7 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
          },
          {},
          false)},
-    {"version", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 11)); }, {}, false)}};
+    {"version", CHSetting([](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 16)); }, {}, false)}};
 
 static std::unordered_map<String, CHSetting> mergeTreeColumnSettings
     = {{"min_compress_block_size", highRangeSetting}, {"max_compress_block_size", highRangeSetting}};
