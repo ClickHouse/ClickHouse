@@ -72,10 +72,30 @@ def assert_keeper_data():
         zk.close()
 
 
+def read_object(name):
+    response = cluster.minio_client.get_object(cluster.minio_bucket, name)
+    try:
+        return response.read()
+    finally:
+        response.close()
+        response.release_conn()
+
+
 def restart_and_verify_marker_recovery(prefix, marker):
+    # The marked destination matches its marker, so startup must keep it and remove only the marker. The data
+    # check alone does not prove it: Keeper could start from an older copy on another disk.
+    destination = os.path.join(
+        os.path.dirname(marker), os.path.basename(marker).removeprefix("tmp_")
+    )
+    assert destination in list_objects(prefix)
+    destination_contents = read_object(destination)
+
     node.stop_clickhouse()
     node.start_clickhouse(start_wait_sec=60)
-    assert marker not in list_objects(prefix)
+    objects = list_objects(prefix)
+    assert marker not in objects
+    assert destination in objects
+    assert read_object(destination) == destination_contents
     assert_keeper_data()
 
 

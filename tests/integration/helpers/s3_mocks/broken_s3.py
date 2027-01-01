@@ -495,9 +495,16 @@ class _ServerRuntime:
                 response_body = response.read()
                 self.completed.set()
                 request_handler.send_response(response.status)
+                # The body is buffered and decoded, so send its own length, as `RequestHandler.forward` does:
+                # without it the client waits for the end of the response until it times out.
                 for name, value in response.getheaders():
-                    if name.lower() not in ("connection", "transfer-encoding"):
+                    if name.lower() not in (
+                        "connection",
+                        "transfer-encoding",
+                        "content-length",
+                    ):
                         request_handler.send_header(name, value)
+                request_handler.send_header("Content-Length", len(response_body))
                 request_handler.end_headers()
                 if response_body:
                     request_handler.wfile.write(response_body)
@@ -838,9 +845,19 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
 
         if path[1] == "delayed_marker_put":
             params = urllib.parse.parse_qs(parts.query, keep_blank_values=False)
-            _runtime.delayed_marker_put = _ServerRuntime.DelayedMarkerPut(
-                params.get("path_contains", ["tmp_"])[0]
-            )
+            with _runtime.lock:
+                current = _runtime.delayed_marker_put
+                # `MockControl._apply` retries the setup after a lost answer. A PUT that already claimed
+                # the current rule waits on it, so keep the rule until that PUT completes, otherwise the
+                # release and the wait for completion would act on a replacement.
+                if (
+                    current is None
+                    or not current.claimed
+                    or current.completed.is_set()
+                ):
+                    _runtime.delayed_marker_put = _ServerRuntime.DelayedMarkerPut(
+                        params.get("path_contains", ["tmp_"])[0]
+                    )
             return self._ok()
 
         if path[1] == "wait_delayed_marker_put":
