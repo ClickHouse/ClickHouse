@@ -525,11 +525,10 @@ String DecimalType::typeName(const bool, const bool) const
     return ret;
 }
 
-String DecimalType::MySQLtypeName(RandomGenerator &, const bool) const
+static String decimalTypeName(const std::optional<uint32_t> precision, const std::optional<uint32_t> scale)
 {
-    String ret;
+    String ret = "DECIMAL";
 
-    ret += "DECIMAL";
     if (precision.has_value())
     {
         ret += "(";
@@ -544,14 +543,22 @@ String DecimalType::MySQLtypeName(RandomGenerator &, const bool) const
     return ret;
 }
 
-String DecimalType::PostgreSQLtypeName(RandomGenerator & rg, const bool escape) const
+String DecimalType::MySQLtypeName(RandomGenerator &, const bool) const
 {
-    return MySQLtypeName(rg, escape);
+    /// MySQL allows up to 65 digits and a scale up to 30
+    return decimalTypeName(
+        precision.transform([](const uint32_t p) { return std::min<uint32_t>(p, 65); }),
+        scale.transform([](const uint32_t s) { return std::min<uint32_t>(s, 30); }));
 }
 
-String DecimalType::SQLitetypeName(RandomGenerator & rg, const bool escape) const
+String DecimalType::PostgreSQLtypeName(RandomGenerator &, const bool) const
 {
-    return MySQLtypeName(rg, escape);
+    return decimalTypeName(precision, scale);
+}
+
+String DecimalType::SQLitetypeName(RandomGenerator &, const bool) const
+{
+    return decimalTypeName(precision, scale);
 }
 
 std::unique_ptr<SQLType> DecimalType::typeDeepCopy() const
@@ -1043,7 +1050,7 @@ String ArrayType::typeName(const bool escape, const bool simplified) const
 
 String ArrayType::MySQLtypeName(RandomGenerator &, const bool) const
 {
-    return "TEXT []";
+    return "TEXT";
 }
 
 String ArrayType::PostgreSQLtypeName(RandomGenerator & rg, const bool escape) const
@@ -1650,9 +1657,9 @@ std::unique_ptr<SQLType> StatementGenerator::randomTimeType(RandomGenerator & rg
     {
         dt->set_type(use64 ? Times::Time64 : Times::Time);
     }
-    if (use64 && (!(allowed_types & set_any_datetime_precision) || rg.nextSmallNumber() < 5))
+    if (use64 && rg.nextSmallNumber() < 5)
     {
-        precision = std::optional<uint32_t>(!(allowed_types & set_any_datetime_precision) ? 6 : (rg.nextSmallNumber() - 1));
+        precision = std::optional<uint32_t>(rg.nextSmallNumber() - 1);
         if (dt)
         {
             dt->set_precision(precision.value());
@@ -1674,10 +1681,10 @@ std::unique_ptr<SQLType> StatementGenerator::randomDateTimeType(RandomGenerator 
     }
     if (use64)
     {
-        has_precision = !(allowed_types & set_any_datetime_precision) || rg.nextSmallNumber() < 5;
+        has_precision = rg.nextSmallNumber() < 5;
         if (has_precision)
         {
-            precision = std::optional<uint32_t>(!(allowed_types & set_any_datetime_precision) ? 6 : (rg.nextSmallNumber() - 1));
+            precision = std::optional<uint32_t>(rg.nextSmallNumber() - 1);
             if (dt)
             {
                 dt->set_precision(precision.value());
@@ -1696,7 +1703,7 @@ std::unique_ptr<SQLType> StatementGenerator::randomDateTimeType(RandomGenerator 
 }
 
 std::unique_ptr<SQLType>
-StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint64_t allowed_types, BottomTypeName * tp) const
+StatementGenerator::randomDecimalType(RandomGenerator & rg, BottomTypeName * tp) const
 {
     Decimal * dec = tp ? tp->mutable_decimal() : nullptr;
     std::optional<DecimalN_DecimalPrecision> short_notation;
@@ -1705,11 +1712,7 @@ StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint64_t allow
 
     if (rg.nextBool())
     {
-        std::uniform_int_distribution<uint32_t> dec_range(
-            1,
-            static_cast<uint32_t>(
-                (allowed_types & set_no_decimal_limit) ? DecimalN::DecimalPrecision_MAX
-                                                       : DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D128));
+        std::uniform_int_distribution<uint32_t> dec_range(1, static_cast<uint32_t>(DecimalN::DecimalPrecision_MAX));
         short_notation = std::optional<DecimalN_DecimalPrecision>(static_cast<DecimalN_DecimalPrecision>(dec_range(rg.generator)));
         switch (short_notation.value())
         {
@@ -1734,7 +1737,7 @@ StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint64_t allow
 
         if (rg.nextBool())
         {
-            std::uniform_int_distribution<uint32_t> p_range(1, (allowed_types & set_no_decimal_limit) ? 153 : 65);
+            std::uniform_int_distribution<uint32_t> p_range(1, 153);
 
             precision = std::optional<uint32_t>(p_range(rg.generator));
             if (dec)
@@ -1930,7 +1933,7 @@ StatementGenerator::bottomType(RandomGenerator & rg, const uint64_t allowed_type
               }
               res = std::make_unique<StringType>(swidth);
           }},
-         {decimal_type, [&] { res = randomDecimalType(rg, allowed_types, tp); }},
+         {decimal_type, [&] { res = randomDecimalType(rg, tp); }},
          {bool_type,
           [&]
           {
@@ -2246,7 +2249,8 @@ StatementGenerator::randomNextType(RandomGenerator & rg, const uint64_t allowed_
 
                   if (tcd)
                   {
-                      const uint32_t ncname = col_counter++;
+                      const uint32_t ncname = col_counter;
+                      ++col_counter;
 
                       tcd->mutable_col()->set_column("c" + std::to_string(ncname));
                       opt_cname = std::optional<uint32_t>(ncname);
@@ -2288,7 +2292,8 @@ StatementGenerator::randomNextType(RandomGenerator & rg, const uint64_t allowed_
               this->depth++;
               for (uint32_t i = 0; i < ncols; i++)
               {
-                  const String cname = "c" + std::to_string(col_counter++);
+                  const String cname = "c" + std::to_string(col_counter);
+                  ++col_counter;
                   TypeColumnDef * tcd = tp ? ((i == 0) ? nt->mutable_type1() : nt->add_others()) : nullptr;
 
                   if (tcd)
@@ -2498,10 +2503,9 @@ String strAppendGeoValue(RandomGenerator & rg, const GeoTypes & gt)
 
     if (gt == GeoTypes::Geometry)
     {
-        /// Pick any concrete geo type. In the enumeration, `Geometry` sits between `MultiPolygon` and `MultiPoint`,
-        /// so remap a draw of `Geometry` to `MultiPoint` to cover all seven concrete alternatives uniformly.
-        const uint32_t choice = rg.randomInt<uint32_t>(1, static_cast<uint32_t>(GeoTypes::Geometry));
-        imp = choice == static_cast<uint32_t>(GeoTypes::Geometry) ? GeoTypes::MultiPoint : static_cast<GeoTypes>(choice);
+        /// Pick any concrete geo type: skip over `Geometry`, which is in the middle of the enumeration
+        const uint32_t choice = rg.randomInt<uint32_t>(1, static_cast<uint32_t>(GeoTypes_MAX) - 1);
+        imp = static_cast<GeoTypes>(choice + static_cast<uint32_t>(choice >= static_cast<uint32_t>(GeoTypes::Geometry)));
     }
 
     switch (imp)
@@ -2584,6 +2588,27 @@ String strAppendGeoValue(RandomGenerator & rg, const GeoTypes & gt)
             }
             ret += "]";
             break;
+        case GeoTypes::GeometryCollection: {
+            /// Array of any other geometries but Ring. Few of them, because a MultiPolygon can be large
+            static const std::vector<GeoTypes> members
+                = {GeoTypes::LineString,
+                   GeoTypes::MultiLineString,
+                   GeoTypes::MultiPoint,
+                   GeoTypes::MultiPolygon,
+                   GeoTypes::Point,
+                   GeoTypes::Polygon};
+            const uint32_t nmembers = rg.randomInt<uint32_t>(0, 4);
+
+            ret += "[";
+            for (uint32_t i = 0; i < nmembers; i++)
+            {
+                if (i != 0)
+                    ret += ", ";
+                ret += strAppendGeoValue(rg, rg.pickRandomly(members));
+            }
+            ret += "]";
+            break;
+        }
         case GeoTypes::Geometry: chassert(0);
     }
     return ret;

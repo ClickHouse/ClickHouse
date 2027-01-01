@@ -4,7 +4,7 @@
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStates.h>
 
-#include <Core/Streaming/PaneGrid.h>
+#include <Core/Streaming/Time/PaneGrid.h>
 
 #include <Common/DequeWithMemoryTracking.h>
 

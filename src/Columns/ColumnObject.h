@@ -321,7 +321,8 @@ public:
     /// This methods repairs the column and removes this duplicate by removing path
     /// and value from shared data and keeping only dynamic path containing non-Null value.
     /// offset argument - is the offset from which we should check for duplicates.
-    void repairDuplicatesInDynamicPathsAndSharedData(size_t offset = 0);
+    /// native_format argument - is the column read from a Native block and not from a data part.
+    void repairDuplicatesInDynamicPathsAndSharedData(size_t offset = 0, bool native_format = false);
 
     void validateDynamicPathsSizes() const;
 
