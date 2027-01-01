@@ -102,6 +102,7 @@ struct Reduction
     size_t records = 0;
     size_t saved = 0;
     size_t misses = 0;
+    size_t inserted = 0;
     size_t measured_records = 0;
     size_t record_bytes = 0;
     KeyRange range{};
@@ -197,6 +198,7 @@ struct AdaptiveSharedCombiner::Generation
             result.misses += !lookup.found;
             if (lookup.slot != skip)
             {
+                result.inserted += !lookup.found;
                 const bool better = shape.groups && improvesSample(producer, *selection, lookup.slot, i);
                 result.saved += lookup.found && !better;
             }
@@ -414,14 +416,24 @@ struct AdaptiveSharedCombiner::Generation
         const bool early = !needs_bytes && seen >= shape.capacity && batches >= 2 * producer_count;
         if (window.records >= table.capacity && (early || seen >= deadline))
         {
+            /// Require two saved records for each record the sample would keep. The active table
+            /// starts empty, so allow one more record to fill each slot the sample used.
+            const size_t retained = window.records - window.saved;
+            const bool saves_records = window.saved >= 2 * retained + window.inserted;
+
             /// An `argMax` record with an eight-byte key, value and rank occupies 24 bytes. Skipping
             /// half those records saves enough copying to pay for a lookup.
             constexpr size_t min_saved_bytes_per_lookup = 12;
             const size_t record_size = window.measured_records ? window.record_bytes / window.measured_records : 0;
-            const bool saves_records = window.saved * 3 >= 2 * window.records;
             const bool saves_bytes = window.saved * 3 >= window.records
                 && window.saved * record_size >= min_saved_bytes_per_lookup * window.records;
-            if (needs_bytes ? (fits && saves_records) : (saves_records || saves_bytes))
+            const bool pays_for_lookup = needs_bytes ? (fits && saves_records) : (saves_records || saves_bytes);
+
+            /// The lookup estimate covers one rank. Each additional ordering group makes the record
+            /// larger but also adds a rank to store and compare for each key. Require three saved
+            /// records per extra rank, two for the work and one to fill the slot.
+            const size_t extra_ranks = shape.groups ? (shape.groups - 1) * window.inserted : 0;
+            if (pays_for_lookup && window.saved >= 3 * extra_ranks)
                 return Action::Enable;
         }
 
@@ -440,6 +452,7 @@ struct AdaptiveSharedCombiner::Generation
         {
             window.range.extend(part.range);
             window.misses += part.misses;
+            window.inserted += part.inserted;
             window.measured_records += part.measured_records;
             window.record_bytes += part.record_bytes;
             seen += records;
