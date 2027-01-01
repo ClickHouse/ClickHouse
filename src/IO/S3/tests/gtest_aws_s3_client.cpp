@@ -50,8 +50,10 @@
 #include <aws/core/http/URI.h>
 #include <aws/core/internal/AWSHttpResourceClient.h>
 #include <aws/core/utils/HashingUtils.h>
+#include <aws/core/utils/memory/stl/AWSStringStream.h>
 
 #include <Common/Crypto/OpenSSLInitializer.h>
+#include <Common/ProfileEvents.h>
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
@@ -60,6 +62,7 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromS3.h>
 #include <IO/S3Common.h>
+#include <IO/S3NoSlowDownRetryScope.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/S3Capabilities.h>
@@ -67,6 +70,7 @@
 #include <IO/S3/deleteFileFromS3.h>
 #include <Common/Exception.h>
 #include <IO/S3/PocoHTTPClient.h>
+#include <IO/S3/getObjectInfo.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/S3Settings.h>
 #include <IO/S3RequestSettings.h>
@@ -76,6 +80,12 @@
 #include <Poco/Util/XMLConfiguration.h>
 
 #include <IO/S3/tests/TestPocoHTTPServer.h>
+
+namespace ProfileEvents
+{
+    extern const Event ReadBufferFromS3RequestsErrors;
+    extern const Event ReadBufferFromS3RequestsFailed;
+}
 
 namespace DB::S3RequestSetting
 {
@@ -1005,6 +1015,215 @@ TEST(IOTestAwsS3Client, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
     EXPECT_GE(watch.elapsedMilliseconds(), static_cast<UInt64>(server_side_copy_delay.count()));
 }
 
+namespace
+{
+
+/// Answers the first `failures` requests with `status` and an error with `code`, and every later request with `200`.
+class FailingStubServer
+{
+public:
+    FailingStubServer(Poco::Net::HTTPResponse::HTTPStatus status_, String code_, size_t failures_)
+        : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
+        , factory(std::make_shared<Factory>(*this))
+        , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
+        , status(status_)
+        , code(std::move(code_))
+        , failures(failures_)
+    {
+        server->start();
+    }
+
+    ~FailingStubServer() { server->stop(); }
+
+    String getUrl() const { return "http://" + server_socket->address().toString(); }
+
+    size_t getRequestCount() const
+    {
+        std::lock_guard lock(mutex);
+        return request_count;
+    }
+
+private:
+    class Handler : public DB::HTTPRequestHandler
+    {
+    public:
+        explicit Handler(FailingStubServer & stub_) : stub(stub_) {}
+
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+        {
+            DB::readRequestBody(request);
+
+            size_t request_number = 0;
+            {
+                std::lock_guard lock(stub.mutex);
+                request_number = stub.request_count;
+                ++stub.request_count;
+            }
+
+            if (request_number < stub.failures)
+            {
+                response.setStatus(stub.status);
+                response.setContentType("application/xml");
+                DB::sendResponse(
+                    response,
+                    R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                    "<Error><Code>" + stub.code + "</Code><Message>injected</Message></Error>");
+                return;
+            }
+
+            response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+            DB::sendResponse(response, request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET ? "content" : "");
+        }
+
+    private:
+        FailingStubServer & stub;
+    };
+
+    class Factory : public DB::HTTPRequestHandlerFactory
+    {
+    public:
+        explicit Factory(FailingStubServer & stub_) : stub(stub_) {}
+
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+        {
+            return std::make_unique<Handler>(stub);
+        }
+
+    private:
+        FailingStubServer & stub;
+    };
+
+    std::unique_ptr<Poco::Net::ServerSocket> server_socket;
+    std::shared_ptr<Factory> factory;
+    std::unique_ptr<DB::TestHTTPServer> server;
+    const Poco::Net::HTTPResponse::HTTPStatus status;
+    const String code;
+    const size_t failures;
+
+    mutable std::mutex mutex;
+    size_t request_count = 0;
+};
+
+struct FailingRequestResult
+{
+    bool success = false;
+    Aws::Http::HttpResponseCode response_code = Aws::Http::HttpResponseCode::REQUEST_NOT_MADE;
+    size_t request_count = 0;
+};
+
+/// Sends one `GetObject` or `PutObject` request without read or write buffers, so only the retries of the SDK are counted.
+FailingRequestResult sendRequestToFailingServer(
+    bool is_write, Poco::Net::HTTPResponse::HTTPStatus status, const String & code, size_t failures, bool in_no_slow_down_retry_scope = false)
+{
+    FailingStubServer server(status, code, failures);
+    DB::S3::URI uri(server.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false, [](DB::S3::PocoHTTPClientConfiguration & configuration)
+    {
+        configuration.retry_strategy.max_retries = 3;
+        configuration.retry_strategy.initial_delay_ms = 1;
+        configuration.retry_strategy.max_delay_ms = 1;
+        /// Otherwise the client cuts the retries of the SDK to one.
+        configuration.s3_slow_all_threads_after_retryable_error = false;
+    });
+
+    FailingRequestResult result;
+    auto record = [&](const auto & outcome)
+    {
+        result.success = outcome.IsSuccess();
+        if (!result.success)
+            result.response_code = outcome.GetError().GetResponseCode();
+    };
+
+    std::optional<DB::S3NoSlowDownRetryScope> no_slow_down_retry_scope;
+    if (in_no_slow_down_retry_scope)
+        no_slow_down_retry_scope.emplace();
+
+    if (is_write)
+    {
+        DB::S3::PutObjectRequest request;
+        request.SetBucket(uri.bucket);
+        request.SetKey(uri.key);
+        request.SetBody(std::make_shared<Aws::StringStream>("content"));
+        record(client->PutObject(request));
+    }
+    else
+    {
+        DB::S3::GetObjectRequest request;
+        request.SetBucket(uri.bucket);
+        request.SetKey(uri.key);
+        record(client->GetObject(request));
+    }
+
+    result.request_count = server.getRequestCount();
+    return result;
+}
+
+}
+
+TEST(IOTestAwsS3Client, UnknownErrorCodeWithRetryableStatusIsRetried)
+{
+    using Poco::Net::HTTPResponse;
+
+    /// The SDK does not know these codes, and the status is retryable.
+    for (bool is_write : {false, true})
+    {
+        auto result = sendRequestToFailingServer(is_write, HTTPResponse::HTTP_SERVICE_UNAVAILABLE, "GetQosTokenException", 2);
+        EXPECT_TRUE(result.success) << "is_write = " << is_write;
+        EXPECT_EQ(result.request_count, 3u) << "is_write = " << is_write;
+    }
+
+    {
+        auto result = sendRequestToFailingServer(/*is_write=*/ true, HTTPResponse::HTTP_GATEWAY_TIMEOUT, "GatewayTimeout", 2);
+        EXPECT_TRUE(result.success);
+        EXPECT_EQ(result.request_count, 3u);
+    }
+
+    /// An unknown code with a status that is not retryable.
+    {
+        auto result = sendRequestToFailingServer(/*is_write=*/ false, HTTPResponse::HTTP_BAD_REQUEST, "GetQosTokenException", 1);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::BAD_REQUEST);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+
+    /// A known code that is not retryable, with a retryable status.
+    {
+        auto result = sendRequestToFailingServer(/*is_write=*/ false, HTTPResponse::HTTP_SERVICE_UNAVAILABLE, "AccessDenied", 1);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::SERVICE_UNAVAILABLE);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+}
+
+TEST(IOTestAwsS3Client, UnknownErrorCodeWithThrottlingStatusIsNotRetriedInNoSlowDownRetryScope)
+{
+    using Poco::Net::HTTPResponse;
+
+    {
+        auto result = sendRequestToFailingServer(
+            /*is_write=*/ false, HTTPResponse::HTTP_SERVICE_UNAVAILABLE, "GetQosTokenException", 2, /*in_no_slow_down_retry_scope=*/ true);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::SERVICE_UNAVAILABLE);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+
+    {
+        auto result = sendRequestToFailingServer(
+            /*is_write=*/ false, HTTPResponse::HTTP_TOO_MANY_REQUESTS, "GetQosTokenException", 2, /*in_no_slow_down_retry_scope=*/ true);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::TOO_MANY_REQUESTS);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+
+    /// A status that is not a throttling one is still retried in the scope.
+    {
+        auto result = sendRequestToFailingServer(
+            /*is_write=*/ false, HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, "GetQosTokenException", 2, /*in_no_slow_down_retry_scope=*/ true);
+        EXPECT_TRUE(result.success);
+        EXPECT_EQ(result.request_count, 3u);
+    }
+}
+
 TEST(IOTestAwsS3Client, DetectRegionFromS3ExpressEndpoint)
 {
     DB::RemoteHostFilter remote_host_filter;
@@ -1345,6 +1564,122 @@ TEST(IOTestAwsS3Client, AssumeRoleWithSessionPolicy)
     ASSERT_EQ(result.getSecretAccessKey(), role_secret_key);
     ASSERT_EQ(result.getSessionToken(), "session_token");
     ASSERT_EQ(result.getExpiration().Millis(), Aws::Utils::DateTime("2030-01-01T00:00:00Z", Aws::Utils::DateFormat::ISO_8601).Millis());
+}
+
+static DB::S3::PocoHTTPClientConfiguration createAssumeRoleClientConfiguration(const DB::RemoteHostFilter & remote_host_filter, const String & region)
+{
+    DB::S3::PocoHTTPClientConfiguration client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
+        region,
+        remote_host_filter,
+        /* s3_max_redirects = */ 100,
+        DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = 0},
+        /* s3_slow_all_threads_after_network_error = */ true,
+        /* s3_slow_all_threads_after_retryable_error = */ true,
+        /* enable_s3_requests_logging = */ false,
+        /* group = */ DB::HTTPConnectionGroupType::STORAGE,
+        /* opt_disk_name = */ {},
+        /* request_throttler = */ {},
+        "http");
+    /// `ClientFactory::create` normally copies the region into the SDK configuration. These tests bypass it.
+    client_configuration.region = region;
+    return client_configuration;
+}
+
+TEST(IOTestAwsS3Client, AssumeRoleUsesStsEndpointFromEnvironment)
+{
+    static constexpr std::string_view role_access_key = "assume_role_env_access_key";
+    static constexpr std::string_view role_secret_key = "assume_role_env_secret_key";
+
+    TestPocoHTTPStsServer sts_http(std::string{role_access_key}, std::string{role_secret_key});
+    const Poco::URI sts_uri(sts_http.getUrl());
+
+    ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", sts_http.getUrl());
+    /// Only the STS-specific variable is honored. On-prem setups point the global one at MinIO.
+    ScopedEnvVarForAwsS3ClientTests global_endpoint_env("AWS_ENDPOINT_URL", "http://localhost:1234");
+
+    const String region = "eu-west-1";
+    const String access_key_id = "ACCESS_KEY_ID";
+    const String secret_access_key = "SECRET_ACCESS_KEY";
+    const std::string role_session_name = "session_name";
+
+    DB::RemoteHostFilter remote_host_filter;
+    auto client_configuration = createAssumeRoleClientConfiguration(remote_host_filter, region);
+    auto simple_provider = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>(Aws::String(access_key_id), Aws::String(secret_access_key));
+
+    {
+        SCOPED_TRACE("AssumeRole client without an explicit endpoint, as credential vending creates it");
+
+        auto client = DB::S3::AWSAssumeRoleClient::create(simple_provider, client_configuration);
+        ASSERT_TRUE(client);
+        ASSERT_EQ(std::string(client->getEndpoint().GetURI().GetAuthority()), sts_uri.getHost());
+        ASSERT_EQ(client->getEndpoint().GetURI().GetPort(), sts_uri.getPort());
+
+        const std::string role_arn = "arn::role/my_role";
+        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), /*external_id*/ "", /*policy*/ "", /*web_identity_token*/ std::nullopt));
+        ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+        ASSERT_EQ(outcome.GetResult().getAccessKeyID(), role_access_key);
+        ASSERT_EQ(outcome.GetResult().getSecretAccessKey(), role_secret_key);
+
+        ASSERT_TRUE(sts_http.hasLastRequest());
+        validateCredential(getCredentialString(sts_http.getLastRequestHeader()), "sts", access_key_id, region);
+        validateAssumeRoleQueryParams(sts_http.getLastQueryParams(), role_arn, role_session_name);
+    }
+
+    {
+        SCOPED_TRACE("Credentials provider of an S3 client with role_arn");
+
+        sts_http.resetLastRequest();
+
+        /// A role ARN that no other test uses, so `CredentialsProviderCache` cannot return another test's provider.
+        const std::string role_arn = "arn:aws:iam::123456789012:role/clickhouse_assume_role_sts_endpoint_from_environment";
+        auto provider = DB::S3::getCredentialsProvider(
+            client_configuration,
+            Aws::Auth::AWSCredentials(Aws::String(access_key_id), Aws::String(secret_access_key)),
+            DB::S3::CredentialsConfiguration{
+                .role_arn = role_arn,
+                .role_session_name = role_session_name,
+                .forbid_implicit_credentials = false,
+            });
+        ASSERT_TRUE(provider);
+
+        const auto credentials = provider->GetAWSCredentials();
+        ASSERT_EQ(credentials.GetAWSAccessKeyId(), role_access_key);
+        ASSERT_EQ(credentials.GetAWSSecretKey(), role_secret_key);
+
+        ASSERT_TRUE(sts_http.hasLastRequest());
+        validateAssumeRoleQueryParams(sts_http.getLastQueryParams(), role_arn, role_session_name);
+    }
+
+    {
+        SCOPED_TRACE("An explicit endpoint wins over the environment variable");
+
+        sts_http.resetLastRequest();
+        ScopedEnvVarForAwsS3ClientTests unreachable_sts_endpoint_env("AWS_ENDPOINT_URL_STS", "http://127.0.0.1:1");
+
+        auto client = DB::S3::AWSAssumeRoleClient::create(simple_provider, client_configuration, sts_http.getUrl());
+        ASSERT_TRUE(client);
+        ASSERT_EQ(std::string(client->getEndpoint().GetURI().GetAuthority()), sts_uri.getHost());
+        ASSERT_EQ(client->getEndpoint().GetURI().GetPort(), sts_uri.getPort());
+
+        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest("arn::role/my_role", Aws::String(role_session_name), /*external_id*/ "", /*policy*/ "", /*web_identity_token*/ std::nullopt));
+        ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+        ASSERT_TRUE(sts_http.hasLastRequest());
+    }
+}
+
+TEST(IOTestAwsS3Client, AssumeRoleDefaultStsEndpointWithoutEnvironment)
+{
+    ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
+    ScopedEnvVarForAwsS3ClientTests global_endpoint_env("AWS_ENDPOINT_URL", "http://localhost:1234");
+
+    DB::RemoteHostFilter remote_host_filter;
+    auto client_configuration = createAssumeRoleClientConfiguration(remote_host_filter, "eu-west-1");
+    auto simple_provider = std::make_shared<Aws::Auth::SimpleAWSCredentialsProvider>("ACCESS_KEY_ID", "SECRET_ACCESS_KEY");
+
+    /// No request is sent: the client resolves its endpoint in the constructor.
+    auto client = DB::S3::AWSAssumeRoleClient::create(simple_provider, client_configuration);
+    ASSERT_TRUE(client);
+    EXPECT_EQ(client->getEndpoint().GetURL(), "http://sts.eu-west-1.amazonaws.com");
 }
 
 TEST(IOTestAwsS3Client, ClientCacheRegistryGetOrCreateCacheForKey)
@@ -2111,6 +2446,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
 namespace DB::ErrorCodes
 {
     extern const int S3_OBJECT_CHANGED_DURING_READ;
+    extern const int S3_ERROR;
 }
 
 namespace
@@ -2265,6 +2601,112 @@ std::shared_ptr<DB::S3::Client> createTestS3Client(const DB::S3::URI & uri)
         DB::S3::CredentialsConfiguration{.use_environment_credentials = false, .use_insecure_imds_request = false});
 }
 
+class ScriptedStatusHandler : public DB::HTTPRequestHandler
+{
+public:
+    ScriptedStatusHandler(
+        std::string body_,
+        std::string error_code_,
+        Poco::Net::HTTPResponse::HTTPStatus error_status_,
+        std::shared_ptr<std::atomic<size_t>> failures_left_)
+        : body(std::move(body_)), error_code(std::move(error_code_)), error_status(error_status_), failures_left(std::move(failures_left_))
+    {
+    }
+
+    void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+    {
+        auto left = failures_left->load();
+        while (left > 0 && !failures_left->compare_exchange_weak(left, left - 1))
+        {
+        }
+
+        if (left > 0)
+        {
+            const std::string error_body = R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)" + error_code
+                + "</Code><Message>scripted failure</Message></Error>";
+            response.setContentType("application/xml");
+            response.setStatus(error_status);
+            response.setContentLength(static_cast<std::streamsize>(error_body.size()));
+            DB::sendResponse(response, error_body);
+            return;
+        }
+
+        response.setContentType("application/octet-stream");
+        response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+        response.setContentLength(static_cast<std::streamsize>(body.size()));
+        DB::sendResponse(response, body);
+    }
+
+private:
+    std::string body;
+    std::string error_code;
+    Poco::Net::HTTPResponse::HTTPStatus error_status;
+    std::shared_ptr<std::atomic<size_t>> failures_left;
+};
+
+class ScriptedStatusHandlerFactory : public DB::HTTPRequestHandlerFactory
+{
+public:
+    ScriptedStatusHandlerFactory(
+        std::string body_, std::string error_code_, Poco::Net::HTTPResponse::HTTPStatus error_status_, size_t failures)
+        : body(std::move(body_))
+        , error_code(std::move(error_code_))
+        , error_status(error_status_)
+        , failures_left(std::make_shared<std::atomic<size_t>>(failures))
+    {
+    }
+
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+    {
+        return std::make_unique<ScriptedStatusHandler>(body, error_code, error_status, failures_left);
+    }
+
+private:
+    std::string body;
+    std::string error_code;
+    Poco::Net::HTTPResponse::HTTPStatus error_status;
+    std::shared_ptr<std::atomic<size_t>> failures_left;
+};
+
+class ScriptedStatusServer
+{
+public:
+    ScriptedStatusServer(std::string body, std::string error_code, Poco::Net::HTTPResponse::HTTPStatus error_status, size_t failures)
+        : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
+        , server(std::make_unique<DB::TestHTTPServer>(
+              std::make_shared<ScriptedStatusHandlerFactory>(std::move(body), std::move(error_code), error_status, failures),
+              *server_socket,
+              makeMockServerParams()))
+    {
+        server->start();
+    }
+    ~ScriptedStatusServer() { server->stop(); }
+    [[nodiscard]] std::string getUrl() const { return "http://" + server_socket->address().toString(); }
+
+private:
+    std::unique_ptr<Poco::Net::ServerSocket> server_socket;
+    std::unique_ptr<DB::TestHTTPServer> server;
+};
+
+struct ReadAccounting
+{
+    UInt64 errors;
+    UInt64 failed;
+};
+
+ReadAccounting readAccountingNow()
+{
+    return {
+        ProfileEvents::global_counters[ProfileEvents::ReadBufferFromS3RequestsErrors],
+        ProfileEvents::global_counters[ProfileEvents::ReadBufferFromS3RequestsFailed]};
+}
+
+ReadAccounting readAccountingSince(const ReadAccounting & before)
+{
+    const auto now = readAccountingNow();
+    return {now.errors - before.errors, now.failed - before.failed};
+}
+
 DB::ReadBufferFromS3 makeReadBuffer(
     std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri, size_t file_size, const String & expected_etag,
     const String & version_id = "")
@@ -2284,7 +2726,6 @@ DB::ReadBufferFromS3 makeReadBuffer(
         /* read_until_position= */ 0,
         /* restricted_seek= */ false,
         /* file_size= */ std::optional<size_t>(file_size),
-        /* credentials_refresh_callback= */ [] { return nullptr; },
         /* blob_storage_log= */ {},
         /* expected_etag= */ expected_etag);
 }
@@ -2396,6 +2837,64 @@ TEST(IOTestAwsS3Client, ReadWithMatchingIfMatchSucceeds)
     String content;
     DB::readStringUntilEOF(content, read_buffer);
     EXPECT_EQ(content, body);
+}
+
+TEST(IOTestAwsS3Client, ReadRetriedErrorIsCountedAsErrorButNotAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "InternalError", Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, /* failures= */ 2);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "");
+
+    String content;
+    DB::readStringUntilEOF(content, read_buffer);
+    EXPECT_EQ(content, body);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_GE(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 0);
+}
+
+TEST(IOTestAwsS3Client, ReadErrorThatIsNotRetriedIsCountedAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "NoSuchKey", Poco::Net::HTTPResponse::HTTP_NOT_FOUND, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "");
+
+    String content;
+    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::S3Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 1);
+}
+
+TEST(IOTestAwsS3Client, ReadErrorAfterTheLastRetryIsCountedAsFailedOnce)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "InternalError", Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "");
+
+    String content;
+    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::S3Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 3);
+    EXPECT_EQ(delta.failed, 1);
 }
 
 /// The response wait of a credential round trip is bounded by the credential cap whatever the
@@ -3072,6 +3571,317 @@ TEST(IOTestAwsS3Client, ExpiredTokenRefreshesCredentialsAndRetriesInFiber)
     EXPECT_GE(get_requests, 2);
     /// The cached credentials were still valid, so only the invalidation after `ExpiredToken` makes the fiber call STS.
     EXPECT_EQ(sts.requests, sts_requests_before + 1);
+}
+
+namespace
+{
+
+/// Gives new credentials with a function.
+class TestCredentialsSource final : public DB::ICredentialsSource
+{
+public:
+    explicit TestCredentialsSource(std::function<std::optional<DB::StorageCredentials>()> fetch_) : fetch_function(std::move(fetch_)) {}
+    std::optional<DB::StorageCredentials> fetch() override { return fetch_function(); }
+
+private:
+    std::function<std::optional<DB::StorageCredentials>()> fetch_function;
+};
+
+DB::StorageCredentialsProviderPtr createStorageCredentialsProvider(
+    DB::StorageCredentials initial, std::function<std::optional<DB::StorageCredentials>()> fetch)
+{
+    return std::make_shared<DB::StorageCredentialsProvider>(std::move(initial), std::make_shared<TestCredentialsSource>(std::move(fetch)));
+}
+
+DB::AWSKeys createKeys(const std::string & prefix)
+{
+    return {prefix + "_access_key", DB::SecretString(prefix + "_secret_key"), DB::SecretString(prefix + "_session_token")};
+}
+
+/// An S3 server that answers `error_code` to every request, unless its `Authorization` header starts with `valid_authorization`.
+/// An answer to `HEAD` has no body, so the client gets only the status.
+struct RefreshableCredentialsTest
+{
+    RefreshableCredentialsTest(
+        std::string error_code, Poco::Net::HTTPResponse::HTTPStatus error_status, std::string valid_authorization)
+        : http([this, error_code, error_status, valid_authorization](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+        {
+            ++requests;
+            std::string body;
+            DB::readStringUntilEOF(body, *request.getStream());
+            if (request.get("Authorization", "").starts_with(valid_authorization))
+            {
+                accepted_body = body;
+                sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "");
+                return;
+            }
+            response.setContentType("application/xml");
+            const bool is_head = request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD;
+            sendHTTPBody(response, error_status, is_head ? "" :
+                R"(<?xml version="1.0" encoding="UTF-8"?><Error><Code>)" + error_code + "</Code><Message>Rejected</Message></Error>");
+        })
+        , uri(http.getUrl() + "/IOTestAwsS3ClientRefreshableCredentials/test.txt")
+    {
+    }
+
+    DB::StorageCredentialsProviderPtr createKeysProvider()
+    {
+        return createStorageCredentialsProvider(createKeys("first"), [this]
+        {
+            ++fetches;
+            return createKeys("refreshed");
+        });
+    }
+
+    std::shared_ptr<const DB::S3::Client> createClient(DB::S3::CredentialsConfiguration credentials_configuration) const
+    {
+        auto client_configuration = createFiberTestClientConfiguration("eu-west-1");
+        client_configuration.endpointOverride = uri.endpoint;
+        return DB::S3::ClientFactory::instance().create(
+            client_configuration,
+            DB::S3::ClientSettings{.use_virtual_addressing = uri.is_virtual_hosted_style},
+            /* access_key_id = */ "",
+            /* secret_access_key = */ "",
+            /* server_side_encryption_customer_key_base64 = */ "",
+            {},
+            {},
+            std::move(credentials_configuration));
+    }
+
+    std::atomic<size_t> requests = 0;
+    std::atomic<size_t> fetches = 0;
+    std::string accepted_body;
+    FunctionHTTPServer http;
+    DB::S3::URI uri;
+};
+
+using HTTPStatus = Poco::Net::HTTPResponse::HTTPStatus;
+
+constexpr auto REFRESHED_KEY = "AWS4-HMAC-SHA256 Credential=refreshed_access_key/";
+constexpr auto UNKNOWN_KEY = "AWS4-HMAC-SHA256 Credential=unknown_access_key/";
+
+}
+
+/// The client gets new credentials from the provider and repeats the request with them: reads, writes (with the same body) and `HEAD`.
+TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshed)
+{
+    initializeFiberSchedulerForTests();
+    const std::vector<std::pair<std::string, HTTPStatus>> errors{
+        {"ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST},
+        {"AccessDenied", HTTPStatus::HTTP_FORBIDDEN},
+        {"InvalidAccessKeyId", HTTPStatus::HTTP_FORBIDDEN},
+        {"SignatureDoesNotMatch", HTTPStatus::HTTP_FORBIDDEN}};
+    const std::string body = "the body of the object";
+
+    for (const auto & [error_code, status] : errors)
+    {
+        SCOPED_TRACE(error_code);
+        RefreshableCredentialsTest test(error_code, status, REFRESHED_KEY);
+
+        auto client = test.createClient({.credentials_provider = test.createKeysProvider()});
+        EXPECT_NO_THROW(doReadRequest(client, test.uri));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(test.requests, 2);
+        /// The refreshed credentials stay in use.
+        EXPECT_NO_THROW(doReadRequest(client, test.uri));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(test.requests, 3);
+
+        client = test.createClient({.credentials_provider = test.createKeysProvider()});
+        EXPECT_NO_THROW(DB::S3::getObjectInfo(*client, test.uri.bucket, test.uri.key));
+        EXPECT_EQ(test.fetches, 2);
+
+        client = test.createClient({.credentials_provider = test.createKeysProvider()});
+        EXPECT_EQ(Silk::runBlocking([&]
+        {
+            DB::S3::S3RequestSettings request_settings;
+            request_settings[DB::S3RequestSetting::max_unexpected_write_error_retries] = 1;
+            DB::WriteBufferFromS3 write_buffer(client, test.uri.bucket, test.uri.key, DB::DBMS_DEFAULT_BUFFER_SIZE, request_settings, {});
+            write_buffer.write(body.data(), body.size());
+            write_buffer.finalize();
+            return 0;
+        }), 0);
+        EXPECT_EQ(test.fetches, 3);
+        EXPECT_EQ(test.accepted_body, body);
+    }
+}
+
+/// New credentials do not help: the request is repeated once. An object that does not exist is not a reason to refresh.
+TEST(IOTestAwsS3Client, RejectedCredentialsAreRefreshedOncePerRequest)
+{
+    initializeFiberSchedulerForTests();
+
+    RefreshableCredentialsTest denied("AccessDenied", HTTPStatus::HTTP_FORBIDDEN, UNKNOWN_KEY);
+    auto client = denied.createClient({.credentials_provider = denied.createKeysProvider()});
+    EXPECT_THROW(doReadRequest(client, denied.uri), DB::S3Exception);
+    EXPECT_EQ(denied.fetches, 1);
+    EXPECT_EQ(denied.requests, 2);
+    EXPECT_THROW(DB::S3::getObjectInfo(*client, denied.uri.bucket, denied.uri.key), DB::S3Exception);
+    EXPECT_EQ(denied.fetches, 2);
+    EXPECT_EQ(denied.requests, 4);
+
+    RefreshableCredentialsTest missing("NoSuchKey", HTTPStatus::HTTP_NOT_FOUND, UNKNOWN_KEY);
+    client = missing.createClient({.credentials_provider = missing.createKeysProvider()});
+    EXPECT_FALSE(DB::S3::objectExists(*client, missing.uri.bucket, missing.uri.key));
+    EXPECT_EQ(missing.fetches, 0);
+    EXPECT_EQ(missing.requests, 1);
+}
+
+/// The source has no new credentials: the current ones stay in use, and the error of S3 is reported.
+TEST(IOTestAwsS3Client, RejectedCredentialsStayIfSourceHasNoNewOnes)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest test("ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, REFRESHED_KEY);
+    auto client = test.createClient({.credentials_provider = createStorageCredentialsProvider(createKeys("first"), [] { return std::nullopt; })});
+    EXPECT_THROW(doReadRequest(client, test.uri), DB::S3Exception);
+    EXPECT_EQ(client->getCredentials().GetAWSAccessKeyId(), "first_access_key");
+    /// There is nothing to repeat the request with.
+    EXPECT_EQ(test.requests, 1);
+}
+
+/// Requests that were made with the same credentials refresh them once, even if S3 rejects some of them after the refresh.
+TEST(IOTestAwsS3Client, LateRejectionDoesNotRefreshCredentialsAgain)
+{
+    size_t fetches = 0;
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [&]
+    {
+        ++fetches;
+        return createKeys("refreshed");
+    });
+
+    const auto generation = provider->getGeneration();
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_EQ(fetches, 1);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "refreshed_access_key");
+
+    EXPECT_TRUE(provider->refreshRejected(provider->getGeneration()));
+    EXPECT_EQ(fetches, 2);
+}
+
+/// A refresh can take long, so the current credentials stay available during it.
+TEST(IOTestAwsS3Client, CredentialsAreAvailableDuringRefresh)
+{
+    DB::StorageCredentialsProviderPtr provider;
+    std::string access_key_id_during_refresh;
+    UInt64 generation_during_refresh = 0;
+    provider = createStorageCredentialsProvider(createKeys("first"), [&]
+    {
+        access_key_id_during_refresh = std::get<DB::AWSKeys>(provider->get()).access_key_id;
+        generation_during_refresh = provider->getGeneration();
+        return createKeys("refreshed");
+    });
+
+    const auto generation = provider->getGeneration();
+    EXPECT_TRUE(provider->refreshRejected(generation));
+    EXPECT_EQ(access_key_id_during_refresh, "first_access_key");
+    EXPECT_EQ(generation_during_refresh, generation);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "refreshed_access_key");
+}
+
+/// A client is built for one kind of credentials, so the source cannot change it.
+TEST(IOTestAwsS3Client, SourceCannotChangeTypeOfCredentials)
+{
+    auto provider = createStorageCredentialsProvider(createKeys("first"), [] { return DB::BearerToken{DB::SecretString("token")}; });
+    EXPECT_THROW((void)provider->refreshRejected(provider->getGeneration()), DB::Exception);
+    EXPECT_EQ(std::get<DB::AWSKeys>(provider->get()).access_key_id, "first_access_key");
+}
+
+/// The token of GCS is in the `Authorization` header, and the requests are not signed.
+TEST(IOTestAwsS3Client, RejectedGCSTokenIsRefreshed)
+{
+    initializeFiberSchedulerForTests();
+    RefreshableCredentialsTest test("AuthenticationRequired", HTTPStatus::HTTP_UNAUTHORIZED, "Bearer refreshed_token");
+    auto create_client = [&]
+    {
+        auto provider = createStorageCredentialsProvider(DB::BearerToken{DB::SecretString("first_token")}, [&]
+        {
+            ++test.fetches;
+            return DB::BearerToken{DB::SecretString("refreshed_token")};
+        });
+        return test.createClient({.no_sign_request = true, .credentials_provider = provider});
+    };
+
+    auto client = create_client();
+    EXPECT_NO_THROW(doReadRequest(client, test.uri));
+    EXPECT_NO_THROW(doWriteRequest(client, test.uri));
+    EXPECT_EQ(test.fetches, 1);
+
+    EXPECT_NO_THROW(DB::S3::getObjectInfo(*create_client(), test.uri.bucket, test.uri.key));
+    EXPECT_EQ(test.fetches, 2);
+}
+
+/// With `role_arn`, the provider gives the credentials that sign the `AssumeRole` request, so they are refreshed too.
+TEST(IOTestAwsS3Client, RejectedRoleCredentialsRefreshBaseCredentials)
+{
+    initializeFiberSchedulerForTests();
+    FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    {
+        const bool refreshed = getCredentialString(request).starts_with("Credential=refreshed_access_key/");
+        std::optional<StsRequestInfo> request_info;
+        MockStsRequestHandler(request_info, refreshed ? "refreshed_role_access_key" : "first_role_access_key", "role_secret_key")
+            .handleRequest(request, response, ProfileEvents::end());
+    });
+
+    RefreshableCredentialsTest test(
+        "ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, "AWS4-HMAC-SHA256 Credential=refreshed_role_access_key/");
+    auto client = test.createClient({
+        .role_arn = "arn::role/refreshable_base_role",
+        .sts_endpoint_override = sts.getUrl(),
+        .credentials_provider = test.createKeysProvider()});
+    EXPECT_NO_THROW(doReadRequest(client, test.uri));
+    EXPECT_EQ(test.fetches, 1);
+    EXPECT_EQ(test.requests, 2);
+}
+
+/// STS rejects the base credentials A, for example catalog keys that expired before the role session, and accepts the
+/// refreshed base credentials B. The request runs in a fiber, where a failed `AssumeRole` fails it before S3 is asked.
+TEST(IOTestAwsS3Client, RejectedBaseCredentialsAreRefreshedForAssumeRole)
+{
+    initializeFiberSchedulerForTests();
+    const std::vector<std::pair<std::string, HTTPStatus>> errors{
+        {"ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST},
+        {"InvalidClientTokenId", HTTPStatus::HTTP_FORBIDDEN}};
+
+    for (const auto & [error_code, status] : errors)
+    {
+        SCOPED_TRACE(error_code);
+        std::atomic<size_t> sts_requests = 0;
+        FunctionHTTPServer sts([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+        {
+            ++sts_requests;
+            if (getCredentialString(request).starts_with("Credential=refreshed_access_key/"))
+            {
+                std::optional<StsRequestInfo> request_info;
+                MockStsRequestHandler(request_info, "rejected_base_role_access_key", "role_secret_key")
+                    .handleRequest(request, response, ProfileEvents::end());
+                return;
+            }
+            std::string body;
+            DB::readStringUntilEOF(body, *request.getStream());
+            response.setContentType("text/xml");
+            sendHTTPBody(response, status,
+                R"(<ErrorResponse><Error><Type>Sender</Type><Code>)" + error_code
+                    + R"(</Code><Message>Rejected</Message></Error><RequestId>1</RequestId></ErrorResponse>)");
+        });
+
+        RefreshableCredentialsTest test(
+            "ExpiredToken", HTTPStatus::HTTP_BAD_REQUEST, "AWS4-HMAC-SHA256 Credential=rejected_base_role_access_key/");
+        auto client = test.createClient({
+            .role_arn = "arn::role/rejected_base_role",
+            .sts_endpoint_override = sts.getUrl(),
+            .credentials_provider = test.createKeysProvider()});
+
+        EXPECT_NO_THROW(EXPECT_EQ(Silk::runBlocking([&]
+        {
+            doReadRequest(client, test.uri);
+            return 0;
+        }), 0));
+        EXPECT_EQ(test.fetches, 1);
+        EXPECT_EQ(sts_requests, 2);
+        /// S3 did not reject the role credentials.
+        EXPECT_EQ(test.requests, 1);
+    }
 }
 
 /// Concurrent fibers that need assumed role credentials wait for one `AssumeRole` refresh, which the STS endpoint holds

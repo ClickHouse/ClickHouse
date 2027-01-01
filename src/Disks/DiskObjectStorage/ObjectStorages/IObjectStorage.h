@@ -29,6 +29,7 @@
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/WriteMode.h>
+#include <IO/StorageCredentialsProvider.h>
 
 #include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 
@@ -339,7 +340,11 @@ public:
     /// Common object key prefix relative to the root path.
     [[nodiscard]] virtual std::string getCommonKeyPrefix() const = 0;
 
+    /// Runtime description of the endpoint. May change between restarts.
     [[nodiscard]] virtual std::string getDescription() const = 0;
+
+    /// Persistent identifier of the endpoint. Must not depend on restarts or credentials.
+    [[nodiscard]] virtual std::string getDataLocation() const = 0;
 
     /// Object exists or not
     [[nodiscard]] virtual bool exists(const StoredObject & object) const = 0;
@@ -603,6 +608,9 @@ public:
     /// buckets in S3. If object storage doesn't have any namepaces return empty string.
     [[nodiscard]] virtual String getObjectsNamespace() const = 0;
 
+    /// Identifies where the objects are (the endpoint and the bucket), for the keys of caches shared by several object storages.
+    [[nodiscard]] String getStorageInfoHash() const;
+
     /// Get unique id for passed absolute path in object storage.
     [[nodiscard]] virtual std::string getUniqueId(const std::string & path) const { return path; }
 
@@ -675,15 +683,6 @@ public:
     }
 #endif
 
-    /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST
-    /// data-lake tables) and atomically swaps the internal S3 client to one signed with the
-    /// fresh credentials. Returns true if the callback was present and a new client was
-    /// installed. Used by delta-kernel's `ExpiredToken` recovery path, which bypasses the
-    /// `ReadBufferFromS3` / `getObjectMetadata` error handlers that normally invoke this.
-    virtual bool tryRefreshCredentialsViaCallback() { return false; }
-
-    [[nodiscard]] virtual bool hasCredentialsRefreshCallback() const { return false; }
-
 #if USE_AZURE_BLOB_STORAGE || USE_AWS_S3
     /// Assign tag on objects
     virtual void tagObjects( /// NOLINT
@@ -695,6 +694,15 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The method 'tagObjects' is only implemented for S3 and Azure storages");
     }
 #endif
+
+    /// The provider of the credentials that a data lake catalog vends. `nullptr` if the credentials have another origin.
+    [[nodiscard]] virtual StorageCredentialsProviderPtr getCredentialsProvider() const { return nullptr; }
+
+    /// The identity of the credentials with which this storage reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+    [[nodiscard]] virtual std::optional<String> getCredentialsIdentityForCacheKey() const { return std::nullopt; }
 
     /// Returns the inner (unwrapped) object storage for decorator types such as `CachedObjectStorage`.
     /// Returns nullptr for non-decorator types, meaning this storage is already the base.
