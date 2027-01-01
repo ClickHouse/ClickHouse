@@ -80,7 +80,7 @@ ObjectStoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_l
     if (!object_storage || (object_storage_is_readonly && !create_readonly))
     {
         configuration->belongs_to_table = creates_table;
-        object_storage = configuration->createObjectStorage(context, create_readonly, std::nullopt);
+        object_storage = configuration->createObjectStorage(context, create_readonly, /* credentials_provider */ nullptr);
         object_storage_is_readonly = create_readonly;
     }
     return object_storage;
@@ -2464,7 +2464,7 @@ ClickHouse supports compaction iceberg table. Currently, it can merge position d
 How to use it:
 
 ```sql
-SET allow_experimental_iceberg_compaction = 1
+SET allow_iceberg_compaction = 1
 
 OPTIMIZE TABLE iceberg_writes_example;
 
@@ -2844,7 +2844,7 @@ Table function `paimon` is an alias to `paimonS3` now.
 |TIME(p),TIME     |Int64      |
 |TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
 |TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
-|CHAR(n)     |FixedString(n)      |
+|CHAR(n)     |String      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |

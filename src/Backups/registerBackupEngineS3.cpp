@@ -81,7 +81,8 @@ namespace
         }
     }
 
-    ResolvedS3BackupLocation resolveS3BackupLocation(const BackupInfo & backup_info, ContextPtr context)
+    /// The location as the locator gives it, also with the user information in the URL.
+    ResolvedS3BackupLocation resolveS3BackupLocationAsWritten(const BackupInfo & backup_info, ContextPtr context)
     {
         ResolvedS3BackupLocation location;
         location.collection = backup_info.getNamedCollection(context);
@@ -109,6 +110,12 @@ namespace
             location.uri = args[0].safeGet<String>();
         }
 
+        return location;
+    }
+
+    ResolvedS3BackupLocation resolveS3BackupLocation(const BackupInfo & backup_info, ContextPtr context)
+    {
+        auto location = resolveS3BackupLocationAsWritten(backup_info, context);
         location.uri = removeURLUserInfo(location.uri);
         return location;
     }
@@ -434,7 +441,28 @@ void registerBackupEngineS3(BackupFactory & factory)
 #endif
     };
 
-    factory.registerBackupEngine("S3", creator_fn, destination_identity_fn, source_access_fn, s3BackupSecretArguments());
+    /// A new query may not have user information in the URL. `S3::URI` ignores it, so a stored locator still opens.
+    auto new_locator_check_fn = [](const BackupInfo & backup_info, ContextPtr context)
+    {
+#if USE_AWS_S3
+        /// Only the user information is checked here: other problems are reported in their usual order when the backup is opened.
+        std::optional<S3::URI> uri;
+        try
+        {
+            uri.emplace(resolveS3BackupLocationAsWritten(backup_info, context).uri);
+        }
+        catch (const Poco::Exception &)
+        {
+            return;
+        }
+        uri->checkNoUserInfo();
+#else
+        UNUSED(backup_info, context);
+#endif
+    };
+
+    factory.registerBackupEngine(
+        "S3", creator_fn, destination_identity_fn, source_access_fn, s3BackupSecretArguments(), new_locator_check_fn);
 }
 
 }

@@ -39,6 +39,60 @@ from ci.jobs.scripts.create_release import (
 )
 from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
+
+def _release_slack_blocks(release_info, ok, title, mention=None):
+    """One-liner release notification: status plus release, commit and workflow
+    links. Install commands go to a threaded reply (`_release_install_blocks`)."""
+    info = dataclasses.asdict(release_info)
+
+    icon = ":white_check_mark:" if ok else ":red_circle:"
+    status = "Completed" if ok else "Failed"
+
+    release_url = info.get("release_url", "")
+    tag = release_info.release_tag
+    release_ref = (
+        f"<{release_url}|{tag}>" if release_url and release_url != "dry-run" else tag
+    )
+    sha = info.get("commit_sha", "")
+    commit_ref = (
+        f"<https://github.com/{GITHUB_REPOSITORY}/commit/{sha}|{str(sha)[:8]}>"
+        if sha
+        else "—"
+    )
+
+    parts = [
+        f"{icon}  *{status}: {title}*",
+        f"release {release_ref}",
+        f"commit {commit_ref}",
+    ]
+    run_id = os.getenv("GITHUB_RUN_ID", "")
+    if run_id:
+        parts.append(
+            f"workflow <https://github.com/{GITHUB_REPOSITORY}/actions/runs/{run_id}|{run_id}>"
+        )
+
+    line = " · ".join(parts)
+    if mention:
+        line = f"<@{mention}> {line}"
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": line}}]
+
+
+def _release_install_blocks(release_info):
+    """Install commands as Block Kit for a threaded reply; empty when none."""
+    info = dataclasses.asdict(release_info)
+    install = [(k, info.get(k, "")) for k in ("debian", "rpm", "tgz", "docker")]
+    install_lines = "\n".join(f"*{k}*\n```{v}```" for k, v in install if v)
+    if not install_lines:
+        return []
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": ":package:  *Install commands*"},
+        },
+        {"type": "section", "text": {"type": "mrkdwn", "text": install_lines}},
+    ]
+
+
 _GH_TOKEN_SECRET = Secret.Config(
     name="/github-tokens/robot-1",
     type=Secret.Type.AWS_SSM_PARAMETER,
@@ -710,19 +764,31 @@ def main():
         release_info = ReleaseInfo.from_file()
         title = "New release branch" if release_info.is_new_release_branch() else "New release"
         print(f"{title}: {release_info.release_tag}")
-        # ci_buddy needs PyGithub and unidiff; importing here keeps the other steps free of them
-        from ci_buddy import CIBuddy
-        from slack_ids import LESHIKUS
 
-        buddy = CIBuddy(dry_run=args.dry_run)
-        if ok:
-            buddy.post_done(f"Completed: {title}", dataclasses.asdict(release_info))
-        else:
-            buddy.post_critical(
-                f"<@{LESHIKUS}> Failed: {title}",
-                dataclasses.asdict(release_info),
-                channels=[CIBuddy.Channels.ALERTS, CIBuddy.Channels.INFO],
+        from praktika import Slack
+        from slack_ids import CORE_CI_INFO, LESHIKUS
+
+        status = "Completed" if ok else "Failed"
+        # Best effort: the release is already published, so a Slack outage or a
+        # rejected post must not fail this step. Surface the error in the log.
+        try:
+            slack = Slack(dry_run=args.dry_run)
+            head = slack.post(
+                CORE_CI_INFO,
+                text=f"{status}: {title} {release_info.release_tag}",
+                blocks=_release_slack_blocks(
+                    release_info, ok=ok, title=title, mention=None if ok else LESHIKUS
+                ),
             )
+            # Install commands go to a threaded reply.
+            install_blocks = _release_install_blocks(release_info)
+            if install_blocks:
+                slack.reply(head, text="Install commands", blocks=install_blocks)
+        except Exception:
+            import traceback
+
+            print("WARNING: failed to post the release Slack notification:")
+            traceback.print_exc()
 
     # RELEASE_INFO_FILE exists only if "Prepare Release Info" ran this attempt
     if os.path.exists(RELEASE_INFO_FILE):

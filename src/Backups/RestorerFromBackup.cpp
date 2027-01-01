@@ -1636,6 +1636,11 @@ bool RestorerFromBackup::compareWithEvaluatedArgumentsOfTableFunction(
     if (!create_from_backup || !create_from_backup->as_table_function)
         return false;
 
+    /// E.g. `restore_replace_external_table_functions_to_null` replaced the function with `Null`. The arguments may have no value here.
+    const auto * existing_create = existing_table_def.as<ASTCreateQuery>();
+    if (!existing_create || !existing_create->as_table_function)
+        return false;
+
     auto evaluated = boost::static_pointer_cast<ASTCreateQuery>(create_from_backup->clone());
     if (created_table_function)
     {
