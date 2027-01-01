@@ -199,6 +199,9 @@ public:
 
     using SetKey = std::string;
 
+    /// Create hash key for `PreparedSets` registration/lookup of an `IN` set source node.
+    [[nodiscard]] PreparedSets::Hash createPreparedSetKey(const QueryTreeNodePtr & set_source_node) const;
+
     /// Create set key for set source node
     [[nodiscard]] SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const;
 
@@ -247,6 +250,25 @@ private:
 
     /// Set key to set
     PreparedSets prepared_sets;
+
+    struct DisambiguatedSetSourceHash
+    {
+        QueryTreeNodePtr node;
+        PreparedSets::Hash hash;
+    };
+
+    using SetSourceHashMap = std::unordered_map<PreparedSets::Hash, std::vector<DisambiguatedSetSourceHash>, PreparedSets::Hashing>;
+
+    [[nodiscard]] static PreparedSets::Hash resolveSetSourceHash(
+        const QueryTreeNodePtr & node,
+        bool compare_aliases,
+        SetSourceHashMap & disambiguated_hashes);
+
+    /// Disambiguation maps for `IN` subquery set keys that collide on the legacy tree hash
+    /// despite not being equal (e.g. opposite sides of a self join). Non-colliding queries keep
+    /// the legacy hash so mixed-version distributed headers stay compatible.
+    mutable SetSourceHashMap prepared_set_source_hashes;
+    mutable SetSourceHashMap set_key_source_hashes;
 };
 
 }

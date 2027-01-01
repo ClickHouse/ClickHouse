@@ -168,7 +168,7 @@ public:
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
             in_second_argument_node_type == QueryTreeNodeType::TABLE)
         {
-            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+            auto set_key = planner_context.createPreparedSetKey(in_second_argument);
             const bool external_table_expected = isNameOfGlobalInFunction(function_node->getFunctionName());
 
             if (auto subquery_set = sets.findSubquery(set_key))
@@ -193,7 +193,7 @@ public:
                   */
                 if (subquery_to_execute != in_second_argument)
                 {
-                    auto executed_set_key = subquery_to_execute->getTreeHash({.ignore_cte = true});
+                    auto executed_set_key = planner_context.createPreparedSetKey(subquery_to_execute);
                     if (executed_set_key != set_key)
                     {
                         auto subquery_set = sets.findSubquery(executed_set_key);

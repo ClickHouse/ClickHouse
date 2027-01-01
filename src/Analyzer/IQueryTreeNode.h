@@ -234,6 +234,13 @@ public:
         /// Do not compare the cte name or check the is_cte flag for the query node.
         /// Calculate a hash as if is_cte is false and cte_name is empty.
         bool ignore_cte = false;
+        /// Hash the identifier of a table expression at its position in the tree, so the hash
+        /// depends on which of several content-equal table expressions a column refers to.
+        /// Used for `IN` set keys when a subquery joins a table with itself: without this,
+        /// `SELECT l.x ... JOIN ...` and `SELECT r.x ... JOIN ...` share one hash and one set.
+        /// Keep this off for hashes that must stay compatible with older versions (distributed
+        /// headers embed `__set_<hash>` in column names).
+        bool hash_table_expression_positions = false;
     };
 
     /** Is tree equal to other tree with node root.
@@ -241,7 +248,7 @@ public:
       * With default compare options aliases of query tree nodes are compared during isEqual call.
       * Original ASTs of query tree nodes are not compared during isEqual call.
       */
-    [[nodiscard]] bool isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+    [[nodiscard]] bool isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false, .hash_table_expression_positions = false }) const;
 
     /** Is tree equal to other tree with node root, when both trees are parts of the same query tree.
       *
@@ -255,7 +262,7 @@ public:
       * Such column sources are different nodes in the two trees, and they are equal if they are
       * at the same position of the trees. The comparison does not go from a column to its column source.
       */
-    [[nodiscard]] bool isEqualLocal(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+    [[nodiscard]] bool isEqualLocal(const IQueryTreeNode & rhs, CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false, .hash_table_expression_positions = false }) const;
 
     using Hash = CityHash_v1_0_2::uint128;
     using HashState = SipHash;
@@ -275,7 +282,7 @@ public:
       * the lookup explicitly for the empty case (see `QueryAnalyzer::resolveExpressionNode`
       * and `PlannerActionsVisitorImpl::visitColumn`).
       */
-    [[nodiscard]] Hash getTreeHash(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+    [[nodiscard]] Hash getTreeHash(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false, .hash_table_expression_positions = false }) const;
 
     /** Get tree hash that is consistent with `isEqualLocal`: equal trees have equal hashes.
       *
@@ -284,7 +291,7 @@ public:
       * of different table expressions of a query have different hashes.
       * The hash must be used only together with `isEqualLocal`.
       */
-    [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false }) const;
+    [[nodiscard]] Hash getTreeHashLocal(CompareOptions compare_options = { .compare_aliases = true, .ignore_cte = false, .hash_table_expression_positions = false }) const;
 
     /// Get a deep copy of the query tree
     [[nodiscard]] QueryTreeNodePtr clone() const;
