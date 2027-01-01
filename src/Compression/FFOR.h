@@ -16,6 +16,7 @@
  *   * Original FastLanes implementation processes 1024 values only. Avoid using values other than 1024 at all costs as code likely won't auto-vectorise!
  *   * Input and output arrays must be aligned to 64-byte boundary for optimal access performance.
  *     The bit-packed side (output of bitPack, input of bitUnpack) may have any alignment as it points into a compressed stream.
+ *   * Bit-packed words are little-endian on every host.
  *   * This implementation is generic to number of values, but changing this affects compatibility with FastLanes reference implementation.
 */
 
@@ -82,7 +83,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitPackStep(const T * __restric
         {
             /// Flush accumulator to output
             constexpr UInt16 out_offset = iterations * (((step - 1) * bits) / width);
-            unalignedStore<T>(out + out_offset + index, agg);
+            unalignedStoreLittleEndian<T>(out + out_offset + index, agg);
 
             if constexpr (step >= width) /// End of iteration chunk
                 return;
@@ -118,7 +119,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitPackStep(const T * __restric
     {
         /// Direct copy for full-width values
         constexpr UInt16 offset = iterations * step;
-        unalignedStore<T>(out + offset + index, in[offset + index] - base);
+        unalignedStoreLittleEndian<T>(out + offset + index, in[offset + index] - base);
     }
 }
 
@@ -195,7 +196,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitUnpackStep(const T * __restr
     if constexpr (bits == 0) /// Zero bits: all values equal to base
         out[index + out_offset] = base;
     else if constexpr (bits == width) /// Full-width: direct copy
-        out[index + out_offset] = unalignedLoad<T>(in + index + out_offset) + base;
+        out[index + out_offset] = unalignedLoadLittleEndian<T>(in + index + out_offset) + base;
     else
     {
         constexpr UInt8 shift = (step * bits) % width;
@@ -213,7 +214,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitUnpackStep(const T * __restr
             if constexpr (is_in_value_available)
             {
                 /// Get next input word
-                pack = unalignedLoad<T>(in + index + in_offset);
+                pack = unalignedLoadLittleEndian<T>(in + index + in_offset);
                 v |= (pack & mask2) << bits_to_full_width;
             }
         }
@@ -222,7 +223,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void bitUnpackStep(const T * __restr
             if constexpr (shift == 0)
             {
                 if constexpr (is_in_value_available)
-                    pack = unalignedLoad<T>(in + index + in_offset);
+                    pack = unalignedLoadLittleEndian<T>(in + index + in_offset);
                 else
                     pack = 0;
             }
