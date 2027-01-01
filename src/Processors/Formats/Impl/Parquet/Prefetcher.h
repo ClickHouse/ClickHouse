@@ -12,6 +12,7 @@
 namespace DB
 {
 class ReadBuffer;
+class ReadBufferFromFileDescriptor;
 class SeekableReadBuffer;
 class MMapReadBufferFromFileDescriptor;
 }
@@ -243,6 +244,9 @@ private:
     std::mutex read_mutex;
     ReadMode read_mode{};
     SeekableReadBuffer * reader = nullptr;
+    /// `reader` if it reads a local file with `pread`.
+    const ReadBufferFromFileDescriptor * fd_reader = nullptr;
+    /// `reader` if it reads a local file with `mmap`.
     const MMapReadBufferFromFileDescriptor * mmap_reader = nullptr;
     /// The whole file, when the input is not seekable (`ReadMode::EntireFileIsInMemory`).
     class InMemoryFile;
