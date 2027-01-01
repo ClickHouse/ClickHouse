@@ -1,0 +1,18 @@
+-- the parts of the table
+Compact	1
+Wide	2
+-- an aggregation without keys
+OK: 1 rows
+-- a filter by the primary key
+OK: 1 rows
+-- a filter by another column
+OK: 1 rows
+-- GROUP BY
+OK: 7 rows
+-- rows, ORDER BY and LIMIT
+OK: 20 rows
+-- nothing to read
+OK: 1 rows
+-- every node reads a share: three queries with different parts
+5009954950
+3	3	100100

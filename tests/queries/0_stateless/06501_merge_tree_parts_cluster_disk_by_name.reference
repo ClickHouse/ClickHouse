@@ -1,0 +1,9 @@
+-- an aggregation without keys
+OK: 1 rows
+-- a filter by the primary key
+OK: 1 rows
+-- GROUP BY
+OK: 7 rows
+-- the nodes get the disk by its name
+5009954950
+3	3	0
