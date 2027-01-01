@@ -109,6 +109,13 @@ ATTACH TABLE other.a;
 CREATE TABLE IF NOT EXISTS other.a UUID '${T_UUID}' (x UInt64) ENGINE = Memory;
 DROP DATABASE other"
 
+echo '-- a database can take it, and the table cannot be loaded until that database is dropped'
+reader "
+CREATE DATABASE other UUID '${T_UUID}' ENGINE = Atomic;
+SELECT count() FROM db.t; -- { serverError ASYNC_LOAD_WAIT_FAILED }
+DROP DATABASE other;
+SELECT count() FROM db.t"
+
 echo '-- a permanently detached table'
 writer "DETACH TABLE db.t PERMANENTLY"
 reader "SHOW TABLES FROM db LIKE 't'"

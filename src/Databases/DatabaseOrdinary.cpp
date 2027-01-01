@@ -1063,8 +1063,8 @@ void DatabaseOrdinary::loadTableOnDemand(const String & table_name, LoadingStric
         {
             std::lock_guard lock(mutex);
             const auto & owner = on_demand_table_uuids.try_emplace(create.uuid, table_name).first->second;
-            if (owner != table_name || DatabaseCatalog::instance().tryGetByUUID(create.uuid).second)
-                throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot load table {}: its UUID {} is used by another table",
+            if (owner != table_name || DatabaseCatalog::instance().tryGetByUUID(create.uuid).first)
+                throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot load table {}: its UUID {} is already in use",
                     name.getFullName(), create.uuid);
         }
 

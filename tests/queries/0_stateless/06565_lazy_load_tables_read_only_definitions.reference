@@ -55,6 +55,9 @@ definitions read: 9
 definitions read: 9
 definitions read: 9
 definitions read: 0
+-- a database can take it, and the table cannot be loaded until that database is dropped
+3
+definitions read: 2
 -- a permanently detached table
 definitions read: 0
 t	1	1

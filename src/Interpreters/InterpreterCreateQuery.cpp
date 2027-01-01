@@ -3710,13 +3710,24 @@ catch (...)
 /// If definitions are read on demand, the UUID of a table is not known before its definition is read.
 void checkUUIDsAreNotUsedByTablesReadOnDemand(const ASTCreateQuery & create, const ContextPtr & context)
 {
-    for (const auto & [_, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{}))
+    auto check_uuid = [&](const UUID & uuid)
+    {
+        if (uuid != UUIDHelpers::Nil
+            && (uuid == create.uuid || (create.targets && std::ranges::contains(create.targets->targets, uuid, &ViewTarget::inner_uuid))))
+            throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "UUID {} is used by another table", uuid);
+    };
+
+    for (const auto & [database_name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{}))
     {
         if (!database->readsDefinitionsOnDemand() || database->getUUID() == UUIDHelpers::Nil)
             continue;
 
-        /// A table registers its UUID when it is loaded, and then `TemporaryLockForUUIDDirectory` finds it.
-        database->getTablesIterator(context, /*filter_by_table_name=*/ {}, /*skip_not_loaded=*/ false);
+        /// The hosts of `ON CLUSTER` do nothing if the table exists.
+        if (create.if_not_exists && create.getDatabase() == database_name && database->isTableExist(create.getTable(), context))
+            continue;
+
+        for (auto it = database->getTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
+            check_uuid(it->uuid());
 
         for (auto it = database->getDetachedTablesIterator(context, {}, /*skip_not_loaded=*/ false); it->isValid(); it->next())
         {
@@ -3725,8 +3736,7 @@ void checkUUIDsAreNotUsedByTablesReadOnDemand(const ASTCreateQuery & create, con
                 throw Exception(ErrorCodes::INCORRECT_QUERY,
                     "Cannot check that UUID {} is not used by another table: the definition of a detached table cannot be read. "
                     "Such tables have an empty UUID in system.detached_tables", create.uuid);
-            if (uuid == create.uuid || (create.targets && std::ranges::contains(create.targets->targets, uuid, &ViewTarget::inner_uuid)))
-                throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "UUID {} is used by another table", uuid);
+            check_uuid(uuid);
         }
     }
 }
@@ -3916,7 +3926,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     /// and another table can have the same UUID: then taking the lock throws.
     bool need_lock_uuid = !create.attach_short_syntax
         || (database->readsDefinitionsOnDemand() && create.uuid != UUIDHelpers::Nil
-            && (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid) || DatabaseCatalog::instance().tryGetByUUID(create.uuid).second));
+            && (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid) || DatabaseCatalog::instance().tryGetByUUID(create.uuid).first));
     TemporaryLockForUUIDDirectory uuid_lock;
     if (need_lock_uuid)
         uuid_lock = TemporaryLockForUUIDDirectory{create.uuid};
@@ -5132,16 +5142,23 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
 BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
 {
+    const bool has_uuid_chosen_by_user = create.table && (create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs());
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check
+        = [captured_query_ptr = query_ptr, context = getContext(), has_uuid_chosen_by_user](const String &, bool throw_if_unresolved)
     {
+        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
+
+        /// The hosts cannot tell a UUID chosen by the user from a generated one.
+        if (has_uuid_chosen_by_user)
+            checkUUIDsAreNotUsedByTablesReadOnDemand(captured_create, context);
+
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
             return;
 
-        const auto & captured_create = captured_query_ptr->as<const ASTCreateQuery &>();
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 

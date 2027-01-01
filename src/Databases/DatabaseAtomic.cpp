@@ -170,8 +170,8 @@ void DatabaseAtomic::attachTable(ContextPtr /* context_ */, const String & name,
     auto table_id = table->getStorageID();
     assertDetachedTableNotInUse(table_id.uuid);
     /// If definitions are read on demand, two of them can have the same UUID, and their tables can be attached concurrently.
-    if (on_demand && table_id.hasUUID() && DatabaseCatalog::instance().tryGetByUUID(table_id.uuid).second)
-        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot attach table {}: its UUID {} is used by another table",
+    if (on_demand && table_id.hasUUID() && DatabaseCatalog::instance().tryGetByUUID(table_id.uuid).first)
+        throw Exception(ErrorCodes::TABLE_ALREADY_EXISTS, "Cannot attach table {}: its UUID {} is already in use",
             table_id.getFullTableName(), table_id.uuid);
     DatabaseOrdinary::attachTableUnlocked(name, table);
     table_name_to_path.emplace(std::make_pair(name, relative_table_path));
