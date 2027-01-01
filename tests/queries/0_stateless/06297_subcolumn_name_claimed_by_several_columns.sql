@@ -234,3 +234,18 @@ SELECT 'subquery', a.b.key_x, toTypeName(a.b.key_x) FROM (SELECT * FROM t_typed_
 SELECT 'where', count() FROM t_typed_path_column WHERE a.b.key_x = 'value';
 DROP TABLE t_typed_path_column;
 DROP TABLE t_typed_path_column_map_first;
+
+SELECT '-- ignoring case, the same column whatever the spelling';
+DROP TABLE IF EXISTS t_case;
+CREATE TABLE t_case
+(
+    a JSON, `a.b` Tuple(x UInt64),
+    j JSON, `j.b` JSON,
+    c Tuple(b Array(UInt64)), `c.b` Tuple(size0 UInt64),
+    d JSON, `d.b` Tuple(X UInt64),
+    e Tuple(`B.X` UInt64) ALIAS tuple(13), `e.b` JSON
+) ENGINE = MergeTree ORDER BY tuple() SETTINGS share_nested_offsets = 0;
+INSERT INTO t_case VALUES ('{"b":{"x":1},"B":{"X":2}}', tuple(3), '{"b":{"x":4},"B":{"X":5}}', '{"x":6,"X":7}', tuple([1, 2]), tuple(8), '{"b":{"X":9},"B":{"X":10}}', tuple(11), '{"x":12}');
+SELECT 'select', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x FROM t_case SETTINGS enable_case_insensitive_syntax = 1;
+SELECT 'subquery', a.b.x, A.B.X, j.b.x, J.B.x, J.B.X, c.b.size0, C.B.SIZE0, d.b.X, D.B.X, e.b.x, E.B.x FROM (SELECT * FROM t_case) SETTINGS enable_case_insensitive_syntax = 1;
+DROP TABLE t_case;

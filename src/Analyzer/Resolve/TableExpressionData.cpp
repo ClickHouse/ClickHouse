@@ -117,8 +117,7 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
     for (auto [column_key, _] : pairs)
     {
         auto it = node_map.find(column_key);
-        if (it != node_map.end() && !it->second->getColumn().isSubcolumn()
-            && !unresolved_alias_columns.contains(it->second->getColumnName()) && !it->second->hasExpression())
+        if (it != node_map.end() && isSubcolumnClaimant(it->second))
             claimant_keys.push_back(column_key);
     }
 
@@ -155,6 +154,12 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
     }
 
     return std::nullopt;
+}
+
+bool AnalysisTableExpressionData::isSubcolumnClaimant(const ColumnNodePtr & column_node) const
+{
+    return !column_node->getColumn().isSubcolumn() && !column_node->hasExpression()
+        && !unresolved_alias_columns.contains(column_node->getColumnName());
 }
 
 void AnalysisTableExpressionData::addColumnNode(ColumnNameToColumnNodeMap & node_map, ColumnNodePtr column_node) const

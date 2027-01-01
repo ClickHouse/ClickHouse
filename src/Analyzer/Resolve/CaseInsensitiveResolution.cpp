@@ -153,6 +153,7 @@ CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
 {
     Subcolumn result;
 
+    auto exact_subcolumn = table_expression_data.tryGetSubcolumnInfo(name);
     const auto & column_node_map = table_expression_data.getColumnNodeMap();
     for (auto [column_name, subcolumn_path] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
@@ -181,6 +182,10 @@ CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
         const auto & column_type = column_node_it->second->getResultType();
         auto candidates = collectSubcolumnCandidates(column_type, subcolumn_path);
         if (candidates.empty())
+            continue;
+
+        /// `tryGetSubcolumnInfo` weighed this column as well and chose another one.
+        if (exact_subcolumn && exact_subcolumn->column_node != column_node_it->second && candidates.front() == subcolumn_path)
             continue;
 
         if (candidates.size() > 1)
@@ -224,10 +229,32 @@ std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolu
 
     auto written_name = joinParts(*written_parts, qualifier_parts, parts.size());
 
+    /// A static subcolumn of one column, found ignoring case, beats a dynamic path of another one.
+    auto has_static_subcolumn = [&](const auto & column_and_subcolumn)
+    {
+        auto [column_name, subcolumn_name] = column_and_subcolumn;
+        auto column_node_it = column_node_map.find(column_name);
+        if (column_node_it == column_node_map.end() || !table_expression_data.isSubcolumnClaimant(column_node_it->second))
+            return false;
+
+        const auto & column_type = column_node_it->second->getResultType();
+        auto written_subcolumn_name = std::string_view(written_name).substr(column_name.size() + 1);
+        return !respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name)
+            && !collectSubcolumnCandidates(column_type, subcolumn_name).empty();
+    };
+    if (std::ranges::any_of(column_and_subcolumn_pairs, has_static_subcolumn))
+        return {};
+
+    /// The spelling of a path does not change the column that the name belongs to.
+    auto exact_subcolumn = table_expression_data.tryGetSubcolumnInfo(name);
+
     for (auto [column_name, subcolumn_name] : column_and_subcolumn_pairs)
     {
         auto column_node_it = column_node_map.find(column_name);
         if (column_node_it == column_node_map.end())
+            continue;
+
+        if (exact_subcolumn && exact_subcolumn->column_node != column_node_it->second)
             continue;
 
         const auto & column_type = column_node_it->second->getResultType();
