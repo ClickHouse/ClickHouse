@@ -716,7 +716,7 @@ static FillingColumns getFillingColumns(const PositionalSortDescriptionWithFill 
 FillingTransform::FillingTransform(
     SharedHeader header_,
     const PositionalSortDescriptionWithFill & sort_description,
-    std::optional<PositionalInterpolateDescription> interpolate_description_,
+    std::optional<InterpolateDescription> interpolate_description_,
     const bool use_with_fill_by_sorting_prefix_,
     QueryStatusPtr process_list_element_)
     : FillingTransform(
@@ -733,7 +733,7 @@ FillingTransform::FillingTransform(
     SharedHeader header_,
     const PositionalSortDescriptionWithFill & sort_description,
     const FillingColumns & fill_columns,
-    std::optional<PositionalInterpolateDescription> interpolate_description_,
+    std::optional<InterpolateDescription> interpolate_description_,
     const bool use_with_fill_by_sorting_prefix_,
     QueryStatusPtr process_list_element_)
     : ISimpleTransform(header_, std::make_shared<const Block>(transformHeader(*header_, sort_description.getFillPositions())), true)

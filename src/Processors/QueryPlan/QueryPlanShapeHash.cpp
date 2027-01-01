@@ -607,7 +607,7 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
 }
 
 /// Hashes the expressions of `INTERPOLATE`.
-void hashInterpolate(const PositionalInterpolateDescription & interpolate, const Block & header, SipHash & hash)
+void hashInterpolate(const InterpolateDescription & interpolate, const Block & header, SipHash & hash)
 {
     Block actions_header;
     for (const auto * input : interpolate.actions->getInputs())

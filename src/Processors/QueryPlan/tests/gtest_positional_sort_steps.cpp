@@ -2,6 +2,7 @@
 
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -181,9 +182,9 @@ TEST(PositionalSortSteps, FillingFollowsItsColumnsToNewHeader)
     ActionsDAG actions;
     const auto & input = actions.addInput("c", make_intrusive<DataTypeUInt64>());
     actions.getOutputs().push_back(&actions.addAlias(input, "d"));
-    auto interpolate = std::make_shared<InterpolateDescription>(std::move(actions), Aliases{});
 
-    FillingStep step(makeHeader({"a", "b", "c", "d"}), description, interpolate, /*use_with_fill_by_sorting_prefix_=*/ true);
+    const auto header = makeHeader({"a", "b", "c", "d"});
+    FillingStep step(header, description, InterpolateDescription(std::move(actions), *header), /*use_with_fill_by_sorting_prefix_=*/ true);
     EXPECT_EQ(step.getInterpolateDescription()->input_positions, (ColumnNumbers{2}));
     EXPECT_EQ(step.getInterpolateDescription()->result_positions, (ColumnNumbers{3}));
 

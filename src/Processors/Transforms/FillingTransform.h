@@ -29,7 +29,7 @@ public:
     FillingTransform(
         SharedHeader header_,
         const PositionalSortDescriptionWithFill & sort_description,
-        std::optional<PositionalInterpolateDescription> interpolate_description_,
+        std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_,
         QueryStatusPtr process_list_element_);
 
@@ -99,13 +99,13 @@ private:
         SharedHeader header_,
         const PositionalSortDescriptionWithFill & sort_description,
         const FillingColumns & fill_columns,
-        std::optional<PositionalInterpolateDescription> interpolate_description_,
+        std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_,
         QueryStatusPtr process_list_element_);
 
     /// The `ORDER BY` columns before the first `WITH FILL`.
     PositionalSortDescription sort_prefix;
-    const std::optional<PositionalInterpolateDescription> interpolate_description;
+    const std::optional<InterpolateDescription> interpolate_description;
 
     bool running_with_staleness = false; /// True if STALENESS clause was used.
     FillingRow filling_row; /// Current row, which is used to fill gaps.

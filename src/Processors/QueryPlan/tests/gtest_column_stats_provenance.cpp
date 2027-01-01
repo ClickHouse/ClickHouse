@@ -622,7 +622,7 @@ TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
 
     auto fill_sort = sortByKey();
     fill_sort.front().with_fill = true;
-    expectUnsupportedUnaryStepStopsBeforeChild(std::make_unique<FillingStep>(header, std::move(fill_sort), nullptr, false), header);
+    expectUnsupportedUnaryStepStopsBeforeChild(std::make_unique<FillingStep>(header, std::move(fill_sort), std::nullopt, false), header);
 
     size_t left_visits = 0;
     size_t right_visits = 0;

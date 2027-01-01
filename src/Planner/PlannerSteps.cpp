@@ -1470,7 +1470,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
     if (!has_fill)
         return;
 
-    InterpolateDescriptionPtr interpolate_description;
+    std::optional<InterpolateDescription> interpolate_description;
 
     if (query_node.hasInterpolate())
     {
@@ -1566,8 +1566,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
 
         appendSetsFromActionsDAG(interpolate_actions_dag, useful_sets);
 
-        Aliases empty_aliases;
-        interpolate_description = std::make_shared<InterpolateDescription>(std::move(interpolate_actions_dag), empty_aliases);
+        interpolate_description.emplace(std::move(interpolate_actions_dag), *query_plan.getCurrentHeader());
     }
 
     const auto & query_context = planner_context->getQueryContext();
@@ -1575,7 +1574,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
     auto filling_step = std::make_unique<FillingStep>(
         query_plan.getCurrentHeader(),
         query_analysis_result.sort_description,
-        interpolate_description,
+        std::move(interpolate_description),
         settings[Setting::use_with_fill_by_sorting_prefix]);
     query_plan.addStep(std::move(filling_step));
 }

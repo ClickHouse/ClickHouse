@@ -98,12 +98,12 @@ static ColumnNumbers getSortPositions(const PositionalSortDescriptionWithFill & 
 FillingStep::FillingStep(
     SharedHeader input_header_,
     SortDescription sort_description_,
-    InterpolateDescriptionPtr interpolate_description_,
+    std::optional<InterpolateDescription> interpolate_description_,
     bool use_with_fill_by_sorting_prefix_)
     : FillingStep(
           input_header_,
           PositionalSortDescriptionWithFill(sort_description_, *input_header_),
-          interpolate_description_ ? std::make_optional<PositionalInterpolateDescription>(interpolate_description_, *input_header_) : std::nullopt,
+          std::move(interpolate_description_),
           use_with_fill_by_sorting_prefix_)
 {
 }
@@ -111,7 +111,7 @@ FillingStep::FillingStep(
 FillingStep::FillingStep(
     SharedHeader input_header_,
     PositionalSortDescriptionWithFill sort_description_,
-    std::optional<PositionalInterpolateDescription> interpolate_description_,
+    std::optional<InterpolateDescription> interpolate_description_,
     bool use_with_fill_by_sorting_prefix_)
     : ITransformingStep(
           input_header_,
@@ -262,7 +262,7 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "FillingStep: unsupported flags {0:#04x}", UInt64(flags));
 
-    InterpolateDescriptionPtr interpolate_description;
+    std::optional<InterpolateDescription> interpolate_description;
     if (flags & 2)
     {
         auto actions = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
@@ -281,8 +281,8 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
         const auto & input_header = *ctx.input_headers.front();
         const auto dag_required_columns = actions.getRequiredColumns();
 
-        UnorderedMapWithMemoryTracking<std::string, NameAndTypePair> required_columns_map;
-        NameSet sourced_required_columns;
+        NameSet source_columns;
+        UnorderedMapWithMemoryTracking<String, size_t> source_position_by_required_column;
         size_t num_required_columns = 0;
         readVarUInt(num_required_columns, ctx.in);
 
@@ -300,7 +300,7 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
             readStringBinary(key, ctx.in);
             readStringBinary(name, ctx.in);
 
-            /// The key is the alias under which the transform looks the column up in its input header.
+            /// The key is the name of the column in the input header.
             if (!input_header.has(key))
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "FillingStep: INTERPOLATE source column '{}' is not present in the input header", key);
@@ -325,17 +325,23 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
             /// The number of the pairs is checked above, so it is enough to refuse a repeated key and a repeated
             /// required column: either of them would leave a required column without a source, which
             /// the expression would find out only when `FillingTransform` executes it.
-            if (!required_columns_map.emplace(key, *name_and_type).second)
+            if (!source_columns.insert(key).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "FillingStep: INTERPOLATE source column '{}' occurs more than once", key);
 
-            if (!sourced_required_columns.insert(name).second)
+            if (!source_position_by_required_column.emplace(name, input_header.getPositionByName(key)).second)
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "FillingStep: column '{}' required by the interpolate expression has more than one source", name);
         }
 
+        /// The checks above leave exactly one source for every input.
+        ColumnNumbers input_positions;
+        input_positions.reserve(actions.getInputs().size());
+        for (const auto * input : actions.getInputs())
+            input_positions.push_back(source_position_by_required_column.at(input->result_name));
+
         /// One entry per DAG output, in output order - the pairing `FillingTransform` relies on.
-        VectorWithMemoryTracking<std::string> result_columns_order;
+        ColumnNumbers result_positions;
         NameSet result_column_names;
         for (const auto & column : actions.getResultColumns())
         {
@@ -358,11 +364,10 @@ QueryPlanStepPtr FillingStep::deserialize(Deserialization & ctx)
                     "FillingStep: INTERPOLATE column '{}' has type {} in the input header, but the "
                     "interpolate expression produces {}", column.name, header_type->getName(), column.type->getName());
 
-            result_columns_order.push_back(column.name);
+            result_positions.push_back(input_header.getPositionByName(column.name));
         }
 
-        interpolate_description = std::make_shared<InterpolateDescription>(
-            std::move(actions), std::move(required_columns_map), std::move(result_columns_order));
+        interpolate_description.emplace(std::move(actions), std::move(input_positions), std::move(result_positions));
     }
 
     return std::make_unique<FillingStep>(

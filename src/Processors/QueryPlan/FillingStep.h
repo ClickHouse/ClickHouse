@@ -16,7 +16,7 @@ public:
     FillingStep(
         SharedHeader input_header_,
         SortDescription sort_description_,
-        InterpolateDescriptionPtr interpolate_description_,
+        std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix);
 
     [[nodiscard]] String getName() const override { return "Filling"; }
@@ -29,7 +29,7 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] SortDescription getSortDescription() const override { return sort_description.getNamed(*input_headers.front()); }
-    [[nodiscard]] const std::optional<PositionalInterpolateDescription> & getInterpolateDescription() const { return interpolate_description; }
+    [[nodiscard]] const std::optional<InterpolateDescription> & getInterpolateDescription() const { return interpolate_description; }
 
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
@@ -44,13 +44,13 @@ private:
     FillingStep(
         SharedHeader input_header_,
         PositionalSortDescriptionWithFill sort_description_,
-        std::optional<PositionalInterpolateDescription> interpolate_description_,
+        std::optional<InterpolateDescription> interpolate_description_,
         bool use_with_fill_by_sorting_prefix_);
 
     void updateOutputHeader() override;
 
     PositionalSortDescriptionWithFill sort_description;
-    std::optional<PositionalInterpolateDescription> interpolate_description;
+    std::optional<InterpolateDescription> interpolate_description;
     const bool use_with_fill_by_sorting_prefix;
 };
 
