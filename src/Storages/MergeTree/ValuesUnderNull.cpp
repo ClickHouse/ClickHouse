@@ -136,6 +136,8 @@ PartitionKeyOfNullRows::PartitionKeyOfNullRows(const KeyDescription & partition_
         const auto inputs = getInputs(key_nodes[i]);
         for (const auto * input : inputs)
         {
+            /// Only stored NULLs count. For a NULL that a function makes from another column no stored value is lost,
+            /// and the part does not tell if it has one.
             if (!canHoldNull(input))
                 continue;
             elements[i].reads_under_null = true;
