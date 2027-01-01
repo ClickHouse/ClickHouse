@@ -13,7 +13,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
@@ -434,17 +433,33 @@ bool AlterConversions::isColumnDropped(const std::string & name, bool share_nest
     return false;
 }
 
+const SetWithMemoryTracking<String> & ColumnsReadByCommandsOnFly::get(
+    const MutationCommand & command, const StoragePtr & storage, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context)
+{
+    std::lock_guard lock(mutex);
+    auto it = columns_by_command.find(command.ast_text);
+    if (it == columns_by_command.end())
+        it = columns_by_command.emplace(command.ast_text, getColumnsReadByCommandOnFly(command, storage, metadata_snapshot, context)).first;
+    return it->second;
+}
+
 PrewhereExprSteps AlterConversions::getMutationSteps(
     const IMergeTreeDataPartInfoForReader & part_info,
     const NamesAndTypesList & read_columns,
     const StorageMetadataPtr & metadata_snapshot,
-    const ContextPtr & context) const
+    const ContextPtr & context,
+    ColumnsReadByCommandsOnFly & columns_read_by_commands) const
 {
     if (mutation_commands.empty())
         return {};
 
-    const auto storage = const_cast<MergeTreeData &>(part_info.getDataPart()->storage).shared_from_this();
-    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, storage, context);
+    const auto part = part_info.getDataPart();
+    if (!part)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Applying mutations on-fly is supported only for loaded data parts");
+
+    const auto storage = const_cast<MergeTreeData &>(part->storage).shared_from_this();
+    auto chain = buildMutationChainForRead(read_columns, metadata_snapshot, storage, context, columns_read_by_commands);
     auto settings = ExpressionActionsSettings(context);
 
     /// Columns the surviving on-fly chain will overwrite. Attached to every
@@ -636,7 +651,8 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
     const NamesAndTypesList & read_columns,
     const StorageMetadataPtr & metadata_snapshot,
     const StoragePtr & storage,
-    const ContextPtr & context) const
+    const ContextPtr & context,
+    ColumnsReadByCommandsOnFly & columns_read_by_commands) const
 {
     MutationChainForRead chain;
     NameSet read_columns_set;
@@ -655,13 +671,9 @@ AlterConversions::MutationChainForRead AlterConversions::buildMutationChainForRe
     /// possibly a MATERIALIZED column (`DELETE WHERE m2 > 100`) whose own dependencies the next round
     /// adds in turn.
     size_t old_read_columns_size = 0;
-    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> columns_by_command;
     const auto get_columns_read_by_command = [&](const MutationCommand & command) -> const SetWithMemoryTracking<String> &
     {
-        auto [it, inserted] = columns_by_command.try_emplace(command.ast_text);
-        if (inserted)
-            it->second = getColumnsReadByCommandOnFly(command, storage, metadata_snapshot, context);
-        return it->second;
+        return columns_read_by_commands.get(command, storage, metadata_snapshot, context);
     };
     do
     {
@@ -679,11 +691,6 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
     const StorageMetadataPtr & metadata_snapshot,
     const ContextPtr & context) const
 {
-    const auto * loaded_part_info = dynamic_cast<const LoadedMergeTreeDataPartInfoForReader *>(&part_info);
-    if (!loaded_part_info)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Applying mutations on-fly is supported only for loaded data parts");
-
     auto & filtered_commands = chain.commands;
     if (filtered_commands.empty())
         return {};
@@ -696,7 +703,7 @@ std::vector<MutationActions> AlterConversions::getMutationActions(
     settings.recalculate_dependencies_of_updated_columns = false;
     settings.apply_on_fly_for_read = true;
 
-    const auto & part = loaded_part_info->getDataPart();
+    const auto part = part_info.getDataPart();
     auto alter_conversions = std::make_shared<AlterConversions>();
 
     MutationsInterpreter interpreter(

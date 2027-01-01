@@ -131,3 +131,10 @@ a table qualifier of several parts
 2	10
 1	10
 2	10
+parts with different pending commands
+1	11
+2	3
+3	0
+1	11
+2	3
+3	0

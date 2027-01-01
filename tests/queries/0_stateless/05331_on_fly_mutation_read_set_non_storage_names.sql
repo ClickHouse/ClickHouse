@@ -413,3 +413,23 @@ SELECT id, d FROM `ns.t_path` ORDER BY id;
 -- Background mutations use the server settings, where `enable_table_namespaces` is off, so this one is not materialized.
 KILL MUTATION WHERE database = currentDatabase() AND table = 'ns.t_path' SYNC FORMAT Null;
 DROP TABLE `ns.t_path`;
+
+SELECT 'parts with different pending commands';
+
+DROP TABLE IF EXISTS t_parts;
+
+CREATE TABLE t_parts (id UInt8, c UInt64, al UInt64 ALIAS c + 1, b UInt64) ENGINE = MergeTree ORDER BY tuple();
+SYSTEM STOP MERGES t_parts;
+
+INSERT INTO t_parts (id, c) VALUES (1, 1);
+ALTER TABLE t_parts UPDATE c = 10 WHERE 1;
+INSERT INTO t_parts (id, c) VALUES (2, 2);
+ALTER TABLE t_parts UPDATE b = al WHERE 1;
+INSERT INTO t_parts (id, c) VALUES (3, 3);
+SELECT id, b FROM t_parts ORDER BY id;
+
+SYSTEM START MERGES t_parts;
+ALTER TABLE t_parts UPDATE id = id WHERE 1 SETTINGS mutations_sync = 2;
+SELECT id, b FROM t_parts ORDER BY id;
+
+DROP TABLE t_parts;

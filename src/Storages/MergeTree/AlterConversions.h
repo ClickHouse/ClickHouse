@@ -4,7 +4,10 @@
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <base/defines.h>
 #include <functional>
+#include <mutex>
 
 namespace DB
 {
@@ -13,6 +16,19 @@ struct StorageInMemoryMetadata;
 class ColumnsDescription;
 class IMergeTreeDataPartInfoForReader;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
+
+/// The storage columns that mutation commands read when they are applied on the fly, by the text of a command.
+/// They do not depend on the part, so the parts of one read share this object.
+class ColumnsReadByCommandsOnFly : private boost::noncopyable
+{
+public:
+    const SetWithMemoryTracking<String> & get(
+        const MutationCommand & command, const StoragePtr & storage, const StorageMetadataPtr & metadata_snapshot, const ContextPtr & context);
+
+private:
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> columns_by_command TSA_GUARDED_BY(mutex);
+};
 
 /// Alter conversions which should be applied on-fly for part.
 /// Built from of the most recent mutation commands for part.
@@ -93,7 +109,8 @@ public:
         const IMergeTreeDataPartInfoForReader & part_info,
         const NamesAndTypesList & read_columns,
         const StorageMetadataPtr & metadata_snapshot,
-        const ContextPtr & context) const;
+        const ContextPtr & context,
+        ColumnsReadByCommandsOnFly & columns_read_by_commands) const;
 
     [[nodiscard]] PatchPartsForReader getAllPatches() const { return patch_parts; }
     [[nodiscard]] PatchPartsForReader getPatchesForColumns(const NamesAndTypesList & read_columns, bool apply_deleted_mask) const;
@@ -116,7 +133,8 @@ private:
         const NamesAndTypesList & read_columns,
         const StorageMetadataPtr & metadata_snapshot,
         const StoragePtr & storage,
-        const ContextPtr & context) const;
+        const ContextPtr & context,
+        ColumnsReadByCommandsOnFly & columns_read_by_commands) const;
 
     /// Returns a chain of actions that can be
     /// applied to block to execute mutation commands
