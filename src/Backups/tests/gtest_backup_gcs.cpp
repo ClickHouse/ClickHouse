@@ -81,11 +81,14 @@ TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
 
     auto cluster = std::make_shared<ClusterConfiguration>("disk", std::unordered_map<Location, LocationInfo>{
         {"old", {true, true, ""}}, {"new", {true, false, ""}}});
+    /// The disk applies the section `disk.locations` of its configuration on construction, so the switched locations
+    /// are kept in a separate configuration that is applied only during `HEAD`.
     Poco::AutoPtr<Poco::Util::MapConfiguration> config(new Poco::Util::MapConfiguration);
-    config->setBool("disk.locations.old.enabled", false);
-    config->setBool("disk.locations.old.local", false);
-    config->setBool("disk.locations.new.enabled", true);
-    config->setBool("disk.locations.new.local", true);
+    Poco::AutoPtr<Poco::Util::MapConfiguration> switched_config(new Poco::Util::MapConfiguration);
+    switched_config->setBool("disk.locations.old.enabled", false);
+    switched_config->setBool("disk.locations.old.local", false);
+    switched_config->setBool("disk.locations.new.enabled", true);
+    switched_config->setBool("disk.locations.new.local", true);
 
     /// Both endpoints have the same bucket name. Only the original one has the backup.
     TestHTTPServer source(std::make_shared<RestoreHandlerFactory>([&](HTTPServerRequest & request, HTTPServerResponse & response)
@@ -101,7 +104,7 @@ TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
         response.setContentLength(9);
         if (request.getMethod() == "HEAD")
         {
-            cluster->applyNewSettings(*config, "disk");
+            cluster->applyNewSettings(*switched_config, "disk");
             response.set("x-goog-generation", "42");
             sendResponseWithoutBody(response);
             return;
@@ -138,7 +141,7 @@ TEST(BackupGCS, RestoreSwitchesLocationDuringHead)
     auto router = std::make_shared<ObjectStorageRouter>(std::unordered_map<Location, ObjectStoragePtr>{
         {"old", make_storage(source)}, {"new", make_storage(destination)}});
     auto disk = std::make_shared<RestoreDisk>(
-        "disk", cluster, std::make_shared<MetadataStorageFromMemory>("/", generator), router, nullptr, *config, "");
+        "disk", cluster, std::make_shared<MetadataStorageFromMemory>("/", generator), router, nullptr, *config, "disk");
     BackupReaderS3 reader(
         S3::URI(endpoint(source) + "/backups"), "key", "secret", {}, {}, {}, {}, /*allow_s3_native_copy=*/true,
         {}, {}, context, /*is_internal_backup=*/false);
