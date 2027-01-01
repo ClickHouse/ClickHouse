@@ -25,6 +25,7 @@ CREATE OR REPLACE FUNCTION ${F}_dict AS x -> dictGet(d, 'v', x);
 CREATE OR REPLACE FUNCTION ${F}_table AS () -> (SELECT max(v) FROM src);
 CREATE OR REPLACE FUNCTION ${F}_cte AS () -> (WITH src AS (SELECT v + 1000 AS v FROM src) SELECT max(v) FROM src);
 CREATE OR REPLACE FUNCTION ${F}_in AS (x, a) -> x IN a;
+CREATE OR REPLACE FUNCTION ${F}_in_column AS x -> x IN arr;
 CREATE OR REPLACE FUNCTION ${F}_alias AS x -> (WITH 'd' AS e SELECT dictGet(e, 'v', x));
 CREATE OR REPLACE FUNCTION ${F}_alias_string AS x -> (dictGet('d' AS s, 'v', x), s);
 CREATE OR REPLACE FUNCTION ${F}_alias_table AS () -> (SELECT max(b.v) FROM (SELECT toUInt64(6) AS v) AS src, src AS b);
@@ -32,7 +33,7 @@ CREATE OR REPLACE FUNCTION ${F}_alias_table AS () -> (SELECT max(b.v) FROM (SELE
 CREATE TABLE t (id UInt64, v ALIAS ${F}_dict(id)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t (id) VALUES (1), (2);
 
-CREATE VIEW ${OTHER}.view_table AS SELECT ${F}_table() AS r;
+CREATE VIEW ${OTHER}.view_table AS SELECT ${F}_table() AS src;
 CREATE VIEW ${OTHER}.view_cte AS SELECT ${F}_cte() AS r;
 CREATE VIEW ${OTHER}.view_outer_cte AS WITH src AS (SELECT toUInt64(1) AS v) SELECT ${F}_table() AS r, v FROM src;
 
@@ -51,6 +52,11 @@ CREATE VIEW ${OTHER}.view_alias_table AS SELECT ${F}_alias_table() AS r;
 SELECT 'view_alias', * FROM ${OTHER}.view_alias;
 SELECT 'view_alias_string', * FROM ${OTHER}.view_alias_string;
 SELECT 'view_alias_table', * FROM ${OTHER}.view_alias_table;
+
+-- With this setting the names in the body are marked as tables before they are inlined.
+SET skip_redundant_aliases_in_udf = 1;
+CREATE TABLE ${OTHER}.t_marked (id UInt64, arr Array(UInt64), v ALIAS ${F}_dict(id), w ALIAS ${F}_in_column(id)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO ${OTHER}.t_marked (id, arr) VALUES (1, [1]), (2, [1]);
 "
 
 $CLICKHOUSE_CLIENT --query "
@@ -62,6 +68,7 @@ SELECT 'view_outer_cte', * FROM view_outer_cte;
 SELECT 'mv', r FROM mv;
 SELECT 'rmv', r FROM rmv;
 SELECT 't_in', id, v FROM t_in ORDER BY id;
+SELECT 't_marked', id, v, w FROM t_marked ORDER BY id;
 DELETE FROM ${CLICKHOUSE_DATABASE}.t WHERE v = 42;
 SELECT 'left', id FROM ${CLICKHOUSE_DATABASE}.t;
 "
@@ -75,6 +82,7 @@ DROP FUNCTION ${F}_dict;
 DROP FUNCTION ${F}_table;
 DROP FUNCTION ${F}_cte;
 DROP FUNCTION ${F}_in;
+DROP FUNCTION ${F}_in_column;
 DROP FUNCTION ${F}_alias;
 DROP FUNCTION ${F}_alias_string;
 DROP FUNCTION ${F}_alias_table;

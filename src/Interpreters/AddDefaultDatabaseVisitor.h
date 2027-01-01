@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
@@ -152,7 +153,7 @@ public:
     void keepAmbiguousNames(const IAST & definition)
     {
         keep_ambiguous_names = true;
-        collectAllAliases(definition);
+        collectAllAliases(definition, /* is_table_expression= */ false);
     }
 
 private:
@@ -164,7 +165,9 @@ private:
     bool reject_temporary_table_refresh_dependencies = true;
     bool keep_ambiguous_names = false;
     /// All the aliases of the definition given to `keepAmbiguousNames`.
-    std::unordered_set<String> definition_aliases;
+    UnorderedSetWithMemoryTracking<String> definition_aliases;
+    /// The ones that a name in `FROM` can refer to: the aliases of table expressions and of identifiers.
+    UnorderedSetWithMemoryTracking<String> definition_table_aliases;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
@@ -385,14 +388,18 @@ private:
     }
 
     /// Unlike `collectAliases`, descends into the nested select queries and the table expressions.
-    void collectAllAliases(const IAST & ast)
+    void collectAllAliases(const IAST & ast, bool is_table_expression)
     {
         String alias = ast.tryGetAlias();
         if (!alias.empty())
+        {
             definition_aliases.insert(alias);
+            if (is_table_expression || ast.as<ASTIdentifier>())
+                definition_table_aliases.insert(alias);
+        }
 
         for (const auto & child : ast.children)
-            collectAllAliases(*child);
+            collectAllAliases(*child, ast.as<ASTTableExpression>() != nullptr);
     }
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
@@ -511,7 +518,7 @@ private:
         /// There is temporary table with such name, should not be rewritten.
         if (external_tables.contains(identifier.shortName()))
             return;
-        if (definition_aliases.contains(identifier.name()))
+        if (definition_table_aliases.contains(identifier.name()))
             return;
         /// This is a common table expression of an enclosing select query.
         if (isWithAlias(identifier.name()))
@@ -539,7 +546,8 @@ private:
                 {
                     if (is_dict_get && i == 0)
                     {
-                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
+                        /// `MarkTableIdentifiersVisitor` may have turned the name into an `ASTTableIdentifier` already.
+                        if (auto * identifier = dynamic_cast<ASTIdentifier *>(child->children[i].get()))
                         {
                             /// Identifier already qualified
                             if (identifier->compound())
@@ -574,11 +582,11 @@ private:
                     }
                     else if (is_operator_in && i == 1)
                     {
+                        if (keep_ambiguous_names && dynamic_cast<const ASTIdentifier *>(child->children[i].get()))
+                            continue;
+
                         if (auto * identifier = child->children[i]->as<ASTIdentifier>())
                         {
-                            if (keep_ambiguous_names)
-                                continue;
-
                             /// The argument may be an alias of an expression defined elsewhere in the query,
                             /// e.g. `SELECT 'foo' AS object WHERE (object IN (('foo', 'bar') AS objects)) AND object IN objects`.
                             /// Then it is not a table name and must not be qualified with the database
