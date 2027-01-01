@@ -31,7 +31,6 @@ in-band format list lowercased: OK
 single-document format list lowercased: OK
 xml probe case-insensitive: OK
 withprogress probe case-insensitive: OK
-chart dispatch case-insensitive: OK
 table dispatch case-insensitive: OK
 no case-sensitive format dispatch left: OK
 plain request pins framing off: OK

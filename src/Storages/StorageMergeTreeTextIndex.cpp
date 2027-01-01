@@ -468,7 +468,8 @@ private:
                     continue;
                 }
 
-                size_t block_idx = matching_blocks[next_matching_block++];
+                size_t block_idx = matching_blocks[next_matching_block];
+                ++next_matching_block;
                 dictionary_buf->seek(index_header.sparse_index.getOffsetInFile(block_idx), 0);
                 return TextIndexSerialization::deserializeDictionaryBlock(*dictionary_buf, /*with_postings=*/ read_postings);
             }
