@@ -149,6 +149,7 @@ ProjectionDescription ProjectionDescription::clone() const
     other.required_columns = required_columns;
     other.column_read_only_to_count_rows = column_read_only_to_count_rows;
     other.source_column_types = source_column_types;
+    other.stored_expressions = stored_expressions;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
     other.metadata = metadata;
@@ -708,6 +709,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     if (is_aggregate || result.where_clause_ast)
     {
         result.sample_block = is_aggregate ? planner.getHeaderOfAggregateProjection() : planner.getHeaderOfNormalProjection();
+        result.stored_expressions = planner.getStoredExpressionNames();
 
         /// table columns first, as before
         if (!is_aggregate)
