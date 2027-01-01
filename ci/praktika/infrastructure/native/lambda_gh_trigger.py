@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -23,6 +24,11 @@ APPROVAL_STATE_PREFIX = "external-pr-approvals"
 # per-job check so a `check_run.rerequested` webhook can target a single job.
 # Kept in sync with praktika.orchestrator.state.JOB_CHECK_EXTERNAL_ID_KIND.
 JOB_CHECK_EXTERNAL_ID_KIND = "praktika_job_check"
+
+# Custom per-job check-run action button that re-runs the job on a FRESH ephemeral
+# merge with the current base tip (finished runs only). Kept in sync with
+# praktika.orchestrator.state.RERUN_FRESH_BASE_ACTION.
+RERUN_FRESH_BASE_ACTION = "rerun_fresh_base"
 _PERMISSION_LEVELS = {
     "none": 0,
     "read": 1,
@@ -37,11 +43,40 @@ _PERMISSION_LEVELS = {
 ALLOWED_SENDERS = set()
 
 
-def _parse_allowed_push_branches():
-    value = os.environ.get("ALLOWED_PUSH_BRANCHES")
+def _parse_json_branch_list(env_name):
+    """Shared parser for the two branch allow-lists, both JSON arrays of strings.
+
+    JSON (not comma-separated) so entries may safely contain commas - notably the
+    regex quantifiers ALLOWED_PR_BASE_BRANCHES_JSON accepts, e.g. "release/[0-9]{2,3}".
+
+    An unset env var defaults to {"main"}; an explicitly empty value (including an
+    empty JSON array) means no branch is accepted."""
+    value = os.environ.get(env_name)
     if value is None:
         return {"main"}
-    return {branch.strip() for branch in value.split(",") if branch.strip()}
+    value = value.strip()
+    if not value:
+        return set()
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        print(f"WARNING: {env_name} is not valid JSON")
+        return set()
+    if not isinstance(parsed, list):
+        print(f"WARNING: {env_name} must decode to a list")
+        return set()
+    return {str(branch).strip() for branch in parsed if str(branch).strip()}
+
+
+def _parse_allowed_push_branches():
+    return _parse_json_branch_list("ALLOWED_PUSH_BRANCHES_JSON")
+
+
+def _parse_allowed_pr_base_branches():
+    """PR target-branch allow-list. Entries are exact names or regex patterns
+    (matched with re.fullmatch), mirroring the orchestrator's workflow
+    base_branches matching so both layers agree on which PRs are in scope."""
+    return _parse_json_branch_list("ALLOWED_PR_BASE_BRANCHES_JSON")
 
 
 def _parse_autoapprove_paths():
@@ -92,6 +127,7 @@ def _parse_allowed_users():
 
 
 ALLOWED_PUSH_BRANCHES = _parse_allowed_push_branches()
+ALLOWED_PR_BASE_BRANCHES = _parse_allowed_pr_base_branches()
 EXTERNAL_PR_AUTOAPPROVE_PATHS = _parse_autoapprove_paths()
 ALLOWED_REPOSITORIES = _parse_allowed_repositories()
 ALLOWED_USERS = _parse_allowed_users()
@@ -300,6 +336,30 @@ def _is_allowed_repository(repo_full_name: str) -> bool:
     return not ALLOWED_REPOSITORIES or repo_full_name in ALLOWED_REPOSITORIES
 
 
+def _is_allowed_pr_base_branch(base_ref: str) -> bool:
+    """A PR's target (base) branch matches the allow-list — exact or regex.
+
+    Mirrors the orchestrator's base_branches matching (praktika.orchestrator._branch_matches)
+    so a PR the lambda enqueues is one a workflow can actually pick up. An empty
+    allow-list matches nothing, so no PR is enqueued."""
+    for pattern in ALLOWED_PR_BASE_BRANCHES:
+        if pattern == base_ref or re.fullmatch(pattern, base_ref):
+            return True
+    return False
+
+
+def _is_allowed_push_branch(branch: str) -> bool:
+    """A pushed branch matches the allow-list — exact or regex.
+
+    Mirrors the orchestrator's push-branch matching (praktika.orchestrator._branch_matches)
+    so a push the lambda enqueues is one a workflow can actually pick up. An empty
+    allow-list matches nothing, so no push is enqueued."""
+    for pattern in ALLOWED_PUSH_BRANCHES:
+        if pattern == branch or re.fullmatch(pattern, branch):
+            return True
+    return False
+
+
 def _pr_metadata(pr, repo):
     """Normalize a PR object into the metadata fields a workflow message carries.
 
@@ -358,6 +418,57 @@ def _build_pr_workflow(action, repo, pr_number, head_sha, sender, event_ts, meta
     }
 
 
+def _build_rerun_workflow(run_id, rerun_jobs, snap, repo, sender, event_ts, meta, fresh_base=False):
+    """Assemble a ``type="rerun"`` resume message for a partial re-run (one job),
+    for any event type.
+
+    A resume re-drives an existing run in place: it reuses the run's pinned repo
+    snapshot + frozen CI config so it reproduces the exact tree the run was built
+    from, rather than the current head. Carries the original event type + ref off
+    the snapshot so ``_orchestrate_resume`` reconstructs the right context (a PR as
+    a PR, a push/schedule/dispatch as its real type).
+
+    ``meta`` (from ``_fetch_pr``) is non-None only for a PR run — its fields
+    (head_ref/base_ref/fork/labels/title/draft) plus the PR number are carried so
+    the resume has a full pull_request context even when the snapshot has no
+    environment to inherit it from. For a push/schedule/dispatch run ``meta`` is
+    None and there is no PR number; ``fresh_base`` (a PR-only re-merge against the
+    moved base) is forced off there since there is no PR head to merge.
+    """
+    workflow = {
+        "type": "rerun",
+        "run_id": run_id,
+        "rerun_jobs": list(rerun_jobs),
+        "repo": snap.get("repo") or repo,
+        "head_sha": snap.get("head_sha", ""),
+        "sender": sender,
+        "event_ts": event_ts,
+        # Re-drive the SAME merged tree the original run pinned: the controller
+        # restores this snapshot (no re-merge) so runtime + DAG match the original.
+        "snapshot_sha": snap.get("snapshot_sha", ""),
+        "repo_snapshot_key": snap.get("repo_snapshot_key", ""),
+        "base_sha": snap.get("base_sha", ""),
+        # Reuse the original run's frozen out-of-repo CI config so a resume never
+        # diverges from the run it resumes. See ci-config.md.
+        "ci_config": snap.get("ci_config") or {},
+        "fresh_base": bool(fresh_base) and meta is not None,
+        # Original workflow event type + ref so the resume is classified as the
+        # first run was, not assumed to be a PR. See _orchestrate_resume.
+        "event_type": snap.get("event_type") or "pull_request",
+        "head_ref": snap.get("head_ref", ""),
+        # workflow_dispatch inputs, so a resumed dispatch run re-dispatches jobs
+        # with the original inputs rather than defaults (they live in a separate
+        # file, not the serialized environment). Empty for non-dispatch events.
+        "inputs": snap.get("inputs") or {},
+    }
+    if meta is not None:
+        # PR run: carry the authoritative PR metadata + number. ``meta`` last so
+        # its keys (e.g. the live PR's head_ref) win over the snapshot's.
+        workflow["pr_number"] = snap.get("pr_number")
+        workflow.update(meta)
+    return workflow
+
+
 def _build_workflow(action, payload, event_ts):
     """Build a CI workflow message from a pull_request event. Returns None to skip."""
     if action not in ("opened", "synchronize", "reopened", "rerequested"):
@@ -383,7 +494,7 @@ def _build_push_workflow(payload, event_ts):
     if not ref.startswith("refs/heads/"):
         return None
     branch = ref[len("refs/heads/") :]
-    if branch not in ALLOWED_PUSH_BRANCHES:
+    if not _is_allowed_push_branch(branch):
         return None
     head_sha = payload.get("after") or payload.get("head_commit", {}).get("id", "")
     if not head_sha:
@@ -393,6 +504,7 @@ def _build_push_workflow(payload, event_ts):
         "event_ts": event_ts,
         "head_ref": branch,
         "head_sha": head_sha,
+        "before": payload.get("before", ""),
         "repo": payload.get("repository", {}).get("full_name", ""),
         "sender": payload.get("sender", {}).get("login", ""),
     }
@@ -916,23 +1028,38 @@ def _handle_gate_action(payload, delivery_id: str, sender: str, identifier: str)
 def _handle_rerun(check_obj, payload, delivery_id, sender, event_ts, source):
     """Route a ``check_run`` / ``check_suite`` ``rerequested`` event.
 
-    A single per-job check carries ``{run_id, job}`` in its ``external_id``, so a
-    re-run of one check becomes a *partial* re-run — only that job (and its
-    failed downstream) re-runs, in place on the existing run. Anything without
-    that marker (the check_suite "re-run all", the top-level check, or a run from
-    before external_ids) falls back to a full-workflow re-run.
+    Only a **per-job** re-run is supported: a single per-job check carries
+    ``{run_id, job}`` in its ``external_id``, so a re-run of one check becomes a
+    *partial* re-run — only that job (and its failed downstream) re-runs, in place
+    on the existing run. Works for every event type (pull_request/push/schedule/
+    dispatch).
+
+    A re-run WITHOUT that marker — the check_suite "re-run all / failed checks"
+    button, or a re-run of the top-level workflow check — is a *full* re-run and is
+    **not supported** (for any event type): it is dropped with a log line. Re-run
+    the individual failed job(s) instead. See orchestrator/PROTOCOL.md.
     """
-    # Neither path rate-limits: the partial-rerun path is serialized by a per-run
-    # resume.lock and absorbs unlimited live requests; the full-rerun path mints a
-    # fresh run per click (rapid clicks just waste compute — see _handle_full_rerun).
+    # The partial-rerun path does not rate-limit: it is serialized by a per-run
+    # resume.lock and absorbs unlimited live requests (bounded per job by
+    # MAX_RERUNS_PER_JOB).
     parsed = _parse_job_check_external_id(check_obj.get("external_id", ""))
     if parsed:
         _handle_partial_rerun(parsed[0], parsed[1], check_obj, payload, delivery_id, sender, event_ts)
         return
-    _handle_full_rerun(check_obj, payload, delivery_id, sender, event_ts, source)
+    print(
+        f"SKIP: {source}.rerequested — full 're-run all' is not supported; "
+        f"re-run individual failed jobs instead"
+    )
 
 
-def _handle_partial_rerun(run_id, job, check_obj, payload, delivery_id, sender, event_ts):
+def _rerun_base_label(fresh_base):
+    """Human-readable base mode for rerun log lines."""
+    return "fresh base" if fresh_base else "original base"
+
+
+def _handle_partial_rerun(
+    run_id, job, check_obj, payload, delivery_id, sender, event_ts, fresh_base=False
+):
     """Re-run a single failed job (+ its failed downstream) on an existing run.
 
     Every re-run first records the job under ``runs/<run_id>/rerun-request/`` —
@@ -944,40 +1071,75 @@ def _handle_partial_rerun(run_id, job, check_obj, payload, delivery_id, sender, 
       - finished (finalized) → claim the per-run ``resume.lock`` and, if we win
         it, enqueue one ``rerun`` message; a fresh orchestrator reloads the
         snapshot, batch-drains all pending requests, and re-drives.
+
+    ``fresh_base`` (from the per-job "Rerun w/ fresh base" action) is honored only
+    on the finished-run resume path — the controller re-merges the head against the
+    current base tip there. On a running run it is ignored (the live orchestrator
+    keeps the existing snapshot).
     """
     repo = payload.get("repository", {}).get("full_name", "")
     if ALLOWED_SENDERS and sender not in ALLOWED_SENDERS:
         print(f"SKIP: partial rerun — sender {sender} not allowed")
         return
 
-    # Runners check out the LIVE PR head (refs/pull/N/head), not the sha of the
-    # check being rerun. So before re-running an old check we must confirm the
-    # PR head has not advanced — otherwise this would run the current (possibly
-    # unapproved fork) code under the old check's authorization. Fetch the PR;
-    # reject on mismatch, and for fork PRs also require a maintainer. Fail closed
-    # on any error / missing PR.
-    rerun_sha = check_obj.get("head_sha", "")
+    # Classify the run as PR vs non-PR from its PERSISTED event type, NOT the
+    # check's pull_requests array. GitHub populates pull_requests with any PR whose
+    # head/commit matches, so a push check on a same-repo branch that also has an
+    # open PR would be misread as a PR rerun — it would gain pr_number + PR metadata
+    # while the snapshot says event_type="push", and (once the PR head advances) be
+    # wrongly rejected as "stale". The run snapshot is the single source of truth.
+    #
+    # This read is only for classification; event_type is immutable for a run. The
+    # `finalized` flag that routes running-vs-finished is re-read AFTER the request
+    # write below, so the finish-race handshake (write-before-read-finalized) holds.
+    snap = _load_run_snapshot(run_id)
     prs = check_obj.get("pull_requests", [])
-    pr_number = prs[0].get("number") if prs else None
-    if not pr_number or not rerun_sha:
-        print(f"SKIP: partial rerun run={run_id} — missing PR number or head sha")
-        return
-    try:
-        current_sha, meta = _fetch_pr(repo, pr_number)
-    except Exception as e:
-        print(f"SKIP: partial rerun run={run_id} — could not verify PR head, failing closed: {e}")
-        return
-    if current_sha != rerun_sha:
-        print(
-            f"SKIP: partial rerun run={run_id} — stale (rerun sha {rerun_sha[:12]} "
-            f"!= current head {current_sha[:12]})"
-        )
-        return
-    if meta["external_pr"]:
-        token = _get_github_token(required_permissions={"metadata": "read"})
-        if not _can_maintain_repo(repo, sender, token):
-            print(f"SKIP: partial rerun run={run_id} — fork PR rerun by non-maintainer {sender}")
+    event_type = (snap or {}).get("event_type")
+    if event_type:
+        is_pr = event_type == "pull_request"
+    else:
+        # No event_type on the snapshot. The orchestrator writes an initial
+        # snapshot (carrying event_type) BEFORE it posts any per-job check, so a
+        # check that can be rerequested always has a backing snapshot — this only
+        # happens for a run that STARTED before event_type was persisted. Such a
+        # run is always a PR (non-PR rerun did not exist then), so fall back to the
+        # pull_requests association. New runs never reach this branch.
+        is_pr = bool(prs)
+
+    rerun_sha = check_obj.get("head_sha", "")
+    meta = None
+    if is_pr:
+        # PR run: runners check out the LIVE PR head (refs/pull/N/head), not the sha
+        # of the check being rerun. So before re-running an old check we must confirm
+        # the PR head has not advanced — otherwise this would run the current
+        # (possibly unapproved fork) code under the old check's authorization. Fetch
+        # the PR; reject on mismatch, and for fork PRs also require a maintainer.
+        # Fail closed on any error. The PR number comes from the snapshot (the run's
+        # real PR), not the association array.
+        pr_number = (snap or {}).get("pr_number") or (prs[0].get("number") if prs else None)
+        if not pr_number or not rerun_sha:
+            print(f"SKIP: partial rerun run={run_id} — missing PR number or head sha")
             return
+        try:
+            current_sha, meta = _fetch_pr(repo, pr_number)
+        except Exception as e:
+            print(f"SKIP: partial rerun run={run_id} — could not verify PR head, failing closed: {e}")
+            return
+        if current_sha != rerun_sha:
+            print(
+                f"SKIP: partial rerun run={run_id} — stale (rerun sha {rerun_sha[:12]} "
+                f"!= current head {current_sha[:12]})"
+            )
+            return
+        if meta["external_pr"]:
+            token = _get_github_token(required_permissions={"metadata": "read"})
+            if not _can_maintain_repo(repo, sender, token):
+                print(f"SKIP: partial rerun run={run_id} — fork PR rerun by non-maintainer {sender}")
+                return
+    # else: push/schedule/dispatch run — the resume restores the exact commit the
+    # original run pinned (its published snapshot), so there is no live checkout to
+    # go stale and no fork to gate; the ALLOWED_SENDERS check above is the whole
+    # gate (GitHub shows the re-run button to write-access users only).
 
     # Record the request in S3 FIRST — before reading finalized — so a run that
     # finalizes concurrently can't strand it: the orchestrator's finalize recheck
@@ -993,12 +1155,19 @@ def _handle_partial_rerun(run_id, job, check_obj, payload, delivery_id, sender, 
     # a failure and can be retried, rather than returning HTTP 200.
     _write_rerun_request(run_id, [job], delivery_id)
 
+    # Re-read for the finalized routing decision (see the finish-race note above).
     snap = _load_run_snapshot(run_id)
 
     if not (snap and snap.get("finalized")):
         # Running (or snapshot not written yet): the live orchestrator's sweep
-        # picks up the request we just wrote. Nothing else to do.
-        print(f"RERUN (partial, live): run={run_id} job={job!r}")
+        # picks up the request we just wrote. Nothing else to do. Note: fresh_base
+        # is intentionally IGNORED here — an in-progress run keeps its existing
+        # snapshot; re-merging against a moved base only happens on a finished-run
+        # resume (below), where a fresh orchestrator boots.
+        note = " — fresh base ignored (run in progress)" if fresh_base else ""
+        print(
+            f"RERUN (partial, live, original base): run={run_id} job={job!r}{note}"
+        )
         return
 
     # Finished: spawn a resume — but only one. resume.lock is a per-run boot lease
@@ -1008,26 +1177,20 @@ def _handle_partial_rerun(run_id, job, check_obj, payload, delivery_id, sender, 
     # already in S3.
     if not _claim_resume_lock(run_id, event_ts):
         print(
-            f"RERUN (partial, resume): run={run_id} job={job!r} — "
-            f"resume already in flight; request queued"
+            f"RERUN (partial, resume, {_rerun_base_label(fresh_base)}): "
+            f"run={run_id} job={job!r} — resume already in flight; request queued "
+            f"(base taken from the in-flight resume, not this click)"
         )
         return
 
-    # Carry the authoritative PR metadata (fork repo, labels, title, draft, refs)
-    # so the resume reconstructs a real pull_request context even when the run's
-    # snapshot has no environment to inherit it from — otherwise a fork PR could
-    # look internal and lose its metadata (see _orchestrate_resume).
-    workflow = {
-        "type": "rerun",
-        "run_id": run_id,
-        "rerun_jobs": [job],
-        "repo": snap.get("repo") or repo,
-        "head_sha": snap.get("head_sha", ""),
-        "pr_number": snap.get("pr_number"),
-        "sender": sender,
-        "event_ts": event_ts,
-        **meta,
-    }
+    # Build the resume message. For a PR run this carries the authoritative PR
+    # metadata (fork repo, labels, title, draft, refs) so the resume reconstructs
+    # a real pull_request context even when the run's snapshot has no environment
+    # to inherit it from; for a non-PR run (meta is None) it carries the original
+    # event type + ref off the snapshot instead. See _build_rerun_workflow.
+    workflow = _build_rerun_workflow(
+        run_id, [job], snap, repo, sender, event_ts, meta, fresh_base=fresh_base
+    )
     try:
         _enqueue(workflow, delivery_id)
     except Exception:
@@ -1036,120 +1199,10 @@ def _handle_partial_rerun(run_id, job, check_obj, payload, delivery_id, sender, 
         # wrongly concluding a resume is already in flight. Then propagate.
         _release_resume_lock(run_id)
         raise
-    print(f"RERUN (partial, resume, spawned): run={run_id} job={job!r}")
-
-
-def _handle_full_rerun(check_obj, payload, delivery_id, sender, event_ts, source):
-    """Full-workflow re-run (check_suite "re-run all", or a pre-external_id run).
-
-    A rerun button only exists on a check that was already created for this exact
-    sha, so a rerun of a real CI check is inherently a rerun of a sha that ran
-    before (and, for a fork PR, was already approved). We refetch the PR by
-    number: it is the single authoritative source of fork status (which decides
-    internal vs external routing) and of the labels/title/draft that the check
-    payload omits but the DAG is filtered on. ``source`` is "check_run" /
-    "check_suite" for logging.
-    """
-    prs = check_obj.get("pull_requests", [])
-    if not prs:
-        print(f"SKIP: {source}.rerequested — no associated PR")
-        return
-    pr_number = prs[0].get("number")
-    rerun_sha = check_obj.get("head_sha", "")
-    repo = payload.get("repository", {}).get("full_name", "")
-    if not pr_number or not rerun_sha:
-        print(f"SKIP: {source}.rerequested — missing PR number or head sha")
-        return
-    if ALLOWED_SENDERS and sender not in ALLOWED_SENDERS:
-        print(f"SKIP: {source}.rerequested — sender {sender} not allowed")
-        return
-
-    # One fetch gives the fork status (routing), the DAG-shaping metadata the
-    # check payload lacks, and the live head sha. Fail closed on any error so a
-    # fork PR can never slip onto the ungated internal enqueue path.
-    try:
-        current_sha, meta = _fetch_pr(repo, pr_number)
-    except Exception as e:
-        print(
-            f"SKIP: {source}.rerequested — could not fetch PR#{pr_number}, "
-            f"failing closed: {e}"
-        )
-        return
-
-    # Runners check out the live PR head, not rerun_sha. If the head has advanced
-    # since this check ran, re-running it would execute the current (possibly
-    # unapproved fork) code under this old check's identity — reject as stale.
-    if current_sha != rerun_sha:
-        print(
-            f"SKIP: {source}.rerequested — stale (rerun sha {rerun_sha[:12]} "
-            f"!= current head {current_sha[:12]})"
-        )
-        return
-
-    # No throttle / dedup here: a full re-run mints a brand-new run (new run_id,
-    # new S3 prefix) and writes no cancel marker, so two rapid "re-run all" clicks
-    # simply spawn two independent full workflows — wasteful, but harmless (see
-    # PROTOCOL.md). Users should avoid mashing the button.
-    workflow = _build_pr_workflow(
-        "rerequested", repo, pr_number, rerun_sha, sender, event_ts, meta
+    print(
+        f"RERUN (partial, resume, spawned, {_rerun_base_label(fresh_base)}): "
+        f"run={run_id} job={job!r}"
     )
-
-    if not meta["external_pr"]:
-        # Same-repo PR: trusted code, no approval gate. Enqueue directly.
-        _enqueue(workflow, delivery_id)
-        print(f"RERUN ({source}): PR#{pr_number} sha={rerun_sha[:12]}")
-        return
-
-    _handle_external_rerun(workflow, delivery_id, sender)
-
-
-def _handle_external_rerun(workflow: dict, delivery_id: str, sender: str):
-    """Enqueue a fork-PR rerun once it is authorized.
-
-    Metadata (labels/fork/etc.) is already authoritative on ``workflow`` from the
-    refetch in ``_handle_rerun``; this only re-derives *authorization*, which is
-    the one thing the internal path doesn't need:
-
-    - Require a maintainer. GitHub only shows the re-run button to write-access
-      users, but the webhook sender is not otherwise trusted for an authz call,
-      and this also blocks re-running the "awaiting approval" gate check of an
-      unapproved commit.
-    - Reject a rerun whose sha is no longer the approved head. Old check runs
-      persist after the PR head advances; a rerun of a stale check must run that
-      stale sha at most, never be treated as approval of the current head.
-    """
-    repo = workflow["repo"]
-    pr_number = workflow["pr_number"]
-    rerun_sha = workflow["head_sha"]
-    token = _get_github_token(
-        required_permissions={"checks": "write", "metadata": "read"}
-    )
-    if not _can_maintain_repo(repo, sender, token):
-        print(f"SKIP: external PR rerun by non-maintainer {sender}")
-        return
-    state = _load_approval_state(repo, pr_number)
-    if not state or state.get("head_sha") != rerun_sha:
-        print(
-            f"SKIP: stale external rerun of PR#{pr_number} "
-            f"sha={rerun_sha[:12]} current={(state or {}).get('head_sha', '')[:12]}"
-        )
-        return
-    if state.get("approval_check_id"):
-        _best_effort(
-            "mark approval gate approved from rerun",
-            _update_gate_check,
-            repo,
-            int(state["approval_check_id"]),
-            token,
-            status="completed",
-            conclusion="success",
-            title="Approved",
-            summary="A maintainer explicitly reran CI for this external PR commit.",
-            text=f"Approved by maintainer rerun from `{sender}`.",
-        )
-        _store_gate_state(workflow, int(state["approval_check_id"]), "approved", sender)
-    _enqueue(workflow, delivery_id)
-    print(f"RERUN APPROVED: PR#{pr_number} sha={rerun_sha[:12]}")
 
 
 def lambda_handler(event, context):
@@ -1183,6 +1236,44 @@ def lambda_handler(event, context):
         print(f"SKIP: repository {repo_full_name} not in allow-list")
         return {"statusCode": 200, "body": "ok"}
 
+    if gh_event == "praktika_ignition":
+        # A GH_IGNITION workflow's ignition job POSTs a self-contained, HMAC-signed
+        # trigger (verified above). The body already carries the run sha, so unlike
+        # a webhook we need no GitHub-API HEAD resolution. The orchestrator's
+        # workflow_name + engine + branch filters bound what can actually run.
+        trigger_type = payload.get("type", "")
+        if trigger_type not in ("schedule", "dispatch"):
+            print(f"SKIP: ignition with unsupported type {trigger_type!r}")
+            return {"statusCode": 400, "body": "bad type"}
+        workflow_name = payload.get("workflow_name", "")
+        head_ref = payload.get("head_ref", "")
+        head_sha = payload.get("head_sha", "")
+        repo = payload.get("repo", "") or repo_full_name
+        if not (workflow_name and head_ref and head_sha and repo):
+            print("SKIP: ignition missing workflow_name/head_ref/head_sha/repo")
+            return {"statusCode": 400, "body": "missing fields"}
+        if not _is_allowed_repository(repo):
+            print(f"SKIP: ignition repository {repo} not in allow-list")
+            return {"statusCode": 200, "body": "ok"}
+        message = {
+            "type": trigger_type,
+            "event_ts": event_ts,
+            "workflow_name": workflow_name,
+            "head_ref": head_ref,
+            "head_sha": head_sha,
+            "repo": repo,
+            "sender": sender or "praktika-ignition",
+        }
+        inputs = payload.get("inputs")
+        if inputs:
+            message["inputs"] = inputs
+        _enqueue(message, delivery_id or f"ignite-{head_sha[:12]}")
+        print(
+            f"IGNITION: {trigger_type} wf={workflow_name} "
+            f"branch={head_ref} sha={head_sha[:12]}"
+        )
+        return {"statusCode": 200, "body": "ok"}
+
     if gh_event == "check_run":
         if action == "requested_action":
             identifier = payload.get("requested_action", {}).get("identifier", "")
@@ -1197,6 +1288,21 @@ def lambda_handler(event, context):
                     print(f"MANUAL CANCEL: PR#{pr_number} run_id={run_id} sha={head_sha[:12]}")
                 else:
                     print("SKIP: cancel action missing check_run id")
+            elif identifier == RERUN_FRESH_BASE_ACTION:
+                # Per-job "Rerun w/ fresh base" button: re-run this job (+ failed
+                # downstream) on a NEW ephemeral merge with the current base tip.
+                # Routes through the same partial-rerun path (same auth + stale-head
+                # guards); fresh_base is honored only when the run is finished (the
+                # resume path), otherwise the live orchestrator reuses the snapshot.
+                check_obj = payload.get("check_run", {})
+                parsed = _parse_job_check_external_id(check_obj.get("external_id", ""))
+                if parsed:
+                    _handle_partial_rerun(
+                        parsed[0], parsed[1], check_obj, payload,
+                        delivery_id, sender, event_ts, fresh_base=True,
+                    )
+                else:
+                    print("SKIP: fresh-base rerun action on a check without a job id")
             else:
                 _handle_gate_action(payload, delivery_id, sender, identifier)
         elif action == "rerequested":
@@ -1264,6 +1370,14 @@ def lambda_handler(event, context):
     workflow = _build_workflow(action, payload, event_ts)
     if not workflow:
         print(f"SKIP: action {action} does not trigger a workflow")
+        return _pr_response(False)
+
+    base_ref = workflow.get("base_ref", "")
+    if not _is_allowed_pr_base_branch(base_ref):
+        print(
+            f"SKIP: PR#{workflow['pr_number']} base branch {base_ref!r} "
+            f"not on the allow-list"
+        )
         return _pr_response(False)
 
     # Refetch the live PR by number — the same authoritative source the rerun

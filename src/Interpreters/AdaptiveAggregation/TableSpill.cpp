@@ -1,8 +1,8 @@
 /// The write of a producer's table to disk, and how the merge takes the states of the table's groups. A group
 /// becomes a record of its key and its serialized states (see `SpilledGroupRecord`) in the spill stream of its
-/// partition, next to the staged records. So no table is on disk: the producer frees its table and starts an
-/// empty one, and the adaptive merge reads the groups back partition by partition, as it reads the staged
-/// records. The merge can deserialize a batch of large states on the pool.
+/// partition, next to the staged records. The producer releases a completed table or empties its active
+/// table. The adaptive merge reads the groups back partition by partition, as it reads the staged records.
+/// It can deserialize a batch of large states on the pool.
 
 #include <algorithm>
 #include <array>
@@ -97,7 +97,7 @@ public:
         , layout(producer.session->layout)
         , first_bucket(producer.index * ADAPTIVE_AGGREGATION_NUM_BUCKETS / producer.session->producers)
         , format(aggregator.spilledGroupRecordFormat<Method>())
-        , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.min_free_disk_space)
+        , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.settings.min_free_disk_space)
         , large_threshold(std::max(table.memoryUsage() / ADAPTIVE_AGGREGATION_NUM_BUCKETS, adaptive_large_states_min_bytes))
         , states_out([this]() -> WriteBuffer & { return startStreamedGroup(*current_group); })
         , blocks(table.hasCellIndex() ? 1 : layout.partitionsPerBucket())
@@ -177,7 +177,8 @@ private:
             if (!aggregator.is_simple_count)
                 prefetch({mapped, aggregator.total_size_of_aggregate_states});
         }
-        if (++batch_size == batch.size())
+        ++batch_size;
+        if (batch_size == batch.size())
             writeBatch();
     }
 
@@ -250,7 +251,7 @@ private:
         {
             if (format.states_field.with_rank)
                 group.rank = getCountState(
-                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k_rank_index]);
+                    group.mapped + aggregator.offsets_of_aggregate_states[aggregator.params.bucket_top_k.getAggregateIndex()]);
 
             current_group = &group;
             states_out.startGroup();
@@ -374,8 +375,12 @@ private:
     WrittenGroups written;
 };
 
-Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const
+Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const
 {
+    /// The merge uses each table's ranks to prune groups without reading them back.
+    adaptive.ensureTopKBins();
+    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.bucket_top_k.prunes(), /*max_rank_per_bucket=*/nullptr);
+
     /// The index gives the writer each partition without converting the table to two levels. The
     /// scope guard releases it under the same memory tracker even if the write fails.
     const AdaptivePartitionLayout & layout = adaptive.session->layout;
@@ -383,12 +388,14 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
         table.indexCells(layout.numPartitions(), [&](UInt64 hash) { return layout.partitionOf(hash); });
     SCOPE_EXIT(table.dropCellIndex());
 
+    WrittenGroups written;
     switch (table.type)
     {
 #define M(NAME) \
         case AggregatedDataVariants::Type::NAME: \
         case AggregatedDataVariants::Type::NAME##_two_level: \
-            return TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write();
+            written = TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write(); \
+            break;
         APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
 #undef M
         default:
@@ -396,6 +403,24 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
                 ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT,
                 "The adaptive aggregation cannot spill a table of variant {}", table.getMethodName());
     }
+
+    chassert(written.groups == table.sizeWithoutOverflowRow());
+    adaptive.spilled_groups += written.groups;
+    adaptive.spilled_group_bytes += written.bytes;
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationTableSpills);
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSpilledGroups, written.groups);
+    return written;
+}
+
+size_t Aggregator::spillCompletedTables(AdaptiveAggregationProducer & adaptive) const
+{
+    /// These tables no longer take rows. Writing them leaves the active table and its phase alone.
+    while (!adaptive.completed_tables.empty())
+    {
+        writeTableGroups(*adaptive.completed_tables.back(), adaptive);
+        adaptive.completed_tables.pop_back();
+    }
+    return std::exchange(adaptive.completed_table_bytes, 0);
 }
 
 void Aggregator::spillAdaptiveTable(
@@ -404,21 +429,21 @@ void Aggregator::spillAdaptiveTable(
     chassert(table.hasData());
     chassert(!aggregator_tracker || CurrentThread::getMemoryTracker()->getParent() == table.memory_tracker.get());
 
-    /// The merge uses the ranks recorded here to prune groups without reading them back.
-    adaptive.ensureTopKBins();
-    accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_rank_per_bucket=*/nullptr);
-
+    const bool was_frozen = adaptive.isFrozen();
     WrittenGroups written;
     {
-        /// The table's tracker measures what the write frees, so the memory of the write goes to the
-        /// aggregator's: the index of the cells, the buffers of the records and those of the streams, which
-        /// outlive the write.
+        /// The table's tracker measures what emptying the table frees. Charge the producer's
+        /// bins and samples, the temporary cell index and the spill buffers to the aggregator.
         std::optional<MemoryTrackerSwitcher> aggregator_scope;
         if (aggregator_tracker)
             aggregator_scope.emplace(aggregator_tracker);
+
         written = writeTableGroups(table, adaptive);
+
+        /// The learned keys went with the table. A thawed producer stays on the baseline path.
+        if (!adaptive.isBaseline())
+            adaptive.learnAgain();
     }
-    chassert(written.groups == table.sizeWithoutOverflowRow());
 
     /// The producer goes on with an empty table of the same type.
     if (adaptiveStatesHaveDestructors())
@@ -430,25 +455,15 @@ void Aggregator::spillAdaptiveTable(
     CurrentThread::flushUntrackedMemory();
     adaptive.emptied_table_bytes = table.memoryUsage();
 
-    adaptive.spilled_groups += written.groups;
-    adaptive.spilled_group_bytes += written.bytes;
-
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationTableSpills);
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSpilledGroups, written.groups);
-    if (adaptive.isFrozen())
+    if (was_frozen)
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationFrozenTableSpills);
     LOG_TRACE(
         log,
         "Adaptive aggregation: spilled the {} local table, {} groups ({} bytes), and kept {} bytes",
-        adaptive.isBaseline() ? "thawed" : (adaptive.isFrozen() ? "frozen" : "learning"),
+        adaptive.isBaseline() ? "thawed" : (was_frozen ? "frozen" : "learning"),
         written.groups,
         written.bytes,
         adaptive.emptied_table_bytes);
-
-    /// The keys that a learning or frozen producer had learned went with the table. The baseline path needs none
-    /// and is final (see `AdaptiveAggregationProducer::BaselineState`).
-    if (!adaptive.isBaseline())
-        adaptive.learnAgain();
 }
 
 void Aggregator::serializeGroupStates(ConstAggregateDataPtr states, WriteBuffer & out) const
@@ -572,7 +587,7 @@ void Aggregator::mergeLargeSpilledStatesOnPool(
                 destroyAggregateStates(states);
     });
 
-    const size_t jobs = std::min({params.max_threads, waiting.size(), bytes / adaptive_large_states_job_bytes});
+    const size_t jobs = std::min({params.settings.max_threads, waiting.size(), bytes / adaptive_large_states_job_bytes});
     forEachOnPool(*thread_pool, waiting.size(), jobs, [&](size_t i)
     {
         if (is_cancelled.load(std::memory_order_seq_cst))
