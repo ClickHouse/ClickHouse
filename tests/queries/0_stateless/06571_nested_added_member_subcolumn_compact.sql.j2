@@ -1,0 +1,50 @@
+-- A subcolumn of a `Nested` member that a part does not have is read only for the sizes, which come from another member.
+-- The result must not depend on the format of the part.
+
+{% for format, format_settings in [
+    ('wide', 'min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0'),
+    ('compact with marks for substreams', "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, write_marks_for_substreams_in_compact_parts = 1"),
+    ('compact without marks for substreams', "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000, write_marks_for_substreams_in_compact_parts = 0"),
+] -%}
+
+{% for type, value in [
+    ('Array(Nullable(String))', "if(x = 1, NULL, 'v')"),
+    ('Array(LowCardinality(String))', 'toString(x)'),
+    ('Array(Dynamic)', 'x::Dynamic'),
+] -%}
+
+SELECT '{{ format }}, {{ type }}';
+
+DROP TABLE IF EXISTS t;
+CREATE TABLE t (id UInt64, `n.a` {{ type }}, z String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 2, share_nested_offsets = 1, {{ format_settings }};
+
+INSERT INTO t SELECT number, arrayMap(x -> {{ value }}, range(number % 4)), 'z' || toString(number) FROM numbers(6);
+
+ALTER TABLE t ADD COLUMN `n.b` Array(Nullable(UInt8)), ADD COLUMN `n.c` Array(Tuple(s LowCardinality(String), f Float64)), ADD COLUMN `n.d` Array(Array(UInt8));
+
+SELECT groupArray(tuple(b, z)) FROM (SELECT n.b.null AS b, z FROM t ORDER BY id);
+SELECT groupArray(tuple(b, s, f, d)) FROM (SELECT n.b.null AS b, n.c.s AS s, n.c.f AS f, n.d.size1 AS d FROM t ORDER BY id);
+SELECT groupArray(tuple(b, whole, a, z)) FROM (SELECT n.b.null AS b, n.b AS whole, n.a AS a, z FROM t ORDER BY id);
+SELECT groupArray(tuple(b, s, z)) FROM (SELECT n.b.null AS b, n.c.s AS s, z FROM t PREWHERE length(n.b.null) > 1 ORDER BY id);
+
+DROP TABLE t;
+
+{% endfor -%}
+
+SELECT '{{ format }}, a type change is not applied to the part yet';
+
+CREATE TABLE t (id UInt64, `n.a` Array(LowCardinality(String)), `n.b` Array(UInt8), z String) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, {{ format_settings }};
+
+INSERT INTO t VALUES (1, ['x', 'y'], [7, 8], 'z');
+
+SYSTEM STOP MERGES t;
+ALTER TABLE t MODIFY COLUMN `n.b` Array(Nullable(UInt8)) SETTINGS alter_sync = 0, mutations_sync = 0;
+
+SELECT n.b.null, z FROM t;
+SELECT n.b.null, n.b, n.a, z FROM t;
+
+DROP TABLE t;
+
+{% endfor -%}

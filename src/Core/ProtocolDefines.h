@@ -254,11 +254,14 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54
 /// The interserver secret hash of a `Query` packet length-prefixes each of its fields, and the salt of the
 /// initiator starts with `INTERSERVER_SALT_MARKER_V3`.
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
+/// Send the null maps of Nullable columns in the native protocol in the compact form,
+/// in which a column without NULLs has no null map data (see `SerializationCompactNullMap`).
+static constexpr auto DBMS_MIN_REVISION_WITH_COMPACT_NULL_MAP_SERIALIZATION = 54516;
 
 /// The server can send `BinaryData` packets: chunks of opaque binary data, each with its size and checksum.
 /// This is how `BACKUP ... TO Client` sends a backup through the connection of the query. The server sends them
 /// only to a client of this revision or newer, and fails such a query of an older client.
-static constexpr auto DBMS_MIN_REVISION_WITH_BINARY_DATA_PACKET = 54513;
+static constexpr auto DBMS_MIN_REVISION_WITH_BINARY_DATA_PACKET = 54517;
 
 /// The largest chunk which the receiver of a `BinaryData` packet accepts. The sender makes its chunks much smaller
 /// (`DBMS_DEFAULT_BUFFER_SIZE`).
@@ -271,6 +274,6 @@ static constexpr auto DBMS_MAX_BINARY_DATA_PACKET_SIZE = 16 * 1024 * 1024;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54513;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54517;
 
 }
