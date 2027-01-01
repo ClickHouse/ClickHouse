@@ -27,9 +27,6 @@ namespace S3RequestSetting
 
 class S3ObjectStorage : public IObjectStorage
 {
-public:
-    using S3CredentialsRefreshCallback = ReadBufferFromS3::S3CredentialsRefreshCallback;
-
 private:
     S3ObjectStorage(
         const char * logger_name,
@@ -40,7 +37,7 @@ private:
         ObjectStorageKeyGeneratorPtr key_generator_,
         const String & disk_name_,
         bool for_disk_s3_ = true,
-        const S3CredentialsRefreshCallback & credentials_refresh_callback_ = {},
+        StorageCredentialsProviderPtr credentials_provider_ = nullptr,
         bool client_restricts_server_credentials_ = true)
         : uri(std::move(uri_))
         , disk_name(disk_name_)
@@ -51,7 +48,7 @@ private:
         , key_generator(std::move(key_generator_))
         , log(getLogger(logger_name))
         , for_disk_s3(for_disk_s3_)
-        , credentials_refresh_callback(credentials_refresh_callback_)
+        , credentials_provider(std::move(credentials_provider_))
     {
     }
 
@@ -69,6 +66,8 @@ public:
     std::string getCommonKeyPrefix() const override { return uri.key; }
 
     std::string getDescription() const override { return uri.endpoint; }
+
+    std::string getDataLocation() const override { return uri.endpoint; }
 
     ObjectStorageType getType() const override { return ObjectStorageType::S3; }
 
@@ -207,8 +206,8 @@ public:
     std::shared_ptr<const S3::Client> getS3StorageClient() override;
     std::shared_ptr<const S3::Client> tryGetS3StorageClient() override;
 
-    bool tryRefreshCredentialsViaCallback() override;
-    bool hasCredentialsRefreshCallback() const override { return static_cast<bool>(credentials_refresh_callback); }
+    StorageCredentialsProviderPtr getCredentialsProvider() const override { return credentials_provider; }
+    std::optional<String> getCredentialsIdentityForCacheKey() const override;
 
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }
@@ -255,7 +254,8 @@ private:
     LoggerPtr log;
 
     const bool for_disk_s3;
-    S3CredentialsRefreshCallback credentials_refresh_callback;
+    /// If set, `client` takes its credentials from it, and so does the client that replaces it when the settings change.
+    const StorageCredentialsProviderPtr credentials_provider;
 
     bool allow_fully_qualified_paths = false;
 };

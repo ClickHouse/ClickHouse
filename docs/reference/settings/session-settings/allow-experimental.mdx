@@ -57,32 +57,6 @@ the CPU, so its last bits can differ.
 
 Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
 
-## allow_experimental_hash_functions {#allow_experimental_hash_functions}
-
-<ExperimentalBadge/>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
-
-## allow_experimental_iceberg_compaction {#allow_experimental_iceberg_compaction}
-
-<ExperimentalBadge/>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "New setting"}]}]}/>
-
-Allow to explicitly use 'OPTIMIZE' for iceberg tables.
-
-## allow_experimental_nlp_functions {#allow_experimental_nlp_functions}
-
-<ExperimentalBadge/>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-Enable experimental functions for natural language processing.
-
 ## allow_experimental_parallel_reading_from_replicas {#allow_experimental_parallel_reading_from_replicas}
 
 **Aliases**: `enable_parallel_replicas`
