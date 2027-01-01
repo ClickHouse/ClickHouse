@@ -17,7 +17,8 @@ ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0,
     min_compress_block_size = 65536, max_compress_block_size = 1048576,
     serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
-    ratio_of_defaults_for_sparse_serialization = 1, min_columns_to_activate_adaptive_write_buffer = 0;
+    ratio_of_defaults_for_sparse_serialization = 1, min_columns_to_activate_adaptive_write_buffer = 0,
+    add_minmax_index_for_numeric_columns = 0;
 
 -- 16 granules with about 850 KB of `s` each: one compressed block per granule, at least 7 ZSTD blocks. Every row of every
 -- fourth granule passes `f = 1`, only the first 100 rows of the others.
@@ -57,7 +58,8 @@ SETTINGS index_granularity = 1024, index_granularity_bytes = '10Mi', min_bytes_f
     min_compress_block_size = 1048576, max_compress_block_size = 1048576,
     serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
     ratio_of_defaults_for_sparse_serialization = 1, compress_marks = 0, compress_primary_key = 0,
-    min_columns_to_activate_adaptive_write_buffer = 0;
+    min_columns_to_activate_adaptive_write_buffer = 0,
+    add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t2 SELECT * FROM t;
 OPTIMIZE TABLE t2 FINAL;
 
@@ -67,7 +69,8 @@ SETTINGS index_granularity = 1024, index_granularity_bytes = '10Mi', min_bytes_f
     min_compress_block_size = 1048576, max_compress_block_size = 1048576,
     serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
     ratio_of_defaults_for_sparse_serialization = 1, compress_marks = 0, compress_primary_key = 0,
-    min_columns_to_activate_adaptive_write_buffer = 0;
+    min_columns_to_activate_adaptive_write_buffer = 0,
+    add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t3 SELECT * FROM t;
 OPTIMIZE TABLE t3 FINAL;
 
