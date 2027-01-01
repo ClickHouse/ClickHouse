@@ -6,6 +6,10 @@ a column added before a commit that writes no rows gets the sketch of the rows i
 id:2000/1990 c:7/7
 a promoted column gets no sketch: its parent sketch hashes the narrower type
 id:2000/2000
+a parent snapshot without a schema-id is not unioned: its columns may have been promoted since
+no statistics
+nor carried by a delete into a snapshot that has one
+no statistics
 array, tuple and map columns get no sketch, the primitive columns beside them do
 id:2000/2000 s:20/20
 an ORC insert sketches the stored timestamps: ORC stores the ones between -1 and 0 seconds as the epoch

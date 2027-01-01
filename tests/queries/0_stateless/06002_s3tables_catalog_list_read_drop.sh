@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: an S3 Tables catalog needs the USE_AVRO, USE_SSL and USE_AWS_S3 build options, and python3.
+# Tag no-fasttest: an S3 Tables catalog needs the USE_AVRO and USE_AWS_S3 build options, and python3.
 
 # The work of a `DataLakeCatalog` database with `catalog_type = 's3tables'` on tables that exist:
 # - the listing of the tables of all namespaces;

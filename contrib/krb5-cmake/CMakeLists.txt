@@ -20,6 +20,7 @@ set(KRB5_ET_BIN_DIR "${CMAKE_CURRENT_BINARY_DIR}/include_private")
 
 set(ALL_SRCS
     "${KRB5_SOURCE_DIR}/util/et/et_name.c"
+    "${KRB5_SOURCE_DIR}/util/et/com_err.c"
     "${KRB5_SOURCE_DIR}/util/et/error_message.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/mechglue/g_inq_names.c"
     "${KRB5_SOURCE_DIR}/lib/gssapi/mechglue/g_rel_name.c"

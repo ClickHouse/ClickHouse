@@ -384,9 +384,6 @@ VectorWithMemoryTracking<T> literalsTo(const VectorWithMemoryTracking<Literal> &
     return result;
 }
 
-/// From the reference implementation: the writer version that fixed the timestamp statistics.
-constexpr UInt32 WRITER_VERSION_ORC_135 = 6;
-
 }
 
 TruthValue PredicateLeaf::evaluatePredicateMinMax(const Proto::ColumnStatistics & stats) const
@@ -418,9 +415,30 @@ TruthValue PredicateLeaf::evaluatePredicateMinMax(const Proto::ColumnStatistics 
         case PredicateDataType::STRING:
         {
             /// The bounds of long values contain the actual range, which is enough for the evaluation.
-            if (stats.string_statistics && stats.string_statistics->getLowerBound() && stats.string_statistics->getUpperBound())
-                result = evaluateRange(op, literalsTo<std::string>(literals, [](const Literal & l) { return l.getString(); }),
-                    *stats.string_statistics->getLowerBound(), *stats.string_statistics->getUpperBound(), has_null);
+            if (!stats.string_statistics)
+                break;
+            const auto & lower = stats.string_statistics->getLowerBound();
+            const auto & upper = stats.string_statistics->getUpperBound();
+            if (!lower || !upper)
+                break;
+
+            /// The ORC C++ writer compares with strncmp. Enclose every possible suffix after
+            /// the first NUL, even when the stored extrema coincide. This only widens the
+            /// bounds, so it also works for truncated statistics and negated predicates.
+            const auto lower_nul = lower->find('\0');
+            const auto upper_nul = upper->find('\0');
+            std::string widened_lower;
+            std::string widened_upper;
+            if (lower_nul != std::string::npos)
+                widened_lower.assign(*lower, 0, lower_nul);
+            if (upper_nul != std::string::npos)
+            {
+                widened_upper.assign(*upper, 0, upper_nul);
+                widened_upper.push_back('\x01');
+            }
+            result = evaluateRange(op, literalsTo<std::string>(literals, [](const Literal & l) { return l.getString(); }),
+                lower_nul == std::string::npos ? *lower : widened_lower,
+                upper_nul == std::string::npos ? *upper : widened_upper, has_null);
             break;
         }
         case PredicateDataType::DATE:
@@ -585,7 +603,7 @@ TruthValue PredicateLeaf::evaluate(
         return has_null ? TruthValue::YES_NO_NULL : TruthValue::YES_NO;
 
     TruthValue result = evaluatePredicateMinMax(stats);
-    if (bloom_filter && result != TruthValue::NO_NULL && result != TruthValue::NO
+    if (bloom_filter && !skip_bloom_filter && result != TruthValue::NO_NULL && result != TruthValue::NO
         && (op == Operator::EQUALS || op == Operator::NULL_SAFE_EQUALS || op == Operator::IN))
         return evaluatePredicateBloomFilter(*bloom_filter, has_null);
     return result;
@@ -821,7 +839,10 @@ void collectUsedLeaves(const ExpressionTreePtr & node, VectorWithMemoryTracking<
     if (node->op == Op::LEAF)
     {
         if (reorder[node->leaf] == std::numeric_limits<size_t>::max())
-            reorder[node->leaf] = next++;
+        {
+            reorder[node->leaf] = next;
+            ++next;
+        }
         return;
     }
     for (const auto & kid : node->children)
@@ -905,9 +926,9 @@ SearchArgumentBuilder & SearchArgumentBuilder::lessThanEquals(UInt64 column_id, 
     return addLeaf(PredicateLeaf(PredicateLeaf::Operator::LESS_THAN_EQUALS, type, column_id, {std::move(value)}));
 }
 
-SearchArgumentBuilder & SearchArgumentBuilder::equals(UInt64 column_id, PredicateDataType type, Literal value)
+SearchArgumentBuilder & SearchArgumentBuilder::equals(UInt64 column_id, PredicateDataType type, Literal value, bool skip_bloom_filter)
 {
-    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::EQUALS, type, column_id, {std::move(value)}));
+    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::EQUALS, type, column_id, {std::move(value)}, skip_bloom_filter));
 }
 
 SearchArgumentBuilder & SearchArgumentBuilder::nullSafeEquals(UInt64 column_id, PredicateDataType type, Literal value)
@@ -915,11 +936,12 @@ SearchArgumentBuilder & SearchArgumentBuilder::nullSafeEquals(UInt64 column_id, 
     return addLeaf(PredicateLeaf(PredicateLeaf::Operator::NULL_SAFE_EQUALS, type, column_id, {std::move(value)}));
 }
 
-SearchArgumentBuilder & SearchArgumentBuilder::in(UInt64 column_id, PredicateDataType type, const VectorWithMemoryTracking<Literal> & values)
+SearchArgumentBuilder & SearchArgumentBuilder::in(
+    UInt64 column_id, PredicateDataType type, const VectorWithMemoryTracking<Literal> & values, bool skip_bloom_filter)
 {
     if (values.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create an IN expression with no arguments in ORC search argument builder");
-    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::IN, type, column_id, values));
+    return addLeaf(PredicateLeaf(PredicateLeaf::Operator::IN, type, column_id, values, skip_bloom_filter));
 }
 
 SearchArgumentBuilder & SearchArgumentBuilder::isNull(UInt64 column_id, PredicateDataType type)

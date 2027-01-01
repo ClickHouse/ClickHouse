@@ -39,7 +39,7 @@ struct MergeTreeSource::AsyncReadingState
         void setException(std::exception_ptr exception_)
         {
             chassert(stage == Stage::InProgress);
-            exception = exception_;
+            exception = std::move(exception_);
             finish();
         }
 
@@ -195,7 +195,9 @@ ISource::Status MergeTreeSource::prepare()
 
 Chunk MergeTreeSource::processReadResult(ChunkAndProgress chunk)
 {
-    if (chunk.num_read_rows || chunk.num_read_bytes)
+    if (processor->readsCountedRows())
+        progress(0, chunk.chunk.bytes());
+    else if (chunk.num_read_rows || chunk.num_read_bytes)
         progress(chunk.num_read_rows, chunk.num_read_bytes);
 
     finished = chunk.is_finished;

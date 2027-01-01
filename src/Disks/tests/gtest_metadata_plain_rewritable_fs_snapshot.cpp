@@ -160,3 +160,51 @@ TEST(FsSnapshot, DirectoryMapMatchesOrderedMap)
         check(actual, expected);
     }
 }
+
+TEST(FsSnapshot, FileLookupMatchesDirectoryInfo)
+{
+    auto blob_link_counts = std::make_shared<BlobLinkCounts>();
+    FsSnapshot snapshot(blob_link_counts);
+    snapshot.recordDirectoryPath("table/part", {.remote_path = "remote", .etag = "etag", .files = {}});
+    snapshot.recordFile("table/part/data", {123, 456, ""});
+    snapshot.recordFile("table/part/link", {789, 456, "other/data"});
+
+    const auto directory = snapshot.getDirectoryRemoteInfo("table/part");
+    ASSERT_TRUE(directory);
+    for (const auto & [name, info] : directory->files)
+    {
+        const auto file = snapshot.getFileBlobKeyAndRemoteInfo("table/part/" + name);
+        ASSERT_TRUE(file);
+        EXPECT_EQ(file->first, getBlobKey(*directory, name, info));
+        EXPECT_EQ(file->second.bytes_size, info.bytes_size);
+    }
+    EXPECT_EQ(snapshot.getFileBlobKeyAndRemoteInfo("table/part/data")->first, "remote/data");
+    EXPECT_EQ(snapshot.getFileBlobKeyAndRemoteInfo("table/part/link")->first, "other/data");
+
+    EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/part/missing"));
+    EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/missing/data"));
+    /// `table` is a virtual directory: it has a subdirectory, but it was not recorded itself.
+    EXPECT_FALSE(snapshot.getFileBlobKeyAndRemoteInfo("table/part"));
+}
+
+TEST(FsSnapshot, DirectoryLookupDoesNotCopyFiles)
+{
+    FsSnapshot snapshot(std::make_shared<BlobLinkCounts>());
+    snapshot.recordDirectoryPath("database/tables", {.remote_path = "remote", .etag = "etag", .files = {}});
+    snapshot.recordFile("database/tables/first.sql", {123, 456, ""});
+
+    const auto first = snapshot.getDirectoryRemoteInfo("database/tables");
+    const auto second = snapshot.getDirectoryRemoteInfo("database/tables");
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(&first->files, &second->files);
+
+    /// `database` is a virtual directory: it exists, but there is no info to return.
+    EXPECT_TRUE(snapshot.existsDirectory("database"));
+    EXPECT_FALSE(snapshot.getDirectoryRemoteInfo("database"));
+
+    /// A later write does not change the info that was taken before it.
+    snapshot.recordFile("database/tables/second.sql", {123, 456, ""});
+    EXPECT_EQ(first->files.size(), 1);
+    EXPECT_EQ(snapshot.getDirectoryRemoteInfo("database/tables")->files.size(), 2);
+}

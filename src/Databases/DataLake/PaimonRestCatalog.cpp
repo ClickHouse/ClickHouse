@@ -10,7 +10,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -19,7 +18,6 @@
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/PaimonRestCatalog.h>
-#include <Databases/DataLake/StorageCredentials.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -265,7 +263,7 @@ std::string_view PaimonRestCatalog::createAuthHeaders(
             LOG_TEST(log, "canonical_request: {}", canonical_request);
             String string_to_sign = fmt::to_string(fmt::join(
                 {String(SIGNATURE_ALGORITHM),
-                 date_time,
+                 std::move(date_time),
                  fmt::format("{}/{}/{}/{}", date, region, PRODUCT, REQUEST_TYPE),
                  bytesToHex(DB::encodeSHA256(canonical_request))},
                 DLF_NEW_LINE));
@@ -554,10 +552,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
             }
             else
             {
-                std::ostringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                table_json_ptr->stringify(ss);
-                result.setTableIsNotReadable(
-                    fmt::format("Cannot read table {}, because no 'location' in response: {}", table_name, ss.str()));
+                result.setTableIsNotReadable(fmt::format(
+                    "Cannot read table {}, because no 'location' in response: {}", table_name, table_json_ptr->stringify()));
             }
         }
 
@@ -625,7 +621,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
                         }
                     }
 
-                    result.setStorageCredentials(std::make_shared<S3Credentials>(access_key_id, secret_access_key, ""));
+                    result.setStorageCredentials({DB::AWSKeys{
+                        .access_key_id = access_key_id, .secret_access_key = DB::SecretString(secret_access_key), .session_token = {}}});
                     break;
                 }
                 default: {

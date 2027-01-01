@@ -7,9 +7,10 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
+from ci.defs.defs import ArtifactConfigs, ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
+from ci.jobs.scripts.job_hooks.build_master_head_hook import METRICS_AGENT_BUILDS
 from ci.jobs.scripts import qemu_smoke
 from ci.jobs.scripts import relocation_headroom
 from ci.praktika.info import Info
@@ -60,7 +61,7 @@ BUILD_TYPE_TO_CMAKE = {
     # here. `emcc` is a Python driver that sccache cannot wrap, so CMake gets no compiler launcher;
     # the build runs emcc's clang through sccache with `EM_COMPILER_WRAPPER` instead (see `main`).
     BuildTypes.WASM64: f"       emcmake cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DCOMPILER_CACHE=disabled -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
-    BuildTypes.ARM_FUZZERS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=address,undefined -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_FUZZING=1 -DENABLE_PROTOBUF=1 -DENABLE_BUZZHOUSE=0 -DPARALLEL_LINK_JOBS=2",  # TODO: fix build with -DSANITIZE_COVERAGE=1
+    BuildTypes.ARM_FUZZERS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=address,undefined -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_FUZZING=1 -DENABLE_PROTOBUF=1 -DENABLE_BUZZHOUSE=0 -DPARALLEL_LINK_JOBS=2 -DFUZZERS_SINGLE_BINARY=1",  # TODO: fix build with -DSANITIZE_COVERAGE=1
 }
 
 # The performance reference builds (MasterCI only) build master exactly like a
@@ -104,6 +105,17 @@ BUILD_TYPE_TO_DEB_PACKAGE_TYPE = {
     BuildTypes.AMD_RELEASE: "release",
     BuildTypes.ARM_RELEASE: "release",
 }
+
+PACKAGE_ARTIFACTS = {
+    a.name for a in ArtifactConfigs.clickhouse_debians + ArtifactConfigs.clickhouse_rpms + ArtifactConfigs.clickhouse_tgzs
+}
+
+
+def provides_packages(job_config):
+    # A run without a job config (e.g. a manual one) builds the packages.
+    provides = (job_config or {}).get("provides")
+    return not isinstance(provides, list) or bool(PACKAGE_ARTIFACTS.intersection(provides))
+
 
 # Outputs that nothing reads after a CI build: the artifacts of these builds are
 # `programs/self-extracting/clickhouse`, the packages and `unit_tests_dbms` (see `ci/defs/`),
@@ -255,10 +267,37 @@ def get_tidy_shard_targets(index, count):
     return selected
 
 
+def seed_large_tidy_tests(targets):
+    # The toolchain's training build does not build the unit tests, so the seed has no timing
+    # for them. Give the large ones an estimate, so that ninja starts them early.
+    log = os.path.join(build_dir, ".ninja_log")
+    if not os.path.isfile(log):
+        return
+    prefix = "src/CMakeFiles/unit_tests_dbms.dir/"
+    known = set()
+    end = 0
+    with open(log) as f:
+        if f.readline().strip() != "# ninja log v6":
+            return
+        for line in f:
+            row = line.split("\t")
+            if len(row) == 5:
+                known.add(row[3])
+                end = max(end, int(row[1]))
+    with open(log, "a") as f:
+        for obj in targets:
+            if obj in known or not obj.startswith(prefix) or "/gtest_" not in obj:
+                continue
+            source = os.path.join(current_directory, "src", obj[len(prefix) : -2])
+            if os.path.isfile(source) and os.path.getsize(source) >= 256 * 1024:
+                f.write(f"{end}\t{end + 60000}\t0\t{obj}\t0\n")
+
+
 def build_tidy_shard(index, count):
     # The targets are passed as an argument list, not through a shell, so ninja gets
     # every target name verbatim.
     targets = get_tidy_shard_targets(index, count)
+    seed_large_tidy_tests(targets)
     process = subprocess.Popen(
         ["time", "-v", "ninja", "-k0", *targets],
         cwd=build_dir,
@@ -379,7 +418,7 @@ def setup_build_caches_env(info):
 THINLTO_CACHE_S3_PATH = f"{Settings.S3_ARTIFACT_BUCKET}/ccache/thinlto_cache"
 THINLTO_CACHE_DIR = f"{temp_dir}/thinlto_cache"
 THINLTO_CACHE_MARKER = f"{temp_dir}/thinlto_cache.restored"
-# How many commits of the build's master history a restore tries before the newest archive.
+# How many commits of the build's history a restore tries before the newest archive.
 THINLTO_CACHE_ANCESTORS = 10
 
 
@@ -404,14 +443,7 @@ def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     is_profile_diff_baseline = official and not is_private and release_type == BuildTypes.ARM_RELEASE
     if is_profile_diff_baseline:
         return False
-    if info.pr_number > 0:
-        branch = info.base_branch
-    elif info.is_merge_queue_event:
-        # The merge queue builds `gh-readonly-queue/<base branch>/pr-<number>-<sha>`, which becomes the next master commit.
-        branch = info.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
-    else:
-        branch = info.git_branch
-    return branch == Settings.MAIN_BRANCH
+    return info.target_branch == Settings.MAIN_BRANCH
 
 
 def records_access_time(directory):
@@ -429,7 +461,7 @@ def records_access_time(directory):
 
 
 def download_thinlto_cache(info, release_type, official):
-    """Downloads the archive of the nearest cache of this build's master history. Returns its path, or None."""
+    """Downloads the archive of the cache of this build's commit or its nearest ancestor. Returns its path, or None."""
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
@@ -444,8 +476,11 @@ def download_thinlto_cache(info, release_type, official):
         return None
     archive = f"{temp_dir}/thinlto_cache_{release_type}.tar.zst"
     # lld keys a module's entry on the modules it imports, so the archive of the
-    # nearest commit of this build's master history misses the fewest entries.
-    commits = (info.get_kv_data("master_track_commits_sha") or [])[:THINLTO_CACHE_ANCESTORS]
+    # nearest commit of this build's history misses the fewest entries.
+    history_key = "thinlto_cache_commits_sha" if info.is_merge_queue_event else "master_track_commits_sha"
+    history = (info.get_kv_data(history_key) or [])[:THINLTO_CACHE_ANCESTORS]
+    # A master commit's merge queue build has published the cache of the same tree.
+    commits = ([info.sha] if publishes else []) + history
     for name in [f"{cache_name}/{sha}" for sha in commits] + [cache_name]:
         if S3.copy_file_from_s3(
             s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
@@ -797,6 +832,9 @@ def main():
         else:
             targets = "clickhouse-bundle"
 
+        if build_type in METRICS_AGENT_BUILDS:
+            targets += " clickhouse-metrics-agent-stripped"
+
         if reference_build:
             # Warm sccache by compiling every object-file target ninja knows
             # about; ninja pulls in the generated headers each object depends
@@ -877,7 +915,8 @@ def main():
                 f'$(grep "does not exist in cache" {clang_tidy_cache_log} | wc -l) not in cache"',
             )
             # Per-file clang-tidy durations (start and end of every ninja edge). The entries
-            # of this build follow the ones pre-seeded from the toolchain.
+            # of this build follow the ones pre-seeded from the toolchain and the estimates for
+            # the large unit tests.
             ninja_log = "./ci/tmp/ninja_log.txt"
             Shell.check(f"cp {build_dir}/.ninja_log {ninja_log}")
             files.append(ninja_log)
@@ -938,6 +977,7 @@ def main():
             plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
             cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
             self_extracting_dir = f"{Utils.cwd()}/ci/tmp/windows-self-extracting"
+            server_dir = f"{Utils.cwd()}/ci/tmp/windows-server"
             # A check of the output takes it with `out="$(...)" && test "$out" = ...` rather than
             # `test "$(...)" = ...`: the status of a command substitution inside an argument is
             # discarded, so a process that prints the expected result and then fails would pass.
@@ -1170,6 +1210,19 @@ def main():
                     f" DROP TABLE t SYNC\""
                     f" && test -z \"$(find {freeze_dir}/store {freeze_dir}/shadow -type f ! -name increment.txt)\"",
                 ),
+                # The server, which is the only program of the binary that listens: its startup,
+                # the accept loops of its protocols and its shutdown are on no path that
+                # `clickhouse-local` takes. The script starts it without a configuration file,
+                # queries it over HTTP from the host and over the native protocol with
+                # `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, which must make it exit
+                # with 0, and starts it again on the data that it has left, with a configuration
+                # file, a log file and a pid file given by their Windows paths.
+                (
+                    "clickhouse.exe server",
+                    f"{wine_env} ./utils/windows-selftest/server.sh"
+                    f" {server_dir} \"$({wine_env} winepath -w {server_dir})\""
+                    f" wine {build_dir}/programs/clickhouse.exe",
+                ),
             ]
             # Run all of them even after one fails: while the port is being brought up every
             # round of this job is the only way to learn anything about how the binary behaves,
@@ -1282,6 +1335,7 @@ def main():
         and JobStages.PACKAGE in stages
         and build_type in BUILD_TYPE_TO_DEB_PACKAGE_TYPE
         and not info.is_local_run
+        and provides_packages(info.job_config)
     ):
         if "amd" in build_type:
             deb_arch = "amd64"
@@ -1377,6 +1431,16 @@ def main():
                     info="host architecture does not match the target - cannot execute the wrapper",
                 )
             )
+
+        if res and build_type in METRICS_AGENT_BUILDS and target_is_arm == Utils.is_arm():
+            agent = shlex.quote(f"{build_dir_normalized}/programs/clickhouse-metrics-agent-stripped")
+            results.append(
+                Result.from_commands_run(
+                    name="clickhouse-metrics-agent smoke test",
+                    command=f"{agent} --once > /dev/null",
+                )
+            )
+            res = results[-1].is_ok()
 
     if res and not info.is_local_run and build_type in UNUSED_BUILD_OUTPUTS:
         results.append(

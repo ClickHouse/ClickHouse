@@ -121,7 +121,7 @@ SELECT timeSeriesTimestampOfMaxToGrid(1, 1, 0, 10)([0, 1, 0]::Array(UInt32), [5,
 SELECT timeSeriesTimestampOfMaxToGrid(2, 2, 0, 10)([0, 1, 2]::Array(UInt32), [7, 7, 7]::Array(Float64)),
        timeSeriesTimestampOfMinToGrid(2, 2, 0, 10)([0, 1, 2]::Array(UInt32), [7, 7, 7]::Array(Float64));
 
--- NaN handling on the two-stacks path (a window of 50 buckets forces it) and through split -State merges:
+-- NaN handling with a window of 50 buckets and through split -State merges:
 -- a real value beats a NaN, so the window (52, 102] with samples NaN, 5, NaN gives 5 at timestamp 101.
 DROP TABLE IF EXISTS ts_nan_data;
 CREATE TABLE ts_nan_data(timestamp DateTime, value Float64) ENGINE = MergeTree ORDER BY timestamp;

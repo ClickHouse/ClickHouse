@@ -5,6 +5,7 @@
 #include <Access/AccessChangesNotifier.h>
 #include <Common/setThreadName.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Common/ThreadPool.h>
@@ -65,7 +66,7 @@ ZooKeeperReplicator::ZooKeeperReplicator(
     bool throw_on_invalid_entities_)
     : storage_name(storage_name_)
     , zookeeper_path(zookeeper_path_)
-    , get_zookeeper(get_zookeeper_)
+    , get_zookeeper(std::move(get_zookeeper_))
     , watched_queue(std::make_shared<ConcurrentBoundedQueue<UUID>>(std::numeric_limits<size_t>::max()))
     , watch_entities_list(std::make_shared<Coordination::WatchCallback>([my_watched_queue = watched_queue](const Coordination::WatchResponse &)
       {
@@ -76,15 +77,9 @@ ZooKeeperReplicator::ZooKeeperReplicator(
     , throw_on_invalid_entities(throw_on_invalid_entities_)
 {
     auto component_guard = Coordination::setCurrentComponent("ZooKeeperReplicator::ZooKeeperReplicator");
+    zookeeper_path = zkutil::normalizeZooKeeperPath(zookeeper_path_, /* check_starts_with_slash */ false);
     if (zookeeper_path.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path must be non-empty");
-
-    if (zookeeper_path.back() == '/')
-        zookeeper_path.resize(zookeeper_path.size() - 1);
-
-    /// If zookeeper chroot prefix is used, path should start with '/', because chroot concatenates without it.
-    if (zookeeper_path.front() != '/')
-        zookeeper_path = "/" + zookeeper_path;
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path must not be empty or '/', got '{}'", zookeeper_path_);
 
     initZooKeeperWithRetries(/* max_retries= */ 2);
 }
@@ -719,7 +714,7 @@ void ZooKeeperReplicator::setEntityNoLock(const UUID & id, const AccessEntityPtr
 void ZooKeeperReplicator::removeEntityNoLock(const UUID & id)
 {
     LOG_DEBUG(&Poco::Logger::get(storage_name), "Removing entity with id {}", toString(id));
-    memory_storage.remove(id, /* throw_if_not_exists= */ false);
+    memory_storage.removeImpl(id, /* throw_if_not_exists= */ false);
 }
 
 std::optional<UUID> ZooKeeperReplicator::findEntity(AccessEntityType type, const String & name) const

@@ -5,8 +5,8 @@
 #include <Core/SettingsEnums.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
-#include <Interpreters/StorageID.h>
-#include <Databases/DataLake/StorageCredentials.h>
+#include <Parsers/StorageID.h>
+#include <IO/StorageCredentialsProvider.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Poco/JSON/Object.h>
@@ -99,8 +99,11 @@ public:
     void setSchema(const DB::NamesAndTypesList & schema_);
     [[nodiscard]] const DB::NamesAndTypesList & getSchema() const;
 
-    void setStorageCredentials(std::shared_ptr<IStorageCredentials> credentials_);
-    [[nodiscard]] std::shared_ptr<IStorageCredentials> getStorageCredentials() const;
+    /// `source` gives new credentials when the storage rejects these. `nullptr` if the catalog cannot give new ones.
+    void setStorageCredentials(DB::StorageCredentials credentials_, DB::CredentialsSourcePtr source = nullptr);
+    [[nodiscard]] const std::optional<DB::StorageCredentials> & getStorageCredentials() const;
+    /// `nullptr` if there are no credentials, or if the catalog cannot give new ones.
+    [[nodiscard]] DB::StorageCredentialsProviderPtr createStorageCredentialsProvider() const;
 
     void setDataLakeSpecificProperties(std::optional<DataLakeSpecificProperties> && metadata);
     [[nodiscard]] std::optional<DataLakeSpecificProperties> getDataLakeSpecificProperties() const;
@@ -117,6 +120,7 @@ public:
     [[nodiscard]] bool requiresIcebergTableMetadata() const { return with_iceberg_table_metadata; }
 
     [[nodiscard]] StorageType getStorageType() const;
+    [[nodiscard]] std::optional<StorageType> tryGetStorageType() const;
     [[nodiscard]] bool isS3Location() const;
 
     /// Some catalogs (Unity or Glue) may store not only Iceberg/DeltaLake tables but other kinds of "tables"
@@ -155,7 +159,8 @@ private:
     std::string endpoint;
 
     /// Storage credentials, which are called "vended credentials".
-    std::shared_ptr<IStorageCredentials> storage_credentials;
+    std::optional<DB::StorageCredentials> storage_credentials;
+    DB::CredentialsSourcePtr storage_credentials_source;
 
     /// Specific settings for iceberg and datalake
     std::optional<DataLakeSpecificProperties> data_lake_specific_metadata;
@@ -230,7 +235,6 @@ class ICatalog : public std::enable_shared_from_this<ICatalog>
 {
 public:
     using Namespaces = std::vector<std::string>;
-    using CredentialsRefreshCallback = std::optional<std::function<std::shared_ptr<DataLake::IStorageCredentials>()>>;
 
     explicit ICatalog(const std::string & warehouse_) : warehouse(warehouse_) {}
 
@@ -278,6 +282,9 @@ public:
     /// Get storage type, where Iceberg tables' data is stored.
     /// E.g. one of S3, Azure, Local, HDFS.
     [[nodiscard]] virtual std::optional<StorageType> getStorageType() const = 0;
+
+    /// The S3 endpoint that the catalog sets for all its tables, empty if it sets none.
+    [[nodiscard]] virtual std::string getStorageEndpoint() const { return ""; }
 
     [[nodiscard]] virtual std::optional<std::string> getDefaultTableLocation(
         const std::string & namespace_name,
@@ -357,16 +364,9 @@ public:
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
 
-    virtual CredentialsRefreshCallback getCredentialsConfigurationCallback(
-        const DB::StorageID & /*storage_id*/, const TableMetadata & /*table_metadata*/)
-    {
-        return std::nullopt;
-    }
-
-    virtual CredentialsRefreshCallback getWriteCredentialsConfigurationCallback(const DB::StorageID & /*storage_id*/)
-    {
-        return std::nullopt;
-    }
+    /// Asks the catalog for the credentials for writes. `nullptr` if it does not vend separate ones, so the credentials of
+    /// `TableMetadata` are for writes too. Throws if the catalog vends separate ones, but gave none for this table.
+    virtual DB::StorageCredentialsProviderPtr getWriteCredentialsProvider(const DB::StorageID & /*storage_id*/) const { return nullptr; }
 
     /// Result of `prepareSettingsChanges`: the new catalog state built off to the side,
     /// ready to be published by `commitSettingsChanges`.

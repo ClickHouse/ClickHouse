@@ -10,6 +10,7 @@
 #include <Common/IntervalKind.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST_fwd.h>
+#include <Parsers/WindowFrameType.h>
 
 #include <memory>
 
@@ -35,8 +36,8 @@ public:
 
 struct WindowFrame
 {
-    enum class FrameType : uint8_t { ROWS, GROUPS, RANGE };
-    enum class BoundaryType : uint8_t { Unbounded, Current, Offset };
+    using FrameType = WindowFrameType;
+    using BoundaryType = WindowFrameBoundaryType;
 
     // This flag signifies that the frame properties were not set explicitly by
     // user, but the fields of this structure still have to contain proper values
@@ -52,7 +53,6 @@ struct WindowFrame
     // but the offset value must be positive.
     BoundaryType begin_type = BoundaryType::Unbounded;
     Field begin_offset = 0;
-    /// Set when the offset is an INTERVAL constant; the Field then holds the count of units.
     std::optional<IntervalKind> begin_offset_interval_kind;
     bool begin_preceding = true;
 
@@ -112,6 +112,8 @@ struct WindowDescription
     VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
 
     [[nodiscard]] std::string dump() const;
+    [[nodiscard]] String getRangeBeginBoundColumnName() const;
+    [[nodiscard]] String getRangeEndBoundColumnName() const;
 
     void checkValid() const;
 };
