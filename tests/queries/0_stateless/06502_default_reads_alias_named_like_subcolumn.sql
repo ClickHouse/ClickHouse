@@ -260,21 +260,23 @@ SELECT sum(p_free) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000; -- { 
 SELECT sum(p_free) FROM t_bound_reads;
 
 SELECT '-- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS';
-CREATE TABLE t_stateful (id UInt64, tup Tuple(p UInt64, e UInt64)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_stateful SELECT number, (number, number) FROM numbers(4);
+CREATE TABLE t_stateful (id UInt64, tup Tuple(p UInt64, e UInt64), old UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_stateful SELECT number, (number, number), number FROM numbers(4);
+ALTER TABLE t_stateful MODIFY COLUMN old UInt64 ALIAS rowNumberInAllBlocks();
 ALTER TABLE t_stateful ADD COLUMN `tup.p` UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN twin_p UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN plain_p UInt64 ALIAS id,
     ADD COLUMN `tup.e` UInt64 EPHEMERAL rowNumberInAllBlocks();
 ALTER TABLE t_stateful ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_twin UInt64 DEFAULT twin_p, ADD COLUMN p_plain UInt64 DEFAULT plain_p,
     ADD COLUMN p_lambda UInt64 DEFAULT arraySum(tup -> tup.p, [tup]), ADD COLUMN twin_lambda UInt64 DEFAULT arraySum(twin_p -> twin_p, [id]),
     ADD COLUMN p_alias UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p,
     ADD COLUMN p_inside UInt64 DEFAULT arraySum(v -> (v + 1 AS `tup.p`) + `tup.p`, [id]),
-    ADD COLUMN e_quoted UInt64 DEFAULT `tup.e`;
+    ADD COLUMN e_quoted UInt64 DEFAULT `tup.e`, ADD COLUMN old_copy UInt64 DEFAULT old;
 SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SET parallel_replicas_local_plan = 1; -- `EXPLAIN` shows the plan of the local replica
 SELECT
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_quoted FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS quoted,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_twin FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS twin,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, e_quoted FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS ephemeral,
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, old_copy FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS stored_before,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_plain FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS not_stateful,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_lambda FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS lambda,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, twin_lambda FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS lambda_twin,
@@ -293,6 +295,8 @@ SELECT countIf(p_quoted = p_copy) FROM (SELECT id, p_quoted, p_copy FROM t_lazy 
 SELECT countIf(e_quoted = e_copy) FROM (SELECT id, e_quoted, e_copy FROM t_lazy ORDER BY e_copy LIMIT 5);
 SELECT countIf(explain ILIKE '%lazily read columns:%id%') > 0 AS id_is_lazy, countIf(explain ILIKE '%lazily read columns:%quoted%') > 0 AS default_is_lazy
 FROM (EXPLAIN actions = 1 SELECT id, p_quoted, p_copy FROM t_lazy ORDER BY p_copy LIMIT 5);
+SELECT countIf(explain ILIKE '%lazily read columns:%id%') > 0 AS id_is_lazy, countIf(explain ILIKE '%lazily read columns:%quoted%') > 0 AS default_is_lazy
+FROM (EXPLAIN actions = 1 SELECT id, e_quoted, e_copy FROM t_lazy ORDER BY e_copy LIMIT 5);
 
 DROP TABLE t_old;
 DROP TABLE t_only_column;

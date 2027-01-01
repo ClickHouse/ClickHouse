@@ -337,7 +337,8 @@ static bool hasStatefulDefaultOfMissingColumn(
         return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
             || isNullableOrLowCardinalityNullable(current_column->type);
     };
-    if (parts && std::ranges::all_of(*parts, is_read_without_default))
+    /// A column that became `ALIAS` or `EPHEMERAL` may be calculated even if an old part still holds it.
+    if (!is_not_stored && parts && std::ranges::all_of(*parts, is_read_without_default))
         return false;
 
     /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.

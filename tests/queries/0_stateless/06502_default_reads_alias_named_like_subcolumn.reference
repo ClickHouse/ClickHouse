@@ -67,8 +67,9 @@ SELECT	14	14	17	7	63	83	3
 499500
 1499500
 -- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
-0	0	0	1	1	1	1	1
+0	0	0	0	1	1	1	1	1
 -- a column is not read a second time if its default depends on a non-deterministic ALIAS
 5
 5
+1	0
 1	0
