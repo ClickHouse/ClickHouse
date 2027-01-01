@@ -20,7 +20,6 @@
 #include <Core/Names.h>
 #include <Core/DistributedExecutionFormats.h>
 #include <Core/ParallelReplicasProtocolDefines.h>
-#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
