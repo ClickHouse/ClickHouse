@@ -94,6 +94,26 @@ WHERE explain ILIKE '%Prewhere filter column: and(equals(%a%), notEquals(%b%' AN
 SELECT count() FROM (EXPLAIN actions = 1 SELECT b FROM tbl WHERE a = 'one' AND toDateTime64(usage_timestamp, 3) > '2020-01-01')
 WHERE explain ILIKE '%Prewhere filter column: and(equals(%a%), greater(toDateTime64(%';
 
+-- the remaining `WHERE` reads the moved conjuncts as outputs of a single step.
+SET move_all_conditions_to_prewhere = 1;
+SELECT count() FROM tbl WHERE a = 'one' AND toDateTime64(usage_timestamp, 3) > '2020-01-01' AND concat(a, usage_timestamp) != '';
+SELECT count() FROM tbl WHERE a = 'one' AND toDateTime64(usage_timestamp, 3) > '2020-01-01' AND concat(a, usage_timestamp) != ''
+SETTINGS allow_reorder_prewhere_conditions = 0;
+-- the guard and conversion can belong to the same group.
+SELECT count() FROM tbl WHERE usage_timestamp != 'invaliddatetime' AND toDateTime64(usage_timestamp, 3) > '2020-01-01' AND concat(a, usage_timestamp) != '';
+SELECT count() FROM tbl PREWHERE a = 'one' WHERE toDateTime64(usage_timestamp, 3) > '2020-01-01' AND concat(a, usage_timestamp) != ''
+SETTINGS optimize_prewhere_after_pushdown = 1;
+-- both guards still move, including the one grouped with the conversion.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM tbl
+    WHERE a = 'one' AND usage_timestamp != 'invaliddatetime' AND toDateTime64(usage_timestamp, 3) > '2020-01-01' AND concat(a, usage_timestamp) != '')
+WHERE explain ILIKE '%Prewhere filter column:%' AND explain ILIKE '%equals(%a,%' AND explain ILIKE '%notEquals(%usage_timestamp,%'
+    AND explain NOT ILIKE '%toDateTime64%';
+-- the projection can also keep the whole filter alive.
+SELECT a = 'one' AND toDateTime64(usage_timestamp, 3) > '2020-01-01' AS ok FROM tbl WHERE ok;
+-- `Memory` can use one step even with multiple steps enabled.
+SELECT count() FROM t_memory WHERE a = 'one' AND toDateTime64(s, 3) > '2020-01-01' AND rand(x) >= 0 AND concat(a, s, toString(x)) != ''
+SETTINGS enable_multiple_prewhere_read_steps = 1;
+
 DROP TABLE tbl;
 DROP TABLE t_force;
 DROP TABLE t_memory;

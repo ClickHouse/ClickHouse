@@ -65,6 +65,7 @@ public:
         const std::string & filter_column_name,
         const ContextPtr & context,
         bool is_final,
+        bool remove_filter_column,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
         const ActionsDAG * existing_prewhere_actions = nullptr);
