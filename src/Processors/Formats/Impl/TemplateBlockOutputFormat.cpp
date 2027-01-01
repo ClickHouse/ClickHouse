@@ -262,6 +262,7 @@ void registerOutputFormatTemplate(FormatFactory & factory)
         ParsedTemplateFormatString row_format;
         auto idx_row_by_name = [&](const String & colName)
         {
+            sample.checkColumnIsUnambiguous(colName);
             return sample.getPositionByName(colName);
         };
         if (settings.template_settings.row_format.empty())

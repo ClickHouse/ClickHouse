@@ -707,6 +707,7 @@ private:
             InterpreterSelectQueryAnalyzer interpreter(
                 select_query, local_context, SelectQueryOptions().ignoreAccessCheck(), local_context->getViewSource());
             pipeline = interpreter.buildQueryPipeline();
+            interpreter.checkResultNamesAreUnambiguous();
         }
 
         /// Take the result columns of the SELECT before the conversion below replaces the header with the structure

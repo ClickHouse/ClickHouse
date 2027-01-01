@@ -2172,9 +2172,11 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     if (create.refresh_strategy)
         context->setCurrentDatabaseUnchecked(create.getDatabase());
 
-    return InterpreterSelectQueryAnalyzer::getSampleBlock(create.select->clone(),
+    InterpreterSelectQueryAnalyzer interpreter(create.select->clone(),
         context,
         SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
+    interpreter.checkResultNamesAreUnambiguous();
+    return interpreter.getSampleBlock();
 }
 
 void InterpreterCreateQuery::checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const

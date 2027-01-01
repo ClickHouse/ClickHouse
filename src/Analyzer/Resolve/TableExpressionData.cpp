@@ -10,6 +10,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int AMBIGUOUS_IDENTIFIER;
     extern const int CYCLIC_ALIASES;
 }
 
@@ -59,8 +60,19 @@ ColumnNodePtr AnalysisTableExpressionData::tryGetColumnNode(std::string_view col
     if (it == node_map.end())
         return nullptr;
 
+    checkColumnIsUnambiguous(it->second);
     resolveAliasColumnIfNeeded(it->second);
     return it->second;
+}
+
+void AnalysisTableExpressionData::checkColumnIsUnambiguous(const ColumnNodePtr & column_node) const
+{
+    /// The real name: the key of the map can be lower-cased.
+    const auto & column_name = column_node->getColumnName();
+    if (conflicting_column_names.contains(column_name))
+        throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+            "Column {} is ambiguous: the subquery returns several different columns with this name. Use different aliases to read them",
+            backQuote(column_name));
 }
 
 void AnalysisTableExpressionData::resolveAliasColumnIfNeeded(const ColumnNodePtr & column_node) const
@@ -145,6 +157,7 @@ ColumnNodePtr AnalysisTableExpressionData::tryGetColumnNodeByRealName(const std:
         {
             if (node->getColumnName() == column_name)
             {
+                checkColumnIsUnambiguous(node);
                 resolveAliasColumnIfNeeded(node);
                 return node;
             }

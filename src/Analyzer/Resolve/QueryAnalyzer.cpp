@@ -44,6 +44,7 @@
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/NamePrompter.h>
 #include <Common/quoteString.h>
@@ -2413,6 +2414,8 @@ static std::unordered_map<size_t, String> getRepeatedColumns(const QueryTreeNode
     if (name_to_positions.size() == columns.size())
         return {};
 
+    const auto conflicting_names = getConflictingColumnNames(table_expression_node);
+
     std::vector<QueryNode *> queries;
     collectQueries(table_expression_node, queries);
 
@@ -2442,7 +2445,8 @@ static std::unordered_map<size_t, String> getRepeatedColumns(const QueryTreeNode
     std::unordered_map<size_t, String> position_to_unique_name;
     for (const auto & [_, positions] : name_to_positions)
     {
-        if (std::ranges::all_of(positions, [&](size_t position) { return position == positions.front() || are_same_columns(positions.front(), position); }))
+        if (!conflicting_names.contains(columns[positions.front()].name)
+            && std::ranges::all_of(positions, [&](size_t position) { return position == positions.front() || are_same_columns(positions.front(), position); }))
             continue;
 
         for (size_t position : positions)
@@ -2557,6 +2561,62 @@ static void leaveRepeatedNamesToConstants(const QueryTreeNodePtr & query_node)
             subquery_query->resolveProjectionColumns(std::move(subquery_columns));
         }
     }
+}
+
+/// Names that the result of the query repeats and that are in `conflicting_aliases`,
+/// or that name a column which reads a conflicting name of a subquery, as `*` does.
+static NameSet findConflictingProjectionNames(
+    const QueryNode & query_node, const NameSet & conflicting_aliases, const IdentifierResolveScope & scope)
+{
+    const auto & projection_columns = query_node.getProjectionColumns();
+
+    std::unordered_map<std::string_view, std::vector<size_t>> name_to_positions;
+    for (size_t position = 0; position < projection_columns.size(); ++position)
+        name_to_positions[projection_columns[position].name].push_back(position);
+
+    if (name_to_positions.size() == projection_columns.size())
+        return {};
+
+    std::unordered_map<const IQueryTreeNode *, NameSet> source_to_conflicting_columns;
+    for (const auto & [table_expression_node, table_expression_data] : scope.table_expression_node_to_data)
+        for (const auto & [position, column_node] : table_expression_data.repeated_column_nodes)
+            if (table_expression_data.conflicting_column_names.contains(table_expression_data.column_names_and_types[position].name))
+                source_to_conflicting_columns[table_expression_node.get()].insert(column_node->getColumnName());
+
+    auto reads_conflicting_column = [&](size_t position)
+    {
+        std::vector<const IQueryTreeNode *> nodes{query_node.getProjection().getNodes()[position].get()};
+        while (!nodes.empty())
+        {
+            const auto * node = nodes.back();
+            nodes.pop_back();
+
+            if (const auto * column_node = node->as<ColumnNode>())
+            {
+                auto it = source_to_conflicting_columns.find(column_node->getColumnSourceOrNull().get());
+                if (it != source_to_conflicting_columns.end() && it->second.contains(column_node->getColumnName()))
+                    return true;
+            }
+
+            for (const auto & child : node->getChildren())
+                if (child)
+                    nodes.push_back(child.get());
+        }
+        return false;
+    };
+
+    NameSet conflicting_names;
+    for (const auto & [_, positions] : name_to_positions)
+    {
+        if (positions.size() == 1)
+            continue;
+
+        const auto & column_name = projection_columns[positions.front()].name;
+        if (conflicting_aliases.contains(column_name)
+            || (!source_to_conflicting_columns.empty() && std::ranges::any_of(positions, reads_conflicting_column)))
+            conflicting_names.insert(column_name);
+    }
+    return conflicting_names;
 }
 
 /// With `enable_case_insensitive_syntax`: throws `AMBIGUOUS_IDENTIFIER` if a name listed in `COLUMNS`, `EXCEPT` or `REPLACE`
@@ -2701,19 +2761,23 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
 
+            auto column_source_data_it = nearest_query_scope->table_expression_node_to_data.find(matched_column_node_typed.getColumnSourceOrNull());
+            const auto * column_source_data
+                = column_source_data_it != nearest_query_scope->table_expression_node_to_data.end() ? &column_source_data_it->second : nullptr;
+
+            /// A name that cannot be read is not a USING key.
+            if (column_source_data && column_source_data->conflicting_column_names.contains(matched_column_name))
+                continue;
+
             Identifier explicit_identifier = matched_qualified_identifier;
             explicit_identifier.push_back(matched_column_name);
             auto explicit_lookup = IdentifierLookup{explicit_identifier, IdentifierLookupContext::EXPRESSION};
 
             /// The column is looked up as an identifier of the query is: lower-cased. One of several that differ only in case is skipped.
-            if (case_insensitive)
+            if (case_insensitive && column_source_data && column_source_data->lower_case_column_keys)
             {
-                auto column_source_data_it = nearest_query_scope->table_expression_node_to_data.find(matched_column_node_typed.getColumnSourceOrNull());
-                if (column_source_data_it != nearest_query_scope->table_expression_node_to_data.end() && column_source_data_it->second.lower_case_column_keys)
-                {
-                    explicit_lookup.identifier.toLowerASCII();
-                    explicit_lookup.allow_ambiguous_join_tree_identifier = true;
-                }
+                explicit_lookup.identifier.toLowerASCII();
+                explicit_lookup.allow_ambiguous_join_tree_identifier = true;
             }
 
             /// The qualifier is a table expression (the matcher already resolved it to one), so any
@@ -3199,9 +3263,14 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                 if (!array_join_resolved_expression && column_node && column_node->getColumnName() != column_name)
                 {
                     auto column_source = column_node->getColumnSource();
-                    auto column_node_by_name = isQueryOrUnionNode(column_source)
-                        ? nearest_query_scope->getTableExpressionDataOrThrow(column_source).tryGetColumnNode(column_name)
-                        : nullptr;
+                    ColumnNodePtr column_node_by_name;
+                    if (isQueryOrUnionNode(column_source))
+                    {
+                        const auto & column_source_data = nearest_query_scope->getTableExpressionDataOrThrow(column_source);
+                        /// A name that cannot be read is not a column of `ARRAY JOIN`.
+                        if (!column_source_data.conflicting_column_names.contains(column_name))
+                            column_node_by_name = column_source_data.tryGetColumnNode(column_name);
+                    }
                     if (column_node_by_name)
                         array_join_resolved_expression = identifier_resolver.tryResolveExpressionFromArrayJoinExpressions(
                             column_node_by_name, table_expression, scope);
@@ -6715,6 +6784,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
         validateStreamColumnNamesOfSubquery(table_expression_node, table_expression_data.column_names_and_types);
+        table_expression_data.conflicting_column_names = getConflictingColumnNames(table_expression_node);
 
         /// Subquery / union projection lists are typically small; populate eagerly so the
         /// lazy populator is never installed. Emplacing the optional marks the map populated.
@@ -8141,6 +8211,10 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && is_outermost_join())
                 result_left_table_expression = try_resolve_identifier_from_query_projection(identifier_full_name, join_node_typed.getLeftTableExpressionNodeTyped(), scope);
 
+            /// Only the first top-level alias is looked up, so its other definitions must be the same expression.
+            if (result_left_table_expression && !non_top_level_alias_matched)
+                scope.used_alias_names.insert(identifier_full_name);
+
             /// Such a USING key cannot ship to a remote server (a remote server re-resolves the key only from a top-level
             /// projection alias), so disable parallel replicas for such a query.
             if (result_left_table_expression && non_top_level_alias_matched)
@@ -8846,14 +8920,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     if (query_node_typed.hasQualify() && query_node_typed.isGroupByWithTotals() && is_rollup_or_cube)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WITH TOTALS and WITH ROLLUP or CUBE are not supported together in presence of QUALIFY");
 
-    /// The alias names of the top level projection nodes become the column names of the result.
-    /// They are collected before resolution: resolution can replace a projection node
-    /// with a folded constant that does not keep the alias.
-    std::unordered_set<std::string> projection_alias_names;
-    for (const auto & projection_node : query_node_typed.getProjection().getNodes())
-        if (projection_node->hasAlias())
-            projection_alias_names.insert(projection_node->getAlias());
-
     /// Initialize aliases in query node scope
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
 
@@ -8871,6 +8937,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (!query_node_typed.getProjection().getNodes().empty())
         visitor.visit(query_node_typed.getProjectionNode());
+
+    /// The top level projection nodes that share an alias, to find out whether the result has different columns with one name.
+    /// They are cloned before resolution: resolution can replace a projection node with a folded constant that does not keep the alias.
+    MapWithMemoryTracking<std::string, QueryTreeNodes> alias_name_to_projection_nodes;
+    for (const auto & projection_node : query_node_typed.getProjection().getNodes())
+        if (projection_node->hasAlias() && scope.aliases.alias_name_to_other_definitions.contains(projection_node->getAlias()))
+            alias_name_to_projection_nodes[projection_node->getAlias()].push_back(projection_node->clone());
 
     if (query_node_typed.getPrewhere())
         visitor.visit(query_node_typed.getPrewhere());
@@ -9244,15 +9317,14 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 continue;
 
             /** Conflicting expressions for an alias are an error only if the alias is actually used:
-              * either it was looked up to resolve some identifier, or it names a projection column
-              * (and therefore becomes a column name of the result). An alias can also just give a name
-              * to a nested expression without being referenced anywhere, e.g. a name of a tuple element in
+              * it was looked up to resolve some identifier. An alias can also just give a name to a column of the result
+              * or to a nested expression without being referenced anywhere, e.g. a name of a tuple element in
               * SELECT tuple(1 AS x), tuple(2 AS x)
               * (see the setting enable_named_columns_in_function_tuple), and such queries are valid.
               * If the alias is used, the check below is preserved: whichever expression a reference
               * resolved to, conflicting definitions make the reference ambiguous.
               */
-            if (!scope.used_alias_names.contains(node_alias) && !projection_alias_names.contains(node_alias))
+            if (!scope.used_alias_names.contains(node_alias))
             {
                 has_unused_duplicated_aliases = true;
                 continue;
@@ -9314,6 +9386,44 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
             node->removeAlias();
         }
+    }
+
+    /// Result names that explicit aliases give to different columns.
+    NameSet conflicting_aliases;
+    for (auto & [alias, nodes] : alias_name_to_projection_nodes)
+    {
+        QueryTreeNodePtr different_node;
+        /// `untuple` has several results, with names built from the alias.
+        NameSet names;
+        for (auto & node : nodes)
+        {
+            for (auto & name : resolveExpressionNode(node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/,
+                     false /*ignore_alias*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/))
+                names.insert(std::move(name));
+
+            if (!different_node && !node->isEqual(*nodes.front()))
+                different_node = node;
+        }
+
+        if (!different_node)
+            continue;
+
+        /// The target of INTERPOLATE is found by the name of the result column.
+        if (query_node_typed.hasInterpolate())
+        {
+            for (const auto & interpolate_node : query_node_typed.getInterpolate()->as<ListNode &>().getNodes())
+            {
+                if (names.contains(interpolate_node->as<InterpolateNode &>().getExpressionName()))
+                    throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                        "Multiple expressions {} and {} for alias {}. In scope {}",
+                        different_node->formatASTForErrorMessage(),
+                        nodes.front()->formatASTForErrorMessage(),
+                        alias,
+                        scope.scope_node->formatASTForErrorMessage());
+            }
+        }
+
+        conflicting_aliases.merge(names);
     }
 
     const bool was_group_by_all = query_node_typed.isGroupByAll();
@@ -9382,11 +9492,9 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// (SELECT tuple(1 AS x), tuple(2 AS x) -- see the check for duplicated aliases above),
     /// and the column name of an expression is built using the aliases of its subexpressions,
     /// so different constant projection expressions can end up with the same column name.
-    /// Columns with identical names must have identical structure in a Block, so such columns
-    /// are renamed by appending a numeric suffix. The renaming applies only to a query that has
-    /// repeated aliases of nested expressions, and only to collisions between unequal constants,
-    /// so no previously working query changes its column names, and a collision that was an error
-    /// before (e.g. WITH 3 AS "1" SELECT 1, "1") still throws AMBIGUOUS_COLUMN_NAME.
+    /// The query does not ask for such a name, so these columns are renamed by appending a numeric suffix.
+    /// The renaming applies only to a query that has repeated aliases, and only to collisions between
+    /// unequal expressions. A name that the query does ask for is kept: SELECT 1 AS x, 2 AS x.
     /// Other collisions (e.g. same-named columns of joined tables) keep the historical behavior.
     if (has_unused_duplicated_aliases)
     {
@@ -9401,7 +9509,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             for (size_t i = 0; i < projection_columns.size(); ++i)
             {
                 auto [it, inserted] = name_to_first_position.emplace(projection_columns[i].name, i);
-                if (inserted)
+                if (inserted || conflicting_aliases.contains(projection_columns[i].name))
                     continue;
 
                 const auto & first_column = projection_columns[it->second];
@@ -9419,9 +9527,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 {
                     /// Unequal non-constant expressions can also collide on the column name when the name
                     /// is built from repeated element names, e.g. SELECT tuple(a AS x), tuple(b AS x).
-                    /// They can become constants of different values during planning (e.g. when the source
-                    /// columns are constant), and columns with identical names must have identical structure
-                    /// in a Block. Collisions between two plain columns (e.g. same-named columns of joined
+                    /// Collisions between two plain columns (e.g. same-named columns of joined
                     /// tables) keep the historical behavior and are not renamed.
                     need_rename = !projection_nodes[it->second]->isEqual(
                         *projection_nodes[i], IQueryTreeNode::CompareOptions{.compare_aliases = false});
@@ -9444,6 +9550,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     }
 
     query_node_typed.resolveProjectionColumns(std::move(projection_columns));
+    query_node_typed.setConflictingProjectionNames(findConflictingProjectionNames(query_node_typed, conflicting_aliases, scope));
 
     /// Must be last: the hash of a column covers its source, and the maps of the scope are keyed by hashes.
     for (const auto & [table_expression_node, table_expression_data] : scope.table_expression_node_to_data)

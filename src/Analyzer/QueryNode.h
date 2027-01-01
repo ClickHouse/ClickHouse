@@ -798,6 +798,18 @@ public:
         return projection_aliases_to_override;
     }
 
+    /// Names that several different projection columns have. Such a column can be returned, but not read by its name.
+    /// See `getConflictingColumnNames` for all reasons why a name cannot be read.
+    void setConflictingProjectionNames(NameSet names)
+    {
+        conflicting_projection_names = std::move(names);
+    }
+
+    [[nodiscard]] const NameSet & getConflictingProjectionNames() const
+    {
+        return conflicting_projection_names;
+    }
+
 protected:
     [[nodiscard]] bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) const override;
 
@@ -828,6 +840,7 @@ private:
     std::string cte_name;
     NamesAndTypes projection_columns;
     Names projection_aliases_to_override;
+    NameSet conflicting_projection_names;
     ContextMutablePtr context;
     SettingsChanges settings_changes;
     std::vector<String> default_settings;

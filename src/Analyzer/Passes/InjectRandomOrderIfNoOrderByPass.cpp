@@ -55,6 +55,7 @@ static void wrapWithSelectShuffle(QueryTreeNodePtr & query_root, ContextPtr cont
         outer_projection_columns.emplace_back(subquery_projection_columns[i].name, subquery_projection_columns[i].type);
     }
     new_root->resolveProjectionColumns(std::move(outer_projection_columns));
+    new_root->setConflictingProjectionNames(query_node->getConflictingProjectionNames());
     new_root->setIsShuffle(true);
 
     /// Replace old root with new wrapping query node

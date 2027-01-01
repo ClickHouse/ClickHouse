@@ -1283,6 +1283,7 @@ void ExpressionActions::execute(
             if (input >= 0)
                 consumed[input] = true;
 
+        const size_t num_outputs = res.columns();
         size_t pos = 0;
         for (auto && item : block)
         {
@@ -1290,6 +1291,8 @@ void ExpressionActions::execute(
                 res.insert(std::move(item));
             ++pos;
         }
+
+        actions_dag.checkCalculatedColumnsAreUnambiguous(res, num_outputs);
     }
 
     block.swap(res);

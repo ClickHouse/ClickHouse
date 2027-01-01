@@ -538,6 +538,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->default_settings = default_settings;
     result_query_node->query_parameters = query_parameters;
     result_query_node->projection_aliases_to_override = projection_aliases_to_override;
+    result_query_node->conflicting_projection_names = conflicting_projection_names;
 
     return result_query_node;
 }

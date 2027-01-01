@@ -391,4 +391,8 @@ bool verifyMaterializedCTESubqueryMatchesStorage(
 /// and its name is not in the database catalog, so the `SELECT` grants are not checked for it.
 bool isInsertedDataOfTableFunction(const StoragePtr & storage, const StorageID & storage_id, const ContextPtr & context);
 
+/// Names of the columns of a resolved query or union that cannot be read by name, because different columns have them.
+/// A name that one explicit alias shares with a column of `*` of the same type is not among them: reading it returns one of the two.
+NameSet getConflictingColumnNames(const QueryTreeNodePtr & query_or_union_node);
+
 }

@@ -39,6 +39,7 @@ SharedHeader buildOutputHeader(const Block & input_header, const String & time_a
 
     const auto type = input_header.getByName(time_attribute_column).type;
     header.insert(ColumnWithTypeAndName(type->createColumn(), type, WatermarkColumn::name));
+    header.checkColumnIsUnambiguous(WatermarkColumn::name);
 
     return std::make_shared<const Block>(std::move(header));
 }

@@ -106,6 +106,9 @@ public:
 
     const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
 
+    /// For a caller that reads the result columns by name. Throws if several different columns have one name.
+    void checkResultNamesAreUnambiguous() const;
+
     /// The origins of the result columns, collected before the query tree optimizations.
     /// Empty if the interpreter is constructed from an already built query tree.
     const ResultColumnOrigins & getResultColumnOrigins() const { return result_column_origins; }

@@ -21,6 +21,7 @@
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/assert_cast.h>
+#include <Common/quoteString.h>
 
 #include <algorithm>
 #include <iterator>
@@ -368,9 +369,6 @@ void Block::insert(size_t position, ColumnWithTypeAndName elem)
         throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME, "Column name in Block cannot be empty");
 
     auto [new_it, inserted] = index_by_name.emplace(elem.name, position);
-    if (!inserted)
-        checkColumnStructure<void>(data[new_it->second], elem,
-            "(columns with identical name must have identical structure)", true, ErrorCodes::AMBIGUOUS_COLUMN_NAME);
 
     for (auto it = index_by_name.begin(); it != index_by_name.end(); ++it)
     {
@@ -390,11 +388,7 @@ void Block::insert(ColumnWithTypeAndName elem)
     if (elem.name.empty())
         throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME, "Column name in Block cannot be empty");
 
-    auto [it, inserted] = index_by_name.emplace(elem.name, data.size());
-    if (!inserted)
-        checkColumnStructure<void>(data[it->second], elem,
-            "(columns with identical name must have identical structure)", true, ErrorCodes::AMBIGUOUS_COLUMN_NAME);
-
+    index_by_name.emplace(elem.name, data.size());
     data.emplace_back(std::move(elem));
 
     /// The block takes its rows from its columns now.
@@ -945,6 +939,26 @@ Block Block::decompress() const
     Block res = cloneWithColumns(new_columns);
     res.rows_without_columns = rows_without_columns;
     return res;
+}
+
+
+void Block::checkColumnIsUnambiguous(const String & name) const
+{
+    if (index_by_name.size() == data.size())
+        return;
+
+    const ColumnWithTypeAndName * first_column = nullptr;
+    for (const auto & column : data)
+    {
+        if (column.name != name)
+            continue;
+
+        if (!first_column)
+            first_column = &column;
+        else if (!column.type->equals(*first_column->type))
+            throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME, "Column name {} is ambiguous: there are columns of types {} and {} with this name",
+                backQuote(name), first_column->type->getName(), column.type->getName());
+    }
 }
 
 
