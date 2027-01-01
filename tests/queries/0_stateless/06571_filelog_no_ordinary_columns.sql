@@ -17,4 +17,8 @@ SELECT _offset, _filename FROM no_ordinary ORDER BY _offset;
 CREATE TABLE stream (e UInt8 EPHEMERAL, m UInt8 MATERIALIZED 1) ENGINE = FileLog(currentDatabase() || '_06571/rows.tsv', 'TSV') SETTINGS handle_error_mode = 'stream';
 SELECT _offset, _raw_record, _error IS NULL FROM stream ORDER BY _offset;
 
-DROP TABLE no_ordinary, stream;
+-- With an ordinary column, only that one is parsed: the field goes into `s`, not into `e`.
+CREATE TABLE ordinary (e UInt8 EPHEMERAL, s String) ENGINE = FileLog(currentDatabase() || '_06571/rows.tsv', 'TSV');
+SELECT s FROM ordinary ORDER BY _offset;
+
+DROP TABLE no_ordinary, stream, ordinary;
