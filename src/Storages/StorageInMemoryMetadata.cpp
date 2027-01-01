@@ -1270,10 +1270,34 @@ NameSet StorageInMemoryMetadata::getExpressionAliasesDependingOn(const NameSet &
             /// subcolumn of `a`.
             if (columns.has(name))
                 return false;
-            /// A subcolumn of the column, e.g. `b.size0`.
-            for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
-                if (names.contains(name.substr(0, pos)))
+            /// A subcolumn of the column, e.g. `b.size0`. The prefixes are tried from the longest one, and the first
+            /// prefix that names a column of the table is the root of the subcolumn: `` `a.b`.v `` is a subcolumn of
+            /// the column `a.b`, not of `a`. For a compound identifier the prefixes follow its components, because a
+            /// quoted component may contain a dot.
+            std::vector<String> prefixes;
+            if (identifier->compound())
+            {
+                String prefix;
+                for (size_t i = 0; i + 1 < identifier->name_parts.size(); ++i)
+                {
+                    if (i)
+                        prefix += '.';
+                    prefix += identifier->name_parts[i];
+                    prefixes.push_back(prefix);
+                }
+            }
+            else
+            {
+                for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+                    prefixes.push_back(name.substr(0, pos));
+            }
+            for (auto prefix_it = prefixes.rbegin(); prefix_it != prefixes.rend(); ++prefix_it)
+            {
+                if (names.contains(*prefix_it))
                     return true;
+                if (columns.has(*prefix_it))
+                    return false;
+            }
             return false;
         }
         if (const auto * function = ast.as<ASTFunction>();

@@ -96,3 +96,25 @@ SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase()
 SELECT c FROM t_quoted_dotted_column WHERE c = 43 SETTINGS force_data_skipping_indices = 'auto_minmax_index_c';
 
 DROP TABLE t_quoted_dotted_column;
+
+-- A subcolumn of the quoted column `a.b`, such as `` `a.b`.v ``, is not a subcolumn of `a`: redefining `a` keeps the index of `c`.
+DROP TABLE IF EXISTS t_quoted_dotted_subcolumn;
+CREATE TABLE t_quoted_dotted_subcolumn
+(
+    x UInt64,
+    a UInt64 ALIAS x + 1,
+    `a.b` Tuple(v UInt64),
+    c UInt64 ALIAS `a.b`.v + 1
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 1, auto_statistics_types = '', index_granularity = 1000;
+
+INSERT INTO t_quoted_dotted_subcolumn (x, `a.b`) SELECT number, tuple(number) FROM numbers(100000);
+
+ALTER TABLE t_quoted_dotted_subcolumn MODIFY COLUMN a UInt64 ALIAS x + 2;
+
+SELECT name FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_quoted_dotted_subcolumn' ORDER BY name;
+
+SELECT c FROM t_quoted_dotted_subcolumn WHERE c = 43 SETTINGS force_data_skipping_indices = 'auto_minmax_index_c';
+
+DROP TABLE t_quoted_dotted_subcolumn;
