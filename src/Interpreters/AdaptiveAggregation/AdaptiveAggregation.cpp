@@ -53,9 +53,9 @@ size_t adaptiveSpillMinBytes(const Aggregator::Params & params)
 {
     size_t min_bytes = adaptive_spill_min_bytes;
     /// Without a threshold only the memory scheduler asks for writes, and nothing lowers the floor.
-    if (params.max_bytes_before_external_group_by)
-        min_bytes = std::min(min_bytes, params.max_bytes_before_external_group_by / (2 * params.max_threads));
-    return std::max(min_bytes, params.min_bytes_before_external_group_by);
+    if (params.settings.max_bytes_before_external_group_by)
+        min_bytes = std::min(min_bytes, params.settings.max_bytes_before_external_group_by / (2 * params.settings.max_threads));
+    return std::max(min_bytes, params.settings.min_bytes_before_external_group_by);
 }
 
 }
@@ -235,9 +235,9 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
             log, "Adaptive aggregation: the tables start thawed, because a prior run measured the staged streams as repeat-dominated");
     return std::make_shared<AdaptiveAggregationSession>(
         producers,
-        AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by, params.adaptiveMayRelearn()),
+        AdaptivePartitionLayout::forProducers(producers, params.settings.max_bytes_before_external_group_by, params.adaptiveMayRelearn()),
         tmp_data,
-        params.max_bytes_before_external_group_by,
+        params.settings.max_bytes_before_external_group_by,
         params.bucket_top_k,
         starts_thawed);
 }
@@ -249,7 +249,7 @@ bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
     /// producer and for several because their thaw thresholds differ (see `AggregationEntry`). The key
     /// also accounts for the limit, whether the producer can skip count bins and whether it can relearn
     /// frequent keys (see `mixAdaptiveTopKPruningIntoKey` and `AggregatingStep::transformPipelineImpl`).
-    const auto & stats_params = params.stats_collecting_params;
+    const auto & stats_params = params.settings.stats_collecting_params;
     if (!stats_params.isCollectionAndUseEnabled() || !params.adaptiveMayThaw())
         return false;
     const auto prior_run = getHashTablesStatistics<AggregationEntry>().getSizeHint(stats_params);
@@ -492,7 +492,7 @@ bool Aggregator::adaptiveLearningSlices(const AdaptiveAggregationProducer & adap
     /// `<=` keeps the first block sliced even under a zero threshold, where the slicer freezes the table at its
     /// first row.
     return std::get<AdaptiveAggregationProducer::LearningState>(adaptive.phase).rows
-        <= adaptive_learning_slicing_row_multiple * params.adaptive_aggregator_freeze_threshold;
+        <= adaptive_learning_slicing_row_multiple * params.settings.adaptive_aggregator_freeze_threshold;
 }
 
 bool Aggregator::adaptiveFreezeBoundReached(const AggregatedDataVariants & result) const
@@ -504,9 +504,9 @@ bool Aggregator::adaptiveFreezeBoundReached(const AggregatedDataVariants & resul
     /// lands on a block boundary; the mid-block freeze crossing checks only the key count. The memory of the whole
     /// aggregation is no bound either: it sums the allocations of every thread, including the blocks they are
     /// processing, so the growth of some tables would freeze the others.
-    const bool freeze_bytes_reached = params.adaptive_aggregator_freeze_threshold_bytes
-        && result.hashTableBufferBytes() >= params.adaptive_aggregator_freeze_threshold_bytes;
-    return (result.sizeWithoutOverflowRow() >= params.adaptive_aggregator_freeze_threshold || freeze_bytes_reached)
+    const bool freeze_bytes_reached = params.settings.adaptive_aggregator_freeze_threshold_bytes
+        && result.hashTableBufferBytes() >= params.settings.adaptive_aggregator_freeze_threshold_bytes;
+    return (result.sizeWithoutOverflowRow() >= params.settings.adaptive_aggregator_freeze_threshold || freeze_bytes_reached)
         && result.isConvertibleToTwoLevel();
 }
 
@@ -902,7 +902,7 @@ void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, Pa
 {
     /// A record about to go to disk can still be the target of counts from other producers.
     shared.combiner.reset();
-    AdaptiveSpillStreams::Writer writer(shared.spill_streams, partitions.allocatedChunkBytes(), params.min_free_disk_space);
+    AdaptiveSpillStreams::Writer writer(shared.spill_streams, partitions.allocatedChunkBytes(), params.settings.min_free_disk_space);
     partitions.finishAppending();
 
     /// The buffers spilled together start at different partitions, so they do not queue on the same stream's lock

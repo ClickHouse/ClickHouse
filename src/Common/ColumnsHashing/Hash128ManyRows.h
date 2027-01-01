@@ -3,9 +3,10 @@
 #include <Columns/IColumn.h>
 #include <Common/ColumnsHashing/HashMethod.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <vector>
+#include <span>
 
 
 namespace DB::ColumnsHashing
@@ -15,6 +16,25 @@ namespace DB::ColumnsHashing
 class Hash128ManyRows
 {
 public:
+    /// A column whose `updateHashWithValue` hashes `size` bytes at `data + row * size`, or, when `offsets` is not
+    /// nullptr, a `String` column with these chars and offsets. With `null_map`, it is the nested column of a `Nullable`.
+    struct Part
+    {
+        const UInt8 * data = nullptr;
+        size_t size = 0;
+        const IColumn::Offset * offsets = nullptr;
+        const UInt8 * null_map = nullptr;
+    };
+
+    using Parts = VectorWithMemoryTracking<Part>;
+
+    /// The bytes that `hash128` hashes for `columns`, part by part. Empty if a column has no such parts or if there are
+    /// no bytes, as for an empty `Tuple`. The result depends only on the classes of the columns, not on their values.
+    static Parts keyParts(std::span<const IColumn * const> columns);
+
+    /// The most bytes that `buildRange` copies for one chunk. A longer row is hashed by `build`, without a copy.
+    static constexpr size_t max_chunk_bytes = 64 * 1024;
+
     explicit Hash128ManyRows(const ColumnRawPtrs & key_columns_);
 
     [[nodiscard]] UInt128 build(size_t row) const { return hash128(row, key_columns.size(), key_columns); }
@@ -43,18 +63,8 @@ private:
         PerRow,
     };
 
-    /// A column whose `updateHashWithValue` hashes `size` bytes at `data + row * size`, or, when `offsets` is not
-    /// nullptr, a `String` column with these chars and offsets. With `null_map`, it is the nested column of a `Nullable`.
-    struct Part
-    {
-        const UInt8 * data = nullptr;
-        size_t size = 0;
-        const IColumn::Offset * offsets = nullptr;
-        const UInt8 * null_map = nullptr;
-    };
-
     /// Appends the parts of `column`. Returns false if `buildRange` cannot copy the bytes that `hash128` hashes for it.
-    static bool addParts(const IColumn & column, std::vector<Part> & parts);
+    static bool addParts(const IColumn & column, Parts & parts);
     /// These set `keys[i]` to `build(row_at(i))` for `i` in [0, num_rows), for at most 256 rows.
     template <typename RowAt>
     void buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);
@@ -63,7 +73,7 @@ private:
 
     ColumnRawPtrs key_columns;
     Layout layout = Layout::PerRow;
-    std::vector<Part> parts;
+    Parts parts;
     /// The total size of the fixed-width parts.
     size_t fixed_size = 0;
     /// The rows that `buildFixedRows` and `buildRows` copy. The kernel reads up to 8 bytes before a row shorter than 8

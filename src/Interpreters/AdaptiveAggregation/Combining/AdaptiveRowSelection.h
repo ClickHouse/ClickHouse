@@ -116,8 +116,8 @@ struct AdaptiveRowSelection
 /// row, when the column has a type stored as an integer of up to 64 bits: an integer, `Enum`, `IPv4`, date,
 /// time, interval, `Decimal32` or `Decimal64`. Each aggregate function states which rows its result depends
 /// on (see `IAggregateFunction::getRowSelection`), so another function joins by stating it. The caller
-/// guarantees that every aggregate carries its argument names.
-std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const AggregateDescriptions & aggregates);
+/// guarantees that every aggregate has its arguments.
+std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const BoundAggregates & aggregates);
 
 bool isRowSelectionOrderingType(TypeIndex type);
 

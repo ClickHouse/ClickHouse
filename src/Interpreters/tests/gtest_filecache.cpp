@@ -818,6 +818,7 @@ TEST_F(FileCacheTest, LRUPolicy)
             bool lets_start_download = false;
             std::mutex mutex;
             std::condition_variable cv;
+            std::promise<void> holder_destroyed;
 
             std::thread other_1([&]
             {
@@ -845,6 +846,9 @@ TEST_F(FileCacheTest, LRUPolicy)
                 file_segment2->wait(file_segment2->range().left, TEST_WAIT_FOR_DOWNLOAD_TIMEOUT_MS);
                 ASSERT_EQ(file_segment2->state(), DB::FileSegment::State::EMPTY);
                 ASSERT_EQ(file_segment2->getOrSetDownloader(), DB::FileSegment::getCallerId());
+                /// The destructor of `holder` wakes this thread while it still holds the key lock,
+                /// and an eviction skips the file segments of a locked key.
+                holder_destroyed.get_future().wait();
                 download(file_segment2);
             });
 
@@ -854,9 +858,13 @@ TEST_F(FileCacheTest, LRUPolicy)
             }
 
             holder = nullptr;
+            holder_destroyed.set_value();
             other_1.join();
             ASSERT_TRUE(file_segment->state() == DB::FileSegment::State::DOWNLOADED);
         }
+
+        assertEqual(cache.getFileSegmentInfos(key, user.user_id), { Range(2, 4), Range(5, 23), Range(24, 26), Range(27, 27), Range(28, 29) });
+        assertEqual(cache.dumpQueue(), { Range(2, 4), Range(24, 26), Range(27, 27), Range(28, 29), Range(5, 23) });
     }
 
     /// Current cache:    [___][        ][___][_][__]
@@ -7158,11 +7166,12 @@ TEST_F(FileCacheTest, WalkAndSyncManyFileSegments)
 
     const size_t offset_without_file = 5;
     const size_t offset_with_wrong_size = MANY_FILE_SEGMENTS - 5;
+    /// Taken before the file is removed: `getOrSet` randomly checks that the files of all file segments exist.
+    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
     fs::remove(cache.getFileSegmentPath(key, offset_without_file, FileSegmentKind::Regular, user, /* size */1));
     fs::resize_file(cache.getFileSegmentPath(key, offset_with_wrong_size, FileSegmentKind::Regular, user, /* size */1), 3);
 
     /// A broken file segment in use is left until it is released.
-    auto held = cache.getOrSet(key, offset_without_file, 1, MANY_FILE_SEGMENTS, {}, 0, user);
     assertEqual(cache.sync(), { Range(offset_with_wrong_size, offset_with_wrong_size) });
     held = nullptr;
     assertEqual(cache.sync(), { Range(offset_without_file, offset_without_file) });

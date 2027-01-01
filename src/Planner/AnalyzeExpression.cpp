@@ -15,9 +15,9 @@
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
-#include <base/find_symbols.h>
 #include <Columns/IColumn.h>
 #include <Common/checkStackSize.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
@@ -44,9 +44,16 @@
 #include <algorithm>
 #include <unordered_map>
 
+#include <Core/Settings.h>
+
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -74,15 +81,14 @@ struct CoreAnalysisResult
     PreparedSets::Subqueries unbuilt_subquery_sets;
 };
 
-/// Collect every name an identifier of the expression may resolve through: each dot-joined run of
-/// the parts of a compound identifier, also with leading parts dropped (a `table.column` or
-/// `db.table.column` qualifier). The parts are split on dots again, because an identifier built from
+/// Collect the names by which an identifier of the expression may read a column, each with a trailing dot:
+/// the name as written, and without a `table` or `db.table` qualifier. An identifier built from
 /// a column name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a
 /// single part, while the analyzer resolves it part by part. Returns false if the expression contains
 /// a wildcard, a column matcher, a parameterized identifier, or a call of a SQL UDF - those may reference
 /// columns not named in the AST: the body of a SQL UDF can read a column that is not its argument
 /// (`u -> u + y`), and the analyzer inlines it only later.
-static bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names)
+static bool collectReferencedNames(const IAST & ast, SetWithMemoryTracking<String> & names)
 {
     checkStackSize();
 
@@ -99,27 +105,25 @@ static bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet
         if (identifier->isParam())
             return false;
 
-        std::vector<String> parts;
+        String name;
         for (const auto & name_part : identifier->name_parts)
-            splitInto<'.'>(parts, name_part);
-
-        for (size_t begin = 0; begin < parts.size(); ++begin)
         {
-            String name;
-            for (size_t end = begin; end < parts.size(); ++end)
-            {
-                if (end != begin)
-                    name += '.';
-                name += parts[end];
-                prefixes.insert(name);
-            }
-            full_names.insert(name);
+            name += name_part;
+            name += '.';
+        }
+
+        /// The synthetic table has no alias and no dots in its database and table names, so a qualifier has at most two parts.
+        constexpr size_t max_qualifier_parts = 2;
+        for (size_t i = 0; i <= max_qualifier_parts && !name.empty(); ++i)
+        {
+            names.insert(name);
+            name.erase(0, name.find('.') + 1);
         }
         return true;
     }
 
     for (const auto & child : ast.children)
-        if (!collectReferencedNames(*child, prefixes, full_names))
+        if (!collectReferencedNames(*child, names))
             return false;
 
     return true;
@@ -136,17 +140,21 @@ static bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet
 /// that is resolved as a whole). Returns `std::nullopt` if every column must be kept.
 static std::optional<NamesAndTypesList> getReferencedColumns(const IAST & ast, const NamesAndTypesList & available_columns)
 {
-    NameSet prefixes;
-    NameSet full_names;
-    if (!collectReferencedNames(ast, prefixes, full_names))
+    SetWithMemoryTracking<String> names;
+    if (!collectReferencedNames(ast, names))
         return std::nullopt;
 
     NamesAndTypesList result;
+    String column_name;
     for (const auto & column : available_columns)
     {
-        bool referenced = prefixes.contains(column.name);
+        column_name = column.name;
+        column_name += '.';
+
+        auto it = names.lower_bound(column_name);
+        bool referenced = it != names.end() && it->starts_with(column_name);
         for (size_t pos = column.name.find('.'); !referenced && pos != String::npos; pos = column.name.find('.', pos + 1))
-            referenced = full_names.contains(column.name.substr(0, pos));
+            referenced = names.contains(column_name.substr(0, pos + 1));
 
         if (referenced)
             result.push_back(column);
@@ -298,6 +306,9 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     }
 
     auto execution_context = Context::createCopy(context);
+    /// A DDL expression is case-sensitive: read its identifiers as written.
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
     /// only the planner of a whole query can execute. Standalone actions are executed on a block

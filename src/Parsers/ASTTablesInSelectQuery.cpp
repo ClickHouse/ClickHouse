@@ -294,6 +294,10 @@ void ASTTableJoin::formatImplAfterTable(WriteBuffer & ostr, const FormatSettings
 
 void ASTTableJoin::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
+    /// A comma alone does not look like a join.
+    if (kind == JoinKind::Comma)
+        ostr << "...";
+
     formatImplBeforeTable(ostr, settings, state, frame);
     ostr << " ...";
     formatImplAfterTable(ostr, settings, state, frame);
