@@ -19,10 +19,10 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, parallel_replicas_plan_ba
 -- Without the local plan every read goes to a remote replica.
 SET parallel_replicas_local_plan = 0;
 
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value);
 
 SELECT countIf(explain ILIKE '%ReadFromRemoteParallelReplicas%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000));
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000));
 
 SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(t_06168, 'a_total{job!~"api|web"}', store_tags_in_context = true);
 
@@ -31,15 +31,15 @@ FROM (EXPLAIN SELECT timeSeriesIdToTags(id) FROM timeSeriesSelector(t_06168, 'a_
 
 -- Parallel replicas with a custom key. They aren't supported with `serialize_query_plan`.
 SET serialize_query_plan = 0;
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
 SELECT countIf(explain ILIKE '%ReadFromRemote%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000))
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000))
 SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000) ORDER BY value)
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value)
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 SELECT countIf(explain ILIKE '%ReadFromRemote%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', 1000))
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_06168, 'a_total{job!~"api|web"}', time = 1000))
 SETTINGS parallel_replicas_mode = 'custom_key_range', parallel_replicas_custom_key = 'sipHash64(id)';
 SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(t_06168, 'a_total{job!~"api|web"}', store_tags_in_context = true)
 SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'sipHash64(id)';

@@ -96,8 +96,6 @@ public:
         bool filter_by_selector = true;
     };
 
-    static Configuration getConfiguration(ASTs & args, const ContextPtr & context);
-
     StorageTimeSeriesSelector(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);
 
     std::string getName() const override { return "TimeSeriesSelector"; }
@@ -121,5 +119,8 @@ private:
 
 /// Returns the value of the argument `return_columns` of the table function `timeSeriesSelector` for a constant, e.g. 'id_samples'.
 std::string_view toString(StorageTimeSeriesSelector::ReturnColumns return_columns);
+
+/// Whether the samples table is needed to return these columns; otherwise only the tags table is read.
+bool needsSamplesTable(StorageTimeSeriesSelector::ReturnColumns return_columns);
 
 }

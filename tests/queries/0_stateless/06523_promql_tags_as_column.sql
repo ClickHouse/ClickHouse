@@ -43,20 +43,20 @@ SELECT count(), uniqExact(id) FROM timeSeriesTags(ts_rows) SETTINGS enable_paral
 SELECT count(), uniqExact(id) FROM timeSeriesTags(ts_buckets) SETTINGS enable_parallel_replicas = 0;
 
 SELECT '-- instant selector';
-SELECT * FROM prometheusQuery(ts_rows, 'm', 170);
-SELECT * EXCEPT (histogram) FROM prometheusQuery(ts_buckets, 'm', 170);
+SELECT * FROM prometheusQuery(ts_rows, 'm', time = 170);
+SELECT * EXCEPT (histogram) FROM prometheusQuery(ts_buckets, 'm', time = 170);
 SELECT '-- range selector';
-SELECT tags, samples FROM prometheusQuery(ts_rows, 'm[1m]', 160);
-SELECT tags, samples FROM prometheusQuery(ts_buckets, 'm[1m]', 160);
+SELECT tags, samples FROM prometheusQuery(ts_rows, 'm[1m]', time = 160);
+SELECT tags, samples FROM prometheusQuery(ts_buckets, 'm[1m]', time = 160);
 SELECT '-- function over a range selector';
-SELECT tags, samples FROM prometheusQueryRange(ts_rows, 'increase(m[1m])', 130, 160, 30);
-SELECT tags, samples FROM prometheusQueryRange(ts_buckets, 'increase(m[1m])', 130, 160, 30);
+SELECT tags, samples FROM prometheusQuery(ts_rows, 'increase(m[1m])', start_time = 130, end_time = 160, step = 30);
+SELECT tags, samples FROM prometheusQuery(ts_buckets, 'increase(m[1m])', start_time = 130, end_time = 160, step = 30);
 SELECT '-- aggregation';
-SELECT tags, samples FROM prometheusQueryRange(ts_rows, 'sum by (job) (m)', 130, 160, 30);
-SELECT tags, samples FROM prometheusQueryRange(ts_buckets, 'sum by (job) (m)', 130, 160, 30);
+SELECT tags, samples FROM prometheusQuery(ts_rows, 'sum by (job) (m)', start_time = 130, end_time = 160, step = 30);
+SELECT tags, samples FROM prometheusQuery(ts_buckets, 'sum by (job) (m)', start_time = 130, end_time = 160, step = 30);
 SELECT '-- timestamp()';
-SELECT tags, value FROM prometheusQuery(ts_rows, 'timestamp(m{job="a"})', 170);
-SELECT tags, value FROM prometheusQuery(ts_buckets, 'timestamp(m{job="a"})', 170);
+SELECT tags, value FROM prometheusQuery(ts_rows, 'timestamp(m{job="a"})', time = 170);
+SELECT tags, value FROM prometheusQuery(ts_buckets, 'timestamp(m{job="a"})', time = 170);
 
 DROP TABLE ts_rows;
 DROP TABLE ts_buckets;
@@ -72,8 +72,8 @@ INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_same_
     (2, [(105, 10), (125, 20)], 3600, 105, 125);
 
 SELECT '-- two identifiers with the same tags are two time series';
-SELECT tags, value FROM prometheusQuery(ts_same_tags, 'm', 130) ORDER BY value;
-SELECT tags, samples FROM prometheusQuery(ts_same_tags, 'm[1m]', 130) ORDER BY samples;
-SELECT tags, value FROM prometheusQuery(ts_same_tags, 'sum(increase(m[1m]))', 130);
+SELECT tags, value FROM prometheusQuery(ts_same_tags, 'm', time = 130) ORDER BY value;
+SELECT tags, samples FROM prometheusQuery(ts_same_tags, 'm[1m]', time = 130) ORDER BY samples;
+SELECT tags, value FROM prometheusQuery(ts_same_tags, 'sum(increase(m[1m]))', time = 130);
 
 DROP TABLE ts_same_tags;

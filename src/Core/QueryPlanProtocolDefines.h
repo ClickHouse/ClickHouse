@@ -162,6 +162,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which carries the suffix of the
+/// coordinator stream of a parallel replicas read (`SelectQueryInfo::parallel_replicas_read_suffix`). A read with the
+/// suffix cannot be written below it.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS_READ_STREAM = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `read_in_order_use_buffering` and
 /// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
 /// a worker takes their defaults.

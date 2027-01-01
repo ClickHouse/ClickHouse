@@ -36,9 +36,9 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_paralle
     parallel_replicas_prefer_local_replica = 1, max_execution_time_leaf = 0;
 
 SELECT 'empty data';
-SELECT * FROM prometheusQueryRange('ts', 'req', 100, 120, 10) SETTINGS log_comment = '05410_empty_data';
-SELECT * FROM prometheusQueryRange('ts', 'lim / on(instance) req{instance="i1"}', 100, 120, 10) SETTINGS log_comment = '05410_empty_data';
-SELECT * FROM prometheusQueryRange('ts', 'count_values("v", req)', 100, 120, 10) SETTINGS log_comment = '05410_empty_data';
+SELECT * FROM prometheusQuery('ts', 'req', start_time = 100, end_time = 120, step = 10) SETTINGS log_comment = '05410_empty_data';
+SELECT * FROM prometheusQuery('ts', 'lim / on(instance) req{instance="i1"}', start_time = 100, end_time = 120, step = 10) SETTINGS log_comment = '05410_empty_data';
+SELECT * FROM prometheusQuery('ts', 'count_values("v", req)', start_time = 100, end_time = 120, step = 10) SETTINGS log_comment = '05410_empty_data';
 SELECT id FROM (SELECT id FROM (SELECT id FROM t_data WHERE id IN (SELECT timeSeriesStoreTags(t.id, [('a', 'b')]) FROM t_tags AS t ALL LEFT JOIN (SELECT id, 1 AS matched FROM t_ranges) AS r USING (id) WHERE r.matched = 1)))
 SETTINGS log_comment = '05410_empty_data';
 SELECT id FROM (SELECT id FROM (SELECT id FROM t_data WHERE id IN (SELECT timeSeriesTagsToGroup([('a', toString(t.id))]) FROM t_tags AS t ALL LEFT JOIN (SELECT id, 1 AS matched FROM t_ranges) AS r USING (id) WHERE r.matched = 1)))
@@ -57,8 +57,8 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('lim', map('job', 'api', 'instance', 'i1'), [(toDateTime64(100, 3), 5.)]);
 
 SELECT 'with data';
-SELECT tags, samples FROM prometheusQueryRange('ts', 'req', 100, 120, 10) ORDER BY toString(tags);
-SELECT tags, samples FROM prometheusQueryRange('ts', 'lim / on(instance) req{instance="i1"}', 100, 120, 10) ORDER BY toString(tags);
+SELECT tags, samples FROM prometheusQuery('ts', 'req', start_time = 100, end_time = 120, step = 10) ORDER BY toString(tags);
+SELECT tags, samples FROM prometheusQuery('ts', 'lim / on(instance) req{instance="i1"}', start_time = 100, end_time = 120, step = 10) ORDER BY toString(tags);
 
 SELECT 'without parallel replicas';
 SELECT number AS id, timeSeriesIdToTags(timeSeriesStoreTags(id, [('a', 'b')])) FROM numbers(1, 2) ORDER BY id SETTINGS enable_parallel_replicas = 0;

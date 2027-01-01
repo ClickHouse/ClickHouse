@@ -115,7 +115,7 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context,
     return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation);
 }
 
-CSN UniqueKeyTxnManager::commitTransaction(
+void UniqueKeyTxnManager::commitTransaction(
     MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit)
 {
     const MergeTreeTransactionPtr txn = transaction.getTransaction();
@@ -123,7 +123,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
     std::optional<IUniqueKeyCommit::StagedWrite> staged;
     std::optional<MergeTreePartInfo> registered_holder;
-    CSN csn = INVALID_CSN;
+    CSN csn = Tx::UnknownCSN;
 
     const std::string_view kind = commit.writeKind();
     const String partition_id = commit.partitionId();
@@ -162,7 +162,7 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
             /// The rows this write lost to, or the block it repeats, may be committed but not visible yet.
             waitForCommittedPartsVisible(partition_id, write_guard);
-            return INVALID_CSN;
+            return;
         }
 
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): staged bitmaps for {} target(s), carried {}",
@@ -174,6 +174,9 @@ CSN UniqueKeyTxnManager::commitTransaction(
 
         LOG_TRACE(log, "UNIQUE KEY {} (partition {}): published part {}, not yet visible",
             kind, partition_id, holder.name);
+
+        if (staged->kills_own_rows)
+            staged->targets.push_back(holder.info);
 
         /// Before the commit point, so the moment this part becomes visible its staged bitmaps
         /// are already discoverable from their targets.
@@ -218,8 +221,6 @@ CSN UniqueKeyTxnManager::commitTransaction(
     /// Read-your-own-writes: `latest_snapshot` only advances on the updating thread, so a
     /// SELECT issued right after this would otherwise bind a snapshot below `csn`.
     TransactionManager::instance().waitForCSNLoaded(csn);
-
-    return csn;
 }
 
 void UniqueKeyTxnManager::throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const

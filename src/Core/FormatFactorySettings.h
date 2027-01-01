@@ -2169,6 +2169,8 @@ Possible values:
 - `line` — a line per series.
 - `bar` — bars. They are horizontal if the X column is neither a number nor a date or time, and vertical otherwise.
 - `scatter` — a point per row.
+- `sparkline` — a compact line for each series, scaled to the range of that series. The rows share the same X scale.
+- `horizon` — a row for each series. Three overlapping bands show the distance from zero on a common scale. Blue shows positive values and orange shows negative values.
 - `heatmap` — a grid of tiles whose colors show the number of rows, or the sum of the values, in every tile. It is never chosen automatically. The first column that is a number, a date or a time is the X axis. The next column is the Y axis: the second coordinate if it is numeric, and a row for each of its values otherwise; without it, the heatmap is a horizontal stripe. The rest of the numeric columns are the values (see `chart_value`), and the other column is the series (see `chart_series`).
 
 The `chart_*` settings describe a chart independently of the way it is drawn. An application that draws charts by itself can request the data in another format and read the same settings.
@@ -2191,6 +2193,8 @@ The name of the column for the X axis of the [`Chart`](/reference/formats/Chart)
 A comma-separated list of the names of the columns to draw along the Y axis by the [`Chart`](/reference/formats/Chart) output format, each as a separate series. The names are written as identifiers, so a name with special characters is quoted with backticks. If empty, all numeric columns that have no other role are used.
 
 For a heatmap, it is the name of a single column: a numeric one is the second coordinate, and every distinct value of a column of another type is a row. If empty, the first column of the result that has no other role is used.
+
+For `sparkline` and `horizon`, if `chart_value` is set, `chart_y` names the column that identifies the rows.
 )", 0, \
         {"26.12", "", "", "New setting: the columns for the Y axis of the `Chart` output format."}) \
     DECLARE(String, chart_series, "", R"(
@@ -2203,6 +2207,8 @@ In a heatmap, every series has a color, and the colors are mixed in the tiles. I
 A comma-separated list of the names of the numeric columns whose values are added up in the tiles of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format (`chart_type = 'heatmap'`). If empty, the numeric columns after the X column and the Y column are used, and if there are none, the tiles show the number of rows. With several columns, every column has a color, and the colors are mixed in the tiles. The values cannot be negative.
 
 Name the column explicitly to draw a heatmap with a single coordinate and a value, such as `SELECT hour, count()`: by default, the column after the X column is the Y column.
+
+For `sparkline` and `horizon`, this setting can name the measurements to plot. In this case, name the column that identifies the rows with `chart_y` or `chart_series`. The measurements can be negative.
 )", 0, \
         {"26.12", "", "", "New setting: the columns of the values of a heatmap drawn by the `Chart` output format."}) \
     DECLARE(String, chart_title, "", R"(
@@ -2214,7 +2220,7 @@ The width in characters of the chart drawn by the [`Chart`](/reference/formats/C
 )", 0, \
         {"26.12", 0, 0, "New setting: the width in characters of the chart drawn by the `Chart` output format as text."}) \
     DECLARE(UInt64, chart_text_height, 0, R"(
-The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column. With automatic height, a sparkline takes one line per series and a horizon chart takes two.
 )", 0, \
         {"26.12", 0, 0, "New setting: the height in lines of the chart drawn by the `Chart` output format as text."}) \
     DECLARE(UInt64, chart_image_width, 0, R"(
@@ -2222,7 +2228,7 @@ The width in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart
 )", 0, \
         {"26.12", 0, 0, "New setting: the width in pixels of the chart drawn by the `Chart` output format as an image."}) \
     DECLARE(UInt64, chart_image_height, 0, R"(
-The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. For horizontal bars, heatmaps with a row per category, sparklines and horizon charts, the automatic height depends on the number of rows.
 )", 0, \
         {"26.12", 0, 0, "New setting: the height in pixels of the chart drawn by the `Chart` output format as an image."}) \
     DECLARE(UInt64, chart_grid_size, 0, R"(
@@ -2294,7 +2300,7 @@ Allow to write information about geo columns in parquet metadata and encode colu
 )", 0, \
         {"25.7", false, true, "A new setting to allow to write information about geo columns in parquet metadata and encode columns in WKB format."}) \
     DECLARE(Bool, output_format_parquet_geometry_logical_type, false, R"(
-Annotate geo columns written as WKB (see `output_format_parquet_geometadata`) with the Parquet `GEOMETRY` logical type, and write `GeospatialStatistics` (bounding box and geometry types) for them instead of min/max statistics. Readers that support the logical type recognize such columns as geometries even without the GeoParquet `geo` metadata. Has no effect if `output_format_parquet_geometadata` is disabled. A `Geometry` column is also described in the GeoParquet `geo` metadata, with an empty list of geometry types. If disabled, these columns are written as `BYTE_ARRAY` without a geospatial annotation and with min/max statistics, and a `Geometry` column is not described in the `geo` metadata. Disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file.
+Annotate geo columns written as WKB (see `output_format_parquet_geometadata`) with the Parquet `GEOMETRY` logical type and write `GeospatialStatistics` (bounding box and geometry types) instead of min/max statistics. When disabled, geo columns are written as unannotated `BYTE_ARRAY` with min/max statistics. Regardless of this setting, `output_format_parquet_geometadata` writes the GeoParquet `geo` metadata for supported geo types, including a `Geometry` column with an empty list of geometry types, so it is read back as `Geometry` by default. Readers that support the logical type can recognize geo columns even without the `geo` metadata. Has no effect if `output_format_parquet_geometadata` is disabled. Disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file.
 )", 0, \
         {"26.11", false, false, "New setting"}) \
     DECLARE(Bool, output_format_parquet_write_file_logical_type, false, R"(

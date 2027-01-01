@@ -46,8 +46,8 @@ function check()
         FROM
         (
             SELECT
-                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQueryRange('prometheus', '$2', 100, 130, 10) ORDER BY tags)) AS a,
-                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQueryRange('prometheus', '$3', 100, 130, 10) ORDER BY tags)) AS b
+                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQuery('prometheus', '$2', start_time = 100, end_time = 130, step = 10) ORDER BY tags)) AS a,
+                (SELECT groupArray((tags, arrayMap(s -> (s.1, round(s.2, 9)), samples))) FROM (SELECT * FROM prometheusQuery('prometheus', '$3', start_time = 100, end_time = 130, step = 10) ORDER BY tags)) AS b
         )"
 }
 
@@ -92,18 +92,18 @@ check absent 'absent(req{instance="i3"}) / ignoring(team) lim{job="api", instanc
 check fusion 'sum by (job) (req{job="api"}) / sum by (job) (req)' "$(b 'sum by (job) (req{job="api"})') / $(b 'sum by (job) (req)')"
 
 echo "-- a duplicate series in a matched group is still an error"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'req{instance=\"i3\"} / on(instance) lim', 100, 130, 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', '(lim / on(instance) req) / on(instance) req{instance=\"i1\"}', 100, 130, 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'req{instance=\"i3\"} / on(instance) lim', start_time = 100, end_time = 130, step = 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', '(lim / on(instance) req) / on(instance) req{instance=\"i1\"}', start_time = 100, end_time = 130, step = 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
 
 echo "-- a duplicate series on the one side is an error only at steps where the matched series has a value"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'req{instance=\"i1\"} / on(instance) lim', 100, 130, 10) ORDER BY tags"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'req{instance=\"i1\"} / on(instance) group_left lim', 100, 130, 10) ORDER BY tags"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'req{instance=\"i1\"} / on(instance) lim', start_time = 100, end_time = 130, step = 10) ORDER BY tags"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'req{instance=\"i1\"} / on(instance) group_left lim', start_time = 100, end_time = 130, step = 10) ORDER BY tags"
 
 echo "-- as in Prometheus, a duplicate series after dropping the metric name is an error in any group"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'rate({__name__=~\"m1|m2\"}[30s]) / on(a) m1{a=\"1\"}', 100, 130, 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'rate({__name__=~\"m1|m2\"}[30s]) / on(a) m1{a=\"1\"}', start_time = 100, end_time = 130, step = 10)" 2>&1 | grep -o -m1 "CANNOT_EXECUTE_PROMQL_QUERY"
 
 echo "-- as in Prometheus, duplicate left series of a one-to-one match are an error only in a matched group"
-$CLIENT -q "SELECT * FROM prometheusQueryRange('prometheus', 'lim / on(instance) req{instance=\"i1\"}', 100, 130, 10) ORDER BY tags"
+$CLIENT -q "SELECT * FROM prometheusQuery('prometheus', 'lim / on(instance) req{instance=\"i1\"}', start_time = 100, end_time = 130, step = 10) ORDER BY tags"
 
 # Prints the label values each selector filters by. EXPLAIN keeps the selector filters in the plan only for an empty table.
 # Only the filter lines are looked at: the join with the time ranges table lists `metric_name` among its input columns too.
@@ -114,7 +114,7 @@ function selectors()
     echo "$1"
     $CLIENT -q "
         SELECT DISTINCT arrayStringConcat(extractAll(explain, '(?:metric_name|String[)]), \'([a-z0-9]+)\'_String'), ' ') AS filter
-        FROM (EXPLAIN pretty = 0 SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))
+        FROM (EXPLAIN pretty = 0 SELECT * FROM prometheusQuery('prometheus_empty', '$1', start_time = 100, end_time = 130, step = 10))
         WHERE explain LIKE '%Filter column:%metric_name%' AND explain NOT LIKE '%timeSeriesTagsToMap%'
         ORDER BY filter"
 }
@@ -163,7 +163,7 @@ function reads()
 {
     $CLIENT -q "
         SELECT countIf(explain LIKE '%metric_name = %'), countIf(explain LIKE '%Join (JOIN FillRightFirst)%')
-        FROM (EXPLAIN SELECT * FROM prometheusQueryRange('prometheus_empty', '$1', 100, 130, 10))
+        FROM (EXPLAIN SELECT * FROM prometheusQuery('prometheus_empty', '$1', start_time = 100, end_time = 130, step = 10))
         SETTINGS enable_parallel_replicas = 0"
 }
 

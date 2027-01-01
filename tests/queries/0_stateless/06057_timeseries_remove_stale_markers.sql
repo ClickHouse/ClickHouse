@@ -49,9 +49,9 @@ CREATE TABLE ts ENGINE = TimeSeries;
 INSERT INTO ts (metric_name, tags, samples) VALUES ('m', map('job', 'a'),
     [(toDateTime64(100, 3), 1.), (toDateTime64(110, 3), reinterpretAsFloat64(toUInt64(9218868437227405314))),
      (toDateTime64(120, 3), nan), (toDateTime64(130, 3), 4.)]);
-SELECT tags, samples FROM prometheusQuery(ts, 'm[1m]', 150);
-SELECT tags, timestamp, value FROM prometheusQuery(ts, 'count_over_time(m[1m])', 150);
+SELECT tags, samples FROM prometheusQuery(ts, 'm[1m]', time = 150);
+SELECT tags, timestamp, value FROM prometheusQuery(ts, 'count_over_time(m[1m])', time = 150);
 SELECT '-- the range selector reads the samples through timeSeriesRemoveStaleMarkers';
 SELECT plan LIKE '%timeSeriesRemoveStaleMarkers%' AS removes_stale_markers
-FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT value FROM prometheusQuery(ts, 'count_over_time(m[1m])', 150)));
+FROM (SELECT arrayStringConcat(groupArray(explain), '\n') AS plan FROM (EXPLAIN actions = 1 SELECT value FROM prometheusQuery(ts, 'count_over_time(m[1m])', time = 150)));
 DROP TABLE ts;

@@ -19,20 +19,20 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, parallel_replicas_plan_ba
 -- Without the local plan every read goes to a remote replica.
 SET parallel_replicas_local_plan = 0;
 
-SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_05979, 'a_total{job!~"api|web"}', 1000) ORDER BY value);
+SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(t_05979, 'a_total{job!~"api|web"}', time = 1000) ORDER BY value);
 
 SELECT countIf(explain ILIKE '%ReadFromParallelReplicas%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'a_total{job!~"api|web"}', 1000));
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'a_total{job!~"api|web"}', time = 1000));
 
-SELECT tags, value FROM prometheusQuery(t_05979, 'sum by (job) (last_over_time(a_total[1m]))', 1000) ORDER BY tags;
+SELECT tags, value FROM prometheusQuery(t_05979, 'sum by (job) (last_over_time(a_total[1m]))', time = 1000) ORDER BY tags;
 SELECT countIf(explain ILIKE '%ReadFromParallelReplicas%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'sum by (job) (last_over_time(a_total[1m]))', 1000));
-SELECT tags, value FROM prometheusQuery(t_05979, 'label_replace(topk(2, a_total), "j", "$1", "job", "(.*)")', 1000) ORDER BY tags;
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'sum by (job) (last_over_time(a_total[1m]))', time = 1000));
+SELECT tags, value FROM prometheusQuery(t_05979, 'label_replace(topk(2, a_total), "j", "$1", "job", "(.*)")', time = 1000) ORDER BY tags;
 SELECT countIf(explain ILIKE '%ReadFromParallelReplicas%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'label_replace(topk(2, a_total), "j", "$1", "job", "(.*)")', 1000));
-SELECT tags, value FROM prometheusQuery(t_05979, 'a_total unless on(job) a_total{job="x"} or on(job) (a_total * 2)', 1000) ORDER BY tags;
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'label_replace(topk(2, a_total), "j", "$1", "job", "(.*)")', time = 1000));
+SELECT tags, value FROM prometheusQuery(t_05979, 'a_total unless on(job) a_total{job="x"} or on(job) (a_total * 2)', time = 1000) ORDER BY tags;
 SELECT countIf(explain ILIKE '%ReadFromParallelReplicas%') > 0
-FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'a_total unless on(job) a_total{job="x"} or on(job) (a_total * 2)', 1000));
+FROM (EXPLAIN SELECT value FROM prometheusQuery(t_05979, 'a_total unless on(job) a_total{job="x"} or on(job) (a_total * 2)', time = 1000));
 
 -- The tags collector.
 SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(t_05979, 'a_total{job!~"api|web"}', store_tags_in_context = true);

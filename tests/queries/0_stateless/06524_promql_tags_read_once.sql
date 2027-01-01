@@ -26,24 +26,24 @@ INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_rows_tag
 
 SELECT '-- reads of the tags table, materialized CTEs';
 SELECT 'one selector', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110));
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', time = 110));
 SELECT 'range selector', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm[1m]', 110));
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm[1m]', time = 110));
 SELECT 'two selectors', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQueryRange('ts_tags_only', 'sum by (host) (m) / on(host) sum by (host) (n)', 110, 130, 10));
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'sum by (host) (m) / on(host) sum by (host) (n)', start_time = 110, end_time = 130, step = 10));
 
 SELECT '-- the tags are read twice if a materialized CTE cannot be used';
 SELECT 'one sample per row', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_rows_tags_only', 'm', 110));
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_rows_tags_only', 'm', time = 110));
 SELECT 'enable_materialized_cte = 0', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', time = 110))
 SETTINGS enable_materialized_cte = 0;
 -- The plan of a distributed query doesn't show all its reads.
 SELECT 'make_distributed_plan = 1', '-', countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', time = 110))
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
 SELECT 'enable_parallel_replicas = 1', countIf(explain LIKE '%ReadFromMergeTree%.inner_id.tags.%'), countIf(explain LIKE '%MaterializingCTE (%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', 110))
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_tags_only', 'm', time = 110))
 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 1;
 
 DROP TABLE ts_tags_only;
@@ -60,25 +60,25 @@ SELECT 'm', map('host', 'h' || toString(number)), [(toDateTime64(100, 3), number
 
 SELECT '-- the primary key of the samples is still used';
 SELECT countIf(explain LIKE '%id in 1-element set%'), min(toUInt64OrNull(extract(explain, 'Granules: (\\d+)/16'))) <= 2
-FROM (EXPLAIN indexes = 1 SELECT * FROM prometheusQuery('ts', 'm{host="h3"}', 110));
+FROM (EXPLAIN indexes = 1 SELECT * FROM prometheusQuery('ts', 'm{host="h3"}', time = 110));
 
 SELECT '-- the same result';
-SELECT tags, value FROM prometheusQuery('ts', 'm{host=~"h3|h1.|unknown"}', 110) ORDER BY value;
-SELECT tags, value FROM prometheusQuery('ts', 'm{host=~"h3|h1.|unknown"}', 110) ORDER BY value SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
-SELECT count() FROM prometheusQuery('ts', 'm{host="unknown"}', 110);
-SELECT count() FROM prometheusQuery('ts', 'm', 1000);
-SELECT tags, value FROM prometheusQuery('ts', 'sum(m{host="h3"}) + on() sum(m{host="h4"})', 110) SETTINGS join_use_nulls = 1;
+SELECT tags, value FROM prometheusQuery('ts', 'm{host=~"h3|h1.|unknown"}', time = 110) ORDER BY value;
+SELECT tags, value FROM prometheusQuery('ts', 'm{host=~"h3|h1.|unknown"}', time = 110) ORDER BY value SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
+SELECT count() FROM prometheusQuery('ts', 'm{host="unknown"}', time = 110);
+SELECT count() FROM prometheusQuery('ts', 'm', time = 1000);
+SELECT tags, value FROM prometheusQuery('ts', 'sum(m{host="h3"}) + on() sum(m{host="h4"})', time = 110) SETTINGS join_use_nulls = 1;
 
 -- The bucket of the samples 100 and 110 is read for the time between them, but it has no samples there.
 SELECT '-- no samples in the time range';
-SELECT count() FROM prometheusQuery('ts', 'm[5s]', 105);
-SELECT count() FROM prometheusQuery('ts', 'last_over_time(m[5s])', 105);
-SELECT count() FROM prometheusQuery('ts', 'count(last_over_time(m[5s]))', 105);
-SELECT count() FROM prometheusQuery('ts', 'sum by (host) (count_over_time(m[5s]))', 105);
-SELECT count() FROM prometheusQuery('ts', 'topk(1, sum_over_time(m[5s]))', 105);
-SELECT count() FROM prometheusQuery('ts', 'm unless on(host) last_over_time(m[5s])', 105);
-SELECT tags, value FROM prometheusQuery('ts', 'absent_over_time(m[5s])', 105);
-SELECT tags, samples FROM prometheusQueryRange('ts', 'count(last_over_time(m[5s]))', 100, 110, 5);
+SELECT count() FROM prometheusQuery('ts', 'm[5s]', time = 105);
+SELECT count() FROM prometheusQuery('ts', 'last_over_time(m[5s])', time = 105);
+SELECT count() FROM prometheusQuery('ts', 'count(last_over_time(m[5s]))', time = 105);
+SELECT count() FROM prometheusQuery('ts', 'sum by (host) (count_over_time(m[5s]))', time = 105);
+SELECT count() FROM prometheusQuery('ts', 'topk(1, sum_over_time(m[5s]))', time = 105);
+SELECT count() FROM prometheusQuery('ts', 'm unless on(host) last_over_time(m[5s])', time = 105);
+SELECT tags, value FROM prometheusQuery('ts', 'absent_over_time(m[5s])', time = 105);
+SELECT tags, samples FROM prometheusQuery('ts', 'count(last_over_time(m[5s]))', start_time = 100, end_time = 110, step = 5);
 
 SELECT '-- the argument `filter_by_selector` of the table function `timeSeriesSelector`';
 SELECT count() FROM timeSeriesSelector('ts', 'm{host="h3"}', return_columns = 'id_samples');
@@ -104,16 +104,16 @@ CREATE TABLE ts_recent ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds =
 INSERT INTO ts_recent (metric_name, tags, samples)
 SELECT 'm', map('host', 'h' || toString(number)), [(toDateTime64(1700000000, 3), number), (toDateTime64(1700000010, 3), number * 2)] FROM numbers(16);
 SELECT countIf(explain LIKE '%ReadFromMergeTree%.inner_id.recentsamples.%')
-FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_recent', 'm{host="h3"}', 1700000010));
-SELECT tags, value FROM prometheusQuery('ts_recent', 'm{host="h3"}', 1700000010);
+FROM (EXPLAIN SELECT * FROM prometheusQuery('ts_recent', 'm{host="h3"}', time = 1700000010));
+SELECT tags, value FROM prometheusQuery('ts_recent', 'm{host="h3"}', time = 1700000010);
 SELECT count(), sum(length(samples)) FROM timeSeriesSelector('ts_recent', 'm{host="h3"}', min_time = 1700000005, max_time = 1700000010, return_columns = 'id_samples', filter_by_selector = false);
 -- The filter by `id` is in PREWHERE too, so the samples of the other series are not read.
 SELECT countIf(explain LIKE '%Prewhere filter column:%id IN %')
-FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery('ts_recent', 'm{host="h3"}', 1700000010));
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery('ts_recent', 'm{host="h3"}', time = 1700000010));
 
 SELECT '-- the samples of a range query are built once and before sorting, so by many threads';
 SELECT countIf(explain LIKE '%Sort description: tags ASC, timeSeriesFromGrid(%'), countIf(explain LIKE '%Filter column:%timeSeriesFromGrid(%')
-FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQueryRange('ts', 'm', 100, 110, 10));
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery('ts', 'm', start_time = 100, end_time = 110, step = 10));
 
 -- `histogram_quantile` ignores the series without a number in `le`.
 SELECT '-- the condition on `le` is checked after `sum by (le)`';
@@ -126,11 +126,11 @@ INSERT INTO ts_histogram (metric_name, tags, samples) VALUES
     ('b', {'host': 'h2'}, [(100, 7)]),
     ('b', {'host': 'h3', 'le': 'y'}, [(100, 7)]);
 SELECT countIf(explain LIKE '%Filter column:%timeSeriesExtractTag(%' AND explain NOT LIKE '%Filter column: countIf(%')
-FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery('ts_histogram', 'histogram_quantile(0.5, sum by (le) (b))', 110));
-SELECT tags, samples FROM prometheusQueryRange('ts_histogram', 'histogram_quantile(0.5, last_over_time(b[5s]))', 100, 120, 10);
-SELECT tags, samples FROM prometheusQueryRange('ts_histogram', 'histogram_quantile(2, last_over_time(b[5s]))', 100, 120, 10);
-SELECT count() FROM prometheusQueryRange('ts_histogram', 'histogram_quantile(0.5, b{host!="h1"})', 100, 120, 10);
-SELECT count() FROM prometheusQueryRange('ts_histogram', 'histogram_quantile(2, b{host!="h1"})', 100, 120, 10);
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery('ts_histogram', 'histogram_quantile(0.5, sum by (le) (b))', time = 110));
+SELECT tags, samples FROM prometheusQuery('ts_histogram', 'histogram_quantile(0.5, last_over_time(b[5s]))', start_time = 100, end_time = 120, step = 10);
+SELECT tags, samples FROM prometheusQuery('ts_histogram', 'histogram_quantile(2, last_over_time(b[5s]))', start_time = 100, end_time = 120, step = 10);
+SELECT count() FROM prometheusQuery('ts_histogram', 'histogram_quantile(0.5, b{host!="h1"})', start_time = 100, end_time = 120, step = 10);
+SELECT count() FROM prometheusQuery('ts_histogram', 'histogram_quantile(2, b{host!="h1"})', start_time = 100, end_time = 120, step = 10);
 
 DROP TABLE ts;
 DROP TABLE ts_rows;

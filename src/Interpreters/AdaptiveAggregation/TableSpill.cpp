@@ -239,10 +239,10 @@ private:
     void writeKeyedRecord(char * record, const Group & group, const SpilledGroupStates & states) const
     {
         format.write(record, group.key, group.hash, states);
+        const size_t bucket = Method::Data::getBucketFromHash(group.hash);
         chassert(
             !table.isTwoLevel()
-            || format.hash(getDataVariant<Method>(table).data.impls[Method::Data::getBucketFromHash(group.hash)], record)
-                == group.hash);
+            || stagedRecordHash(format, getDataVariant<Method>(table).data.impls[bucket], record, bucket) == group.hash);
     }
 
     void serializeStates(Group & group)
