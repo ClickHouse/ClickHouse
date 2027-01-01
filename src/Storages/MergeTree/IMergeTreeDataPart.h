@@ -701,6 +701,10 @@ public:
 
     void markProjectionPartAsBroken(const String & projection_name, const String & message, int code) const;
 
+    /// Marks the projection parts that are broken in `source` as broken in this part, which has the same files for them.
+    /// `rebuilt_projections` are the ones that this part does not share with `source`.
+    void copyBrokenProjectionMarks(const IMergeTreeDataPart & source, const NameSet & rebuilt_projections = {}) const;
+
     bool hasProjection(const String & projection_name) const { return projection_parts.contains(projection_name); }
 
     bool hasProjection() const { return !projection_parts.empty(); }

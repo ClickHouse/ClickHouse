@@ -4596,6 +4596,13 @@ void IMergeTreeDataPart::markProjectionPartAsBroken(const String & projection_na
     it->second->setBrokenReason(message, code);
 }
 
+void IMergeTreeDataPart::copyBrokenProjectionMarks(const IMergeTreeDataPart & source, const NameSet & rebuilt_projections) const
+{
+    for (const auto & [projection_name, projection_part] : source.getProjectionParts())
+        if (projection_part->is_broken && hasProjection(projection_name) && !rebuilt_projections.contains(projection_name))
+            markProjectionPartAsBroken(projection_name, projection_part->getBrokenReason(), projection_part->getBrokenExceptionCode());
+}
+
 bool IMergeTreeDataPart::hasBrokenProjection(const String & projection_name) const
 {
     auto it = projection_parts.find(projection_name);

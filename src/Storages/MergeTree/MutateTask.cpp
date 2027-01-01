@@ -3143,9 +3143,14 @@ static void finalizeMutatedPart(
     if (!new_data_part->storage.getPrimaryIndexCache())
         new_data_part->setIndex(*source_part->getIndex(), /* server_owned */ true);
 
+    NameSet rebuilt_projections;
+    for (const auto & [projection_name, _] : new_data_part->getProjectionParts())
+        rebuilt_projections.insert(projection_name);
+
     /// Load rest projections which are hardlinked
     bool noop = false;
     new_data_part->loadProjections(false, false, noop, true /* if_not_loaded */);
+    new_data_part->copyBrokenProjectionMarks(*source_part, rebuilt_projections);
 
     /// All information about sizes is stored in checksums.
     /// It doesn't make sense to touch filesystem for sizes.
