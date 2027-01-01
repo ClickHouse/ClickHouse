@@ -2663,6 +2663,9 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         if (as_create.is_materialized_view)
         {
             storage_def = as_create.getTargetInnerEngine(ViewTarget::To);
+            /// apply the same `AS` validation as for an explicit `ENGINE = TimeSeries`.
+            if (storage_def && storage_def->engine && storage_def->engine->name == "TimeSeries")
+                create.is_time_series_table = true;
         }
         else if (as_create.as_table_function)
         {
