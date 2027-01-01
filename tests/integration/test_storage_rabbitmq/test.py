@@ -1018,6 +1018,7 @@ def test_rabbitmq_virtual_columns(rabbitmq_cluster, db, unique):
         ("_exchange_name", "String", "toString(key + 100)", "100"),
         ("_headers", "Map(String, String)", "map('computed', toString(key + 100))", "{'computed':'100'}"),
     ],
+    ids=["_exchange_name", "_headers"],
 )
 def test_rabbitmq_materialized_column_overrides_virtual_column_direct_select(
     rabbitmq_cluster, db, unique, column, column_type, expression, expected
@@ -1052,6 +1053,7 @@ def test_rabbitmq_materialized_column_overrides_virtual_column_direct_select(
         ("_exchange_name", "String", "toString(key + 100)", "100"),
         ("_headers", "Map(String, String)", "map('computed', toString(key + 100))", "{'computed':'100'}"),
     ],
+    ids=["_exchange_name", "_headers"],
 )
 def test_rabbitmq_materialized_column_overrides_virtual_column_materialized_view(
     rabbitmq_cluster, db, unique, column, column_type, expression, expected
