@@ -418,7 +418,7 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
     {
         /// On x86 prefetch the first read of a cache line. ARM's hardware prefetcher keeps up.
         size_t step = num_rows;
-        if constexpr (prefetch && !parts.empty())
+        if (prefetch && !parts.empty())
         {
             size_t width = 1;
             for (const auto & part : parts)
@@ -428,7 +428,7 @@ void HashJoinTable::sketchKeysTyped(const JoinOnKeyColumns & keys, JoinKeySketch
         for (size_t line = 0; line < num_rows; line += step)
         {
             const size_t ahead = line + 256;
-            if constexpr (prefetch && ahead < num_rows)
+            if (prefetch && ahead < num_rows)
                 for (const auto & part : parts)
                     __builtin_prefetch(part.data + (part.offsets ? part.offsets[ahead - 1] : ahead * part.size));
             const size_t end = std::min(num_rows, line + step);

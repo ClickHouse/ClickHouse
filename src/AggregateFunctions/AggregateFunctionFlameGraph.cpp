@@ -39,12 +39,12 @@ namespace ErrorCodes
 
 namespace
 {
-static ContextPtr tryGetCurrentQueryContext()
+ContextPtr tryGetCurrentQueryContext()
 {
     return CurrentThread::isInitialized() ? CurrentThread::get().tryGetQueryContext() : nullptr;
 }
 
-static void checkIntrospectionAllowed(const ContextPtr & context)
+void checkIntrospectionAllowed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::allow_introspection_functions])
         throw Exception(ErrorCodes::FUNCTION_NOT_ALLOWED,
@@ -164,7 +164,7 @@ struct AggregateFunctionFlameGraphTree
     }
 };
 
-static void insertData(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const char * pos, size_t length)
+ void insertData(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const char * pos, size_t length)
 {
     const size_t old_size = chars.size();
     const size_t new_size = old_size + length;
@@ -176,7 +176,7 @@ static void insertData(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & o
 }
 
 /// Split str by line feed and write as separate row to ColumnString.
-static void fillColumn(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const std::string & str)
+void fillColumn(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & offsets, const std::string & str)
 {
     size_t start = 0;
     size_t end = 0;
@@ -197,7 +197,7 @@ static void fillColumn(PaddedPODArray<UInt8> & chars, PaddedPODArray<UInt64> & o
         insertData(chars, offsets, str.data() + start, end - start);
 }
 
-static void dumpFlameGraphImpl(
+void dumpFlameGraphImpl(
     const AggregateFunctionFlameGraphTree::Traces & traces,
     const VectorWithMemoryTracking<std::string_view> * id_to_string,
     PaddedPODArray<UInt8> & chars,
