@@ -58,8 +58,12 @@ When you disable an extension, the confirmation dialog explains what stops worki
 | Extension | Effect of disabling |
 |-----------|---------------------|
 | `pg_cron` | Scheduled jobs stop running. Job definitions in the `cron` schema are preserved. |
-| `pgaudit` | Audit logging stops. Logs already written are retained. |
+| `pgaudit` | Audit logging stops. Logs already written are retained. If the extension is still installed in a database, DDL in that database fails with `pgaudit must be loaded via shared_preload_libraries`. Run `DROP EXTENSION pgaudit;` in every database where you installed it first. |
 | `timescaledb` | Databases that contain hypertables or other TimescaleDB objects fail to load once the library is removed. Drop those objects first. |
+
+<Note>
+To stop audit logging without uninstalling `pgaudit`, keep the extension enabled and set `pgaudit.log` to `none` instead (see [Edit extension settings](#edit-extension-settings)). Disabling the extension in the panel only removes the preloaded library: `CREATE EXTENSION pgaudit` installs event triggers in the database that keep calling the library, so remove the extension from each database with `DROP EXTENSION pgaudit;` before you disable it.
+</Note>
 
 If the service preloads a library that the console doesn't manage, the dialog lists it. Saving removes that library from `shared_preload_libraries`.
 
